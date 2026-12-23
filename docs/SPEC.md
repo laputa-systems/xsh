@@ -2370,7 +2370,10 @@ intended meaning at a glance:
   initializer, argument, element, field value, arm body, or condition stays
   bare;
 - a pipeline that an operator, a prefix, `is`, or `as` applies to
-  (`check.ambiguous-grouping`): write `(xs |> count) > 3`.
+  (`check.ambiguous-grouping`): write `(xs |> count) > 3`;
+- a comparison after `a ?? b` where `a` holds no `Bool`
+  (`check.ambiguous-grouping`): `??` binds loosest, so `a ?? b != c` falls
+  back to the `Bool` of `b != c`. Write `(a ?? b) != c`.
 
 A suffix after a pipeline whose last stage is complete chains left to right
 like a method chain and needs no grouping: `xs |> drop(1).join("")` applies

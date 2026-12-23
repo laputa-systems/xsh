@@ -218,6 +218,11 @@ print (n ?? 0)
   }
 }
 
+test test_nested_inline_record_types_each_ask_for_a_name { |ctx|
+  let found = check_json(ctx, "nested_records", b"let rows: List[{id: Str, at: {x: Int}}] = []\nprint ${rows.len()}\n")?
+  assert [shown.code for shown in found] == ["parse.expected-ident", "parse.expected-ident"]
+}
+
 test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
   let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
   let rejected = run.capture --text "xsht" check $wrapped
@@ -533,6 +538,50 @@ if x > 0:
 
 test test_xsh_typing_mistakes_name_the_real_cause { |ctx|
   for mistake in [
+    {
+      name: "null_fallback_on_result",
+      source: r"""let ports = {web: 80}
+let port: Int? = ports.get("web") ?? null
+print ${port == null}
+""",
+      code: "check.type-mismatch",
+      cause: "expected Int, found Null",
+      fix: "write `if let Ok(value) = ports.get(\"web\") { value } else { null }`",
+    },
+    {
+      name: "null_fallback_on_optional",
+      source: r"""let port: Int? = 80
+let same = port ?? null
+print ${same == null}
+""",
+      code: "check.type-mismatch",
+      cause: "`??` cannot fall back to `null`",
+      fix: "drop the `?? null`",
+    },
+    {
+      name: "enum_qualified_unknown_variant",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Dto
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "its variants, written bare, are `Dot`, `Line`",
+      fix: "",
+    },
+    {
+      name: "enum_qualified_constructor_pattern",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Line(3)
+let size: Int = match shape {
+  Dot => 0,
+  Shape.Line(length) => length,
+}
+print $size
+""",
+      code: "check.unresolved-name",
+      cause: "write the variant `Line` without its enum `Shape`",
+      fix: "write `Line`",
+    },
     {
       name: "fallible_int_condition",
       source: r"""if "4".parse_int() { print yes }
@@ -1138,6 +1187,73 @@ print ${r.jan}
       note: "the rule: type arguments are written in square brackets",
       fix: "close the type arguments with `]`",
       becomes: "var xs: List[Int] = []",
+    },
+    {
+      name: "fallback_before_comparison",
+      source: r"""let name: Str? = null
+if name ?? "" != "ada" { print other }
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "the rule: `??` binds looser than a comparison",
+      fix: "add parentheses",
+      becomes: "if (name ?? \"\") != \"ada\" { print other }",
+    },
+    {
+      name: "result_fallback_before_membership",
+      source: r"""let ports = {web: 80}
+let known = ports.get("web") ?? 0 in [80, 443]
+print $known
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "without parentheses the fallback for this Int is the comparison's Bool",
+      fix: "add parentheses",
+      becomes: "let known = (ports.get(\"web\") ?? 0) in [80, 443]",
+    },
+    {
+      name: "enum_qualified_variant",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Dot
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Dot`",
+      becomes: "let shape = Dot",
+    },
+    {
+      name: "enum_qualified_constructor",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Line(3)
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Line`",
+      becomes: "let shape = Line(3)",
+    },
+    {
+      name: "enum_qualified_pattern",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Dot
+match shape {
+  Shape.Dot => { print dot }
+  Line(size) => { print $size }
+}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Dot`",
+      becomes: "Dot => { print dot }",
     },
   ]
 }

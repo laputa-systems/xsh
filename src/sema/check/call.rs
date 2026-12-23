@@ -882,6 +882,23 @@ impl Checker {
                     );
                 }
             }
+            if let Some(qualifier) = self.enum_qualifier(arena, base)
+                && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
+            {
+                if matches!(ty, Type::Tag(_)) {
+                    return self.check_constructor_call_arena(arena, source, &name.as_str(), args, span, expected_context);
+                }
+                for argument in args {
+                    let value = match argument.kind {
+                        ArenaCallArgKind::Positional(value)
+                        | ArenaCallArgKind::NamedSpread { value, .. }
+                        | ArenaCallArgKind::Splice { value, .. }
+                        | ArenaCallArgKind::Named { value, .. } => value,
+                    };
+                    self.check_expr_arena(arena, source, value, None);
+                }
+                return ty;
+            }
             let base_ty = self.check_expr_arena(arena, source, base, None);
             // A method call on a `Result` propagates its failure as `?.` does.
             let base_ty = if base_ty.is_result() && !base_ty.contains_inference() && result_method_unwraps(&name.as_str()) {

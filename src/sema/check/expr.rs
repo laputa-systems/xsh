@@ -3590,6 +3590,12 @@ impl Checker {
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
+                if let Some(result) = self.reject_ungrouped_fallback_comparison(arena, source, &value_ty, left_span, right) {
+                    return result;
+                }
+                if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) && self.reject_null_fallback(source, &left_ty, &value_ty, left_span, right_span) {
+                    return Type::Optional(Box::new(value_ty));
+                }
                 // The unreachable fallback is checked, but cannot mutate its success continuation.
                 let saved_scopes = self
                     .proven_nonnull_fallback_receivers
@@ -4132,6 +4138,11 @@ impl Checker {
                     )),
             );
             return Type::Unknown;
+        }
+        if let Some(qualifier) = self.enum_qualifier(arena, base)
+            && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
+        {
+            return ty;
         }
         let base_ty = self.check_expr_arena(arena, source, base, None);
         let base_ty = if matches!(base_ty, Type::Inference(_)) {

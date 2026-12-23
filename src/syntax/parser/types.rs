@@ -227,7 +227,7 @@ impl<'a> Parser<'a> {
         if !written.ends_with('}') {
             return None;
         }
-        let shown = if written.contains('\n') { "{...}" } else { written };
+        let shown = if written.contains('\n') || written[1..].contains('{') { "{...}" } else { written };
         self.diagnostics.push(
             crate::diagnostic::Diagnostic::error("a record type needs a name before it can be used here")
                 .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedIdent)

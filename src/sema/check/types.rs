@@ -9,6 +9,7 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::records::standard_record_type;
 use crate::sema::wrapper_operation::{WrapperErrorContribution, WrapperRequirementKind};
 use crate::symbol::{Name, Symbol};
+use crate::syntax::node::BinaryOp;
 use crate::syntax::arena::{
     ArenaExprKind, ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, BlockId, ContextScopeKind, ExprId,
     TypeExprId,
@@ -1638,6 +1639,76 @@ impl Checker {
             diagnostic = diagnostic.with_fix_hint(FixHint::new(format!("drop `??` and its fallback `{right}`")));
         }
         self.diagnostics.push(diagnostic);
+    }
+
+    /// `check.ambiguous-grouping`: `a ?? b != c` falls back to the Bool of
+    /// `b != c`, because `??` binds loosest. Where `a` holds no Bool, the
+    /// comparison was meant to apply to the whole `a ?? b`.
+    pub(super) fn reject_ungrouped_fallback_comparison(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        value: &Type,
+        left: Span,
+        right: ExprId,
+    ) -> Option<Type> {
+        let ArenaExprKind::Binary { op, left: fallback, right: compared } = arena.arena.expr_kind(right) else {
+            return None;
+        };
+        let compares = matches!(
+            op,
+            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::In | BinaryOp::NotIn
+        );
+        let right = arena.arena.expr_span(right);
+        // A parenthesis after `??` groups the comparison on purpose.
+        let ungrouped = source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
+        if !compares || !ungrouped || value.contains_recovery() || matches!(value, Type::Bool | Type::Any | Type::Inference(_)) {
+            return None;
+        }
+        let fallback_span = arena.arena.expr_span(fallback);
+        let found = self.check_expr_arena(arena, source, fallback, Some(value));
+        self.expect_type(value, &found, fallback_span);
+        let compared_with = (!matches!(op, BinaryOp::In | BinaryOp::NotIn)).then_some(value);
+        self.check_expr_arena(arena, source, compared, compared_with);
+        let grouped = Span::new(left.source_id, left.start(), fallback_span.end());
+        let mut diagnostic = Diagnostic::error("group a `??` that a comparison applies to")
+            .with_code(DiagnosticCode::CheckAmbiguousGrouping)
+            .with_label(Label::primary(grouped, "add parentheses around this operand"))
+            .with_note(format!(
+                "the rule: `??` binds looser than a comparison, so without parentheses the fallback for this {value} is the comparison's Bool"
+            ));
+        if let Some(text) = source.get(grouped.range()) {
+            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")));
+        }
+        self.diagnostics.push(diagnostic);
+        Some(Type::Bool)
+    }
+
+    /// `check.type-mismatch`: `x ?? null`, where the result of `??` is never
+    /// null. Reports whether `value` leaves no room for a null fallback.
+    pub(super) fn reject_null_fallback(&mut self, source: &str, subject: &Type, value: &Type, left: Span, right: Span) -> bool {
+        if value.contains_recovery() || matches!(value, Type::Optional(_) | Type::Null | Type::Any | Type::Inference(_)) {
+            return false;
+        }
+        let mut diagnostic = Diagnostic::error("`??` cannot fall back to `null`")
+            .with_code(DiagnosticCode::CheckTypeMismatch)
+            .with_label(Label::primary(right, format!("expected {value}, found Null")));
+        let fallback = Span::new(left.source_id, left.end(), right.end());
+        let written = source.get(left.range()).filter(|text| !text.contains('\n')).unwrap_or("VALUE");
+        diagnostic = if subject.optional_inner().is_some() {
+            let hint = "drop the `?? null`; the value is already null when it is missing";
+            if source.get(fallback.range()).is_some_and(|text| text.split_whitespace().eq(["??", "null"])) {
+                diagnostic.with_edit(source, FixHint::deletion(fallback, hint))
+            } else {
+                diagnostic.with_fix_hint(FixHint::new(hint))
+            }
+        } else {
+            diagnostic.with_fix_hint(FixHint::new(format!(
+                "where an optional is expected, write `if let Ok(value) = {written} {{ value }} else {{ null }}`"
+            )))
+        };
+        self.diagnostics.push(diagnostic);
+        true
     }
 
     /// `check.null-safe-field`: `?.` after a value of type `ty`, which is

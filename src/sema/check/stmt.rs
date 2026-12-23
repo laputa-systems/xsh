@@ -2506,7 +2506,13 @@ pub(super) fn collect_variant_coverage(
                 .iter()
                 .all(|field| pattern_is_irrefutable(arena, field.pattern, facts.tag_variants))
             {
-                coverage.error_variants.insert(variant);
+                // `Enum.Variant` is rejected where it stands, so it covers
+                // what its bare spelling would.
+                if facts.tag_variants.get(&variant).is_some_and(|info| info.type_name == family) {
+                    coverage.constructors.insert(variant);
+                } else {
+                    coverage.error_variants.insert(variant);
+                }
             }
         }
         ArenaPatternKind::Facet(name) => {

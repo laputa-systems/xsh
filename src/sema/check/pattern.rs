@@ -927,6 +927,24 @@ impl Checker {
             // A hole is checked with the text pattern that holds it.
             ArenaPatternKind::TextHole { .. } => {}
             ArenaPatternKind::Constructor { name, arg } => {
+                let mut name = name;
+                let bare;
+                if !self.tag_variants.contains_key(name)
+                    && let Some((qualifier, variant)) = name.as_str().rsplit_once('.')
+                {
+                    let (qualifier, variant) = (Name::intern(qualifier), Name::intern(variant));
+                    match self.reject_enum_qualifier(source, qualifier, variant, span) {
+                        Some(Type::Tag(_)) => {
+                            bare = variant;
+                            name = &bare;
+                        }
+                        Some(_) => {
+                            self.check_unresolved_variant_subpatterns(arena, source, kind);
+                            return;
+                        }
+                        None => {}
+                    }
+                }
                 if let Some(info) = self.tag_variants.get(name).cloned() {
                     let resolved = self.constrain_known_tag_pattern_subject(value_ty, info.type_name, span);
                     let value_ty = &resolved;
@@ -987,6 +1005,8 @@ impl Checker {
                                     .with_code(DiagnosticCode::CheckPatternType)
                                     .with_label(Label::primary(span, format!("use `{qualified}(...)` to match this variant"))),
                             );
+                        } else if name != "Ok" && name != "Err" {
+                            self.error(span, "unknown constructor pattern", DiagnosticCode::CheckPatternConstructor);
                         } else {
                             self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
                         }
@@ -1059,6 +1079,18 @@ impl Checker {
                     .and_then(|family| family.variants.get(variant))
                     .cloned()
                 else {
+                    if self.reject_enum_qualifier(source, *family, *variant, span).is_some() {
+                        let payload = self
+                            .tag_variants
+                            .get(variant)
+                            .map(|info| info.field_types.clone())
+                            .unwrap_or_default();
+                        for (index, field) in arena.arena.pattern_fields(*fields).iter().enumerate() {
+                            let field_ty = payload.get(index).unwrap_or(&Type::Unknown);
+                            self.check_pattern_arena(arena, source, field.pattern, field_ty, &StreamOrigins::opaque());
+                        }
+                        return;
+                    }
                     self.error(
                         span,
                         "unknown error variant pattern",
