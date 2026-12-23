@@ -1,4 +1,5 @@
 use lib.gnu
+use support.uu
 
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
@@ -159,6 +160,54 @@ test test_wc_total_modes_and_abbreviations { |ctx|
   let vague = wc_in(ctx, dir, ["--total=a", "a"])?
   assert vague.status == 1
   assert vague.stderr.starts_with("wc: ambiguous argument 'a' for '--total'\n"), vague.stderr
+}
+
+test test_wc_keeps_raw_file_operands_and_nul_names { |ctx|
+  let scene = uu.scene(ctx)?
+  let raw = uu.at_bytes(scene, b"a\xff")?
+  if let Err(failure) = raw.write(b"a b\n") {
+    let unsupported = if system.uname()?.sysname == "Darwin" { [92, 45] } else { [84, 95] }
+    assert (failure.errno ?? 0) in unsupported, failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  uu.write(scene, "plain", "p\n")
+  uu.at_bytes(scene, b"b\n\xfe")?.write(b"b\nc\n")
+  let names = b"plain\0a\xff\0b\n\xfe"
+  let list = uu.at_bytes(scene, b"list\xff")?
+  list.write(names)
+  let expected = b" 1 plain\n 1 a\xff\n 2 'b'$'\\n\\376'\n 4 total\n"
+  let ordinary = uu.invoke_paths(scene, "wc", [p"-l", p"plain", b"a\xff" as Path, b"b\n\xfe" as Path])?
+  uu.succeeds(ordinary)
+  uu.stdout_only_bytes(ordinary, expected)
+  let attached = uu.invoke_paths(scene, "wc", [p"-l", b"--files0-from=list\xff" as Path])?
+  uu.succeeds(attached)
+  uu.stdout_only_bytes(attached, expected)
+  let regular = uu.invoke_from_path(scene, "wc", ["-l", "--files0-from=-"], list)?
+  uu.succeeds(regular)
+  uu.stdout_only_bytes(regular, expected)
+  let streamed = uu.invoke(scene, "wc", ["-l", "--files0-from=-"], stdin: names)?
+  uu.succeeds(streamed)
+  uu.stdout_only_bytes(streamed, b"1 plain\n1 a\xff\n2 'b'$'\\n\\376'\n4 total\n")
+  let total = uu.invoke(scene, "wc", ["-l", "--total=only", "--files0-from=-"], stdin: names)?
+  uu.succeeds(total)
+  uu.stdout_only_bytes(total, b"4\n")
+
+  let valid_first = uu.invoke_paths(scene, "wc", [p"-l", p"plain", b"a\xfe" as Path, b"a\xff" as Path])?
+  uu.fails_with_code(valid_first, 1)
+  uu.stdout_is_bytes(valid_first, b"1 plain\n1 a\xff\n2 total\n")
+  uu.stderr_is(valid_first, "wc: 'a'$'\\376': No such file or directory\n")
+  let raw_first = uu.invoke_paths(scene, "wc", [p"-l", b"a\xff" as Path, p"absent", p"plain"])?
+  uu.fails_with_code(raw_first, 1)
+  uu.stdout_is_bytes(raw_first, b"1 a\xff\n1 plain\n2 total\n")
+  uu.stderr_is(raw_first, "wc: absent: No such file or directory\n")
+}
+
+test test_wc_quotes_invalid_raw_total_mode { |ctx|
+  let scene = uu.scene(ctx)?
+  let invalid = uu.invoke_paths(scene, "wc", [b"--total=always\xff" as Path])?
+  uu.fails_with_code(invalid, 1)
+  uu.stderr_only(invalid, "wc: invalid argument 'always\\377' for '--total'\nValid arguments are:\n  - 'auto'\n  - 'always'\n  - 'only'\n  - 'never'\nTry 'wc --help' for more information.\n")
 }
 
 test test_wc_files0_from { |ctx|

@@ -59,7 +59,11 @@ impl Evaluator {
                     .with_span(span),
                 )
             } else {
-                self.test_mocks
+                self.test_host_effects
+                    .get_or_insert_with(Arc::default)
+                    .lock()
+                    .expect("test host effects")
+                    .mocks
                     .entry(op.to_string())
                     .or_default()
                     .push(TestMock {

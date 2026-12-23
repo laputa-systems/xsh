@@ -291,6 +291,14 @@ impl TimedChildIdentity {
         if !authority.is_valid(self) {
             return Ok(ChildIdentityObservation::Lost);
         }
+        self.observe_waitable(pid, &mut authority)
+    }
+
+    fn observe_waitable(
+        &self,
+        pid: rprocess::Pid,
+        authority: &mut ChildStatusAuthority,
+    ) -> Result<ChildIdentityObservation, RunError> {
         loop {
             match rprocess::waitid(
                 rprocess::WaitId::Pid(pid),
@@ -316,6 +324,42 @@ impl TimedChildIdentity {
         }
     }
 
+    /// Cancel the original owned group and a leader that has left it.
+    /// The destination group is never signalled. A waitable status prevents
+    /// recycling the child's pid (and original pgid) during delivery.
+    /// Returns whether ownership was authenticated, not whether a signal
+    /// was accepted or the child exited.
+    fn signal_for_cancellation(&self, group: ProcessGroup, signal: i32) -> bool {
+        let Some(pid) = rprocess::Pid::from_raw(self.pid as i32) else { return false; };
+        let mut authority = child_status_authority();
+        if authority.refresh_status_retention().is_err() || !authority.is_valid(self) {
+            return false;
+        }
+        let running = match self.observe_waitable(pid, &mut authority) {
+            Ok(ChildIdentityObservation::Running) => true,
+            Ok(ChildIdentityObservation::Exited) => false,
+            Ok(ChildIdentityObservation::Lost) | Err(_) => return false,
+        };
+        let owns_group = !group.pid_only && group.pgid == pid.as_raw_pid();
+        let outside_original_group = || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid != pid);
+
+        // Membership and group delivery are not atomic. Require both checks
+        // before sending an ordinary signal directly to avoid duplicates for
+        // stable membership and the observed move back into the group. Always
+        // send SIGKILL directly as well; it is idempotent and closes the race.
+        let outside_before = running && owns_group
+            && signal != libc::SIGKILL && outside_original_group();
+        if owns_group {
+            group.signal(signal);
+        }
+        if running && (!owns_group || signal == libc::SIGKILL
+            || (outside_before && outside_original_group()))
+        {
+            let _ = signal_process_checked(self.pid, signal);
+        }
+        true
+    }
+
     fn poll_wait(
         &self,
         flags: rprocess::WaitOptions,
@@ -329,6 +373,31 @@ impl TimedChildIdentity {
         if !authority.is_valid(self) {
             return Ok(ChildWait::OwnershipLost);
         }
+        self.wait4_locked(pid, flags, &mut authority)
+    }
+
+    fn poll_managed_wait(&self, flags: rprocess::WaitOptions) -> Result<ChildWait, RunError> {
+        let pid = rprocess::Pid::from_raw(self.pid as i32)
+            .ok_or_else(|| RunError::new("io", "child pid is out of range"))?;
+        let mut authority = child_status_authority();
+        if authority.identities.get(&self.pid).is_some_and(|registered| {
+            !std::ptr::eq(registered.valid.as_ptr(), Arc::as_ptr(&self.valid))
+        }) {
+            return Ok(ChildWait::OwnershipLost);
+        }
+        // Keep the legacy kernel wait for ordinary managed children even if
+        // a temporary nonretaining SIGCHLD disposition revoked signal rights.
+        // A missing registration is not proof of identity: this path grants
+        // no signal authority and must not re-register or revalidate the pid.
+        self.wait4_locked(pid, flags, &mut authority)
+    }
+
+    fn wait4_locked(
+        &self,
+        pid: rprocess::Pid,
+        flags: rprocess::WaitOptions,
+        authority: &mut ChildStatusAuthority,
+    ) -> Result<ChildWait, RunError> {
         loop {
             match wait4(pid.as_raw_nonzero().get(), flags) {
                 Ok(None) => return Ok(ChildWait::Running),
@@ -1297,6 +1366,7 @@ fn feed_input(input: &mut Option<InputDelivery>) -> Result<(), RunError> {
 #[allow(dead_code)]
 pub struct ManagedChild {
     child: Child,
+    identity: TimedChildIdentity,
     pub pid: u32,
     group: ProcessGroup,
     pub target: Vec<u8>,
@@ -2350,6 +2420,7 @@ fn spawn_managed_inner(
     };
     let mut managed = ManagedChild {
         child,
+        identity: identity.clone(),
         pid,
         group,
         target: invocation.target.clone(),
@@ -2386,10 +2457,14 @@ pub(crate) fn drive_managed_input(child: &mut ManagedChild) -> Result<(), RunErr
         return Err(error.clone());
     }
     if let Err(error) = feed_input(&mut child.input) {
-        child.process_group().kill();
-        let _ = child.child.wait();
-        child.consumed = true;
         child.input = None;
+        if child.identity.signal_for_cancellation(child.process_group(), libc::SIGKILL) {
+            while matches!(
+                wait_managed_status(child, WaitMode::InteractiveForeground),
+                Ok(ChildWaitOutcome::Stopped { .. }),
+            ) {}
+        }
+        child.consumed = true;
         child.input_error = Some(error.clone());
         return Err(error);
     }
@@ -3175,10 +3250,7 @@ impl ProcessStream {
                     self.child.consumed = true;
                     return Err(self.timeout_error(None));
                 }
-                return match self.reap_timeout_child() {
-                    Ok(status) => Err(self.timeout_error(Some(status))),
-                    Err(cleanup) => Err(with_cleanup_error(self.timeout_error(None), cleanup)),
-                };
+                return Err(self.finish_timed_out_pull());
             }
             check_cancellation_with_identity(
                 self.child.process_group(),
@@ -3253,28 +3325,31 @@ impl ProcessStream {
         error
     }
 
-    fn reap_timeout_child(&mut self) -> Result<ProcessStatus, RunError> {
-        if let Some(status) = &self.status {
-            return Ok(status.clone());
+    fn finish_timed_out_pull(&mut self) -> RunError {
+        if self.child.consumed || self.status.is_some() {
+            return self.timeout_error(self.status.clone());
         }
-        let (status, usage) = match reap_canceled_stream(&self.identity)? {
-            StreamWaitOutcome::Reaped((status, usage)) => (status, usage),
-            StreamWaitOutcome::OwnershipLost => {
+        let status = match reap_canceled_stream(&self.identity) {
+            Ok(StreamWaitOutcome::Reaped((status, usage))) => {
                 self.child.consumed = true;
-                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+                let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
+                self.status = Some(status.clone());
+                Some(status)
             }
-            StreamWaitOutcome::HandedToReaper => {
+            Ok(StreamWaitOutcome::HandedToReaper) => {
+                // A successful handoff is not a cleanup failure. Only the
+                // background reaper can observe the child's eventual status.
                 self.child.consumed = true;
-                return Err(RunError::new(
-                    "io",
-                    "could not reap timed out process stream",
-                ));
+                None
             }
+            Ok(StreamWaitOutcome::OwnershipLost) => {
+                self.child.consumed = true;
+                let cleanup = map_wait_error(io::Error::from_raw_os_error(libc::ECHILD));
+                return with_cleanup_error(self.timeout_error(None), cleanup);
+            }
+            Err(cleanup) => return with_cleanup_error(self.timeout_error(None), cleanup),
         };
-        self.child.consumed = true;
-        let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
-        self.status = Some(status.clone());
-        Ok(status)
+        self.timeout_error(status)
     }
 
     fn timeout_error(&self, status: Option<ProcessStatus>) -> RunError {
@@ -3488,19 +3563,12 @@ pub fn wait_managed(
             }
         }
         if timeout_elapsed(child.deadline) {
-            let group = child.process_group();
-            group.kill();
-            let outcome = waitpid_blocking_until_exit(child)?;
-            child.consumed = true;
-            let status = match outcome {
-                ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => status,
-                ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => {
-                    ProcessStatus::signaled(libc::SIGKILL)
-                }
-            };
-            return Err(RunError::new("timeout", "process timed out").with_status(status));
+            return Err(finish_managed_timeout(child));
         }
-        check_cancellation(child.process_group(), &mut cancellation, policy);
+        check_cancellation_target(
+            child.process_group(), CancellationTarget::Managed(&child.identity),
+            &mut cancellation, policy,
+        );
         if child.duplex && child.discard_duplex_output() {
             continue;
         }
@@ -3510,6 +3578,45 @@ pub fn wait_managed(
         }
         let exit_fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
         await_child_exit(exit_fd.iter(), WAIT_POLL);
+    }
+}
+
+fn finish_managed_timeout(child: &mut ManagedChild) -> RunError {
+    let timeout = RunError::new("timeout", "process timed out");
+    if !child.identity.signal_for_cancellation(child.process_group(), libc::SIGKILL) {
+        return with_cleanup_error(
+            timeout, RunError::new("cancel", "child signal ownership was lost"),
+        );
+    }
+    // Stop driving stdin while termination is in progress. The reaper owns
+    // the wait if the kernel cannot report the verified child's exit promptly.
+    child.input = None;
+    match reap_canceled_stream(&child.identity) {
+        Ok(StreamWaitOutcome::Reaped((status, usage))) => {
+            child.consumed = true;
+            timeout.with_status(process_status(status, 0, &child.target, Some(child.pid), usage))
+        }
+        Ok(StreamWaitOutcome::HandedToReaper) => {
+            child.consumed = true;
+            timeout
+        }
+        Ok(StreamWaitOutcome::OwnershipLost) => {
+            child.consumed = true;
+            with_cleanup_error(timeout, map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)))
+        }
+        Err(cleanup) => {
+            // If the reaper cannot take ownership, preserve the original
+            // blocking cleanup rather than dropping the still-owned wait.
+            // This exceptional fallback has no independent time limit.
+            let error = with_cleanup_error(timeout, cleanup);
+            match waitpid_blocking_until_exit(child) {
+                Ok(ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status)) => {
+                    error.with_status(status)
+                }
+                Ok(ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning) => error,
+                Err(wait_error) => with_cleanup_error(error, wait_error),
+            }
+        }
     }
 }
 
@@ -3572,10 +3679,15 @@ pub fn cancel_managed(
     signal: i32,
     kill_after: Duration,
 ) -> Result<Option<ProcessStatus>, RunError> {
+    if child.consumed {
+        return Ok(None);
+    }
     let group = child.process_group();
-    group.signal(signal);
+    if !child.identity.signal_for_cancellation(group, signal) {
+        return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+    }
     let started = Instant::now();
-    if child.group_id().is_some() && !child.consumed {
+    if child.group_id().is_some() {
         return cancel_group_leader(child, group, started, kill_after);
     }
     cancel_child_only(child, group, started, kill_after)
@@ -3591,16 +3703,15 @@ fn cancel_child_only(
     loop {
         match poll_managed(&mut child)? {
             ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => {
-                if killed {
-                    group.kill();
-                }
                 child.consumed = true;
                 return Ok(Some(status));
             }
             ChildWaitOutcome::Stopped { .. } | ChildWaitOutcome::StillRunning => {}
         }
         if !killed && started.elapsed() >= kill_after {
-            group.kill();
+            if !child.identity.signal_for_cancellation(group, libc::SIGKILL) {
+                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            }
             killed = true;
         }
         std::thread::sleep(WAIT_POLL);
@@ -3649,16 +3760,20 @@ fn cancel_group_leader(
         let leader_exited = match peek_leader(&child)? {
             LeaderState::Running => false,
             LeaderState::ExitedUnreaped => true,
-            LeaderState::NotOurs => return cancel_child_only(child, group, started, kill_after),
+            LeaderState::NotOurs => {
+                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            }
         };
         if leader_exited && !group_has_live_member(group.id()) {
             break;
         }
-        if killed_at.is_none() && started.elapsed() >= kill_after {
-            group.kill();
-            killed_at = Some(Instant::now());
-        } else if killed_at.is_some() && leader_exited {
-            group.kill();
+        if (killed_at.is_none() && started.elapsed() >= kill_after)
+            || (killed_at.is_some() && leader_exited)
+        {
+            if !child.identity.signal_for_cancellation(group, libc::SIGKILL) {
+                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            }
+            killed_at.get_or_insert_with(Instant::now);
         }
         if killed_at.is_some_and(|at| at.elapsed() >= GROUP_KILL_LIMIT) {
             return Err(RunError::new(
@@ -3974,12 +4089,8 @@ pub struct Cancellation {
 }
 
 impl Cancellation {
-    fn new(
-        signal: i32,
-        group: ProcessGroup,
-        identity: Option<&TimedChildIdentity>,
-    ) -> Self {
-        signal_process_group_owned(group, signal, identity);
+    fn new(signal: i32, group: ProcessGroup, target: CancellationTarget<'_>) -> Self {
+        target.signal(group, signal);
         Self {
             signal,
             started_at: Instant::now(),
@@ -3987,9 +4098,9 @@ impl Cancellation {
         }
     }
 
-    fn tick(&mut self, group: ProcessGroup, identity: Option<&TimedChildIdentity>) {
+    fn tick(&mut self, group: ProcessGroup, target: CancellationTarget<'_>) {
         if !self.killed && self.started_at.elapsed() >= CANCELLATION_GRACE {
-            signal_process_group_owned(group, libc::SIGKILL, identity);
+            target.signal(group, libc::SIGKILL);
             self.killed = true;
         }
     }
@@ -4423,28 +4534,38 @@ fn wait_children(
 
 fn waitpid_managed(child: &mut ManagedChild, mode: WaitMode) -> Result<ChildWaitOutcome, RunError> {
     drive_managed_input(child)?;
+    wait_managed_status(child, mode)
+}
+
+fn wait_managed_status(child: &mut ManagedChild, mode: WaitMode) -> Result<ChildWaitOutcome, RunError> {
     if child.consumed {
         return Ok(ChildWaitOutcome::StillRunning);
     }
-    let flags = match mode {
-        WaitMode::Script => rprocess::WaitOptions::NOHANG,
-        WaitMode::InteractiveForeground if child.input.is_some() => {
-            rprocess::WaitOptions::NOHANG | rprocess::WaitOptions::UNTRACED
-        }
-        WaitMode::InteractiveForeground => rprocess::WaitOptions::UNTRACED,
-        WaitMode::Nonblocking => rprocess::WaitOptions::NOHANG | rprocess::WaitOptions::UNTRACED,
-    };
+    let blocking = mode == WaitMode::InteractiveForeground && child.input.is_none();
+    let mut flags = rprocess::WaitOptions::NOHANG;
+    if mode != WaitMode::Script {
+        flags |= rprocess::WaitOptions::UNTRACED;
+    }
+    let mut exit_fd = None;
     loop {
-        let pid = child.child.id();
-        let Some(pid) = rprocess::Pid::from_raw(pid as i32) else {
-            return Err(RunError::new("wait", "child pid is out of range"));
-        };
-        match wait4(pid.as_raw_nonzero().get(), flags) {
-            Ok(None) => return Ok(ChildWaitOutcome::StillRunning),
-            Ok(Some(event)) if event.pid == pid => {
-                let outcome =
-                    child_wait_outcome_from_raw(event.status, 0, &child.target, Some(child.pid))
-                        .charged(event.usage);
+        // The authority lock covers the nonblocking wait4 and token
+        // invalidation together. Do not sleep or block while holding it.
+        match child.identity.poll_managed_wait(flags)? {
+            ChildWait::Running if blocking => {
+                let fd = exit_fd.get_or_insert_with(|| open_child_exit_fd(child.pid));
+                // A stop is not necessarily visible on the exit descriptor.
+                await_child_exit(fd.iter(), WAIT_POLL);
+            }
+            ChildWait::Running => return Ok(ChildWaitOutcome::StillRunning),
+            ChildWait::OwnershipLost => {
+                child.consumed = true;
+                child.input = None;
+                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+            }
+            ChildWait::Event(event) => {
+                let outcome = child_wait_outcome_from_raw(
+                    event.status, 0, &child.target, Some(child.pid),
+                ).charged(event.usage);
                 if matches!(
                     outcome,
                     ChildWaitOutcome::Exited(_) | ChildWaitOutcome::Signaled(_)
@@ -4453,14 +4574,6 @@ fn waitpid_managed(child: &mut ManagedChild, mode: WaitMode) -> Result<ChildWait
                     child.input = None;
                 }
                 return Ok(outcome);
-            }
-            Ok(Some(_)) => {}
-            Err(error) => {
-                let error = io::Error::from(error);
-                if error.kind() == io::ErrorKind::Interrupted {
-                    continue;
-                }
-                return Err(map_wait_error(error));
             }
         }
     }
@@ -4597,9 +4710,35 @@ fn cancelled_group_is_ending(cancellation: Option<&Cancellation>, group: Process
     cancellation.is_some_and(|state| !state.killed) && group_has_live_member(group.id())
 }
 
+/// Managed waits follow their owned child across a group change. Other
+/// callers still cancel their group, with the existing optional identity.
+#[derive(Clone, Copy)]
+enum CancellationTarget<'a> {
+    Group(Option<&'a TimedChildIdentity>),
+    Managed(&'a TimedChildIdentity),
+}
+
+impl CancellationTarget<'_> {
+    fn signal(self, group: ProcessGroup, signal: i32) {
+        match self {
+            Self::Group(identity) => { signal_process_group_owned(group, signal, identity); }
+            Self::Managed(identity) => { identity.signal_for_cancellation(group, signal); }
+        }
+    }
+}
+
 fn check_cancellation_with_identity(
     group: ProcessGroup,
     identity: Option<&TimedChildIdentity>,
+    cancellation: &mut Option<Cancellation>,
+    policy: &mut dyn CancellationPolicy,
+) {
+    check_cancellation_target(group, CancellationTarget::Group(identity), cancellation, policy);
+}
+
+fn check_cancellation_target(
+    group: ProcessGroup,
+    target: CancellationTarget<'_>,
     cancellation: &mut Option<Cancellation>,
     policy: &mut dyn CancellationPolicy,
 ) {
@@ -4607,11 +4746,11 @@ fn check_cancellation_with_identity(
         CancellationDecision::Continue => {}
         CancellationDecision::Forward(signal) => {
             if cancellation.is_none() {
-                *cancellation = Some(Cancellation::new(signal, group, identity));
+                *cancellation = Some(Cancellation::new(signal, group, target));
             }
         }
         CancellationDecision::Escalate(signal) => {
-            signal_process_group_owned(group, libc::SIGKILL, identity);
+            target.signal(group, libc::SIGKILL);
             if cancellation.is_none() {
                 *cancellation = Some(Cancellation {
                     signal,
@@ -4624,7 +4763,7 @@ fn check_cancellation_with_identity(
         }
     }
     if let Some(cancellation) = cancellation {
-        cancellation.tick(group, identity);
+        cancellation.tick(group, target);
     }
 }
 
@@ -5609,6 +5748,22 @@ mod tests {
         }
     }
 
+    #[test]
+    fn managed_wait_invalidates_child_identity_on_reap() {
+        let mut invocation = sleep_invocation();
+        invocation.argv = vec![b"0".to_vec()];
+        let mut child = spawn_managed(
+            &invocation, SpawnManagedOptions::inherited_process_group(),
+        ).unwrap();
+        let identity = child.identity.clone();
+        assert!(identity.is_valid());
+        assert!(matches!(
+            waitpid_blocking_until_exit(&mut child).unwrap(), ChildWaitOutcome::Exited(_),
+        ));
+        assert!(child.consumed);
+        assert!(!identity.is_valid());
+    }
+
     fn wait_until_reaped(pid: rprocess::Pid) {
         let limit = Instant::now() + Duration::from_secs(3);
         loop {
@@ -5629,6 +5784,23 @@ mod tests {
                 Err(error) => panic!("waitid failed while waiting for reaper: {error}"),
             }
         }
+    }
+
+    #[test]
+    fn managed_timeout_hands_off_reap_without_losing_timeout() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.argv = vec![b"1".to_vec()];
+        let mut child = spawn_managed(
+            &invocation, SpawnManagedOptions::inherited_process_group(),
+        ).unwrap();
+        let pid = rprocess::Pid::from_raw(child.pid as i32).unwrap();
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
+        let error = finish_managed_timeout(&mut child);
+        assert_eq!(error.kind, "timeout");
+        assert!(error.status.is_none());
+        assert!(child.consumed);
+        wait_until_reaped(pid);
     }
 
     #[test]
@@ -5685,13 +5857,7 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    #[test]
-    fn stream_timeout_missed_deadline_transfers_reap_to_background() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let mut invocation = sleep_invocation();
-        invocation.timeout = Some(Duration::from_millis(20));
-        let mut stream = ProcessStream::start(&invocation).unwrap();
-        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+    fn wait_for_stream_timeout(stream: &mut ProcessStream) {
         // Observe the actual timeout without consuming a child wait. `next`
         // may already reap a dead child before reaching the timeout cleanup.
         let limit = Instant::now() + Duration::from_secs(5);
@@ -5700,11 +5866,57 @@ mod tests {
             assert!(Instant::now() < limit, "the timeout watcher did not finish");
             std::thread::sleep(WAIT_POLL);
         }
+    }
+
+    #[test]
+    fn stream_timeout_missed_deadline_transfers_reap_to_background() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.timeout = Some(Duration::from_millis(20));
+        let mut stream = ProcessStream::start(&invocation).unwrap();
+        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        wait_for_stream_timeout(&mut stream);
         EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
-        let error = stream.reap_timeout_child().unwrap_err();
-        assert_eq!(error.message, "could not reap timed out process stream");
+        let error = stream.finish_timed_out_pull();
+        assert_eq!(error.kind, "timeout");
+        assert_eq!(error.message, "process timed out");
+        assert!(error.status.is_none(), "handoff cannot report an unobserved status");
+        assert!(error.contexts.is_empty(), "handoff is not a cleanup failure: {error:?}");
+        assert!(error.cause.is_none());
         assert!(stream.child.consumed, "the admitted background reaper owns the wait");
         drop(stream);
+        wait_until_reaped(pid);
+    }
+
+    #[test]
+    fn stream_timeout_preserves_observed_sigkill_status() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.timeout = Some(Duration::from_millis(20));
+        let mut stream = ProcessStream::start(&invocation).unwrap();
+        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        wait_for_stream_timeout(&mut stream);
+        let limit = Instant::now() + Duration::from_secs(5);
+        loop {
+            match stream.identity.observe().unwrap() {
+                ChildIdentityObservation::Exited => break,
+                ChildIdentityObservation::Running => {
+                    assert!(Instant::now() < limit, "SIGKILL did not stop the timed-out child");
+                    std::thread::sleep(WAIT_POLL);
+                }
+                ChildIdentityObservation::Lost => panic!("the timed-out child lost its wait owner"),
+            }
+        }
+        let error = stream.finish_timed_out_pull();
+        assert_eq!(error.kind, "timeout");
+        let status = error.status.as_deref().expect("timeout retains the observed wait status");
+        assert_eq!(status.kind, ProcessStatusKind::Signal);
+        assert_eq!(status.code, Some(libc::SIGKILL));
+        assert_eq!(status.segments[0].pid, Some(stream.child.pid));
+        assert_eq!(stream.status.as_ref(), Some(status));
+        assert!(stream.child.consumed);
+        assert!(error.contexts.is_empty());
+        assert!(error.cause.is_none());
         wait_until_reaped(pid);
     }
 
