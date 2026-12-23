@@ -311,6 +311,55 @@ fn type_tested_error_reaches_only_the_error_types_it_satisfies() {
     }
 }
 
+const TESTED_VARIANT: &str = "error E = Bad(m: Str) : NotFound | Other(m: Str)\n\
+pure returned(e: E) -> Result[Int, E] { if let E.Bad {m} = e { return Err(e) }; Ok(1) }\n\
+pure tested(e: E) -> Result[Int, E] { if e is E.Bad { return Err(e) }; Ok(1) }\n\
+pure literal(e: E) -> Result[Int, E] { if let E.Bad {m: \"a\"} = e { return Err(e) }; Ok(1) }\n\
+assert returned(E.Other(\"x\"))? + tested(E.Other(\"x\"))? + literal(E.Bad(\"x\"))? == 3\n";
+
+#[test]
+fn a_variant_test_narrows_a_read_typed_by_its_family() {
+    FullVerifier::verify(&checked_program("tested-variant.xsh", TESTED_VARIANT)).unwrap();
+}
+
+#[test]
+fn a_read_typed_by_its_family_claims_only_the_tested_variant() {
+    let program = checked_program("tested-variant-forged.xsh", TESTED_VARIANT);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let variant_of = |name: &str| Type::ErrorVariant { family: Name::intern("E"), variant: Name::intern(name) };
+    for (function, refusal) in [
+        ("returned", "pattern condition holds on an arm that does not capture its slots"),
+        ("tested", "ground producer value disagrees with its checked contract"),
+        ("literal", "ground producer value disagrees with its checked contract"),
+    ] {
+        let owner = function_index(&program, function);
+        let range = program.store.function_instruction_range(owner).unwrap();
+        let mut forged = program.clone();
+        let mut pool = SemanticPoolBuilder::default();
+        let mut claims = 0;
+        for index in 0..forged.store.checked_expr_types.len() {
+            let fact = forged.store.checked_expr_types[index];
+            if !range.contains(&(fact.instruction as usize)) { continue; }
+            let Type::Result(ok, error) = forged.store.semantic.to_type(fact.type_id).unwrap() else { continue };
+            if *error != variant_of("Bad") { continue; }
+            forged.store.checked_expr_types[index].type_id = pool.intern_type(&mut forged.store.semantic, &Type::Result(ok, Box::new(variant_of("Other")))).unwrap();
+            claims += 1;
+        }
+        assert!(claims > 0, "the error result claims the tested variant");
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "ground producer value disagrees with its checked contract",
+        );
+
+        let mut inverted = program.clone();
+        let arms = range.filter(|&instruction| program.store.tags[instruction] == FullTag::ExprBool).collect::<Vec<_>>();
+        assert_eq!(arms.len(), 2, "one arm accepts the variant and the other refuses it");
+        inverted.store.data.swap(arms[0], arms[1]);
+        assert_eq!(FullVerifier::verify(&inverted).unwrap_err().message, refusal, "{function}: a refused pattern does not name the variant");
+    }
+}
+
 const TESTED_ERROR_DRIVER_VAR: &str = "error BuildError = Missing(message: Str) : NotFound\n\
 pure dynamic_failure() -> Any { BuildError.Missing(message: \"absent\") }\n\
 pure seen(failure: Error) -> Str { \"seen\" }\n\

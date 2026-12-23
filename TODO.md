@@ -247,15 +247,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
-
-- **Area:** Runtime, performance
-- **Where:** generic procedure bodies; related to XSH-567 (the same loop costs more when a parameter type is inferred) and XSH-225
-- **Problem:** `for i in range(n) { if f"{i}" in out { continue }; out[f"{i}"] = ["a"] }` on a local `var out: Map[List[Str]]` is linear in a procedure with declared types: 16 ms for 10,000 entries. In a procedure that also has one inferred parameter, which the loop does not use, it is quadratic: 153 ms for 2,500 entries, 537 ms for 5,000 and 2,127 ms for 10,000. `out.len()` and `out.get(...)` before the write do the same; writes alone stay linear. Same on release e9147045 (Linux x86_64) and master ef855dfc3 (macOS arm64).
-- **Recommendation:** Give generic bodies the same slot ownership for locals whose type does not depend on the scheme. Accept with the loop above at 5,000, 10,000 and 20,000 entries, growing linearly.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
 
 - **Area:** Dev tooling, performance
@@ -291,15 +282,6 @@ if true {
 - **Recommendation:** Read the old GNU and PAX 1.0 sparse formats, or refuse them with an error that names the format instead of calling the archive corrupt.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
-
-- **Area:** Runtime, performance
-- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
-- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
-- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
-- **Fix with:** make-it-fast
-- **Effort:** M
 
 ### XSH-583 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build
 

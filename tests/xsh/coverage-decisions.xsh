@@ -1,4 +1,5 @@
 type Decision = {kind: Str, start_offset: Int, arms: Map[Str, Int]}
+
 type Coverage = {
   file: Str,
   branches: List[Decision],
@@ -8,9 +9,13 @@ type Coverage = {
   covered_lines: Int,
   covered_branch_arms: Int,
 }
+
 type Totals = {fused_branch_points: Int}
+
 type Basis = {ast: Totals}
+
 type Report = {source_coverage: List[Coverage], source_totals_by_basis: Basis}
+
 type Sample = {source: Str, file: Coverage, ast_fused: Int}
 
 proc coverage(ctx: TestContext, name: Str) -> Result[Sample] {
@@ -61,11 +66,23 @@ test test_coverage_reports_fused_line_scan_decisions { |ctx|
       assert arms[arm] == 0, arm
     }
   }
+
   assert file.fused_branch_points == 2
   assert sample.ast_fused == 2
   for line in [4, 5, 6, 7, 8, 9] {
     assert line in file.executable_line_numbers
     assert f"{line}" in file.line_tests
+  }
+}
+
+test test_coverage_reports_the_lines_of_a_block_that_only_gives_a_value { |ctx|
+  let sample = coverage(ctx, "value-blocks")?
+  let choice = arms_at(sample.file, sample.source, "if", "if i < 2")?
+  assert choice["arm:0"] == 2
+  assert choice["else"] == 1
+  for line in [4, 5, 7, 9] {
+    assert line in sample.file.executable_line_numbers, f"{line}"
+    assert f"{line}" in sample.file.line_tests, f"{line}"
   }
 }
 
@@ -87,6 +104,7 @@ test test_coverage_reports_fused_byte_scanner_without_selecting_branch_arms { |c
       }
     }
   }
+
   assert file.fused_branch_points >= fused.len()
   let first_line = sample.source.split(begin)[0].split("\n").len()
   let last_line = sample.source.split(stop)[0].split("\n").len()
@@ -185,6 +203,7 @@ test test_coverage_keeps_value_method_reports_equal_on_both_routes { |ctx|
     # Schema matching keeps extra fields, so compare the entire file record.
     reports += [json.encode(file)?]
   }
+
   assert reports[0] == reports[1]
 }
 
