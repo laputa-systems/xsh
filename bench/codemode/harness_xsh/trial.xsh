@@ -166,7 +166,7 @@ pure extension(arm: luna.Arm) -> Str {
 
 ## trial.run_trial: resumes a record, asks for up to three programs, judges each. A Luna author's replies are attested; the
 ## pilot route's are recorded as they came. With `repair`, a rejected XSH program gets its exact repairs before it is judged.
-export proc run_trial(cell: Cell, author: Author, synthetic: Bool, repair: Bool = false) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
+export proc run_trial(cell: Cell, author: Author, synthetic: Bool, repair = false) [fs, io, process, time, error] -> Result[luna.TrialRecord, Error] {
   run_with(cell, author, synthetic, author_call, if repair { evaluate.repairing() } else { evaluate.containers() })
 }
 
