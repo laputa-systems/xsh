@@ -809,6 +809,26 @@ print $ok
       fix: "write `!(count == 2)`",
     },
     {
+      name: "not_prefix_pattern_test",
+      source: r"""let found: Int? = 1
+let ok = not found is null
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(found is null)`",
+      fix: "write `!(found is null)`",
+    },
+    {
+      name: "not_prefix_conversion",
+      source: r"""let raw: Any = true
+let ok = not raw as Bool
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(raw as Bool)`",
+      fix: "write `!(raw as Bool)`",
+    },
+    {
       name: "text_repeated_with_star",
       source: r"""let pad = "0" * 3
 print $pad
@@ -1134,6 +1154,9 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},
+    {name: "not_prefix_pattern_test", source: "let found: Int? = 1\nlet ok = not found is null\nprint $ok\n"},
+    {name: "not_prefix_nested", source: "let done = false\nlet ok = not not done\nprint $ok\n"},
+    {name: "not_prefix_nested_comparison", source: "let count = 1\nlet ok = not not count == 2\nprint $ok\n"},
     {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
