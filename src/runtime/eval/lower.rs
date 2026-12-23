@@ -4965,6 +4965,53 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         read
     }
 
+    /// A closed local map read consumed immediately by its operator need not
+    /// be snapshotted in a synthetic Let. That otherwise keeps a strong map
+    /// reference in the frame after the read and makes the next write copy it.
+    fn lower_scheme_ephemeral_map_read(
+        &self, expression: ExprId, slots: &SlotScope, facts: &SchemeBodyFacts,
+        visited: &mut FxHashSet<ExprId>, lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
+    ) -> Option<BuildExprId> {
+        if !matches!(self.program.arena.expr_kind(expression), ArenaExprKind::Ident(_))
+            || slots.postfix_receivers.contains_key(&expression)
+            || slots.guarded_postfixes.contains(&expression)
+            || self.bodies.propagating_conditions.contains(&expression)
+            || self.bodies.plain_result_subjects.contains(&expression)
+            || facts.noncompleting_expressions().contains(&expression)
+            || facts.constructor_producers().contains_key(&expression)
+            || facts.wrapper_site(expression).is_some()
+            || facts.operation_site(expression).is_some()
+            || facts.guard_scopes().expressions.contains_key(&expression)
+            || facts.guard_scopes().sites.contains_key(&expression)
+            || self.bodies.call_instantiations.contains_key(&crate::sema::schemes::InstantiationSite::value(expression))
+            || self.declarations.prepared_constants.values.contains_key(&expression)
+        {
+            return None;
+        }
+        facts.requirement_pack_at(expression).ok()?;
+        let binding = self.expression_binding(expression)?;
+        if self.bodies.resolved_bindings.declarations.get(&binding)?.global
+            || self.declarations.prepared_constants.binding_values.contains_key(&binding)
+        {
+            return None;
+        }
+        let checked = facts.expression_types().get(&expression)?;
+        let ground = checked.closed_ground_type()?;
+        if !matches!(ground, Type::Map(_, _))
+            || ground.contains_any() || ground.may_hold_resource()
+            || ground.contains_typed_callable() || ground.reaches_module_callable_export()
+            || slots.types.get(&binding)?.closed_ground_type()? != ground
+        {
+            return None;
+        }
+        let slot = slots.resolve_binding(binding)?;
+        if !visited.insert(expression) { return None; }
+        let read = push_build_row!(self, expr, BuildExprRow::Param(slot));
+        self.scratch.borrow_mut().expression_spans[read.index()] = Some(self.program.arena.expr_span(expression));
+        lowered_types.insert(read, checked.clone());
+        Some(read)
+    }
+
     fn lower_scheme_guarded_expression(
         &mut self, expression: ExprId, base: ExprId, slots: &mut SlotScope, current_function: Name,
         facts: &SchemeBodyFacts, visited: &mut FxHashSet<ExprId>,
@@ -5793,7 +5840,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     self.record_scheme_storage_elaboration(checked, &SchemeType::Ground(Type::UInt), lowered_types);
                     checked
                 } else { left };
-                let right = if membership_operation.is_some() || matches!(op, BinaryOp::And | BinaryOp::Or) {
+                // The right-hand map read belongs after the needle, including
+                // any sealed key check, and is consumed by the same operator.
+                let immediate_right = matches!(op, BinaryOp::In | BinaryOp::NotIn)
+                    .then(|| self.lower_scheme_ephemeral_map_read(right, slots, facts, visited, lowered_types))
+                    .flatten();
+                let right = if let Some(read) = immediate_right {
+                    read
+                } else if membership_operation.is_some() || matches!(op, BinaryOp::And | BinaryOp::Or) {
                     self.lower_scheme_lazy_expression(right, slots, current_function, facts, visited, lowered_types)?
                 } else {
                     self.lower_scheme_expression(right, slots, current_function, facts, visited, lowered_types, body)?
@@ -6224,7 +6278,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     if !crate::modules::api_spec().method_requirement_members(requirement.kind).all(|(_, _, family_name, _)| family_name == name.as_str()) {
                         return self.block_scheme_lowering_expr(expression);
                     }
-                    let receiver = self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?;
+                    let receiver = if name == "len" && self.program.arena.call_args(args).is_empty()
+                        && let Some(receiver) = self.lower_scheme_ephemeral_map_read(base, slots, facts, visited, lowered_types)
+                    {
+                        receiver
+                    } else {
+                        self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?
+                    };
                     if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
                     let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?;
                     if arguments.len() != requirement.argument_slots.len() || arguments.iter().any(|argument| argument.splice) {
@@ -6257,9 +6317,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(lowered, ty, slots, lowered_types, body));
                 }
                 let plan = facts.registered_calls().get(&expression).cloned();
-                let receiver = if plan.as_ref().is_some_and(|plan| plan.receiver.is_some()) {
+                let receiver = if let Some(plan) = plan.as_ref().filter(|plan| plan.receiver.is_some()) {
                     let (ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. }) = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
-                    Some(self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?)
+                    Some(if plan.signature.op == RuntimeOp::MapLen && self.program.arena.call_args(args).is_empty()
+                        && let Some(receiver) = self.lower_scheme_ephemeral_map_read(base, slots, facts, visited, lowered_types)
+                    {
+                        receiver
+                    } else {
+                        self.lower_scheme_expression(base, slots, current_function, facts, visited, lowered_types, body)?
+                    })
                 } else { None };
                 if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
                 let arguments = self.lower_scheme_call_arguments(expression, args, plan.as_deref(), slots, current_function, facts, visited, lowered_types, body)?;
