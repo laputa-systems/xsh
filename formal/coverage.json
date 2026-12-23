@@ -6841,6 +6841,96 @@
       "boundary": "Already-checked finite call-layout model only; assumes resolved parameter IDs, pre-evaluated event IDs, and the exact visible fields of checked spreads. No parsing, expression evaluation or checking, duplicate-label or overload resolution, function entry or effects, Rust correspondence, or full G1/G2/G3 closure."
     },
     {
+      "id": "fragment.Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unannotated default requires concrete checked type evidence.",
+      "boundary": "Primitive, container, structural record and Result evidence; inference solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An explicit annotation supplies the default parameter type anchor regardless of the default's independent evidence.",
+      "boundary": "The annotation must still pass ordinary expected-type checking; schema inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested within a record's list field is not concrete default evidence.",
+      "boundary": "Finite nested primitive/container/record evidence example."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default with an empty record type cannot independently establish the parameter type.",
+      "boundary": "Ordinary inferred structural record type; explicit schema checks separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "List default anchoring depends on its element type, not runtime element count.",
+      "boundary": "Checked list type projection; source inference and values excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Result default anchoring requires concrete success and error evidence.",
+      "boundary": "Checked Result domain projection; error normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A name absent from the declaration scope cannot supply default evidence; unannotated defaults additionally lack an anchor.",
+      "boundary": "Already resolved ordinary declaration binding environment; dependency resolution excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A required ordinary fixed parameter after a defaulted parameter is rejected.",
+      "boundary": "Finite checked parameter layout, no rest."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A valid final List rest parameter may follow an ordinary default.",
+      "boundary": "Finite checked parameter layout."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Duplicate, misplaced rest, wrong rest type and required-after-default diagnostics can accumulate.",
+      "boundary": "Finite malformed checked parameter layout; parser rejects rest defaults first."
+    },
+    {
       "id": "fragment.Xsh.Strings.Slice.sliceText_is_scalar_list_slice",
       "module": "Xsh.Strings.Slice",
       "declaration": "Xsh.Strings.Slice.sliceText_is_scalar_list_slice",
