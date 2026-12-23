@@ -6680,6 +6680,16 @@ impl Evaluator {
                 let tag = lowered_bytes_arg(&values[2], "crypto.hmac_sha256_verify", span)?;
                 lowered_runtime_result(crypto_module::hmac_sha256_verify(key, message, tag, span).map(Value::Bool), span)?
             }
+            callable; RuntimeOp::CryptoPbkdf2HmacSha256 if values.len() == 4 => {
+                let password = lowered_bytes_arg(&values[0], "crypto.pbkdf2_hmac_sha256", span)?;
+                let salt = lowered_bytes_arg(&values[1], "crypto.pbkdf2_hmac_sha256", span)?;
+                let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                lowered_runtime_result(
+                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(|key| Value::Bytes(key.into())),
+                    span,
+                )?
+            }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;
                 let length = lowered_int_arg_or(values.get(2).cloned(), 0, "hash.digest_file", span)?;
@@ -7441,7 +7451,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Unit)
             }
             callable; RuntimeOp::NetStart if values.len() == 1 => return self.eval_lowered_net_start_values(values, span),
-            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
+            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpSendSome | RuntimeOp::NetWaitReady | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetTcpTlsConnect | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
             callable; RuntimeOp::SshConnect if values.len() == 1 => return self.eval_lowered_ssh_connect_values(values, span),
             callable; RuntimeOp::SshConnectAll if values.len() == 1 => return self.eval_lowered_ssh_connect_all_values(values, span),
             callable; RuntimeOp::SshExec if values.len() == 3 => return self.eval_lowered_ssh_exec_values(values, span),

@@ -174,10 +174,11 @@ impl Checker {
             | ArenaPatternKind::Type {
                 binding: Some(_), ..
             } => {
-                self.error(
+                self.error_with_note(
                     span,
                     "pattern tests cannot bind names; use `_` or a non-binding pattern",
                     DiagnosticCode::CheckPatternTestBinding,
+                    "to use the value, bind it with `if let PATTERN = VALUE { ... }`",
                 );
                 return;
             }
@@ -927,6 +928,24 @@ impl Checker {
             // A hole is checked with the text pattern that holds it.
             ArenaPatternKind::TextHole { .. } => {}
             ArenaPatternKind::Constructor { name, arg } => {
+                let mut name = name;
+                let bare;
+                if !self.tag_variants.contains_key(name)
+                    && let Some((qualifier, variant)) = name.as_str().rsplit_once('.')
+                {
+                    let (qualifier, variant) = (Name::intern(qualifier), Name::intern(variant));
+                    match self.reject_enum_qualifier(source, qualifier, variant, span) {
+                        Some(Type::Tag(_)) => {
+                            bare = variant;
+                            name = &bare;
+                        }
+                        Some(_) => {
+                            self.check_unresolved_variant_subpatterns(arena, source, kind);
+                            return;
+                        }
+                        None => {}
+                    }
+                }
                 if let Some(info) = self.tag_variants.get(name).cloned() {
                     let resolved = self.constrain_known_tag_pattern_subject(value_ty, info.type_name, span);
                     let value_ty = &resolved;
@@ -987,6 +1006,8 @@ impl Checker {
                                     .with_code(DiagnosticCode::CheckPatternType)
                                     .with_label(Label::primary(span, format!("use `{qualified}(...)` to match this variant"))),
                             );
+                        } else if name != "Ok" && name != "Err" {
+                            self.error(span, "unknown constructor pattern", DiagnosticCode::CheckPatternConstructor);
                         } else {
                             self.reject_result_pattern_on_plain_value(source, value_ty, span, *name, payload);
                         }
@@ -1059,11 +1080,24 @@ impl Checker {
                     .and_then(|family| family.variants.get(variant))
                     .cloned()
                 else {
-                    self.error(
-                        span,
-                        "unknown error variant pattern",
-                        DiagnosticCode::CheckPatternConstructor,
-                    );
+                    if self.reject_enum_qualifier(source, *family, *variant, span).is_some() {
+                        let payload = self
+                            .tag_variants
+                            .get(variant)
+                            .map(|info| info.field_types.clone())
+                            .unwrap_or_default();
+                        for (index, field) in arena.arena.pattern_fields(*fields).iter().enumerate() {
+                            let field_ty = payload.get(index).unwrap_or(&Type::Unknown);
+                            self.check_pattern_arena(arena, source, field.pattern, field_ty, &StreamOrigins::opaque());
+                        }
+                        return;
+                    }
+                    let message = "unknown error variant pattern";
+                    let code = DiagnosticCode::CheckPatternConstructor;
+                    match family.as_str().split_once('.') {
+                        Some((module, _)) => self.report_in_module(module, span, message, code),
+                        None => self.error(span, message, code),
+                    }
                     return;
                 };
                 let type_matches = match value_ty {
@@ -1146,6 +1180,13 @@ impl Checker {
                 patterns.iter().copied(),
                 &self.exhaustiveness_facts(),
             ) {
+                let note = match (value_ty, &arena.arena.pattern(pattern).kind) {
+                    (Type::ErrorFamily(_), ArenaPatternKind::Wildcard) => {
+                        "the arms before it cover every error of this family; delete this arm, or take the value as `Error` if it can hold any other error"
+                    }
+                    (_, ArenaPatternKind::Wildcard) => "the arms before it cover every value; delete this arm",
+                    _ => "delete this arm, or move it before the arm that covers its values",
+                };
                 self.diagnostics.push(
                     Diagnostic::new(
                         crate::diagnostic::Severity::Warning,
@@ -1155,7 +1196,8 @@ impl Checker {
                     .with_label(crate::diagnostic::Label::secondary(
                         arm_span,
                         "earlier unguarded patterns cover every subject",
-                    )),
+                    ))
+                    .with_note(note),
                 );
             }
             if !guarded {
@@ -1356,10 +1398,36 @@ impl Checker {
         arm_patterns: &[(PatternId, Span)],
         span: Span,
     ) {
+        let mut note = None;
         let message = if let Some(missing) =
             self.missing_union_members_arena(arena, value_ty, arm_patterns)
         {
             format!("value-producing match must be exhaustive: missing member(s) `{missing}`")
+        } else if value_ty.is_result() {
+            let mut coverage = super::stmt::VariantCoverage::default();
+            for (pattern, _) in arm_patterns {
+                super::stmt::collect_variant_coverage(
+                    arena,
+                    *pattern,
+                    &self.exhaustiveness_facts(),
+                    &mut coverage,
+                );
+            }
+            let missing: Vec<&str> = ["Ok", "Err"]
+                .into_iter()
+                .filter(|name| !coverage.constructors.contains(&Name::intern(name)))
+                .collect();
+            if missing.iter().any(|name| coverage.partial_constructors.contains(&Name::intern(name))) {
+                let arms: Vec<String> = missing.iter().map(|name| format!("`{name}(_) => ...`")).collect();
+                note = Some(format!(
+                    "a pattern inside `Ok(...)` or `Err(...)` does not count as covering it; add {} after these arms",
+                    arms.join(" and ")
+                ));
+            }
+            format!(
+                "value-producing match must be exhaustive: missing variant(s) `{}`",
+                missing.join(", ")
+            )
         } else {
             match self
                 .missing_tag_variants_arena(arena, value_ty, arm_patterns)
@@ -1370,10 +1438,25 @@ impl Checker {
                         "value-producing match must be exhaustive: missing variant(s) `{missing}`"
                     )
                 }
-                None => "value-producing match must be exhaustive".to_string(),
+                None => {
+                    self.error_with_note(
+                        span,
+                        "value-producing match must be exhaustive",
+                        DiagnosticCode::CheckMatchValueExhaustive,
+                        if matches!(value_ty, Type::Error) {
+                            "an `Error` can hold an error of any family; end the match with `else => VALUE`"
+                        } else {
+                            "end the match with `else => VALUE` for the values its arms leave out"
+                        },
+                    );
+                    return;
+                }
             }
         };
-        self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive);
+        match note {
+            Some(note) => self.error_with_note(span, &message, DiagnosticCode::CheckMatchValueExhaustive, note),
+            None => self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive),
+        }
     }
 }
 

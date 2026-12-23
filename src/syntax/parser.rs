@@ -224,7 +224,8 @@ impl<'a> Parser<'a> {
         symbols: crate::symbol::SymbolOwner,
         checkpoint: Option<fn()>,
     ) -> Self {
-        let lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact_with_checkpoint(checkpoint);
+        let mut lexed = Lexer::new_with_symbols(source_id, source, symbols).lex_compact_with_checkpoint(checkpoint);
+        lexed.note_escaped_raw_quotes(source);
         let mut parser = Self::new_with_token_table(source_id, source, lexed.token_table);
         parser.tokens_match_source = true;
         parser.quoted = lexed.quoted;
@@ -1973,8 +1974,8 @@ proc main(args: List[Str]) -> Result[Unit] {
         let diagnostic = output
             .diagnostics
             .iter()
-            .find(|diag| diag.code == Some(DiagnosticCode::ParseExpectedExpression))
-            .expect("expected expression diagnostic");
+            .find(|diag| diag.code == Some(DiagnosticCode::ParseDollarName))
+            .expect("dollar name diagnostic");
         assert!(diagnostic.message.contains("command-word syntax"));
         assert!(diagnostic.message.contains("use `name` directly"));
     }

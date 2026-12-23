@@ -233,6 +233,10 @@ fn compare_paths(original_root: &str, candidate_root: &str, paths: &[String], ti
     } else { Err(failures.join("\n")) }
 }
 
+fn is_shipped_library(module_key: &str) -> bool {
+    module_key.split('\0').next().is_some_and(|name| loader::library_by_key(name).is_some())
+}
+
 fn checked_public_type_names(program: &ArenaProgram, checked: &CheckOutput, sources: &SourceMap, root: &Path) -> Result<PublicTypeNames, String> {
     program.symbol_owner().with_current(|| {
         let mut names = PublicTypeNames::new();
@@ -260,6 +264,7 @@ fn checked_public_type_names(program: &ArenaProgram, checked: &CheckOutput, sour
                     _ => continue,
                 };
                 let source = sources.get(exported.span.source_id).ok_or_else(|| "exported type has no source".to_owned())?;
+                if is_shipped_library(source.name()) { continue; }
                 let path = bounded_file(Path::new(source.name()), root)?;
                 let relative = path.strip_prefix(root).expect("bounded exported type source").to_path_buf();
                 names.insert((relative, name.to_string()));
@@ -411,6 +416,7 @@ fn validate_candidate_imports(
                 let ArenaStmtKind::Use(import) = statement.kind else { continue; };
                 let import = program.arena.use_stmt(import);
                 let Some(expected) = &import.resolved else { continue; };
+                if is_shipped_library(expected) { continue; }
                 let importer = sources.get(statement.span.source_id).expect("loaded import source exists");
                 let relative = Path::new(importer.name()).strip_prefix(original_root)
                     .map_err(|_| format!("importer is outside original root: {}", importer.name()))?;
@@ -426,7 +432,9 @@ fn validate_candidate_imports(
                         let mapped = bounded_file(&original_root.join(relative), original_root)?;
                         if mapped != expected { return Err(mismatch()); }
                     }
-                    loader::UserModuleResolution::Standard | loader::UserModuleResolution::Missing(_) => return Err(mismatch()),
+                    loader::UserModuleResolution::Standard
+                    | loader::UserModuleResolution::Library(_)
+                    | loader::UserModuleResolution::Missing(_) => return Err(mismatch()),
                 }
             }
         }
@@ -460,6 +468,7 @@ fn check_contracts(
         return Err(DiagnosticRenderer::new().render(&parsed.diagnostics, &sources));
     }
     for module in parsed.arena.modules.iter().filter(|module| !module.internal) {
+        if is_shipped_library(&module.key) { continue; }
         let path = bounded_file(Path::new(module.key.split('\0').next().unwrap_or(&module.key)), original_root)?;
         if overrides.is_some_and(|overrides| !overrides.contains_key(&path)) {
             return Err(format!("missing candidate source for {}", path.display()));
@@ -496,6 +505,7 @@ fn check_contracts(
     let mut body_sources = BTreeMap::new();
     for (&definition, declaration) in checked.checked_declarations.functions.iter().filter(|(_, declaration)| !declaration.internal) {
         let source = sources.get(declaration.body.source_id).expect("checked declaration source exists");
+        if is_shipped_library(source.name()) { continue; }
         let path = bounded_file(Path::new(source.name()), original_root)?;
         let name = arena.symbol_owner().with_current(|| declaration.name.as_str().to_string());
         let body_text = source.text().get(declaration.body.start()..declaration.body.end()).unwrap_or_default().to_owned();
@@ -522,6 +532,7 @@ fn check_contracts(
             BodyContractOwner::Entry => BodyOwner::Entry,
             BodyContractOwner::Declaration(name) => BodyOwner::Declaration(name.as_str().to_string()),
         });
+        if is_shipped_library(body.source_name()) { continue; }
         let key = BodyKey::new(body.source_name(), owner, entry, original_root)?;
         if bodies.contains_key(&key) {
             return Err(format!("entry {}: {}::{}: ambiguous checked body owner", key.entry_path.display(), key.source_path.display(), key.owner.label()));
@@ -563,6 +574,9 @@ export pure accepts(value: Instant) -> Bool { true }\n";
         write_sources(&original, original_model, original_main);
         assert_eq!(qualify(&original, &original, &["main.xsh", "model.xsh"]), Ok((3, 0)));
         assert_eq!(qualify(&original, &original, &["model.xsh", "main.xsh", "main.xsh"]), Ok((3, 0)));
+        write_sources(&original, original_model, &format!("use stdlib.git\n{original_main}proc top() -> Result[Str, Error] {{ git.text(p\".\", [\"version\"]) }}\n"));
+        assert_eq!(qualify(&original, &original, &["main.xsh", "model.xsh"]), Ok((4, 0)));
+        write_sources(&original, original_model, original_main);
 
         let cases = [
             (

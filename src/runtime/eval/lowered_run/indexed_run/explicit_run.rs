@@ -4413,7 +4413,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return_to: None,
         });
         self.leaf = Some(None);
-        let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record);
+        let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record, false);
         let flow = self.leaf.take().flatten().unwrap_or(StmtFlow::None);
         run?;
         match flow {
@@ -4856,6 +4856,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
+                // The callee's body is a statement, so a deadline that passed
+                // while an earlier operand ran ends the expression here.
+                if !self.evaluator.within_deadlines.is_empty() {
+                    self.check_statement_interruptions(plan.call_span)?;
+                }
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
@@ -6356,16 +6361,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.store_assignment(index, slot, assignment, value_span)
     }
 
-    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span) -> Result<bool, RuntimeError> {
+    /// Runs an admitted loop body. `polled` says that nothing has run since the
+    /// last statement checkpoint, so a first row that does work takes none; the
+    /// row that ends the body always takes one, which bounds every loop.
+    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span, polled: bool) -> Result<bool, RuntimeError> {
         if !self.scalar_fast_path_ready() || index == 0 && self.cli_entry.is_some() {
             self.push_statement_block(index, body, span)?;
             return Ok(false);
         }
         let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block)?
+            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block, polled)?
         } else {
-            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block)?
+            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block, polled)?
         };
         Ok(match run {
             BlockRun::Completed | BlockRun::Continued => true,
@@ -6492,9 +6500,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return self.eval_statement(index, self.calls[index].execution.immediate_statement(row));
         }
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record)?
+            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record, false)?
         } else {
-            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record)?
+            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record, false)?
         };
         match run {
             BlockRun::Completed => self.finish_block_record(index),
@@ -6540,12 +6548,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Runs a block's rows; `COVERED` emits the coverage events the frame
     /// route emits for the same statements.
-    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry, mut polled: bool) -> Result<BlockRun, RuntimeError> {
         let call_span = self.calls[index].call_span;
         loop {
             self.refresh_root_slots(index)?;
-            self.check_statement_interruptions(call_span)?;
             let statement = self.calls[index].execution.immediate_row(row);
+            if !std::mem::take(&mut polled) || matches!(statement, ImmediateRow::End | ImmediateRow::Continue) {
+                self.check_statement_interruptions(call_span)?;
+            }
             if COVERED && matches!(statement, ImmediateRow::Frames) {
                 return self.stop_at_frames_row(index, row, entry);
             }
@@ -6617,7 +6627,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.cover_immediate_if(index, instruction, arm, call_span)?;
                     }
                     if selected != NO_ELSE {
-                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested, false)? {
                             BlockRun::Completed => {}
                             BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                             run => return Ok(run),
@@ -6636,7 +6646,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(instruction) = covered {
                         self.cover_immediate_select(index, instruction, key, span)?;
                     }
-                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested, false)? {
                         BlockRun::Completed => {}
                         BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                         run => return Ok(run),
@@ -8317,6 +8327,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
+            && self.evaluator.due_within_deadline().is_none()
             && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
@@ -13619,14 +13630,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// admitted body on the driver, or on frames while the driver is not
     /// ready.
     fn step_for_range(&mut self, index: usize, slot: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        let mut polled = false;
         loop {
-            if let Err(error) = self.evaluator.service_pending_signal(span) {
-                self.calls[index].work.pop();
-                return Err(error);
-            }
-            if self.evaluator.shutting_down() {
-                self.calls[index].work.pop();
-                return Ok(());
+            if !polled {
+                if let Err(error) = self.evaluator.service_pending_signal(span) {
+                    self.calls[index].work.pop();
+                    return Err(error);
+                }
+                if self.evaluator.shutting_down() {
+                    self.calls[index].work.pop();
+                    return Ok(());
+                }
             }
             let call = &mut self.calls[index];
             let Some(FrameWork::ForRange { next, remaining, descending, .. }) = call.work.last_mut() else {
@@ -13644,9 +13658,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return Ok(());
             };
             call.slots[slot] = LoweredValue::Int(item);
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, polled)? {
                 return Ok(());
             }
+            polled = true;
             self.refresh_root_slots(index)?;
         }
     }
@@ -13654,14 +13669,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// Runs a list loop whose admitted body the driver executes; its
     /// `ForItems` work stays on top, below the body, like the frame route's.
     fn drive_for_items(&mut self, index: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        let mut polled = false;
         loop {
-            if let Err(error) = self.evaluator.service_pending_signal(span) {
-                self.calls[index].work.pop();
-                return Err(error);
-            }
-            if self.evaluator.shutting_down() {
-                self.calls[index].work.pop();
-                return Ok(());
+            if !polled {
+                if let Err(error) = self.evaluator.service_pending_signal(span) {
+                    self.calls[index].work.pop();
+                    return Err(error);
+                }
+                if self.evaluator.shutting_down() {
+                    self.calls[index].work.pop();
+                    return Ok(());
+                }
             }
             let call = &mut self.calls[index];
             let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
@@ -13678,9 +13696,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 call.work.pop();
                 return Err(error);
             }
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, polled)? {
                 return Ok(());
             }
+            polled = true;
             self.refresh_root_slots(index)?;
         }
     }
@@ -13792,7 +13811,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             return Ok(());
                         }
                         self.calls[index].work.push(FrameWork::While { condition, body, span });
-                        if !self.run_immediate_block(index, body, span)? {
+                        if !self.run_immediate_block(index, body, span, false)? {
                             return Ok(());
                         }
                         self.calls[index].work.pop();
@@ -14165,7 +14184,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 && !observed
                 && !self.evaluator.force_frames
                 && self.evaluator.route_witness_sink.is_none()
-                && self.evaluator.coverage.is_none()
                 && self.evaluator.pending_value_block_flow.is_none()
             {
                 if let Some(done) = self.try_step_for_stream_fast_pattern(index, span)? {
@@ -14229,7 +14247,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if !immediate {
                 return self.push_statement_block(index, body, span);
             }
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, false)? {
                 return Ok(());
             }
             self.refresh_root_slots(index)?;
@@ -15101,6 +15119,31 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
         };
+        // Decode the observation sites only for a covered scan. The plan
+        // already admits exactly one pattern-if with a two-arm match.
+        let covered_spans = if self.evaluator.coverage.is_some() {
+            let mut statements = execution.statement_block_view(body_block)
+                .map_err(|error| indexed_error(error, span))?;
+            let statement = statements.next().transpose().map_err(|error| indexed_error(error, span))?
+                .expect("fast pattern loop has one statement").raw();
+            let (tag, payload) = indexed_value(execution.instruction_id(statement), span)?;
+            let StmtView::PatternIf { mut branches, .. } =
+                StmtView::decode(&execution, tag, payload).map_err(|error| indexed_error(error, span))?
+            else {
+                unreachable!("fast pattern loop has a pattern-if statement");
+            };
+            let (condition, _, _) = branches.next().transpose().map_err(|error| indexed_error(error, span))?
+                .expect("fast pattern loop has one condition");
+            let (tag, payload) = indexed_value(execution.instruction_id(condition.raw()), span)?;
+            let ExprView::MatchExpr { span: match_span, .. } =
+                ExprView::decode(&execution, tag, payload).map_err(|error| indexed_error(error, span))?
+            else {
+                unreachable!("fast pattern condition is a match expression");
+            };
+            Some((execution.statement_span(statement), match_span))
+        } else {
+            None
+        };
         let mut locs = regex.capture_locations();
         let expected_groups = plan.pattern_slots.len();
         let mut ranges: [Option<(usize, usize)>; 16] = [None; 16];
@@ -15123,13 +15166,63 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let Some(FrameWork::ForStream(state)) = self.calls[index].work.last() else {
                 unreachable!("stream loop work is on top");
             };
-            let step = if evaluator.trace_enabled || evaluator.profile.is_some() {
+            let mut hits = 0u64;
+            let mut misses = 0u64;
+            let step = if covered_spans.is_some() {
+                state.stream.scan_lines_matching(span, 1024, &mut |line| {
+                    let matched = if evaluator.trace_enabled || evaluator.profile.is_some() {
+                        evaluator.observe_fast_regex_captures(plan.method_span, || captures(line))
+                    } else {
+                        captures(line)
+                    };
+                    if matched { hits += 1; } else { misses += 1; }
+                    matched
+                })
+            } else if evaluator.trace_enabled || evaluator.profile.is_some() {
                 state.stream.scan_lines_matching(span, 1024, &mut |line| {
                     evaluator.observe_fast_regex_captures(plan.method_span, || captures(line))
                 })
             } else {
                 state.stream.scan_lines_matching(span, 1024, &mut captures)
             };
+            if let Some((statement_span, match_span)) = covered_spans {
+                #[cfg(test)]
+                COVERED_STREAM_PATTERN_SCAN.with(|counts| {
+                    let mut counts_value = counts.get();
+                    counts_value[0] += hits;
+                    counts_value[1] += misses;
+                    match &step {
+                        Some(Ok(crate::runtime::value::LineScanStep::More)) => counts_value[2] += 1,
+                        Some(Ok(crate::runtime::value::LineScanStep::Eof)) => counts_value[3] += 1,
+                        Some(Err(_)) => counts_value[4] += 1,
+                        None => counts_value[5] += 1,
+                        Some(Ok(crate::runtime::value::LineScanStep::Matched(_))) => {}
+                    }
+                    counts.set(counts_value);
+                });
+                // The matcher sees only valid consumed lines, including
+                // misses before a later failed pull. Empty or failed pulls
+                // before the first line have no if/match observations.
+                let coverage = evaluator.coverage.as_ref().expect("covered scan retains coverage");
+                let sources = execution.sources();
+                let total = hits + misses;
+                debug_assert!(step.is_some() || total == 0, "declined scans do not consume lines");
+                if step.is_some() && total != 0 {
+                    coverage_count(coverage, sources, span, Some(CoverageOutcome::Loop(true)), total);
+                    coverage_count(coverage, sources, span, Some(CoverageOutcome::Loop(false)), 0);
+                    if let Some(statement_span) = statement_span {
+                        coverage_count(coverage, sources, statement_span, None, total);
+                        coverage_count(coverage, sources, statement_span, Some(CoverageOutcome::IfArm(0)), hits);
+                        coverage_count(coverage, sources, statement_span, Some(CoverageOutcome::IfElse), misses);
+                    }
+                    coverage_count(coverage, sources, match_span, Some(CoverageOutcome::MatchArm(0)), hits);
+                    coverage_count(coverage, sources, match_span, Some(CoverageOutcome::MatchArm(1)), misses);
+                }
+                if matches!(&step, Some(Ok(crate::runtime::value::LineScanStep::Eof))) {
+                    coverage_count(coverage, sources, span, Some(CoverageOutcome::Loop(true)), 0);
+                    coverage_count(coverage, sources, span, Some(CoverageOutcome::Loop(false)), 1);
+                }
+            }
             let Some(result) = step else {
                 return Ok(None);
             };
@@ -16075,6 +16168,8 @@ fn update_context_traceback(evaluator: &mut Evaluator, value: &LoweredValue) {
 #[cfg(test)]
 thread_local! {
     static COVERED_FAST_PATTERN_IF: std::cell::Cell<(usize, usize)> = const { std::cell::Cell::new((0, 0)) };
+    // Hits, misses, batch boundaries, EOF, pull errors, unsupported fallbacks.
+    static COVERED_STREAM_PATTERN_SCAN: std::cell::Cell<[u64; 6]> = const { std::cell::Cell::new([0; 6]) };
 }
 
 #[cfg(test)]
@@ -16168,6 +16263,113 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                 ).expect("prepared call").expect("pattern condition evaluates");
                 assert!(matches!(value, Value::Str(text) if text.as_ref() == "aa:miss"));
                 assert_eq!(COVERED_FAST_PATTERN_IF.with(std::cell::Cell::get), expected);
+            }
+        });
+    }
+
+    #[test]
+    fn coverage_runs_stream_pattern_scans_without_phantom_pulls() {
+        crate::runtime::eval::run_eval(|| {
+            let source = r###"
+proc scan(path: Path) [fs, error] -> Result[Str] {
+  var selected = ""
+  for line in path.lines()? {
+    if let [_, captured] = rx"^(a+)$".captures(line) {
+      selected += captured
+    }
+  }
+  Ok(selected)
+}
+proc early(path: Path) [fs, error] -> Result[Str] {
+  var selected = ""
+  for line in path.lines()? {
+    if let [_, captured] = rx"^(a+)$".captures(line) {
+      selected += captured
+      break
+    }
+  }
+  Ok(selected)
+}
+proc queued() -> Str {
+  var selected = ""
+  for line in ["b", "aa", "b"].to_queue() {
+    if let [_, captured] = rx"^(a+)$".captures(line) {
+      selected += captured
+    }
+  }
+  selected
+}
+"###;
+            let mut sources = SourceMap::new();
+            let source_id = sources.add_file("covered-stream-pattern.xsh", source);
+            let parsed = Parser::parse_source_arena_only(source_id, source);
+            assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+            let temp = tempfile::tempdir().unwrap();
+            let path = temp.path().join("input");
+            let path_value = Value::Path(crate::runtime::value::PathValue::from_text(path.to_str().unwrap()).unwrap());
+            let mut mixed = b"b\n".repeat(1100);
+            mixed.extend_from_slice(b"aa\r\nno\naaa\n");
+            mixed.extend(std::iter::repeat_n(b'x', 70 * 1024));
+            mixed.extend_from_slice(b"\n");
+            mixed.extend(b"miss\n".repeat(1200));
+            mixed.extend_from_slice(b"tail");
+            let mut invalid = b"b\n".repeat(1100);
+            invalid.extend_from_slice(b"\xff\n");
+            for (name, data, text, expected_scans, loops) in [
+                ("scan", mixed.clone(), Some("aaaaa"), [2, 2303, 2, 1, 0, 0], Some((2305, 1))),
+                ("scan", Vec::new(), Some(""), [0, 0, 0, 1, 0, 0], Some((0, 1))),
+                ("scan", invalid, None, [0, 1100, 1, 0, 1, 0], Some((1100, 0))),
+                ("scan", b"\xff\n".to_vec(), None, [0, 0, 0, 0, 1, 0], None),
+                ("early", mixed, Some("aa"), [1, 1100, 1, 0, 0, 0], Some((1101, 0))),
+                ("queued", Vec::new(), Some("aa"), [0, 0, 0, 0, 0, 1], Some((3, 1))),
+            ] {
+                std::fs::write(&path, data).unwrap();
+                let function = parsed.arena.symbol_owner().with_current(|| Name::intern(name));
+                let arg = [path_value.clone()];
+                let args = if name == "queued" { &[][..] } else { &arg[..] };
+                let mut previous = None;
+                for forced in [false, true] {
+                    COVERED_STREAM_PATTERN_SCAN.with(|counts| counts.set([0; 6]));
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources.clone()).with_coverage();
+                    assert!(evaluator.prepare_compact_indexed_only(&parsed.arena, source_id).is_some());
+                    evaluator.force_frames = forced;
+                    let value = evaluator.call_indexed_direct(
+                        LoweredFunctionKey::Name(function), CallableKind::Proc, args, Span::new(source_id, 0, 0),
+                    ).expect("prepared scan");
+                    if let Some(text) = text {
+                        let expected = Value::Str(Arc::from(text));
+                        assert_eq!(value, Ok(if name == "queued" { expected } else { Value::ok(expected) }));
+                    } else {
+                        assert!(matches!(
+                            &value,
+                            Ok(Value::Result(crate::runtime::value::ResultValue::Err(_))) | Err(_)
+                        ), "{value:?}");
+                    }
+                    assert_eq!(COVERED_STREAM_PATTERN_SCAN.with(std::cell::Cell::get),
+                        if forced { [0; 6] } else { expected_scans }, "{name} forced={forced}");
+                    let events = evaluator.take_trace_events().into_iter().filter_map(|event| {
+                        if let crate::trace::TracePayload::Coverage { count, outcome } = event.payload {
+                            Some((event.source_span.expect("coverage site span"), count, outcome))
+                        } else {
+                            None
+                        }
+                    }).collect::<Vec<_>>();
+                    let loop_count = |taken| {
+                        let outcome = format!("loop:{taken}");
+                        events.iter().find(|(_, _, arm)| arm.as_deref() == Some(outcome.as_str())).map(|(_, count, _)| *count)
+                    };
+                    assert_eq!((loop_count(true), loop_count(false)), loops.map_or((None, None), |(items, end)| (Some(items), Some(end))));
+                    let function_start = source.find(&format!("proc {name}(")).unwrap();
+                    let if_start = function_start + source[function_start..].find("if let").unwrap();
+                    let statement_hits = events.iter().find(|(span, _, arm)| span.start() == if_start && arm.is_none()).map(|(_, count, _)| *count);
+                    assert_eq!(statement_hits, loops.and_then(|(items, _)| (items != 0).then_some(items)));
+                    if let Some((earlier_value, earlier_events)) = previous.take() {
+                        assert_eq!(value, earlier_value);
+                        assert_eq!(events, earlier_events, "{name}");
+                    } else {
+                        previous = Some((value, events));
+                    }
+                }
             }
         });
     }

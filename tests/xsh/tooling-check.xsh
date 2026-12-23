@@ -367,6 +367,97 @@ reveal_type(names)
   assert "note[check.reveal-type]: revealed type: List[Str]" in checked.stderr, checked.stderr
 }
 
+test test_check_explains_nested_reveal_type_preparation_failures { |ctx|
+  let block = "if true { reveal_type(1) }\n"
+  let proc_body = "proc go() { reveal_type(1) }\n"
+  let module_body = "##! Helper module.\n" + proc_body
+  let root = project(
+    ctx,
+    {
+      "block.xsh": block,
+      "proc.xsh": proc_body,
+      "main.xsh": "use helper\n",
+      "helper.xsh": module_body,
+    },
+  )?
+  cd (root) {
+    for file in ["block.xsh", "proc.xsh", "main.xsh"] {
+      let checked = run.capture --text "xsht" check $file
+      assert checked.status.exited_with(2), checked.stderr
+      assert checked.stdout == ""
+      assert "note[check.reveal-type]: revealed type: Int" in checked.stderr, checked.stderr
+      assert "err[compact.indexed-build]: cannot prepare code containing a nested `reveal_type`" in checked.stderr, checked.stderr
+      assert "use a standalone top-level call in `xsht check`" in checked.stderr, checked.stderr
+      assert "checker-only directive" in checked.stderr, checked.stderr
+      if file == "block.xsh" {
+        assert "top_level_boundary_blocker" in checked.stderr, checked.stderr
+      } else {
+        assert "call `reveal_type`" in checked.stderr, checked.stderr
+      }
+      if file == "main.xsh" {
+        assert "helper.xsh:2:13" in checked.stderr, checked.stderr
+      }
+    }
+    let machine = run.capture --text "xsht" check --format json block.xsh
+    assert machine.status.exited_with(2), machine.stderr
+    let rows = machine.stdout.lines()
+    assert rows.len() == 1, machine.stdout
+    let error = json.decode(rows[0])?.require(JsonDiagnostic)?
+    assert error.code == "compact.indexed-build" and error.severity == "error", rows[0]
+    assert error.message.starts_with("cannot prepare code containing a nested"), rows[0]
+    assert error.file == "block.xsh", rows[0]
+    assert error.labels.len() == 2, rows[0]
+    assert error.labels[1].style == "secondary" and error.labels[1].text == "checker-only directive", rows[0]
+    assert error.labels[1].file == "block.xsh", rows[0]
+    assert error.notes == ["indexed IR could not encode `top_level_boundary_blocker`"], rows[0]
+    assert error.fixes.is_empty(), rows[0]
+    let annotated = run.capture --text "xsht" check --annotate block.xsh
+    assert annotated.status.exited_with(2), annotated.stderr
+    assert "cannot prepare code containing a nested `reveal_type`" in annotated.stderr, annotated.stderr
+    assert p"block.xsh".read_text()? == block
+  }
+}
+
+test test_check_nested_reveal_type_preserves_other_diagnostics { |ctx|
+  let unrelated = r"""type Low = {min: Int}
+var r: Int? = 3
+var low = Low(min: 9)
+if r != null {
+  low = Low(min: if r < low.min { { defer { r = null }; r } } else { low.min })
+}
+print $low.min
+reveal_type(1)
+"""
+  let root = project(
+    ctx,
+    {
+      "wrong.xsh": "if true { reveal_type(1) }\nlet value: Int = \"wrong\"\n",
+      "arity.xsh": "if true { reveal_type() }\n",
+      "text.xsh": "# reveal_type(1)\nprint \"reveal_type(1)\"\n",
+      "unrelated.xsh": unrelated,
+    },
+  )?
+  cd (root) {
+    let wrong = run.capture --text "xsht" check wrong.xsh
+    assert wrong.status.exited_with(2), wrong.stderr
+    assert "check.type-mismatch" in wrong.stderr, wrong.stderr
+    assert "cannot prepare code containing a nested" not in wrong.stderr, wrong.stderr
+    let arity = run.capture --text "xsht" check arity.xsh
+    assert arity.status.exited_with(2), arity.stderr
+    assert "check.arity" in arity.stderr, arity.stderr
+    assert "cannot prepare code containing a nested" not in arity.stderr, arity.stderr
+    let text = run.capture --text "xsht" check text.xsh
+    assert text.status.exited_with(0), text.stderr
+    assert "check.reveal-type" not in text.stderr, text.stderr
+    let failed = run.capture --text "xsht" check unrelated.xsh
+    assert failed.status.exited_with(2), failed.stderr
+    assert "note[check.reveal-type]: revealed type: Int" in failed.stderr, failed.stderr
+    assert "err[compact.indexed-build]" in failed.stderr, failed.stderr
+    assert "checked record field disagrees with its contract" in failed.stderr, failed.stderr
+    assert "cannot prepare code containing a nested" not in failed.stderr, failed.stderr
+  }
+}
+
 test test_xsh_rejects_reveal_type { |ctx|
   test.expect(ctx, "reveal_type(1)\n", status: 2, stderr: ["err[check.reveal-type]"])?
 }

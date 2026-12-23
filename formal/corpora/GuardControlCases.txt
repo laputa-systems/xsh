@@ -163,3 +163,75 @@ guard-let-script-skip-explicit-exit	-	-	-	7
 let value: Int? = 7
 guard let found = value else { exit 23 }
 found + 0
+
+exit-checked-script	-	-	-	17
+exit 17
+
+exit-checked-inferred-proc	-	-	-	19
+proc finish() { exit 19 }
+finish()
+
+exit-checked-declared-process	-	-	-	23
+proc finish() [process] { exit 23 }
+finish()
+
+exit-checked-io-clause	-	-	-	33
+proc finish() [io] { exit 33 }
+finish()
+
+exit-wrong-clause	check.effect-violation	-	-	-
+proc finish() [fs] { exit 37 }
+
+exit-missing-process	check.effect-violation	-	-	-
+proc finish() [] { exit 23 }
+
+exit-pure-function	check.pure-run	-	-	-
+pure finish() -> Int { exit 23 }
+
+exit-without-process	check.effect-violation	-	-	-
+proc finish() [process] { without process { exit 23 } }
+
+exit-without-process-at-script	check.effect-violation	-	-	-
+without process { exit 23 }
+
+exit-without-process-inferred-proc	check.effect-violation	-	-	-
+proc finish() { without process { exit 23 } }
+
+exit-pure-without-process	check.pure-run	-	-	-
+pure finish() -> Int { without process { exit 23 } }
+
+exit-without-fs	-	-	-	29
+proc finish() [process] { without fs { exit 29 } }
+finish()
+
+exit-without-io	-	-	-	35
+proc finish() [process] { without io { exit 35 } }
+finish()
+
+exit-missing-clause-and-bound	check.effect-violation	-	-	-
+proc finish() [] { without process { exit 23 } }
+
+exit-string-status	check.type-mismatch	-	-	-
+exit "no"
+
+exit-bool-status	check.type-mismatch	-	-	-
+exit true
+
+exit-dynamic-status	check.dynamic-boundary	-	-	-
+let code: Any = 1
+exit code
+
+exit-optional-status	check.type-mismatch	-	-	-
+let code: Int? = null
+exit code
+
+exit-result-status	check.type-mismatch	-	-	-
+let code: Result[Int] = Ok(1)
+exit code
+
+exit-fits-uint-status	-	-	-	31
+let code: UInt = 31
+exit code
+
+exit-pure-and-bad-type	check.pure-run,check.type-mismatch	-	-	-
+pure finish() -> Int { exit "no" }

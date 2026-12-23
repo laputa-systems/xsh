@@ -8,6 +8,8 @@ use super::{
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::check::{ApiArgCheck, MethodSig, ModuleFnSig};
 use crate::syntax::arena::{ArenaCallArg, ArenaCallArgKind, ArenaProgram};
+use crate::syntax::grouping;
+use crate::syntax::node::BinaryOp;
 
 mod host_obligations;
 pub(super) use host_obligations::HostObligations;
@@ -127,11 +129,38 @@ impl Checker {
                 })
         {
             self.membership_migration_spans.insert(span);
-            self.error(
-                span,
-                "standard membership method was removed; use `in` or `not in`",
-                DiagnosticCode::CheckRemovedMembership,
-            );
+            let message = "standard membership method was removed; use `in` or `not in`";
+            let operand = |value, slot, follow| {
+                let text = source
+                    .get(arena.arena.expr_span(value).range())
+                    .filter(|text| !text.contains('\n'))?;
+                let context = grouping::Context { slot, ..grouping::Context::open(follow) };
+                Some(if grouping::needs_parens(&arena.arena, source, value, context) {
+                    format!("({text})")
+                } else {
+                    text.to_string()
+                })
+            };
+            let item = args.first().and_then(|arg| match arg.kind {
+                ArenaCallArgKind::Positional(value) => operand(
+                    value,
+                    grouping::Slot::Left(BinaryOp::In),
+                    grouping::Follow::spaced(grouping::FollowToken::WordOperator),
+                ),
+                _ => None,
+            });
+            let container = operand(base, grouping::Slot::Right(BinaryOp::In), grouping::Follow::END);
+            let note = match (item, container) {
+                (Some(item), Some(container)) => {
+                    format!("write `{item} in {container}`, or `{item} not in {container}` for the opposite test")
+                }
+                _ => "write `ITEM in CONTAINER`, or `ITEM not in CONTAINER` for the opposite test".to_string(),
+            };
+            if matches!(base_ty, Type::Module(_)) {
+                self.error(span, message, DiagnosticCode::CheckRemovedMembership);
+            } else {
+                self.error_with_note(span, message, DiagnosticCode::CheckRemovedMembership, note);
+            }
             let key_ty = match &base_ty {
                 Type::Map(key, _) => Some(key.as_ref()),
                 _ => None,
@@ -306,11 +335,23 @@ impl Checker {
                         | ("is_empty", RuntimeOp::ListIsEmpty, Type::Bool) => args.is_empty(),
                         ("join", RuntimeOp::TextJoin, Type::Str) => matches!(args,
                             [] | [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
+                        ("push", RuntimeOp::ListPush, Type::List(_)) => {
+                            // A directly constructed [].push(value) already
+                            // establishes its own element contract.
+                            !matches!(arena.arena.expr_kind(base), crate::syntax::arena::ArenaExprKind::List(_))
+                                && matches!(args, [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }])
+                        }
+                        ("extend", RuntimeOp::ListExtend, Type::List(_)) => matches!(args,
+                            [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
                         _ => false,
                     }
                 })
             {
-                self.note_script_empty_list_method(arena, base, span);
+                if matches!(name, "push" | "extend") {
+                    self.note_nested_empty_list_update(arena, base, span);
+                } else {
+                    self.note_script_empty_list_method(arena, base, span, name == "join");
+                }
             }
             return result;
         }

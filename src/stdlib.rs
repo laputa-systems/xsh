@@ -116,6 +116,34 @@ pub(crate) const CATALOG: &[StdlibModule] = &[
     },
 ];
 
+/// A library whose source every executable carries and a program imports with
+/// `use stdlib.NAME`. It is ordinary user-level XSH: unlike a [`CATALOG`]
+/// module it binds no public entry and gets no private bridge.
+pub struct StdlibLibrary {
+    pub(crate) name: &'static str,
+    /// Its source name and module key, which no file can have.
+    pub key: &'static str,
+    pub source: &'static str,
+}
+
+const LIBRARIES: &[StdlibLibrary] = &[StdlibLibrary {
+    name: "git",
+    key: "<xsh-library:git>",
+    source: include_str!("../stdlib/git.xsh"),
+}];
+
+/// The library an import path names, if XSH ships it.
+pub(crate) fn imported_library(path: &[Name]) -> Option<&'static StdlibLibrary> {
+    let [root, name] = path else { return None };
+    if *root != "stdlib" { return None; }
+    LIBRARIES.iter().find(|library| *name == library.name)
+}
+
+/// The library with this module key.
+pub fn library_by_key(key: &str) -> Option<&'static StdlibLibrary> {
+    LIBRARIES.iter().find(|library| library.key == key)
+}
+
 /// Look up an embedded module by its internal identity.
 pub(crate) fn find(identity: &str) -> Option<&'static StdlibModule> {
     CATALOG.iter().find(|module| module.identity == identity)

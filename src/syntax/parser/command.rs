@@ -12,6 +12,10 @@ use crate::syntax::arena::{
 use crate::syntax::grammar::{self, RemovedScopeCommand};
 use std::sync::Arc;
 
+fn run_mode_note(name: &str) -> String {
+    format!("the mode comes first: write `run.{name} --text` or `run.{name} --bytes`, then the other options and the command")
+}
+
 impl<'a> Parser<'a> {
     pub(super) fn parse_command_statement_arena_only(
         &mut self,
@@ -380,7 +384,13 @@ impl<'a> Parser<'a> {
                 |form| form.kind,
             ));
         }
-        let mode = self.parse_command_word_text()?;
+        let reported = self.diagnostics.len();
+        let Some(mode) = self.parse_command_word_text() else {
+            if let Some(diagnostic) = self.diagnostics.get_mut(reported) {
+                diagnostic.notes.push(run_mode_note(name));
+            }
+            return None;
+        };
         let form = mode
             .strip_prefix("--")
             .and_then(|mode| grammar::run_form(name, Some(mode)));
@@ -397,7 +407,12 @@ impl<'a> Parser<'a> {
                         DiagnosticCode::ParseCaptureMode,
                     )
                 };
-                self.diagnostic_previous(message, code);
+                self.diagnostics.push(
+                    Diagnostic::error(message)
+                        .with_code(code)
+                        .with_label(Label::primary(self.previous_span(), message))
+                        .with_note(run_mode_note(name)),
+                );
                 grammar::run_form(name, Some("text"))
                     .expect("every mode-taking run form has a text mode")
                     .kind

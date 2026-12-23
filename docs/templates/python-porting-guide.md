@@ -49,6 +49,7 @@ Python wheel independently of the spike.
 | `raise`, `try/except`, and `None` | Return `Result[T]` for failure and use `?` to propagate it or `match` to handle it. Use `T?` for absence. Use `??` only when the contract really calls for a fallback, not to convert failed I/O into absence. |
 | List comprehensions, filtered loops and `dict` iteration | Use comprehensions, `collect` with `yield`, or pipeline stages. Maps iterate in key order, not Python insertion order. If declaration order matters, keep an explicit list of keys; for TOML, look up `toml.declared_keys`. |
 | `pathlib.Path`, `TemporaryDirectory`, and `try/finally` | Use `Path`, `p"…"` and `fp"…"`, `tempdir` and `defer`. Host predicates such as `file.exists()?` can fail. Use `write_atomic` for atomic file replacement, not as a substitute for a lock or a lossless config editor. |
+| `os.replace(src, dest)` | Use `src.rename(to: dest, overwrite: true)?`. A plain rename checks for an existing entry first, including a dangling symlink. For a staged replacement, use `fs.temp_sibling(dest)?` to choose a name on the same filesystem and clean up the staged entry on failure. |
 | `subprocess.run(argv, check=True)` or `capture_output=True` | `run` and `run.text` fail on nonzero status by default. Use `run.capture --text` to inspect status and both outputs, and `try run.capture --text` if you also need to handle launch failure in place. Splice a bound argument list with `@argv`; values aren't split or globbed. Use `cd` and `env` scopes for cwd and environment. |
 | Importable library with an `argparse` entry point | Use `pure` for host-independent work, `proc` for effects and `use name` to import a sibling module. Use `cli` when its generated arguments match the old interface; otherwise parse `args` explicitly and test the existing flags, defaults, and usage errors. |
 | `unicodedata.normalize("NFKD", s)`, then dropping `unicodedata.combining` characters | Call `s.nfkd()` (or `nfc`, `nfd`, `nfkc`), then `.remove_combining()`. The tables are Unicode 18, so a recently assigned character can differ from an older Python. |
@@ -377,6 +378,7 @@ the pinned test image, the util-linux ones inside private namespaces.
   (XSH-406). `net.listen` and `net.udp_bind` are IP sockets: they replace a
   Python TCP or UDP peer, not a Unix socket that carries descriptors.
   `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
+  `tls_connect` starts TLS on a connection that a protocol opened in the clear.
   Probe a TLS peer with `net.request` and `ca_certificate:`, not with a second
   Python process.
 - **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH

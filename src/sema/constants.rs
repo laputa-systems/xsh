@@ -1998,7 +1998,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;
@@ -2093,7 +2093,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;

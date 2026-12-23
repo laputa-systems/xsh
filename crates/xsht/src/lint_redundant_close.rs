@@ -45,12 +45,6 @@ pub(super) fn non_expression_binding_uses(
 
 /// Record checked local uses as the ordinary expression descent reaches them.
 pub(super) fn record_binding_use(linter: &mut super::Linter<'_>, expr: ExprId) {
-    if !linter
-        .rule_selection
-        .accepts(Some(DiagnosticCode::LintRedundantClose))
-    {
-        return;
-    }
     let Some(checked) = linter.checked_output.as_deref() else {
         return;
     };
@@ -60,6 +54,9 @@ pub(super) fn record_binding_use(linter: &mut super::Linter<'_>, expr: ExprId) {
             .entry(binding_id)
             .or_default()
             .insert(expr);
+    }
+    if !linter.rule_selection.enabled(DiagnosticCode::LintRedundantClose) {
+        return;
     }
     let ArenaExprKind::Call { callee, .. } = linter.arena.expr(expr).kind else {
         return;

@@ -282,7 +282,7 @@ export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9) [env]
           leading = false
         } else {
           column += unit.width
-          if value != 32 { leading = false }
+          if initial and leading and blank_size(data, at, by_bytes) == 0 { leading = false }
         }
       }
 

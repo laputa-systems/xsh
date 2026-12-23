@@ -920,17 +920,20 @@ pub(crate) struct ModuleSourceReads {
 }
 
 impl ModuleSourceReads {
-    pub(crate) fn read_opened_regular(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata) -> Option<Vec<u8>> {
+    /// Visit the bytes after the same opened-file freshness check, without
+    /// copying a memoized source merely to compare it with an earlier row.
+    pub(crate) fn with_opened_regular_bytes<T>(&self, path: &Path, mut file: fs::File, metadata: &fs::Metadata, visit: impl FnOnce(&[u8]) -> T) -> Option<T> {
         let identity = SourceIdentity::of(metadata);
         if let Some(read) = self.reads.borrow().get(path) {
             let previous = read.as_ref().ok()?;
-            return (previous.identity == identity).then(|| previous.bytes.clone());
+            return (previous.identity == identity).then(|| visit(&previous.bytes));
         }
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes).ok()?;
         if SourceIdentity::of(&file.metadata().ok()?) != identity { return None; }
-        self.reads.borrow_mut().insert(path.to_owned(), Ok(SourceRead { identity, bytes: bytes.clone() }));
-        Some(bytes)
+        let mut reads = self.reads.borrow_mut();
+        let stored = reads.entry(path.to_owned()).insert_entry(Ok(SourceRead { identity, bytes }));
+        Some(visit(&stored.get().as_ref().ok()?.bytes))
     }
 
     fn read(&self, path: &Path) -> Result<SourceRead, SourceReadFailure> {
@@ -1406,7 +1409,10 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
         let original_bytes = bytes.clone();
         let (source_id, mut diagnostics) =
             add_source_bytes(self.sources, &path.to_string_lossy(), bytes);
-        if let Ok(origin) = path.canonicalize() && origin.is_file() {
+        if crate::stdlib::library_by_key(&physical_key).is_none()
+            && let Ok(origin) = path.canonicalize()
+            && origin.is_file()
+        {
             self.sources.record_origin(source_id, origin);
         }
         let text = self
@@ -1521,6 +1527,20 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             };
             match resolution {
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, .. }) => {}
+                Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), .. }) => {
+                    let path = PathBuf::from(library.key);
+                    let target = self.identity_key(library.key, module_roots);
+                    import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
+                    self.load_with_cancellation(
+                        path,
+                        library.key.to_string(),
+                        library.source.as_bytes().to_vec(),
+                        module_roots.to_vec(),
+                        cancellation_requested,
+                    )?;
+                    self.arena.set_use_resolved(use_id, Arc::from(target.as_str()));
+                    import.target = Some(target);
+                }
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(paths), .. }) => {
                     import.resolution = ImportResolution::Missing(Arc::clone(&paths));
                     self.arena.set_use_searched_candidates(use_id, paths);
@@ -1771,6 +1791,8 @@ pub fn module_key(path: &Path) -> String {
 /// input; a candidate that cannot be read is a loading error.
 pub enum UserModuleResolution {
     Standard,
+    /// A library whose source this executable carries, whatever files exist.
+    Library(&'static crate::stdlib::StdlibLibrary),
     Found { path: PathBuf, bytes: Vec<u8> },
     Missing(Arc<[PathBuf]>),
 }
@@ -1832,6 +1854,9 @@ fn resolve_user_module_recording(
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
+    }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots);
     for candidate in &candidates {
         let read = if probes.is_some() {
@@ -1858,6 +1883,31 @@ fn resolve_user_module_recording(
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
 }
 
+/// The embedded source always answers the import. A different file on the search
+/// path is an error, so neither one replaces the other unnoticed.
+fn resolve_library(
+    library: &'static crate::stdlib::StdlibLibrary,
+    candidates: Vec<PathBuf>,
+    mut probes: Option<&mut EntryProbes>,
+) -> Result<ObservedImportResolution, String> {
+    for candidate in candidates {
+        match fs::read(&candidate) {
+            Ok(bytes) if bytes == library.source.as_bytes() => {
+                if let Some(probes) = probes.as_deref_mut() { probes.uncacheable = true; }
+            }
+            Ok(_) => return Err(format!(
+                "`stdlib.{0}` is `stdlib/{0}.xsh` inside this XSH executable, and `{1}` is another module of that name; rename the file",
+                library.name, candidate.display(),
+            )),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                if let Some(probes) = probes.as_deref_mut() { probes.missing.insert(candidate); }
+            }
+            Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
+        }
+    }
+    Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), identity: None })
+}
+
 struct ObservedImportResolution {
     resolution: UserModuleResolution,
     identity: Option<SourceIdentity>,
@@ -1872,6 +1922,9 @@ fn resolve_user_module_observed(
 ) -> Result<ObservedImportResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
+    }
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
     }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots);
     for candidate in &candidates {
@@ -1943,6 +1996,35 @@ fn module_path_from_base(base: &Path, path: &[Name]) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn repeated_open_visits_the_stored_bytes_and_rejects_changed_identity() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shared.xsh");
+        fs::write(&path, b"first").unwrap();
+        let reads = ModuleSourceReads::default();
+        let visit = |bytes: &[u8]| {
+            assert_eq!(bytes, b"first");
+            bytes.as_ptr()
+        };
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let first = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        let stored = reads.reads.borrow().get(&path).unwrap().as_ref().ok().unwrap().bytes.as_ptr();
+        assert_eq!(first, stored, "the visitor did not see the stored source buffer");
+        let opened = fs::File::open(&path).unwrap();
+        let metadata = opened.metadata().unwrap();
+        let again = reads.with_opened_regular_bytes(&path, opened, &metadata, visit).unwrap();
+        assert_eq!(again, stored, "the second visit copied the source bytes");
+
+        let replacement = dir.path().join("replacement.xsh");
+        fs::write(&replacement, b"other").unwrap();
+        fs::rename(&replacement, &path).unwrap();
+        let opened = fs::File::open(&path).unwrap();
+        let replacement_metadata = opened.metadata().unwrap();
+        assert!(SourceIdentity::of(&metadata) != SourceIdentity::of(&replacement_metadata));
+        assert!(reads.with_opened_regular_bytes::<()>(&path, opened, &replacement_metadata, |_| panic!("visited changed source")).is_none());
+    }
 
     #[test]
     fn same_name_project_import_stays_valid_in_the_workspace_snapshot() {

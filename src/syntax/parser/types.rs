@@ -95,6 +95,9 @@ impl<'a> Parser<'a> {
         if self.at_keyword(Keyword::Proc) || self.at_keyword(Keyword::Pure) {
             return self.parse_callable_type_expr(arena);
         }
+        if self.at_inline_record_type() {
+            return self.recover_inline_record_type(arena);
+        }
         let name = self.expect_ident("expected type name")?;
         let mut ty = match name.as_str().as_str() {
             "List" => {
@@ -200,6 +203,41 @@ impl<'a> Parser<'a> {
             ty = arena.push_optional_type_expr(ty, self.span(start, end));
         }
         Some(ty)
+    }
+
+    /// Whether a record shape stands where a type name belongs. A block can
+    /// follow a missing type too, and no statement begins with `LABEL:`.
+    fn at_inline_record_type(&self) -> bool {
+        if !self.at(TokenKindMatch::LBrace) {
+            return false;
+        }
+        let mut label = 1;
+        while matches!(self.peek_tag(label), Some(TokenTag::Newline | TokenTag::Comment)) {
+            label += 1;
+        }
+        self.peek_label_name(label).is_some() && self.peek_tag(label + 1) == Some(TokenTag::Colon)
+    }
+
+    /// Reads the shape so the rest of the line still parses.
+    fn recover_inline_record_type(&mut self, arena: &mut ArenaProgramBuilder<'_>) -> Option<TypeExprId> {
+        let start = self.current_start();
+        self.parse_record_schema_arena_only(arena)?;
+        let shape = self.span(start, self.previous_end());
+        let written = &self.source[shape.range()];
+        if !written.ends_with('}') {
+            return None;
+        }
+        let shown = if written.contains('\n') || written[1..].contains('{') { "{...}" } else { written };
+        self.diagnostics.push(
+            crate::diagnostic::Diagnostic::error("a record type needs a name before it can be used here")
+                .with_code(crate::diagnostic::DiagnosticCode::ParseExpectedIdent)
+                .with_label(crate::diagnostic::Label::primary(shape, "expected type name"))
+                .with_fix_hint(crate::diagnostic::FixHint::new(format!(
+                    "declare the record on its own line, `type Row = {shown}`, then write `Row` here"
+                ))),
+        );
+        self.consume(TokenKindMatch::Question);
+        Some(arena.push_named_type_expr(Name::intern("Any"), shape))
     }
 
     /// `proc(PARAMS) [EFFECTS] -> T` or `pure(PARAMS) -> T`. The return type
