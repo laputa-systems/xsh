@@ -265,6 +265,16 @@ impl Checker {
             ArenaExprKind::Index { base, index, guarded: false } => {
                 let producer = self.empty_list_query_container(program, base);
                 let ArenaExprKind::List(items) = arena.expr_kind(producer) else { return None; };
+                let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
+                    *remaining = remaining.checked_sub(1)?;
+                    let binding = self.resolved_bindings.expressions.get(&index)?;
+                    let declaration = self.resolved_bindings.constant(*binding)?;
+                    let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
+                        arena.stmt_kind(declaration) else { return None; };
+                    value
+                } else {
+                    index
+                };
                 let ArenaExprKind::Int(index) = arena.expr_kind(index) else { return None; };
                 let index = usize::try_from(arena.int_literal(index).value()?).ok()?;
                 if index >= items.len() { return None; }

@@ -181,3 +181,89 @@ print ${helper.relay(2)}
     assert assertion_condition, assertion_message
   }
 }
+
+test test_named_arguments_run_in_written_order_whatever_the_parameters { |ctx|
+  let executed = test.expect(
+    ctx,
+    """proc marked(label: Str, value: Int) -> Int {
+  print $label
+  return value
+}
+
+pure combine(first: Int, second: Int, third = 5) -> Str { f"{first} {second} {third}" }
+
+for i in range(2) {
+  print (combine(first: marked("a", i), second: marked("b", 2)))
+  print (combine(second: marked("b", 2), first: marked("a", i), third: marked("c", 3)))
+  print (combine(marked("a", i), third: marked("c", 3), second: marked("b", 2)))
+}
+""",
+    status: 0,
+  )?
+  let expected = [f"a\nb\n{i} 2 5\nb\na\nc\n{i} 2 3\na\nc\nb\n{i} 2 3\n" for i in range(2)]
+  assert executed.stdout == expected.join(""), executed.stdout
+}
+
+test test_a_failing_named_argument_stops_the_ones_after_it { |ctx|
+  let executed = test.run_script(
+    ctx,
+    """proc marked(label: Str) -> Int {
+  print $label
+  return 1
+}
+
+print (bytes.unpack_le(b"ab", marked("size"), offset: "x".parse_int()?)?)
+print (marked("later"))
+""",
+  )?
+  assert ! executed.success
+  assert executed.stdout == "size\n", executed.stdout
+  assert "parse-int" in executed.stderr, executed.stderr
+}
+
+type NamedSite = {name: Str, kind: Str, calls: Int, alloc_bytes: Int}
+
+type NamedProfile = {complete: Bool, sites: List[NamedSite]}
+
+test test_naming_arguments_costs_no_allocation { |ctx|
+  let root = test.temp_dir(ctx, name: "named-arguments")?
+  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
+  let script = fp"{root}/probe.xsh"
+  let report = fp"{root}/profile.json"
+  script.write(
+    """pure size(items: Map[Int], more: Int) -> Int { items.len() + more }
+
+proc positional(items: Map[Int], data: Bytes) -> Result[Int] {
+  var total = 0
+  for i in range(200) { total += size(items, i) + bytes.unpack_le(data, 1, 1)? }
+  Ok(total)
+}
+
+proc named(items: Map[Int], data: Bytes) -> Result[Int] {
+  var total = 0
+  for i in range(200) { total += size(items:, more: i) + bytes.unpack_le(data, 1, offset: 1)? }
+  Ok(total)
+}
+
+let items: Map[Int] = {a: 1}
+print (positional(items, b"ab")? == named(items, b"ab")?)
+""",
+  )
+  let clean: Map[Str, Bytes] = {HOME: root.bytes(), XSH_PREPARED_CACHE: b"off"}
+  let status = process.run(
+    process.command_argv(
+      xsht,
+      [xsht, "profile", "--quiet", "--json", report, script],
+      cwd: root,
+      stdout: fp"{root}/stdout",
+      env_clear: true,
+      env: clean,
+    ),
+  )?
+  assert status.exited_with(0)
+  assert fp"{root}/stdout".read_text()? == "true\n"
+  let profile = json.decode(report.read_text()?)?.require(NamedProfile)?
+  assert profile.complete
+  let costs = {site.name: site.alloc_bytes for site in profile.sites if site.kind == "proc"}
+  assert costs["named"] <= costs["positional"]
+}

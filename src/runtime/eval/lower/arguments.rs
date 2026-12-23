@@ -583,6 +583,51 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         value
     }
 
+    /// Gives `call` the bound values themselves when its operands are exactly
+    /// the bindings in their written order, each read once: the call then
+    /// evaluates them in that order anyway, and no slot has to hold them. A
+    /// path written in the call keeps its slot, where the verifier proves that
+    /// a `RelPath` parameter gets a relative one.
+    fn pass_bound_operands(&mut self, call: BuildExprId, bindings: &[(BuildExprId, usize)]) -> bool {
+        let scratch = &mut *self.scratch.borrow_mut();
+        if bindings.iter().any(|(value, _)| matches!(scratch.expressions[value.index()], BuildExprRow::Path(_) | BuildExprRow::PathFmtString { .. })) {
+            return false;
+        }
+        let mut bound = bindings.iter();
+        let mut reads_next = |operand: BuildExprId| {
+            matches!((bound.next(), &scratch.expressions[operand.index()]), (Some((_, slot)), BuildExprRow::Param(read)) if slot == read)
+        };
+        let ordered = match &scratch.expressions[call.index()] {
+            BuildExprRow::Call { args, .. } | BuildExprRow::DirectPureCall { args, .. } => args.iter().all(|argument| match argument {
+                LoweredCallArg::Default(_) => true,
+                LoweredCallArg::Single(value) => reads_next(*value),
+                LoweredCallArg::Splice(_) => false,
+            }),
+            BuildExprRow::ModuleCall { args, .. } => args.iter().flatten().all(|&value| reads_next(value)),
+            BuildExprRow::Method { receiver, args, .. } => reads_next(*receiver) && args.iter().all(|&value| reads_next(value)),
+            _ => false,
+        };
+        if !ordered || bound.next().is_some() {
+            return false;
+        }
+        let mut values = bindings.iter().map(|&(value, _)| value);
+        let mut pass = |operand: &mut BuildExprId| *operand = values.next().expect("each operand reads one binding");
+        match &mut scratch.expressions[call.index()] {
+            BuildExprRow::Call { args, .. } | BuildExprRow::DirectPureCall { args, .. } => {
+                for argument in args {
+                    if let LoweredCallArg::Single(value) = argument { pass(value); }
+                }
+            }
+            BuildExprRow::ModuleCall { args, .. } => args.iter_mut().flatten().for_each(pass),
+            BuildExprRow::Method { receiver, args, .. } => {
+                pass(receiver);
+                args.iter_mut().for_each(pass);
+            }
+            _ => unreachable!("only a call has ordered operands"),
+        }
+        true
+    }
+
     pub(super) fn lower_named_spread_call(
         &mut self,
         id: ExprId,
@@ -693,6 +738,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 current_function,
                 item_slot,
             )?;
+            if !expanded.iter().any(|argument| argument.ty.contains_typed_callable())
+                && self.pass_bound_operands(value, &bindings)
+            {
+                return Some(value);
+            }
             Some(self.wrap_argument_bindings(
                 value,
                 bindings,

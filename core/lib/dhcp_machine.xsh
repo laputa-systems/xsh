@@ -792,11 +792,13 @@ pure on_start(machine: Machine, info: StartInfo, now: Int) -> Step {
 }
 
 pure on_link_down(machine: Machine) -> Step {
-  return step_of(machine, [], "ignored_link_down") when machine.state == AdminDown or machine.state == NoLink
+  return step_of({...machine, carrier: false}, [], "") when machine.state == AdminDown
+  return step_of(machine, [], "ignored_link_down") when machine.state == NoLink
   step_of({...machine, state: NoLink, carrier: false, candidate: null, retry_at: null, probes_sent: 0, announces_left: 0}, [], "")
 }
 
 pure on_link_up(machine: Machine, recreated: Bool, now: Int) -> Step {
+  return step_of({...machine, carrier: true}, [], "") when machine.state == AdminDown
   return step_of(machine, [], "ignored_link_up") unless machine.state == NoLink
   let carried = {...machine, carrier: true}
   guard let lease = carried.lease else {
@@ -870,6 +872,7 @@ pure offer_of_held(machine: Machine) -> Offer? {
 }
 
 pure revalidate_after_regression(machine: Machine, now: Int) -> Step {
+  return step_of(machine, [], "clock_regression") when machine.state == AdminDown
   guard let offer = machine.offer else { return begin_discovery(machine, now) }
   if machine.state == InitReboot {
     let rebooting = begin_reboot(machine, offer, now)
