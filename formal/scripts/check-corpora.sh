@@ -50,7 +50,7 @@ usage: scripts/check-corpora.sh
 
 Regenerates every Lean corpus under scripts/*Cases.lean with `lean --run` and
 fails when one differs from the committed copy in corpora/. With --write,
-replaces the committed copies instead. ListExecutionCases and ListSpliceCases also regenerate
+replaces the committed copies instead. The finite-model generators below also regenerate
 native tests under formal/tests/scripts. Run scripts/audit-axioms.sh
 first: it builds the modules the generators import.
 EOF
@@ -112,7 +112,7 @@ for name in "${corpora[@]}"; do
 done
 
 # These finite models emit native tests, not Rust-read corpora.
-for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-splice; do
+for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-splice MapLiteralCases:test-map-literal; do
   name=${entry%%:*}
   native=${entry#*:}
   generated="$tmp/$name.xsh"
@@ -130,14 +130,14 @@ for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-sp
   fi
 done
 
-# SpecCases writes native tests from the repository root. ListExecutionCases and ListSpliceCases
-# print native tests; the remaining generators print the corpora above.
+# SpecCases writes native tests from the repository root. The finite-model
+# generators above print native tests; the remaining generators print corpora.
 for script in scripts/*Cases.lean; do
   name=$(basename "$script" .lean)
   if [[ "$name" == SpecCases ]]; then
     (cd "$repo_root" && TMPDIR="$repo_root/.work/tmp" LAKE_CACHE_DIR="$repo_root/.work/lake-cache" \
       lake --dir="$repo_root/.work" --file="$repo_root/formal/lakefile.toml" exe spec-cases --check) || status=1
-  elif [[ "$name" == ListExecutionCases || "$name" == ListSpliceCases ]]; then
+  elif [[ "$name" == ListExecutionCases || "$name" == ListSpliceCases || "$name" == MapLiteralCases ]]; then
     continue # The native generator was checked above.
   elif grep -q '^def main' "$script" && [[ " ${corpora[*]} " != *" $name "* ]]; then
     printf 'corpus script %s is not checked: add it to formal/scripts/check-corpora.sh\n' "$script" >&2
