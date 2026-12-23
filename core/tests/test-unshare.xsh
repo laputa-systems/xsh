@@ -170,14 +170,55 @@ test test_unshare_propagation_marks_the_new_mount_tree { |ctx|
   assert explicit.stdout == "private\n"
 }
 
+pure procfs_mount_refused(ran: Ran) -> Bool {
+  ! ran.signaled and ran.status == 90 and ran.stdout == "procfs mount refused\n" and ran.stderr == ""
+}
+
+# The applet reports mount errors as text. First qualify the same mount in a
+# private, forked PID namespace with the typed kernel operation. A later
+# applet or child failure is not evidence of an unavailable host capability.
+proc require_procfs_mount(ctx: TestContext, target: Path) [fs, process, error] -> Result[Bool] {
+  let probe = program(ctx, "procfs-capability.xsh", """
+proc mount_probe(target: Path) -> Result[Unit] {
+  match linux.mount(b"proc", target, fstype: "proc", options: ["nosuid", "noexec", "nodev"]) {
+    Ok(_) => Ok()
+    Err(failure) => {
+      if failure.errno == 1 {
+        print "procfs mount refused"
+        exit 90
+      }
+      Err(failure)
+    }
+  }
+}
+mount_probe(fp"{args[0]}")?
+""")
+  let ran = invoke(ctx, ["-r", "-p", "-f", "-m", ctx.xsh_bin.display(), probe.display(), target.display()])?
+  if procfs_mount_refused(ran) {
+    test.skip("procfs cannot be mounted in this environment")
+    return false
+  }
+  assert ran.status == 0 and ran.stdout == "" and ran.stderr == "", f"procfs capability probe failed ({ran.status}): {ran.stdout}{ran.stderr}"
+  true
+}
+
+test test_unshare_mount_proc_skip_requires_typed_receipt { |ctx|
+  requires.linux_kernel("namespaces are Linux-only")
+  let unrelated = program(ctx, "unrelated.xsh", "proc fail() -> Result[Unit] { Err(error.failure(\"mount /proc failed: Operation not permitted\")) }\nfail()?\n")
+  let failed = invoke(ctx, [ctx.xsh_bin.display(), unrelated.display()])?
+  assert failed.status == 3 and "mount /proc failed: Operation not permitted" in failed.stderr, failed.stderr
+  assert ! procfs_mount_refused(failed)
+  let status_only = program(ctx, "status.xsh", "exit 90\n")
+  assert ! procfs_mount_refused(invoke(ctx, [ctx.xsh_bin.display(), status_only.display()])?)
+  let receipt_only = program(ctx, "receipt.xsh", "print \"procfs mount refused\"\n")
+  assert ! procfs_mount_refused(invoke(ctx, [ctx.xsh_bin.display(), receipt_only.display()])?)
+}
+
 test test_unshare_mount_proc_shows_the_new_pid_namespace { |ctx|
   guard require_user_namespaces(ctx) else { return }
+  guard require_procfs_mount(ctx, p"/proc") else { return }
   let probe = program(ctx, "proc.xsh", "print fp\"/proc/self/stat\".read_text()?.fields()[0]\n")
   let ran = invoke(ctx, ["-r", "-p", "-f", "--mount-proc", ctx.xsh_bin.display(), probe.display()])?
-  if ran.status != 0 and ran.stderr.find("mount /proc failed") != null {
-    test.skip("procfs cannot be mounted in this environment")
-    return
-  }
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "1\n", ran.stdout
 }
@@ -185,15 +226,12 @@ test test_unshare_mount_proc_shows_the_new_pid_namespace { |ctx|
 test test_unshare_mount_proc_accepts_a_directory { |ctx|
   guard require_user_namespaces(ctx) else { return }
   let dir = test.temp_dir(ctx, name: "procdir")?
+  guard require_procfs_mount(ctx, dir) else { return }
   let probe = program(ctx, "procdir.xsh", f"print fp\"{dir}/self/stat\".read_text()?.fields()[0]\n")
   let missing = invoke(ctx, ["-r", "-m", f"--mount-proc={dir}/absent", "true"])?
   assert missing.status == 1
   assert missing.stderr == f"unshare: mount {dir}/absent failed: No such file or directory\n"
   let ran = invoke(ctx, ["-r", "-p", "-f", f"--mount-proc={dir}", ctx.xsh_bin.display(), probe.display()])?
-  if ran.status != 0 and ran.stderr.find("failed: Operation not permitted") != null {
-    test.skip("procfs cannot be mounted in this environment")
-    return
-  }
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "1\n", ran.stdout
 }
