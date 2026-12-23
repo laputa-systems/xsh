@@ -20,6 +20,8 @@ PLANS = {
     },
     "execbits": {
         "root_files": [],
+        "root_links": [("link-svc", "../stray-target")],
+        "stray_dirs": ["stray-target"],
         "services": {
             "svc-dir": {"run": "dir", "depends": None},
             "svc-exec": {"run": 0o711, "depends": None},
@@ -36,6 +38,7 @@ PLANS = {
             "api": {"run": 0o755, "depends": "  db \n\n\tzeta\napha\nzeta\n"},
             "db": {"run": 0o755, "depends": None},
             "worker": {"run": 0o755, "depends": "api\nother\n"},
+            ".hidden": {"run": 0o755, "depends": "ghost\n"},
         },
         "argv": ["/work/services"],
         "usage": False,
@@ -59,6 +62,21 @@ PLANS = {
             "api": {"run": 0o644, "depends": None},
         },
         "argv": ["/work/services", "/work/extra"],
+        "usage": True,
+    },
+    "not-dir": {
+        "root_files": [],
+        "services": {},
+        "argv": ["/work/services"],
+        "usage": True,
+        "root_file": True,
+    },
+    "depends-link": {
+        "root_files": [],
+        "services": {
+            "api": {"run": 0o755, "depends": None, "depends_link": "run"},
+        },
+        "argv": ["/work/services"],
         "usage": True,
     },
 }
@@ -110,11 +128,20 @@ def findings(plan: dict) -> list[str]:
 
 def setup(variant: str, work: Path) -> Setup:
     plan = PLANS[variant]
+    if plan.get("root_file"):
+        write(work, "services", "not a directory\n")
+        return Setup(argv=list(plan["argv"]))
     root = work / "services"
     root.mkdir()
     root.chmod(ROOT_MODE)
     for name in plan["root_files"]:
         write(work, f"services/{name}", "x\n")
+    for name in plan.get("stray_dirs", []):
+        target = work / name
+        target.mkdir()
+        target.chmod(ROOT_MODE)
+    for name, target in plan.get("root_links", []):
+        symlink(work, f"services/{name}", target)
     for name, service in plan["services"].items():
         directory = root / name
         directory.mkdir()
@@ -130,6 +157,9 @@ def setup(variant: str, work: Path) -> Setup:
         depends = service["depends"]
         if depends is not None:
             write(work, f"services/{name}/depends", depends)
+        link = service.get("depends_link")
+        if link is not None:
+            symlink(work, f"services/{name}/depends", link)
     return Setup(argv=list(plan["argv"]))
 
 
