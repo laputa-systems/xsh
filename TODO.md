@@ -119,15 +119,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-192 · P3 · Repeated fused par-map stages create workers
-
-- **Area:** Runtime performance
-- **Where:** `eval_indexed_par_map_flat_map_reduce_by` in `src/runtime/eval/lowered_run/indexed_run/pipeline.rs`
-- **Problem:** Ordinary par-map stages run their workers on threads the calling thread keeps between stages (`src/runtime/worker_pool.rs`). The fused `par-map |> flat-map |> reduce-by` stage still starts and joins one scoped thread per worker in every stage. No known consumer repeats it.
-- **Recommendation:** Ordinary list `par-map` worker reuse landed in #959; residual fused par-map→reduce-by (or the identity-flat-map triple) still starts workers. Current Git-tree-verified census of 1,209 XSH/SX files in Laputa, XTS, BPOX and Buildlib found no reduce-by token; XSH tokei uses one fused stage per CLI invocation. Keep the remainder demand-driven until a real repeated fused consumer justifies worker-pool machinery and matched performance evidence.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling
