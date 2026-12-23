@@ -1223,7 +1223,7 @@ impl Checker {
             message,
             code,
             format!(
-                "no module is loaded as `{module}`; load it with `use {module}` at the top of the file, or write the name that its `use` gives it"
+                "no module is loaded as `{module}`; add `use {module}` at the top of the file, or write the name that its `use` gives it"
             ),
         );
     }
