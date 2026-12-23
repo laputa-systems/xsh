@@ -17,6 +17,7 @@
     "failure",
     "checks-error",
     "deployments-error",
+    "create-error",
     "usage"
   ],
   "exit_codes": [

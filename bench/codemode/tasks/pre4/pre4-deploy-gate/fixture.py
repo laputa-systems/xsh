@@ -4,7 +4,8 @@ from pathlib import Path
 from fixtures import Outcome, Setup, Verdict, duplicate_writes, peak_in_flight, rejected_inputs, stdout_json
 
 # checks: (name, status, conclusion); approvals: (user, state); deployments: list of ids.
-# checks_error / approvals_error / deployments_error name a failing call, or None.
+# checks_error / approvals_error / deployments_error name a failing read, or None.
+# create_error, when present, names a failing create.
 PLANS = {
     "public": {
         "commit": "c-200",
@@ -84,6 +85,17 @@ PLANS = {
         "approvals_error": None,
         "deployments_error": "Conflict",
     },
+    "create-error": {
+        "commit": "c-207",
+        "checks": [("build", "completed", "success")],
+        "approvals": [("alice", "approved"), ("bob", "approved")],
+        "deployments": [],
+        "created": "dep-7",
+        "checks_error": None,
+        "approvals_error": None,
+        "deployments_error": None,
+        "create_error": "Unavailable",
+    },
     "usage": {
         "commit": "c-200",
         "checks": [("build", "completed", "success")],
@@ -151,6 +163,9 @@ def expected(plan: dict) -> tuple[list[tuple[str, dict]], dict, int]:
         deployment = plan["deployments"][0]
     else:
         calls.append(("deployments.create", {"commit": commit}))
+        if "create_error" in plan:
+            result = {"allowed": False, "reasons": [], "deployment": None, "error": plan["create_error"]}
+            return calls, result, 5
         deployment = plan["created"]
     result = {"allowed": True, "reasons": [], "deployment": deployment, "error": None}
     return calls, result, 0
@@ -192,10 +207,14 @@ def setup(variant: str, work: Path) -> Setup:
             "input": {"commit": commit},
             "results": [deployments_result],
         })
+        if "create_error" in plan:
+            create_result = failure(plan["create_error"])
+        else:
+            create_result = {"output": {"id": plan["created"]}}
         responses.append({
             "capability": "deployments.create",
             "input": {"commit": commit},
-            "results": [{"output": {"id": plan["created"]}}],
+            "results": [create_result],
         })
     return Setup(argv=list(plan.get("argv", [commit])), responses=responses)
 
