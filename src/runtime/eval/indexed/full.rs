@@ -976,6 +976,7 @@ struct InstructionMarks {
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
     hand_overs: Box<[std::sync::atomic::AtomicU8]>,
+    captures_variables: std::sync::OnceLock<bool>,
     field_spellings: Arc<PreparedFieldSpellings>,
 }
 
@@ -1001,7 +1002,7 @@ impl InstructionMarks {
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
         let unknown = || (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
         let (inline_exprs, hand_overs) = (unknown(), unknown());
-        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, field_spellings }
+        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, captures_variables: std::sync::OnceLock::new(), field_spellings }
     }
 
     #[inline]
@@ -5209,7 +5210,7 @@ impl<'a> FullFunctionView<'a> {
                         "capture owner differs from its binding identity",
                     ));
                 }
-                Some(identity)
+                Some(Arc::new(identity))
             };
             decoded_captures.push(LoweredTopLevelSlot {
                 name: Name::intern(self.program.store.string(capture.name)?),
@@ -5476,7 +5477,7 @@ impl<'a> FullDriverStepView<'a> {
                 checked_type: is_builtin.then_some(type_fact),
                 binding_identity: None,
                 runtime_identity: (slot.binding_identity != IR_NONE)
-                    .then(|| self.program.runtime_binding_identity(slot.binding_identity))
+                    .then(|| self.program.runtime_binding_identity(slot.binding_identity).map(Arc::new))
                     .transpose()?,
                 mutable: slot.flags & DRIVER_SLOT_MUTABLE != 0,
                 use_span: None,
@@ -58757,12 +58758,12 @@ pure apply() -> Int {
                 if invalid_view {
                     hook.indexed_body.driver_step = usize::MAX;
                 }
-                evaluator.indexed_root_slots = Some(crate::runtime::eval::IndexedRootSlots {
+                evaluator.indexed_root_slots = Some(Box::new(crate::runtime::eval::IndexedRootSlots {
                     faults: Vec::new(),
                     address: 123,
                     scope_revision: 456,
                     bindings: Vec::new(),
-                });
+                }));
                 let error = evaluator.execute_signal_hook(&hook).unwrap_err();
                 if invalid_view {
                     assert_eq!(error.kind, "indexed-ir");

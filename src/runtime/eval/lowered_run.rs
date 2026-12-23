@@ -8302,19 +8302,6 @@ impl Evaluator {
         header.script_argument_word.is_some_and(|word| self.script_arguments.matches_word(word))
     }
 
-    fn refresh_mutable_lowered_captures(
-        &mut self,
-        lowered: &FunctionHeader,
-        slots: &mut [LoweredValue],
-        call_span: Span,
-    ) -> Result<(), RuntimeError> {
-        let mutable = lowered.captures.iter().filter(|capture| capture.mutable);
-        for (slot, value) in self.lowered_values_of_captures(mutable, call_span)? {
-            slots[slot] = value;
-        }
-        Ok(())
-    }
-
     #[inline]
     fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
         if header.captures.is_empty() { return Ok(()); }
@@ -8329,16 +8316,8 @@ impl Evaluator {
         lowered: &FunctionHeader,
         call_span: Span,
     ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
-        self.lowered_values_of_captures(&lowered.captures, call_span)
-    }
-
-    fn lowered_values_of_captures<'c>(
-        &self,
-        captures: impl IntoIterator<Item = &'c super::LoweredTopLevelSlot>,
-        call_span: Span,
-    ) -> Result<smallvec::SmallVec<[(usize, LoweredValue); 4]>, RuntimeError> {
         let mut values = smallvec::SmallVec::new();
-        for capture in captures {
+        for capture in &lowered.captures {
             let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
                 RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
                     .with_span(call_span)
@@ -8391,25 +8370,6 @@ impl Evaluator {
             values.push((capture.slot, value));
         }
         Ok(values)
-    }
-
-    fn write_back_lowered_captures(
-        &mut self,
-        lowered: &FunctionHeader,
-        slots: &[LoweredValue],
-        call_span: Span,
-    ) -> Result<(), RuntimeError> {
-        for capture in &lowered.captures {
-            if capture.mutable {
-                let value = slots[capture.slot].clone();
-                let identity = capture.runtime_identity.as_ref().ok_or_else(|| {
-                    RuntimeError::new("indexed-ir", "capture has no lexical binding identity")
-                        .with_span(call_span)
-                })?;
-                self.assign_binding_identity(identity, value, call_span)?;
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn take_lowered_slots(&mut self, slot_count: usize) -> Vec<LoweredValue> {

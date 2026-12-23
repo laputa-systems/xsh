@@ -684,7 +684,7 @@ impl ScriptArgumentWord {
     fn for_captures(captures: &[LoweredTopLevelSlot]) -> Option<Self> {
         let [capture] = captures else { return None; };
         if capture.kind != LoweredType::List
-            || !capture.runtime_identity.as_ref().is_some_and(RuntimeBindingIdentity::is_script_args)
+            || !capture.runtime_identity.as_ref().is_some_and(|identity| identity.is_script_args())
         {
             return None;
         }
@@ -1918,7 +1918,7 @@ struct LoweredTopLevelSlot {
     kind: LoweredType,
     checked_type: Option<Type>,
     binding_identity: Option<LoweredBindingIdentity>,
-    runtime_identity: Option<RuntimeBindingIdentity>,
+    runtime_identity: Option<Arc<RuntimeBindingIdentity>>,
     mutable: bool,
     use_span: Option<Span>,
 }
@@ -1934,39 +1934,47 @@ struct LoweredBindingIdentity {
 }
 
 struct RootBinding {
-    identity: RuntimeBindingIdentity,
+    identity: Arc<RuntimeBindingIdentity>,
     kind: LoweredType,
     index: usize,
     keys_revision: u64,
     write_revision: u64,
+    /// Whether the value came back from a call it was handed to, and still has
+    /// to be put in stored form once the script step ends.
+    unsettled: bool,
 }
 
 impl RootBinding {
     fn track(
         bindings: &mut Vec<Option<Self>>, slot: &LoweredTopLevelSlot,
-        identity: &RuntimeBindingIdentity, store: &BindingStore, keys_revision: u64, write_revision: u64,
+        identity: &Arc<RuntimeBindingIdentity>, store: &BindingStore, keys_revision: u64,
     ) {
         if bindings.len() <= slot.slot { bindings.resize_with(slot.slot + 1, || None); }
+        let (index, _, stored) = store.get_full(identity.as_ref()).expect("hydrated mutable root binding exists");
         bindings[slot.slot] = Some(Self {
-            identity: identity.clone(),
+            identity: Arc::clone(identity),
             kind: slot.kind,
-            index: store.get_index_of(identity).expect("hydrated mutable root binding exists"),
+            index,
             keys_revision,
-            write_revision,
+            write_revision: stored.revision,
+            unsettled: false,
         });
     }
 
     fn store_index(&mut self, store: &BindingStore, keys_revision: u64) -> Option<usize> {
         if self.keys_revision != keys_revision {
-            self.index = store.get_index_of(&self.identity)?;
+            self.index = store.get_index_of(self.identity.as_ref())?;
             self.keys_revision = keys_revision;
         }
         Some(self.index)
     }
 }
 
-// A driver owns slot copies of surrounding bindings. Script calls use scopes,
-// so their writes and direct slot writes must meet at each evaluation boundary.
+/// The script variables the running frame reads and writes through its slots.
+/// The binding store owns their values and each slot shares one: a write goes to
+/// the store with the slot, and a slot is reloaded once the store has moved on.
+/// The frame is a script step, a signal hook, or a function that captures a
+/// `var`. A call puts its own table in place of its caller's.
 struct IndexedRootSlots {
     address: usize,
     scope_revision: u64,
@@ -3952,7 +3960,7 @@ pub struct Evaluator {
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
     stream_consumer_program: Option<usize>,
-    indexed_root_slots: Option<IndexedRootSlots>,
+    indexed_root_slots: Option<Box<IndexedRootSlots>>,
     checked_storage_record: lowered_run::CheckedStorageRecord,
     scope_write_revision: u64,
     root_refresh_pending: bool,
@@ -5862,8 +5870,7 @@ impl Evaluator {
         self.binding_values = saved_binding_values;
         self.binding_graph_edges = saved_binding_graph_edges;
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
-        self.indexed_root_slots = saved_root_slots;
-        self.update_root_refresh_pending();
+        self.restore_root_slots(saved_root_slots);
         self.scopes = saved_scopes;
         result
     }
@@ -5906,7 +5913,7 @@ impl Evaluator {
             };
             slots[slot_info.slot] = Self::share_indexed_root_value(value);
             if slot_info.mutable {
-                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision, binding.revision);
+                RootBinding::track(&mut bindings, slot_info, identity, &self.binding_values, self.binding_keys_revision);
             }
         }
         let indexed_body = &hook.indexed_body;
@@ -5914,13 +5921,7 @@ impl Evaluator {
         let view = program
             .driver_step_view_absolute(indexed_body.driver_step)
             .map_err(|error| RuntimeError::new("indexed-ir", error.message.clone()).with_span(call_span))?;
-        self.indexed_root_slots = Some(IndexedRootSlots {
-            faults: Vec::new(),
-            address: slots.as_ptr() as usize,
-            scope_revision: self.scope_write_revision,
-            bindings,
-        });
-        self.root_refresh_pending = false;
+        self.bind_root_slots(&slots, bindings);
         let result = self.eval_indexed_body_as_signal_hook(
             view, indexed_body.body, &mut slots, call_span,
         );
@@ -8354,7 +8355,7 @@ impl Evaluator {
     }
 
     fn publish_binding_identity(&mut self, identity: &RuntimeBindingIdentity, binding: Binding) {
-        let value = self.internalize_stored_binding(identity, binding.value);
+        let value = self.internalize_stored_binding(identity, stored_binding_value(binding.value));
         self.binding_keys_revision = self.binding_keys_revision.wrapping_add(1);
         let bindings = Arc::make_mut(&mut self.binding_values);
         let revision = bindings.get(identity).map_or(0, |previous| {
@@ -8365,8 +8366,7 @@ impl Evaluator {
         bindings.insert(identity.clone(), Binding { revision, value, mutable: binding.mutable });
     }
 
-    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, value: LoweredValue) -> LoweredValue {
-        let mut value = stored_binding_value(value);
+    fn internalize_stored_binding(&mut self, identity: &RuntimeBindingIdentity, mut value: LoweredValue) -> LoweredValue {
         if self.binding_graph_edges.is_empty()
             && self.binding_namespace_leases.callback_count.load(std::sync::atomic::Ordering::Acquire) == 0
         { return value; }
@@ -8527,26 +8527,6 @@ impl Evaluator {
         value: LoweredValue,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        if let LoweredValue::SharedList(items) = &value
-            && let Some(Binding { mutable: true, value: LoweredValue::SharedList(stored), .. }) = self.binding_values.get(identity)
-            && Arc::ptr_eq(items, stored)
-        {
-            return Ok(());
-        }
-        // An Int carries no resources or binding edges. An exclusive map can
-        // validate and replace its entry through the same lookup.
-        if matches!(value, LoweredValue::Int(_))
-            && self.binding_graph_edges.is_empty()
-            && let Some(binding) = Arc::get_mut(&mut self.binding_values)
-                .and_then(|bindings| bindings.get_mut(identity))
-            && binding.mutable
-        {
-            binding.value = value;
-            binding.revision = binding.revision.wrapping_add(1);
-            self.root_refresh_pending = self.indexed_root_slots.is_some();
-            self.scope_write_revision = self.scope_write_revision.wrapping_add(1);
-            return Ok(());
-        }
         let Some(binding) = self.binding_values.get(identity).or_else(|| identity.is_script_args().then_some(&self.script_arguments.binding)) else {
             return Err(RuntimeError::new(
                 "unknown-name",

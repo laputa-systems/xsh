@@ -1,4 +1,4 @@
-//! Which reads of a function's slot may take the value instead of sharing it.
+//! Which reads of a slot may take the value instead of sharing it.
 //!
 //! A record, list or map is changed in place only while one reference holds
 //! it. `state = step(state)` and `var next = state` in `step` each leave a
@@ -8,15 +8,24 @@
 use super::schema::{ExprView, StmtView};
 use super::static_calls::StaticArgument;
 use super::wire_shape::{PayloadShape, WordRole};
-use super::{ExecutableOwner, FullExecution, FullStore, FullTag, IrData};
+use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
 use crate::syntax::node::AssignOp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
 const KEEPS: u8 = 1;
 const HANDS_OVER: u8 = 2;
 
+impl super::FullProgram {
+    /// Whether a function of this program reads or writes a `var` it captures.
+    pub(in crate::runtime::eval) fn has_captured_variables(&self) -> bool {
+        let store = &self.store;
+        let marks = store.in_place.get().expect("verified full IR has an in-place mark table");
+        *marks.captures_variables.get_or_init(|| store.captures.iter().any(|capture| capture.slot_and_flags & (1 << 31) != 0))
+    }
+}
+
 impl FullExecution<'_> {
-    /// Whether nothing reads the slot that parameter read `instruction` names
+    /// Whether nothing reads the slot that slot read `instruction` names
     /// between this read and the slot's next write, on any path.
     #[inline]
     pub(in crate::runtime::eval) fn hands_over(&self, instruction: u32) -> bool {
@@ -40,23 +49,23 @@ impl FullExecution<'_> {
     }
 
     fn find_hand_overs(&self) -> Option<Vec<u32>> {
-        let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(self.owner).ok()? else { return None };
         let store = self.store();
-        let view = self.program().function_view_at(function.index())?;
-        let header = view.header().ok()?;
-        if header.captures.iter().any(|capture| capture.mutable) { return None; }
         let mut found = Vec::new();
-        // A parameter that the whole function names once, where its body can
-        // run only once, has no other reader.
-        for (instruction, slot) in self.reads_outside_loops(function.index())? {
-            if (slot as usize) < header.params.len() && slot_words(store, self.instruction_range.clone(), slot)? == 1 {
-                found.push(instruction);
+        if let ExecutableOwner::Function(function) = ExecutableOwner::from_raw(self.owner).ok()? {
+            // A parameter that the whole function names once, where its body
+            // can run only once, has no other reader.
+            let view = self.program().function_view_at(function.index())?;
+            let params = view.header().ok()?.params.len();
+            for (instruction, slot) in self.reads_outside_loops(function.index())? {
+                if (slot as usize) < params && slot_words(store, self.instruction_range.clone(), slot)? == 1 {
+                    found.push(instruction);
+                }
             }
         }
-        // `slot = call(slot)` writes the slot before anything else in the
-        // function runs, unless a failure or a timeout can be caught, or a
+        // `slot = call(slot)` writes the slot before anything else that names
+        // it runs, unless a failure or a timeout can be caught, or a
         // statement run again, inside it, or an argument leaves for the rest
-        // of the function without making the call.
+        // of the body without making the call.
         let tags = &store.tags[self.instruction_range.clone()];
         if tags.iter().any(|tag| matches!(
             tag,
@@ -74,6 +83,7 @@ impl FullExecution<'_> {
                 call = value.raw();
             }
             if !store.tags.get(call as usize)?.is_static_call() { continue; }
+            if !self.only_reader_is_owner(slot)? { continue; }
             let slot = slot as u32;
             for argument in &self.static_call(call).ok()?.arguments {
                 if let StaticArgument::Expression { instruction, splice: false } = argument
@@ -85,6 +95,21 @@ impl FullExecution<'_> {
             }
         }
         Some(found)
+    }
+
+    /// Whether no code outside this function or script step can read `slot`,
+    /// during a call it makes or after one that fails.
+    fn only_reader_is_owner(&self, slot: usize) -> Option<bool> {
+        let store = self.store();
+        let step = match ExecutableOwner::from_raw(self.owner).ok()? {
+            ExecutableOwner::Function(_) => return Some(store.mutable_outer_slot(self.owner, slot).ok()?.is_none()),
+            ExecutableOwner::Driver(step) => store.driver_steps.get(step)?,
+        };
+        let slots = store.driver_slots.get(step.slots.bounds(store.driver_slots.len())?)?;
+        Some(slots.iter().filter(|bound| bound.slot as usize == slot && bound.binding_identity != IR_NONE).all(|bound| {
+            !store.captures.iter().any(|capture| capture.binding_identity == bound.binding_identity)
+                && !store.driver_steps.iter().any(|step| step.tag == FullDriverTag::Defer)
+        }))
     }
 
     /// The parameter reads the function's body reaches without entering
