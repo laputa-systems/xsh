@@ -825,8 +825,7 @@ test test_archive_lists_a_process_stream_by_draining_bodies_within_the_budget { 
   let root = test.temp_dir(ctx, name: "archive-stream-list")?
   let source = fp"{root}/source"
   source.mkdir()
-  let line = repeated("a", 1023)
-  run "sh" "-c" "yes \"$1\" | head -c 12582912 > \"$2\"" "sh" $line fp"{source}/huge.txt"
+  run "sh" "-c" "head -c 12582912 /dev/zero | tr '\\0' a > \"$1\"" "sh" fp"{source}/huge.txt"
   let big = fp"{root}/big.tar"
   archive.create(big, source, [p"."], .Tar)
   let drained = run.stream --bytes cat $big
