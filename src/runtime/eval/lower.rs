@@ -765,6 +765,42 @@ impl<'a> CompactRootScope<'a> {
         self
     }
 
+    /// Checked call sites in root tests that this dynamic program will not lower.
+    pub(in crate::runtime::eval) fn omitted_root_test_calls(&self, program: &ArenaProgram, bodies: &CompactBodyFacts) -> FxHashSet<ExprId> {
+        let mut calls = FxHashSet::default();
+        if self.test_only_functions.is_empty() { return calls; }
+        let arena = &program.arena;
+        let mut pending = arena.stmt_ids(self.root_statements)
+            .filter_map(|statement| reachable_imports::module_function_definition(program, statement))
+            .filter(|definition| self.test_only_functions.contains(definition))
+            .map(|definition| ArenaChild::Block(arena.function_def(definition).body))
+            .collect::<Vec<_>>();
+        let mut visited = FxHashSet::default();
+        while let Some(child) = pending.pop() {
+            // The source and core views may share a body or expression.
+            if !visited.insert(child) { continue; }
+            let mut push = |child| pending.push(child);
+            match child {
+                ArenaChild::Stmt(statement) => {
+                    if matches!(arena.stmt_kind(statement), ArenaStmtKind::Sugar { .. }) {
+                        arena.for_each_stmt_child(statement, SugarView::Source, &mut push);
+                    }
+                    arena.for_each_stmt_child(statement, SugarView::Core, push);
+                }
+                ArenaChild::Expr(expression) => {
+                    if bodies.selected_function_calls.contains_key(&expression) { calls.insert(expression); }
+                    arena.for_each_expr_child(expression, push);
+                }
+                ArenaChild::Block(block) => arena.for_each_block_child(block, push),
+                ArenaChild::Pattern(pattern) => arena.for_each_pattern_child(pattern, push),
+                ArenaChild::BindingTarget(target) => arena.for_each_binding_target_child(target, push),
+                ArenaChild::AssignTarget(target) => arena.for_each_assign_target_child(target, push),
+                ArenaChild::TypeExpr(ty) => arena.for_each_type_expr_child(ty, push),
+            }
+        }
+        calls
+    }
+
     /// The scope of one module's unit: every function of `root`, with the
     /// module closure it imports. `None` when a linked import escapes.
     pub(in crate::runtime::eval) fn unit(
