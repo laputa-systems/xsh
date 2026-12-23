@@ -833,23 +833,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-613 · P3 · A proc that ends in `if`/`else` calls that can fail gets no inferred `error` effect
-
-- **Area:** Checker, effects
-- **Where:** effect inference in `src/sema/check/infer_effects.rs`
-- **Problem:** The loader refuses `work` with `executable operation requires effect error outside its owner contract`. It loads with `[error]` written on `work`, or with only one of the two calls.
-
-  ```xsh
-  error Step = Bad(message: Str)
-  proc step(fail: Bool) { if fail { return Err(Step.Bad("stopped")) } }
-  proc work(flag: Bool) { if flag { step(true) } else { step(false) } }
-  print "x"
-  ```
-
-- **Recommendation:** Give an `if` in tail position the effects of both branch calls. Keep the test that a proc with a declared bound that lacks `error` is refused.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-614 · P3 · A method on a top-level list with no known item type is refused at load
 
 - **Area:** Checker, inference
