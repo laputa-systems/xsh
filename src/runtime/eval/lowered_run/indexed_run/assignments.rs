@@ -85,13 +85,76 @@ pub(super) fn validate_indexed_assignment(
     span: Span,
 ) -> Result<(), RuntimeError> {
     if !value_matches_static_type(ValueView::Lowered(value), &check.ty) {
-        return Err(RuntimeError::new(
-            "type-error",
-            format!("assignment violates UInt constraint in {}", check.name),
-        )
-        .with_span(span));
+        return Err(assignment_constraint_error(check, span));
     }
     Ok(())
+}
+
+fn assignment_constraint_error(check: &LoweredTypeCheck, span: Span) -> RuntimeError {
+    RuntimeError::new(
+        "type-error",
+        format!("assignment violates UInt constraint in {}", check.name),
+    )
+    .with_span(span)
+}
+
+/// For an owned function slot, check both halves of a UInt list before
+/// editing its record field. The checked-list receipt is for this backing
+/// and this type only; a changed or unrecognized prefix is checked again.
+/// Return the operand unchanged when this is not that exact operation.
+pub(super) fn append_checked_local_record_list(
+    root: &mut LoweredValue,
+    path: &[ResolvedAssignStep],
+    op: AssignOp,
+    value: LoweredValue,
+    singleton: bool,
+    check: &LoweredTypeCheck,
+    span: Span,
+) -> Result<Option<LoweredValue>, RuntimeError> {
+    use super::super::{
+        ACCEPTED_CONTAINER_MIN_LEN, CheckedRecord, lowered_value_fits, remember_accepted,
+    };
+    let [ResolvedAssignStep::Field(field)] = path else {
+        return Ok(Some(value));
+    };
+    let crate::sema::types::Type::List(item) = &check.ty else {
+        return Ok(Some(value));
+    };
+    if !matches!(item.as_ref(), crate::sema::types::Type::UInt)
+        || !matches!(root, LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+    {
+        return Ok(Some(value));
+    }
+    let Some(current) = lowered_record_field(root, *field) else {
+        return Ok(Some(value));
+    };
+    if !indexed_assignment_takes_target(current, op, &value, singleton) {
+        return Ok(Some(value));
+    }
+    let suffix_type = if singleton { item.as_ref() } else { &check.ty };
+    if !lowered_value_fits(current, &check.ty) || !lowered_value_fits(&value, suffix_type) {
+        return Err(assignment_constraint_error(check, span));
+    }
+
+    let mut suffix = if singleton {
+        vec![value]
+    } else {
+        value.into_list_items().expect("checked list append operand")
+    };
+    let target = super::super::super::lowered_ops::lowered_record_field_mut(root, *field, span)?;
+    if let LoweredValue::List(items) = target {
+        *target = LoweredValue::SharedList(Arc::new(std::mem::take(items)));
+    }
+    let LoweredValue::SharedList(items) = target else {
+        unreachable!("checked append target was a list")
+    };
+    crate::runtime::eval::append_shared_list(items, &mut suffix);
+    if items.len() >= ACCEPTED_CONTAINER_MIN_LEN {
+        // Only membership in the same UInt type was checked on each side,
+        // so concatenation yields this exact, checked backing's type.
+        remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &check.ty);
+    }
+    Ok(None)
 }
 
 pub(super) fn checked_indexed_assignment(
@@ -304,4 +367,47 @@ pub(in crate::runtime::eval::lowered_run) fn lowered_shares_backing(left: &Lower
         }
         _ => false,
     }
+}
+
+#[cfg(test)]
+#[test]
+fn checked_owned_record_append_reuses_unique_list_and_detaches_real_snapshot() {
+    use crate::sema::types::Type;
+    crate::symbol::SymbolOwner::new().with_current(|| {
+        let field = Name::intern("items");
+        let check = LoweredTypeCheck {
+            ty: Type::List(Box::new(Type::UInt)),
+            name: Arc::from("List[UInt]"),
+            schema: None,
+        };
+        let mut initial = Vec::with_capacity(64);
+        initial.resize(16, LoweredValue::Int(1));
+        let initial_backing = initial.as_ptr();
+        let mut record = LoweredValue::RecordVec(Arc::new(vec![(field, LoweredValue::List(initial))]));
+        let path = [ResolvedAssignStep::Field(field)];
+        let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+        let append = |record: &mut LoweredValue, n| {
+            append_checked_local_record_list(
+                record, &path, AssignOp::Add, LoweredValue::Int(n), true, &check, span,
+            )
+        };
+        let list = |record: &LoweredValue| {
+            let Some(LoweredValue::SharedList(items)) = lowered_record_field(record, field) else {
+                panic!("checked append retains a shared backing for its receipt");
+            };
+            (items.as_ptr(), items.len())
+        };
+        assert!(append(&mut record, 2).unwrap().is_none());
+        assert!(append(&mut record, 3).unwrap().is_none());
+        assert_eq!(list(&record), (initial_backing, 18));
+        let before_failure = list(&record);
+        assert_eq!(append(&mut record, -1).unwrap_err().kind, "type-error");
+        assert_eq!(list(&record), before_failure);
+
+        let snapshot = record.clone();
+        assert!(append(&mut record, 4).unwrap().is_none());
+        assert_eq!(list(&snapshot), (initial_backing, 18));
+        assert_eq!(list(&record).1, 19);
+        assert_ne!(list(&record).0, initial_backing);
+    });
 }
