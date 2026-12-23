@@ -6,7 +6,6 @@ use super::{
     Label, ModuleContractEntryKind, ModuleExportType, Span, Type, TypeAnnRef, TypeDefBody,
 };
 use crate::diagnostic::DiagnosticCode;
-use crate::sema::constants::UNKNOWN_TYPE_NAMESPACE;
 use crate::sema::records::standard_record_type;
 use crate::sema::wrapper_operation::{WrapperErrorContribution, WrapperRequirementKind};
 use crate::symbol::{Name, Symbol};
@@ -1203,8 +1202,8 @@ impl Checker {
         let Some(types) = self.type_namespaces.get(&namespace) else {
             self.error(
                 span,
-                UNKNOWN_TYPE_NAMESPACE,
-                DiagnosticCode::CheckUnknownType,
+                "unknown type namespace",
+                DiagnosticCode::CheckUnknownNamespace,
             );
             return Type::Invalid;
         };

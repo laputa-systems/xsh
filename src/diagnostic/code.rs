@@ -479,7 +479,8 @@ diagnostic_codes! {
         CheckUnknownMethod = "check.unknown-method", error, "Reject a method call the receiver type does not have";
         CheckUnknownModule = "check.unknown-module", error, "Reject `use` of an unknown module or a module path that is not a standard module";
         CheckUnknownModuleApi = "check.unknown-module-api", error, "Reject a call to a function the standard module does not provide";
-        CheckUnknownType = "check.unknown-type", error, "Reject a type name, type namespace, or exported type that does not exist";
+        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type qualified by a name that is not an imported module";
+        CheckUnknownType = "check.unknown-type", error, "Reject a type name or exported type that does not exist";
         CheckUnreachableMatchArm = "check.unreachable-match-arm", warning, "Warn about a `match` arm already covered by earlier unguarded patterns";
         CheckUnresolvedCall = "check.unresolved-call", error, "Reject a call to a pure function that does not resolve";
         CheckUnresolvedName = "check.unresolved-name", error, "Reject a reference to a name that does not resolve";

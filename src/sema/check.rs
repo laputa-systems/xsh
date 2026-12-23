@@ -3154,6 +3154,12 @@ impl Checker {
         self.scopes.pop();
     }
 
+    /// Whether this check already rejects the program, so a type left invalid
+    /// by an earlier error needs no second one.
+    pub(super) fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error)
+    }
+
     pub(crate) fn error(&mut self, span: Span, message: &str, code: DiagnosticCode) {
         if self.diagnostics.iter().any(|reported| {
             reported.code == Some(code)

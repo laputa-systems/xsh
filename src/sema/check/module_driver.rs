@@ -3,7 +3,6 @@ use super::{
     FunctionEffectFact, RecordConstructors, ResourceTransferFacts, UserModuleSig,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::sema::constants::UNKNOWN_TYPE_NAMESPACE;
 use crate::source::{SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
@@ -48,9 +47,7 @@ fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
         };
         let namespace = match diagnostic.code {
             Some(DiagnosticCode::CheckUnresolvedName) => sources.span_text(span),
-            Some(DiagnosticCode::CheckUnknownType) if diagnostic.message == UNKNOWN_TYPE_NAMESPACE => {
-                written.split_once('.').map(|(namespace, _)| namespace)
-            }
+            Some(DiagnosticCode::CheckUnknownNamespace) => written.split_once('.').map(|(namespace, _)| namespace),
             _ => None,
         };
         let Some(namespace) = namespace else { continue };
@@ -60,7 +57,7 @@ fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
             .is_some_and(|member| member.starts_with(|first: char| first.is_ascii_alphabetic()));
         if qualifies && noted.insert((span.source_id, namespace)) {
             diagnostic.notes.push(format!(
-                "nothing named `{namespace}` is in scope; if it is the module `{namespace}.xsh` beside this file, import it with `use {namespace}`"
+                "`{namespace}` is not an imported module; to use the module `{namespace}.xsh`, add `use {namespace}`"
             ));
         }
     }

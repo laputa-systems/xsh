@@ -716,7 +716,7 @@ for {address, value} in counts {
 print ${price}
 """,
       code: "check.unresolved-name",
-      cause: "import it with `use stock`",
+      cause: "add `use stock`",
       fix: "",
     },
     {
@@ -724,8 +724,8 @@ print ${price}
       source: r"""pure why(e: stock.StockError) -> Str { e.message }
 print "ready"
 """,
-      code: "check.unknown-type",
-      cause: "import it with `use stock`",
+      code: "check.unknown-namespace",
+      cause: "add `use stock`",
       fix: "",
     },
     {
