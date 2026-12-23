@@ -1865,7 +1865,7 @@ impl<'a> Parser<'a> {
             );
             if self.source[gap.range()].trim().is_empty() {
                 let closing = self.previous_span();
-                let joined = format!("{} {}", &self.source[closing.range()], &self.source[keyword.range()]);
+                let joined = format!("{} {}", &self.source[closing.range()], if is_elif { "else if" } else { "else" });
                 diagnostic = diagnostic.with_edit(
                     self.source,
                     FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),
