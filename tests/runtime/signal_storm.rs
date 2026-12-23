@@ -529,7 +529,9 @@ fn check_cleanup_sequence(
         }
         _ => expected,
     };
-    let matches_prefix = markers.len() <= ran.len() && markers.iter().zip(ran).all(|(marker, want)| marker == want);
+    let has = |label: &str| markers.iter().any(|marker| marker == label);
+    let ran: Vec<&str> = ran.iter().copied().filter(|label| ready || *label != "outer-err" || has(label)).collect();
+    let matches_prefix = markers.len() <= ran.len() && markers.iter().zip(&ran).all(|(marker, want)| marker == want);
     if !matches_prefix {
         return Err(format!("cleanup order {markers:?} is not a prefix of {expected:?}"));
     }
@@ -702,6 +704,8 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err", "outer", "outer"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err"])).is_err());
     assert!(check_cleanup_sequence(&plan, true, true, &owned(scenario.completed_sequence())).is_err());
+    assert!(check_cleanup_sequence(&plan, true, false, &owned(&["outer"])).is_ok());
+    assert!(check_cleanup_sequence(&plan, true, false, &owned(&["outer", "outer-err"])).is_err());
 
     let injection = Injection { signal: libc::SIGINT, after: Duration::ZERO };
     let hooked = Plan { scenario: Scenario::SignalHook, first: Some(injection), second: Some(injection), ..plan };
@@ -712,6 +716,7 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     let single = Plan { second: None, ..hooked };
     assert!(check_cleanup_sequence(&single, true, true, &owned(&["outer-err", "outer"])).is_err());
     assert!(check_cleanup_sequence(&single, true, false, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&single, true, false, &owned(&["hook", "outer"])).is_ok());
     assert!(check_cleanup_sequence(&single, true, true, &owned(&["hook", "outer-err", "outer"])).is_ok());
 }
 
