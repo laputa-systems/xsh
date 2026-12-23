@@ -3704,6 +3704,18 @@ impl IndexedStageEngine {
             .and_then(|active| active.pending_map_error_item())
     }
 
+    /// An ordinary suspended map over already materialized input owns no
+    /// producer to cancel. Other stage owners keep their own failure routing.
+    pub(super) fn pending_materialized_map_error(&self) -> bool {
+        self.materialized.is_none()
+            && self.active.as_ref().is_some_and(|active| {
+                matches!(&active.items, Some(IndexedPipelineItems::Materialized(_)))
+                    && active.pending_map_error_item().is_some()
+                    && !active.awaiting_preflight && active.callback_result.is_none()
+                    && !active.stopped && !active.finished
+            })
+    }
+
     pub(super) fn pending_item_error(&self) -> Option<(&'static str, usize)> {
         self.pending_map_error_item()
             .map(|item_index| ("map", item_index))
