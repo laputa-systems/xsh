@@ -335,11 +335,23 @@ impl Checker {
                         | ("is_empty", RuntimeOp::ListIsEmpty, Type::Bool) => args.is_empty(),
                         ("join", RuntimeOp::TextJoin, Type::Str) => matches!(args,
                             [] | [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
+                        ("push", RuntimeOp::ListPush, Type::List(_)) => {
+                            // A directly constructed [].push(value) already
+                            // establishes its own element contract.
+                            !matches!(arena.arena.expr_kind(base), crate::syntax::arena::ArenaExprKind::List(_))
+                                && matches!(args, [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }])
+                        }
+                        ("extend", RuntimeOp::ListExtend, Type::List(_)) => matches!(args,
+                            [ArenaCallArg { kind: ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }, .. }]),
                         _ => false,
                     }
                 })
             {
-                self.note_script_empty_list_method(arena, base, span, name == "join");
+                if matches!(name, "push" | "extend") {
+                    self.note_nested_empty_list_update(arena, base, span);
+                } else {
+                    self.note_script_empty_list_method(arena, base, span, name == "join");
+                }
             }
             return result;
         }
