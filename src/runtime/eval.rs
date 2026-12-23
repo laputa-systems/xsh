@@ -5447,6 +5447,22 @@ impl Evaluator {
         Ok(())
     }
 
+    /// The checkpoint a long stage or materialization takes between bounded
+    /// amounts of work: a deadline, a stopped worker or a signal ends it with
+    /// the failure that unwinds the expression.
+    #[cold]
+    #[inline(never)]
+    pub(super) fn stage_checkpoint(&mut self, span: Span) -> Result<(), RuntimeError> {
+        self.service_pending_signal(span)?;
+        self.shutdown_abort(span)
+    }
+
+    /// Whether a deadline, an armed hook or a stage owner can interrupt this
+    /// evaluator, so work it runs in one piece has to stay short.
+    pub(super) fn expects_interruption(&self) -> bool {
+        !self.within_deadlines.is_empty() || !self.signal_hooks.is_empty() || self.stage_abandoned.is_some()
+    }
+
     pub(super) fn blocking_wait_abort(&self, span: Span) -> Result<(), RuntimeError> {
         if !self.signal_state.shutdown_complete {
             return Ok(());

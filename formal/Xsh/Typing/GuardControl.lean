@@ -1,4 +1,5 @@
 import Xsh.Typing.Assignability
+import Xsh.Core.EffectPredicates
 
 /-! SPEC §8.6 for concrete guard operands and ordinary lexical transfers.
     Inference and narrowing supply the checked operand type. The flow fragment
@@ -15,6 +16,7 @@ inductive Diagnostic where
   | ifCondition | dynamicBoundary | guardBinding | guardFallthrough
   | blockParams | handlerBlockParams | typeMismatch
   | irrefutablePatternCondition | loopControl | deferControlFlow | returnOutsideCallable | unresolvedName
+  | pureRun | effectViolation
   deriving DecidableEq
 
 def Diagnostic.code : Diagnostic → String
@@ -30,6 +32,8 @@ def Diagnostic.code : Diagnostic → String
   | .deferControlFlow => "check.defer-control-flow"
   | .returnOutsideCallable => "check.return-outside-callable"
   | .unresolvedName => "check.unresolved-name"
+  | .pureRun => "check.pure-run"
+  | .effectViolation => "check.effect-violation"
 
 inductive Scope where
   | block | loop | callable | cleanup
@@ -165,6 +169,52 @@ theorem cleanup_adds_return_error (outer : List Scope) :
 theorem script_return_inside_cleanup_has_both_errors :
     checkTransfer [.block, .cleanup] .returnValue =
       [.returnOutsideCallable, .deferControlFlow] := rfl
+
+/-- The local context for a deliberate exit: a script and an inferred
+    procedure admit the operation, as does a clause covering process.
+    The clause and accumulated lexical exclusions use the existing effect
+    lattice. The status expression is assumed already checked. -/
+inductive ExitContext where
+  | script | inferredProcedure | declaredProcedure (clause : List Xsh.Syntax.Effect) | pureFunction
+
+def checkExitEffect (context : ExitContext) (excluded : List Xsh.Syntax.Effect) : List Diagnostic :=
+  let excludedHere := (EffectSet.ofList excluded).prohibited.contains .process
+  match context with
+  | .pureFunction => [.pureRun]
+  | .declaredProcedure clause =>
+    if !(EffectSet.ofList clause).permissionClosure.contains .process || excludedHere then
+      [.effectViolation] else []
+  | _ => if excludedHere then [.effectViolation] else []
+
+def checkExplicitExit (context : ExitContext) (excluded : List Xsh.Syntax.Effect)
+    (status : Ty) : List Diagnostic :=
+  checkExitEffect context excluded ++
+    (if status == .primitive .any then [.dynamicBoundary]
+     else if fits "ProcessError" status (.primitive .integer) then [] else [.typeMismatch])
+
+theorem exit_pure_always_rejects (excluded : List Xsh.Syntax.Effect) :
+    checkExitEffect .pureFunction excluded = [.pureRun] := rfl
+
+theorem exit_missing_clause_is_not_double_reported (excluded : List Xsh.Syntax.Effect) :
+    checkExitEffect (.declaredProcedure []) excluded = [.effectViolation] := by
+  have absent : (EffectSet.ofList []).permissionClosure.contains .process = false := by
+    decide +kernel
+  simp [checkExitEffect, absent]
+
+theorem exit_declared_process_still_respects_exclusion :
+    checkExitEffect (.declaredProcedure [.process]) [.process] = [.effectViolation] := by
+  decide +kernel
+
+theorem exit_io_covers_process_but_does_not_exclude_it :
+    checkExitEffect (.declaredProcedure [.io]) [] = [] ∧
+    checkExitEffect (.declaredProcedure [.process]) [.io] = [] := by decide +kernel
+
+theorem exit_dynamic_status_requires_validation :
+    checkExplicitExit .script [] (.primitive .any) = [.dynamicBoundary] := by decide +kernel
+
+theorem exit_status_check_is_independent_of_effect :
+    checkExplicitExit .pureFunction [] (.primitive .string) = [.pureRun, .typeMismatch] := by
+  decide +kernel
 
 theorem guard_exit_statement_has_no_fallthrough (scopes : List Scope) :
     checkFallthrough scopes .exitScript = [] := rfl
