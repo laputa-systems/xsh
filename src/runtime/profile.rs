@@ -208,6 +208,8 @@ impl ScalarCallObserver for ScalarCallRecorder {
         self.record(None);
     }
 
+    fn recording_coverage(&self) -> bool { self.record_coverage }
+
     fn bool_coverage(&mut self, span: Span, value: Option<bool>) {
         if self.record_coverage { self.coverage.push(ScalarCoverageEvent::Bool(span, value)); }
     }
