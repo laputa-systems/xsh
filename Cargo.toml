@@ -114,6 +114,8 @@ rustix = { package = "laputa-rustix", version = "1.1.7", registry = "mycrates", 
 ] }
 sha1 = "0.11"
 sha2 = "0.11"
+pbkdf2 = { version = "0.13", default-features = false }
+digest = { version = "0.11", default-features = false, features = ["mac"] }
 sha3 = { version = "0.12.0", default-features = false, features = ["alloc"] }
 shake = "0.1.0"
 sm3 = { version = "0.5.0", default-features = false, features = ["alloc"] }

@@ -20,7 +20,7 @@ use crate::runtime::process::{timeval_ns,
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessStatus, RedirectionStream,
     ProcessGroupConfig, SpawnManagedOptions, SpawnOptions, cancel_managed, path_bytes, poll_managed,
     resolve_executable, run_capture_with_stderr_policy, run_inherit_with_policy,
-    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed_with_cancellation,
+    run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command_with_policy, spawn_managed_with_policy,
 };
 use crate::runtime::run::execute_run_with_policy;
 use crate::prepared_cache::Unread;
@@ -6680,6 +6680,16 @@ impl Evaluator {
                 let tag = lowered_bytes_arg(&values[2], "crypto.hmac_sha256_verify", span)?;
                 lowered_runtime_result(crypto_module::hmac_sha256_verify(key, message, tag, span).map(Value::Bool), span)?
             }
+            callable; RuntimeOp::CryptoPbkdf2HmacSha256 if values.len() == 4 => {
+                let password = lowered_bytes_arg(&values[0], "crypto.pbkdf2_hmac_sha256", span)?;
+                let salt = lowered_bytes_arg(&values[1], "crypto.pbkdf2_hmac_sha256", span)?;
+                let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
+                lowered_runtime_result(
+                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(|key| Value::Bytes(key.into())),
+                    span,
+                )?
+            }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;
                 let length = lowered_int_arg_or(values.get(2).cloned(), 0, "hash.digest_file", span)?;
@@ -7441,7 +7451,7 @@ impl Evaluator {
                 lowered_result_ok(LoweredValue::Unit)
             }
             callable; RuntimeOp::NetStart if values.len() == 1 => return self.eval_lowered_net_start_values(values, span),
-            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
+            callable; RuntimeOp::NetListen | RuntimeOp::NetConnect | RuntimeOp::NetOpen | RuntimeOp::NetHttpRead | RuntimeOp::NetTcpAccept | RuntimeOp::NetTcpRecv | RuntimeOp::NetTcpSend | RuntimeOp::NetTcpSendSome | RuntimeOp::NetWaitReady | RuntimeOp::NetTcpShutdown | RuntimeOp::NetTcpTlsAccept | RuntimeOp::NetTcpTlsConnect | RuntimeOp::NetUdpBind | RuntimeOp::NetUdpSendTo | RuntimeOp::NetUdpRecvFrom | RuntimeOp::NetSocketClose | RuntimeOp::NetSocketCloseIfOpen => return self.eval_lowered_net_socket(op, values, span),
             callable; RuntimeOp::SshConnect if values.len() == 1 => return self.eval_lowered_ssh_connect_values(values, span),
             callable; RuntimeOp::SshConnectAll if values.len() == 1 => return self.eval_lowered_ssh_connect_all_values(values, span),
             callable; RuntimeOp::SshExec if values.len() == 3 => return self.eval_lowered_ssh_exec_values(values, span),
@@ -9247,6 +9257,9 @@ impl Evaluator {
             self.last_status = Some(status);
         }
         self.trace_lowered_pipeline_end(span, &execution.end);
+        if let Some(error) = &execution.end.error {
+            self.launch_abort(error, span)?;
+        }
         self.blocking_wait_abort(span)?;
         let value = execution.value?;
         let value = lowered_value_from_runtime_any(&value).ok_or_else(|| {
@@ -9279,16 +9292,7 @@ impl Evaluator {
         self.trace_spawn_start(span, &invocation, options.detach);
         self.flush_shared_stdio();
         let profile_wait = self.profile.as_ref().map(|_| Instant::now());
-        let spawned = spawn_managed_with_cancellation(&invocation, managed_options, &mut || {
-            if self.due_within_deadline().is_some()
-                || self.stage_abandonment_pending()
-                || self.test_cancel_request() != super::TestCancelRequest::None
-            {
-                Some(libc::SIGTERM)
-            } else {
-                self.signal_ending_wait()
-            }
-        });
+        let spawned = spawn_managed_with_policy(&invocation, managed_options, self);
         self.profile_opaque("spawn", span, profile_wait, false);
         match spawned {
             Ok(child) => {
@@ -9307,13 +9311,20 @@ impl Evaluator {
                 )))
             }
             Err(error) => {
-                if error.kind == "canceled" {
-                    self.service_pending_signal(span)?;
-                    self.blocking_wait_abort(span)?;
-                }
+                self.launch_abort(&error, span)?;
                 Ok(ControlFlow::Continue(lowered_process_run_error(error.with_span(span))))
             }
         }
+    }
+
+    /// Raises what canceled a launch before its child started: the deadline
+    /// or signal, not the launch's own error, ends the expression.
+    fn launch_abort(&mut self, error: &RunError, span: Span) -> Result<(), RuntimeError> {
+        if error.kind == "canceled" && error.status.is_none() {
+            self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
+        }
+        Ok(())
     }
 
     fn eval_lowered_path_host_call(

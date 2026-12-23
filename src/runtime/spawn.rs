@@ -1678,7 +1678,7 @@ mod tests {
         command
             .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
             .stdout(ChildStdio::Piped);
-        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        crate::runtime::process::apply_redirections(&mut command, &redirections, &mut crate::runtime::process::DefaultCancellationPolicy).unwrap();
         let closes = command
             .plan
             .actions()
@@ -1729,7 +1729,7 @@ mod tests {
             .args(["-c", "if test -e /dev/fd/0; then printf open; else printf closed; fi"])
             .stdout(ChildStdio::Piped);
         crate::runtime::process::inherit_standard_streams(&mut command, 0b111, &redirections);
-        crate::runtime::process::apply_redirections(&mut command, &redirections).unwrap();
+        crate::runtime::process::apply_redirections(&mut command, &redirections, &mut crate::runtime::process::DefaultCancellationPolicy).unwrap();
         let closes = command
             .plan
             .actions()
@@ -1765,6 +1765,7 @@ mod tests {
             &[crate::runtime::process::ProcessRedirection::ChildClose {
                 stream: crate::runtime::process::RedirectionStream::Stderr,
             }],
+            &mut crate::runtime::process::DefaultCancellationPolicy,
         )
         .unwrap();
         let mut child = command.spawn().unwrap();
@@ -1782,6 +1783,7 @@ mod tests {
             &[crate::runtime::process::ProcessRedirection::ChildClose {
                 stream: crate::runtime::process::RedirectionStream::Stderr,
             }],
+            &mut crate::runtime::process::DefaultCancellationPolicy,
         )
         .unwrap();
         assert!(command.spawns_directly());

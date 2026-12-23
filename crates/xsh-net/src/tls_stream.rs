@@ -1,7 +1,11 @@
-use super::{Arc, CertificateDer, NetError, NetResult, Path, Read, Write, default_provider, fs, hardware_error, io};
+use super::{
+    Arc, CertificateDer, Duration, NetAgentKey, NetError, NetResult, Path, PathBuf, Read, ServerName, Write,
+    default_provider, fs, hardware_error, io, tls_config_for_key, trust,
+};
 use rustls::pki_types::PrivateKeyDer;
 use rustls::pki_types::pem::PemObject;
-use rustls::{ServerConfig, ServerConnection};
+use rustls::client::Resumption;
+use rustls::{ClientConnection, Connection, ServerConfig, ServerConnection};
 use std::net::{Shutdown, TcpStream};
 
 /// The TLS protocol version a server is limited to.
@@ -60,11 +64,56 @@ impl TlsServerCredentials {
     }
 
     /// Takes the server side of `socket`, which must be nonblocking.
-    pub fn accept(&self, socket: TcpStream) -> NetResult<TlsServerStream> {
+    pub fn accept(&self, socket: TcpStream) -> NetResult<TlsStream> {
         let connection = ServerConnection::new(Arc::clone(&self.0))
             .map_err(|error| NetError::new("net-tls", error.to_string()))?;
-        Ok(TlsServerStream { connection, socket, write_closed: false })
+        Ok(TlsStream { connection: connection.into(), socket, write_closed: false })
     }
+}
+
+/// Which certificates a client accepts from the server it connects to.
+#[derive(Clone, Debug)]
+pub struct TlsClientTrust {
+    /// The only roots to trust, in place of the system's.
+    pub ca_certificate: Option<PathBuf>,
+    /// The `SSL_CERT_FILE` of the caller's environment.
+    pub system_ca_file: Option<PathBuf>,
+}
+
+/// Takes the client side of `socket`, which must be nonblocking and connected
+/// to the server that `server_name`, a host name or an IP address, identifies.
+/// Certificates are checked as for an HTTPS request.
+pub fn tls_connect(socket: TcpStream, server_name: &str, trust: TlsClientTrust) -> NetResult<TlsStream> {
+    let name = ServerName::try_from(server_name.to_string())
+        .map_err(|error| NetError::new("net-tls", format!("{server_name}: {error}")))?;
+    let key = NetAgentKey {
+        pool: String::new(),
+        tls_verify: true,
+        ca_certificate: trust.ca_certificate,
+        system_ca_file: trust.system_ca_file,
+        max_idle_per_host: 0,
+        idle_timeout: Duration::ZERO,
+    };
+    let guard = Arc::new(trust::TrustGuard::new(&key)?);
+    let mut config = tls_config_for_key(&key, Arc::clone(&guard))?;
+    guard.check()?;
+    // Every session builds its own configuration, so no ticket could be used.
+    config.resumption = Resumption::disabled();
+    let connection = ClientConnection::new(Arc::new(config), name)
+        .map_err(|error| NetError::new("net-tls", error.to_string()))?;
+    Ok(TlsStream { connection: connection.into(), socket, write_closed: false })
+}
+
+/// Classifies a failed client handshake: `net-certificate` when the server's
+/// certificate was rejected, `net-tls` for any other protocol failure and
+/// `net-io` for a failure of the socket.
+pub fn client_handshake_error(error: &io::Error) -> NetError {
+    let kind = match super::rustls_failure(error) {
+        Some(rustls::Error::InvalidCertificate(_)) => "net-certificate",
+        Some(_) => "net-tls",
+        None => "net-io",
+    };
+    NetError::new(kind, error.to_string())
 }
 
 fn read_pem(path: &Path) -> NetResult<Vec<u8>> {
@@ -85,18 +134,18 @@ pub enum TlsStep<T> {
     WantWrite,
 }
 
-/// The server side of a TLS session over a nonblocking socket. No call blocks,
+/// Either side of a TLS session over a nonblocking socket. No call blocks,
 /// so the caller owns waiting, deadlines and cancellation. Dropping an
 /// established session tries once to tell the peer it ended.
-pub struct TlsServerStream {
-    connection: ServerConnection,
+pub struct TlsStream {
+    connection: Connection,
     socket: TcpStream,
     write_closed: bool,
 }
 
-impl std::fmt::Debug for TlsServerStream {
+impl std::fmt::Debug for TlsStream {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("TlsServerStream").field("socket", &self.socket).finish_non_exhaustive()
+        formatter.debug_struct("TlsStream").field("socket", &self.socket).finish_non_exhaustive()
     }
 }
 
@@ -114,7 +163,7 @@ impl Write for SendOnly<'_> {
     }
 }
 
-impl TlsServerStream {
+impl TlsStream {
     pub fn socket(&self) -> &TcpStream {
         &self.socket
     }
@@ -176,6 +225,26 @@ impl TlsServerStream {
         }
     }
 
+    /// Sends the start of `data` and returns how much of it the session took.
+    /// The host may not have accepted all of that yet: the next call on the
+    /// session goes on with it.
+    pub fn send_some(&mut self, data: &[u8]) -> io::Result<TlsStep<usize>> {
+        if self.write_closed {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "the write side is shut down"));
+        }
+        if !self.flush()? {
+            return Ok(TlsStep::WantWrite);
+        }
+        let count = self.connection.writer().write(data)?;
+        self.flush()?;
+        Ok(TlsStep::Done(count))
+    }
+
+    /// Whether `recv` has something to report without reading the socket.
+    pub fn has_unread(&self) -> bool {
+        !self.connection.wants_read()
+    }
+
     /// Ends the session and then the socket in the directions `how` names.
     pub fn shutdown(&mut self, how: Shutdown) -> io::Result<TlsStep<()>> {
         if how != Shutdown::Read {
@@ -196,7 +265,7 @@ impl TlsServerStream {
     }
 
     /// Whether every queued record reached the socket.
-    fn flush(&mut self) -> io::Result<bool> {
+    pub fn flush(&mut self) -> io::Result<bool> {
         while self.connection.wants_write() {
             match self.connection.write_tls(&mut SendOnly(&self.socket)) {
                 Ok(_) => {}
@@ -225,7 +294,7 @@ impl TlsServerStream {
     }
 }
 
-impl Drop for TlsServerStream {
+impl Drop for TlsStream {
     fn drop(&mut self) {
         if !self.connection.is_handshaking() && !self.write_closed {
             self.close_session();
@@ -238,10 +307,8 @@ impl Drop for TlsServerStream {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustls::pki_types::ServerName;
-    use rustls::{ClientConfig, ClientConnection, ProtocolVersion, RootCertStore, StreamOwned};
+    use rustls::{ClientConfig, ProtocolVersion, RootCertStore, StreamOwned};
     use std::net::TcpListener;
-    use std::path::PathBuf;
     use std::thread;
 
     fn fixture(name: &str) -> PathBuf {

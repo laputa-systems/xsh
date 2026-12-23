@@ -1,3 +1,31 @@
+type FifoRoute = {name: Str, body: Str}
+
+const FIFO_ROUTES: List[FifoRoute] = [
+  {name: "run input", body: "run cat < $fifo"},
+  {name: "run.text input", body: "run.text cat < $fifo"},
+  {name: "run.capture input", body: "run.capture --text cat < $fifo"},
+  {name: "run.stream input", body: "run.stream --text cat < $fifo |> count()"},
+  {name: "pipeline input", body: "run cat < $fifo | run cat"},
+  {name: "captured pipeline input", body: "run.text cat < $fifo | run cat"},
+  {name: "spawn input", body: "spawn run cat < $fifo"},
+  {name: "process.run input", body: "process.run(process.command_argv(\"cat\", [\"cat\"], stdin: fifo))"},
+  {name: "process.spawn input", body: "process.spawn(process.command_argv(\"cat\", [\"cat\"], stdin: fifo))"},
+  {name: "time.measure input", body: "time.measure(process.command_argv(\"cat\", [\"cat\"], stdin: fifo))"},
+  {name: "unix.exec input", body: "unix.exec(process.command_argv(\"cat\", [\"cat\"], stdin: fifo))"},
+  {name: "run output", body: "run echo hi > $fifo"},
+  {name: "run append", body: "run echo hi >> $fifo"},
+  {name: "run stderr", body: "run echo hi 2> $fifo"},
+  {name: "run stderr after a duplicate", body: "run echo hi >& 2 2> $fifo"},
+  {name: "run.text stderr", body: "run.text echo hi 2> $fifo"},
+  {name: "run.stream stderr", body: "run.stream --text echo hi 2> $fifo |> count()"},
+  {name: "pipeline output", body: "run echo hi | run cat > $fifo"},
+  {name: "captured pipeline stderr", body: "run.text echo hi | run cat 2> $fifo"},
+  {name: "process.run output", body: "process.run(process.command_argv(\"echo\", [\"echo\"], stdout: fifo))"},
+  {name: "process.spawn output", body: "process.spawn(process.command_argv(\"echo\", [\"echo\"], stdout: fifo))"},
+  {name: "time.measure output", body: "time.measure(process.command_argv(\"echo\", [\"echo\"], stdout: fifo))"},
+  {name: "unix.exec output", body: "unix.exec(process.command_argv(\"echo\", [\"echo\"], stdout: fifo))"},
+]
+
 test test_process_module {
   let current_pid = process.current_pid()?
   assert current_pid > 0
@@ -1012,4 +1040,190 @@ test test_spawn_output_fifo_uses_blocking_writes_after_reader_opens { |ctx|
     assert (wait reader?).ok
   }
   assert received.read_bytes()? == payload
+}
+
+type FifoLaunch = {code: Int?, stdout: Str, stderr: Str}
+
+# A signal of "" lets the script end by itself.
+proc launch_on_idle_fifo(xsh_bin: Path, root: Path, source: Str, signal: Str) [fs, process, error, time, env] -> Result[FifoLaunch, Error] {
+  root.mkdir()
+  let fifo = fp"{root}/pipe"
+  let ready = fp"{root}/ready"
+  let script = fp"{root}/launch.xsh"
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  fs.mkfifo(fifo, 0o600)
+  script.write("let fifo = Path(args[0])\nlet ready = Path(args[1])\n" + source)
+  let launcher = spawn process.command_argv(
+    xsh_bin, [xsh_bin, script, fifo, ready], root, {}, b"", stdout, stderr,
+  )?
+  defer {
+    if let Ok(_) = process.kill(launcher.pid, signal: "0") {
+      launcher.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  if signal != "" {
+    within 10s {
+      while ! ready.exists() { time.sleep(2ms) }
+    }
+    time.sleep(50ms)
+    process.kill(launcher.pid, signal:)
+  }
+  let finished = process.wait_timeout([launcher], 5s)?
+  let code = if let child = finished { child.status.shell_code()? } else { null }
+  Ok({code, stdout: stdout.read_text()?, stderr: stderr.read_text()?})
+}
+
+test test_fifo_redirect_waits_end_at_a_deadline { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-deadline")?
+  let results = FIFO_ROUTES |> enumerate() |> par-map(jobs: 4) { |item|
+    let source = f"""
+let result = within 100ms {{
+  let _ = {item.value.body}
+  0
+}}
+print (if result is Err(is Timeout) {{ "timeout" }} else {{ "other" }})
+"""
+    launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/{item.index}", source, "")?
+  } |> collect()
+  for index in range(FIFO_ROUTES.len()) {
+    assert results[index] == {code: 0, stdout: "timeout\n", stderr: ""}, f"{FIFO_ROUTES[index].name}: {results[index].stdout}{results[index].stderr}"
+  }
+}
+
+test test_fifo_redirect_waits_end_on_signals_and_run_the_hook { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-signal")?
+  let hooked = FIFO_ROUTES |> enumerate() |> par-map(jobs: 4) { |item|
+    let source = f"""
+on TERM [io] {{
+  print "hook"
+  exit 7
+}}
+ready.write("x")
+let result = {item.value.body}
+print "after"
+"""
+    launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/hook-{item.index}", source, "TERM")?
+  } |> collect()
+  let unhooked = FIFO_ROUTES |> enumerate() |> par-map(jobs: 4) { |item|
+    let source = f"""
+defer {{ print "cleanup" }}
+ready.write("x")
+let result = {item.value.body}
+print "after"
+"""
+    launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/plain-{item.index}", source, "INT")?
+  } |> collect()
+  for index in range(FIFO_ROUTES.len()) {
+    let name = FIFO_ROUTES[index].name
+    assert hooked[index] == {code: 7, stdout: "hook\n", stderr: ""}, f"{name}: {hooked[index].stdout}{hooked[index].stderr}"
+    assert unhooked[index] == {code: 3, stdout: "cleanup\n", stderr: ""}, f"{name}: {unhooked[index].stdout}{unhooked[index].stderr}"
+  }
+}
+
+test test_fifo_redirect_wait_ends_when_a_sibling_fails { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-sibling")?
+  for body in ["run cat < $fifo", "run echo hi | run cat > $fifo"] {
+    let source = f"""
+proc work(index: Int, fifo: Path) [process, error, time, fs, env] -> Result[Int, Error] {{
+  if index == 0 {{
+    time.sleep(100ms)
+    fail "sibling"
+  }}
+  let _ = {body}
+  Ok(index)
+}}
+let _ = [0, 1] |> par-map(jobs: 2) {{ |index| work(index, fifo)? }} |> collect()
+print "after"
+"""
+    let result = launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/{body.byte_len()}", source, "")?
+    assert result.code == 3 and result.stdout == "" and "sibling" in result.stderr, f"{body}: {result.stdout}{result.stderr}"
+  }
+}
+
+test test_canceling_a_process_that_waits_on_a_fifo_runs_its_cleanup { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-cancel")?
+  let fifo = fp"{root}/pipe"
+  let ready = fp"{root}/ready"
+  let script = fp"{root}/launch.xsh"
+  let stdout = fp"{root}/stdout"
+  fs.mkfifo(fifo, 0o600)
+  script.write(r"""
+let fifo = Path(args[0])
+defer { print "cleanup" }
+Path(args[1]).write("x")
+run cat < $fifo
+""")
+  let launcher = spawn process.command_argv(
+    ctx.xsh_bin, [ctx.xsh_bin, script, fifo, ready], root, {}, b"", stdout,
+  )?
+  within 10s {
+    while ! ready.exists() { time.sleep(2ms) }
+  }
+  time.sleep(50ms)
+  let _ = launcher.cancel(signal: "TERM", kill_after: 10s)
+  assert stdout.read_text()? == "cleanup\n"
+}
+
+test test_pipeline_deadline_on_a_fifo_stops_the_started_stages { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-pipeline-stages")?
+  let source = r"""
+let stage = Path(args[1])
+let result = within 1s {
+  run sh -c "echo $$ > \"$1\"; exec sleep 60" sh $stage | run cat > $fifo
+  0
+}
+let pid = stage.read_text()?.trim().parse_int()?
+let gone = within 5s {
+  while process.kill(pid, signal: "0") is Ok(_) { time.sleep(2ms) }
+  true
+}
+print f"{result is Err(is Timeout)} {gone is Ok(_)}"
+"""
+  let result = launch_on_idle_fifo(ctx.xsh_bin, root / "run", source, "")?
+  assert result == {code: 0, stdout: "true true\n", stderr: ""}, f"{result.stdout}{result.stderr}"
+}
+
+test test_fifo_redirects_keep_blocking_transfer_and_append { |ctx|
+  if system.uname()?.sysname != "Linux" {
+    test.skip("requires Linux FIFO rendezvous")
+  }
+  let root = test.temp_dir(ctx, name: "fifo-transfer")?
+  let fifo = fp"{root}/pipe"
+  let source = fp"{root}/source"
+  let received = fp"{root}/received"
+  fs.mkfifo(fifo, 0o600)
+  let payload = bytes.concat([bytes.zero(131072)?, b"tail"])
+  source.write(payload)
+  within 20s {
+    let writer = spawn run sh -c "sleep 0.1; exec > \"$1\"; sleep 0.1; cat \"$2\"" sh $fifo $source ?
+    run cat < $fifo > $received
+    assert (wait writer?).ok
+    assert received.read_bytes()? == payload
+
+    let empty = spawn run sh -c "sleep 0.1; : > \"$1\"" sh $fifo ?
+    let nothing = run.text cat < $fifo
+    assert nothing == ""
+    assert (wait empty?).ok
+
+    let reader = spawn run sh -c "sleep 0.1; exec < \"$1\"; sleep 0.1; cat > \"$2\"" sh $fifo $received ?
+    run cat $source | run cat >> $fifo
+    assert (wait reader?).ok
+    assert received.read_bytes()? == payload
+  }
 }

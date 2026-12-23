@@ -107,6 +107,106 @@ theorem captured_integer_comparison_assertion_messages :
       "assertion failed: 1 + 1 == 3: \nleft: 2\nright: 3" := by
   decide
 
+/-- Runtime text previews are Unicode-scalar bounded, with an ellipsis only
+    when some scalar was omitted. The assertion source heading uses a
+    separate 512-scalar bound without an ellipsis. -/
+def boundedAssertionText (text : String) (limit : Nat) : String :=
+  let chars := text.toList
+  String.ofList (chars.take limit) ++ (if chars.length > limit then "…" else "")
+
+inductive ComparisonOperator where
+  | eq | ne | lt | le | gt | ge | member | notMember
+
+def ComparisonOperator.spelling : ComparisonOperator → String
+  | .eq => "=="
+  | .ne => "!="
+  | .lt => "<"
+  | .le => "<="
+  | .gt => ">"
+  | .ge => ">="
+  | .member => "in"
+  | .notMember => "not in"
+
+def ComparisonOperator.description : ComparisonOperator → String
+  | .eq | .ne => "comparison"
+  | .member | .notMember => "membership comparison"
+  | _ => "ordering comparison"
+
+/-- The operand values are already rendered. This models the reached
+    comparison detail, not operand evaluation or the full value renderer. -/
+def comparisonFailure (op : ComparisonOperator) (left right : String) : String :=
+  op.description ++ " failed: " ++ boundedAssertionText left 160 ++
+    " " ++ op.spelling ++ " " ++ boundedAssertionText right 160
+
+/-- A finite observation tree for an ordinary Bool or a compound assertion.
+    Leaf truth values and comparison previews come from checked expressions.
+    A direct comparison at the root uses the separate left/right report. -/
+inductive ReachedCondition where
+  | boolean (passed : Bool)
+  | comparison (op : ComparisonOperator) (left right : String) (passed : Bool)
+  | conjunction (left right : ReachedCondition)
+  | disjunction (left right : ReachedCondition)
+
+structure ReachedObservation where
+  passed : Bool
+  detail : Option String
+  deriving DecidableEq
+
+private def booleanFailure := "boolean assertion failed"
+
+def observeReached : ReachedCondition → ReachedObservation
+  | .boolean passed => ⟨passed, none⟩
+  | .comparison op left right passed =>
+    ⟨passed, if passed then none else some (comparisonFailure op left right)⟩
+  | .conjunction left right =>
+    let prior := observeReached left
+    if prior.passed then observeReached right
+    else ⟨false, some (boundedAssertionText
+      (prior.detail.getD booleanFailure ++ " (right operand skipped)") 1024)⟩
+  | .disjunction left right =>
+    let prior := observeReached left
+    if prior.passed then prior
+    else
+      let later := observeReached right
+      if later.passed then later
+      else match prior.detail with
+      | none => later
+      | some failure => ⟨false, some (boundedAssertionText
+          (failure ++ "; " ++ later.detail.getD booleanFailure) 1024)⟩
+
+/-- Render the failure of a bare Bool or logical expression. The context
+    message is supplied only for a failed assertion. A direct root comparison
+    is rendered by the existing captured comparison model instead. -/
+def reachedAssertionMessage (condition : String) (detail : Option String)
+    (observed : ReachedObservation) : Option String :=
+  if observed.passed then none
+  else
+    let heading := assertionFailureMessage (String.ofList (condition.toList.take 512))
+      (detail.map (fun text => boundedAssertionText text 1024))
+    match observed.detail, detail with
+    | some reached, _ => some (heading ++ "\n" ++ reached)
+    | none, none => some (heading ++ ": evaluated to false")
+    | none, some _ => some heading
+
+theorem false_conjunction_preserves_skipped_operand (right : ReachedCondition) :
+    observeReached (.conjunction (.boolean false) right) =
+      ⟨false, some (boundedAssertionText "boolean assertion failed (right operand skipped)" 1024)⟩ := rfl
+
+theorem true_disjunction_skips_operand (right : ReachedCondition) :
+    observeReached (.disjunction (.boolean true) right) = ⟨true, none⟩ := rfl
+
+theorem failed_disjunction_preserves_both_reached_comparisons :
+    observeReached (.disjunction (.comparison .gt "1" "2" false)
+      (.comparison .gt "3" "4" false)) =
+      ⟨false, some "ordering comparison failed: 1 > 2; ordering comparison failed: 3 > 4"⟩ := by
+  decide
+
+theorem plain_assertion_reports_false_only_without_context :
+    reachedAssertionMessage "false" none ⟨false, none⟩ =
+      some "assertion failed: false: evaluated to false" ∧
+    reachedAssertionMessage "false" (some "") ⟨false, none⟩ =
+      some "assertion failed: false: " := by decide
+
 inductive Surface where
   | exportedDeclaration
   | moduleContract

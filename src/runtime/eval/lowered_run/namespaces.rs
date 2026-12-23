@@ -65,6 +65,7 @@ impl Evaluator {
                     self.last_status = Some(status.clone());
                 }
                 self.trace_process_run_end(span, &end);
+                self.launch_abort(&error, span)?;
                 self.blocking_wait_abort(span)?;
                 Ok(LoweredValue::ResultErr(Box::new(Value::RunError(Box::new(error)))))
             }

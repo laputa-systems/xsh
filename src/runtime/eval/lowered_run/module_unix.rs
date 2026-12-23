@@ -7,6 +7,7 @@ use super::{
     pid1_event_record, pid1_shutdown_record, process_module, spawned_child_record,
     unix_fake_tty_attrs, unix_module, unix_require_arg,
 };
+use crate::runtime::value::ResultValue;
 use std::os::unix::fs::OpenOptionsExt;
 
 macro_rules! define_unix_call_authority {
@@ -447,7 +448,8 @@ macro_rules! with_unix_call_rows {
                 $this.flush_shared_stdio();
                 let cwd = (plan.cwd.is_some() || super::super::PROCESS_CWD.get() != Some(&$this.cwd))
                     .then_some(invocation.cwd.as_path());
-                unix_module::exec_env(&invocation, cwd, argv0.as_deref(), &block_signals, $span)
+                let replaced = unix_module::exec_env(&invocation, cwd, argv0.as_deref(), &block_signals, &mut *$this, $span)?;
+                $this.exec_abort(replaced, $span)
             }
             callable; RuntimeOp::UnixExec => {
                 let plan = lowered_command_arg(
@@ -460,7 +462,8 @@ macro_rules! with_unix_call_rows {
                 $this.flush_shared_stdio();
                 let cwd = (plan.cwd.is_some() || super::super::PROCESS_CWD.get() != Some(&$this.cwd))
                     .then_some(invocation.cwd.as_path());
-                unix_module::exec(&invocation, cwd, $span)
+                let replaced = unix_module::exec(&invocation, cwd, &mut *$this, $span)?;
+                $this.exec_abort(replaced, $span)
             }
             callable; RuntimeOp::UnixSetHostname => {
                 let hostname =
@@ -522,6 +525,17 @@ impl Evaluator {
             ) -> Result<Value, RuntimeError>;
         }
         using self, op, values, span
+    }
+
+    /// An exec that returns has failed; a canceled one raises its cause.
+    fn exec_abort(&mut self, returned: Value, span: Span) -> Result<Value, RuntimeError> {
+        if let Value::Result(ResultValue::Err(error)) = &returned
+            && error.error_kind() == Some("canceled")
+        {
+            self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
+        }
+        Ok(returned)
     }
 
     fn connect_unix_stream(

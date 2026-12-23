@@ -26,6 +26,7 @@ proc send(request: network.Request) [process, net, error] {
 export proc mutate(name: Str, ifindex: Int, operation: network.Operation) [process, net, error] -> Result[Unit, Error] {
   match operation {
     network.BringUp => linux.link_up(name)
+    network.SetMtu(mtu) => send(network.mtu_request(ifindex, mtu)?)
     network.AddAddress(item) => send(network.address_request(item, ifindex, true)?)
     network.RemoveAddress(item) => send(network.address_request(item, ifindex, false)?)
     network.AddRoute(item) => send(network.route_request(item, ifindex, true)?)

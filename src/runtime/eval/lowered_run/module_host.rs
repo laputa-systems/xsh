@@ -33,6 +33,7 @@ impl Evaluator {
                     ))
                 }
                 Err(error) => {
+                    self.launch_abort(&error, span)?;
                     self.blocking_wait_abort(span)?;
                     lowered_result_err_value(run_error_to_runtime(error, span))
                 }

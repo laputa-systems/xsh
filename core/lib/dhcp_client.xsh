@@ -213,13 +213,15 @@ export pure link_events(state: machine.State, before: network.Observation, after
   []
 }
 
-## True when the machine holds a lease whose owned address or route is missing
-## from the observation, which means something outside removed it (a carrier
-## loss removes the routes of a link) and the client should assert its
-## configuration again.
+## True when the machine holds a lease and the client should assert its
+## configuration again: the record says an earlier reconciliation did not
+## finish, or an owned address or route is missing from the observation, which
+## means something outside removed it (a carrier loss removes the routes of a
+## link).
 export pure needs_repair(session: Session, fresh: network.Observation) -> Bool {
   guard let lease = session.machine.lease else { return false }
   return false unless session.machine.state == .Bound or session.machine.state == .Renewing or session.machine.state == .Rebinding
+  return true when session.record.reconcile
   for item in session.record.owned.routes {
     return true unless network.holds_route(fresh.routes, item)
   }

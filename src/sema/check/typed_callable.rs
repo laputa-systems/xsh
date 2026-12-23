@@ -611,6 +611,33 @@ mod inferred_callable_tests {
     }
 
     #[test]
+    fn inferred_callable_parameter_label_conflict_explains_the_mismatch() {
+        let contract = "pure both(f: pure(n: Int) -> Int) -> Int { f(1) }\n";
+        for (declaration, code) in [
+            ("pure same(v) { v }", DiagnosticCode::CheckTypeMismatch),
+            ("pure same(v: Int) -> Int { v }", DiagnosticCode::CheckCallableMismatch),
+        ] {
+            let source = format!("{contract}{declaration}\nprint ${{both(same)}}\n");
+            let output = checked(&source);
+            let errors = output.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).collect::<Vec<_>>();
+            assert_eq!(errors.len(), 1, "{source}\n{errors:?}");
+            assert_eq!(errors[0].code, Some(code), "{errors:?}");
+            let span = errors[0].labels.iter().find(|label| label.style == crate::diagnostic::LabelStyle::Primary).unwrap().span;
+            assert_eq!(&source[span.range()], "same");
+            assert!(errors[0].message.contains("parameter 1 is named `v`, expected `n`")
+                || errors[0].notes.iter().any(|note| note.contains("parameter 1 is named `v`, expected `n`")),
+                "{errors:?}");
+        }
+        accepts(&format!("{contract}pure same(n) {{ n }}\nprint ${{both(same)}}\n"));
+        accepts(&format!("{contract}pure same(n: Int) -> Int {{ n }}\nprint ${{both(same)}}\n"));
+        let wrong_result = checked(&format!("{contract}pure same(n) {{ n == 1 }}\nprint ${{both(same)}}\n"));
+        let errors = wrong_result.diagnostics.iter().filter(|diagnostic| diagnostic.severity == Severity::Error).collect::<Vec<_>>();
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert_eq!(errors[0].code, Some(DiagnosticCode::CheckTypeMismatch));
+        assert!(!errors[0].notes.iter().any(|note| note.contains("is named")), "{errors:?}");
+    }
+
+    #[test]
     fn documented_callable_rejections_have_one_diagnostic_per_cause() {
         let source = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/docs/snippets/spec/rejected/28-callable-mismatch.xsh"));
         let output = checked(source);
