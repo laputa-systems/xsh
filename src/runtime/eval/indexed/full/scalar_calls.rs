@@ -1869,19 +1869,25 @@ fn compile_body(
     if (result_kind == ExprKind::Bool) != expected_return_bool {
         return None;
     }
-    // Only already-admitted ordinary Int/Bool straight-line inline calls
-    // can count their own statements. Mixed decisions, value blocks and
-    // method sites retain the existing frame fallback until qualified.
+    // The short-circuit markers surround actual operand evaluation, including
+    // static inline call entry and statement hits. Only compose these two
+    // observed families for ordinary Int/Bool bodies; other decisions, value
+    // blocks and method sites retain their existing frame fallback.
     let has_inline_calls = compiler.call_sites.iter().any(|site| matches!(site, ScalarSite::Call(_)));
+    let only_inline_calls = has_inline_calls
+        && compiler.call_sites.iter().all(|site| matches!(site, ScalarSite::Call(_)));
+    let covered_inline_short_circuit = scalar_bool_coverage && compiler.has_short_circuit
+        && !compiler.has_if_expr && !compiler.has_value_block && only_inline_calls;
     let needs_frame_for_inline_calls = has_inline_calls && (
-        !scalar_bool_coverage || compiler.has_short_circuit || compiler.has_if_expr || compiler.has_value_block
-            || compiler.call_sites.iter().any(|site| !matches!(site, ScalarSite::Call(_)))
+        !scalar_bool_coverage || compiler.has_short_circuit && !covered_inline_short_circuit
+            || compiler.has_if_expr || compiler.has_value_block || !only_inline_calls
     );
     let needs_frame_for_observation = compiler.needs_frame_for_observation || needs_frame_for_inline_calls
         || if compiler.has_if_expr {
             !scalar_bool_coverage || compiler.has_uncovered_value_block || !compiler.call_sites.is_empty()
         } else {
-            compiler.has_short_circuit && (compiler.has_value_block || !compiler.call_sites.is_empty())
+            compiler.has_short_circuit && (compiler.has_value_block
+                || !compiler.call_sites.is_empty() && !covered_inline_short_circuit)
         };
     // A forwarded target must have no additional statements or decisions
     // beyond those named in its own statement_spans. In particular an
@@ -3079,6 +3085,11 @@ pure terminal_local(x: Int) -> Int {
 }
 pure inner(x: Int) -> Bool { x != 0 and 500 / x > 9 }
 pure outer(x: Int) -> Bool { inner(x) }
+pure positive(x: Int) -> Bool { x > 0 }
+pure direct(x: Int) -> Bool { positive(x) and positive(x - 1) }
+pure nested_direct(x: Int) -> Bool { positive(x) or inner(x) }
+pure never_called(x: Int) -> Bool { 333 / x > 1 }
+pure skip_call(x: Int) -> Bool { x == 0 or never_called(x) }
 "#;
             let source = format!("{helpers}{}", r#"
 for x in [0, 2, 50] {
@@ -3099,6 +3110,12 @@ assert terminal_local(0) == -1
 assert terminal_local(50) == 51
 assert !outer(0)
 assert outer(2)
+assert !direct(0)
+assert !direct(1)
+assert direct(2)
+assert nested_direct(2)
+assert !nested_direct(0)
+assert skip_call(0)
 "#);
             let program = Arc::new(checked_program("covered-short-circuit.xsh", &source));
             let run = |force_frames, coverage| {
@@ -3147,11 +3164,25 @@ assert outer(2)
                 assert_eq!(route(&frames.1, name), (calls, 0));
                 assert_eq!(route(&plain.1, name), (calls, calls));
             }
-            for (name, calls) in [("outer", 2)] {
-                assert_eq!(route(&covered.1, name), (calls, 0), "unsupported route {name} admitted prematurely");
+            for (name, calls) in [("outer", 2), ("direct", 3), ("nested_direct", 2), ("skip_call", 1)] {
+                assert_eq!(route(&covered.1, name), (calls, calls), "{name}");
                 assert_eq!(route(&frames.1, name), (calls, 0));
-                assert_eq!(route(&plain.1, name), (calls, calls), "ordinary plan {name} lost its route");
+                assert_eq!(route(&plain.1, name), (calls, calls));
             }
+            for sites in [&plain.1, &covered.1, &frames.1] {
+                assert_eq!(route(sites, "never_called"), (0, 0));
+            }
+            assert_eq!(route(&covered.1, "positive"), (7, 7));
+            assert_eq!(route(&frames.1, "positive"), (7, 0));
+            assert_eq!(route(&plain.1, "positive"), (7, 7));
+            let skipped_call = covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: Some(_) } = &event.payload else { return None; };
+                (program.sources.span_text(event.source_span?)? == "never_called(x)").then_some(*count)
+            }).collect::<Vec<_>>();
+            assert_eq!(skipped_call, [0, 0], "skipped call operand declares both outcomes");
+            assert!(!covered.0.iter().any(|event| event.source_span
+                .and_then(|span| program.sources.span_text(span)) == Some("333 / x > 1")),
+                "a skipped inline callee declares no statements");
             let decisions = covered.0.iter().filter_map(|event| {
                 let crate::trace::TracePayload::Coverage { count, outcome: Some(outcome) } = &event.payload else { return None; };
                 let text = program.sources.span_text(event.source_span?)?;
@@ -3918,6 +3949,101 @@ print "unreached"
             assert_eq!(hits("let bad = before / value"), 1);
             assert_eq!(hits("let after = bad + 3"), 0);
             assert_eq!(hits("print \"unreached\""), 0);
+        });
+    }
+
+    #[test]
+    fn failed_covered_short_circuit_inline_call_discards_nested_hits_before_frames() {
+        run_with_large_stack(|| {
+            for argument_fails in [false, true] {
+                let argument = if argument_fails { "100 / value" } else { "value" };
+                let source = format!(r#"pure inner_fault(value: Int) -> Int {{
+  let before = value + 1
+  let bad = before / value
+  let after = bad + 3
+  after
+}}
+pure outer_fault(value: Int) -> Bool {{
+  let first = value + 1
+  let nested = first > 0 and inner_fault({argument}) > 0
+  nested
+}}
+let _ = outer_fault(0)
+print "unreached"
+"#);
+                let program = Arc::new(checked_program("covered-short-inline-call-fault.xsh", &source));
+                let _symbols = program.symbol_owner().enter();
+                let mut attempted = 0;
+                for step in 0..program.driver_step_count().unwrap() {
+                    let caller = program.driver_step_view(step).unwrap().execution().unwrap();
+                    for instruction in caller.instruction_range.clone() {
+                        let Some(plan) = caller.scalar_call(instruction as u32) else { continue; };
+                        if !program.sources.span_text(plan.definition_span).unwrap().starts_with("pure outer_fault(") { continue; }
+                        assert!(!plan.needs_frame_for_observation);
+                        let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                            .with_tracing().with_coverage();
+                        assert!(plan.header.captures.is_empty()
+                            || plan.header.script_argument_word.is_some_and(|word| evaluator.script_arguments.matches_word(word)));
+                        let site = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: plan.call_span };
+                        let result = evaluator.observe_scalar_plan(
+                            caller.sources(), site, (&plan.statement_spans, plan.needs_frame_for_observation), |recorder| {
+                                attempted += 1;
+                                let result = plan.evaluate_direct_observed(caller.program(), &[], recorder);
+                                assert_eq!(result.as_ref().expect_err("nested divide by zero").kind, "division-by-zero");
+                                let hits = recorder.coverage_events().iter().filter_map(|event| match event {
+                                    crate::runtime::eval::profile::ScalarCoverageEvent::Statement(span) =>
+                                        program.sources.span_text(*span).map(str::trim),
+                                    _ => None,
+                                }).collect::<Vec<_>>();
+                                assert_eq!(recorder.calls().any(|(site, _)| matches!(site,
+                                    Some(ScalarSite::Call(call)) if program.sources.span_text(call.definition_span)
+                                        .is_some_and(|text| text.starts_with("pure inner_fault(")))), !argument_fails);
+                                if argument_fails {
+                                    assert!(hits.is_empty());
+                                } else {
+                                    assert_eq!(hits, ["let before = value + 1", "let bad = before / value"]);
+                                }
+                                assert!(recorder.coverage_events().iter().any(|event| matches!(event,
+                                    crate::runtime::eval::profile::ScalarCoverageEvent::Bool(span, Some(true))
+                                        if program.sources.span_text(*span) == Some("first > 0"))));
+                                result
+                            },
+                        );
+                        assert_eq!(result.expect_err("observer returns speculative fault").kind, "division-by-zero");
+                        assert!(evaluator.take_trace_events().iter().all(|event|
+                            !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })
+                                && !matches!(event.kind, crate::trace::TraceKind::PureEnter | crate::trace::TraceKind::PureExit)));
+                    }
+                }
+                assert_eq!(attempted, 1);
+                let run = |force_frames| {
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                        .with_tracing().with_coverage();
+                    evaluator.force_frames = force_frames;
+                    evaluator.indexed_program = Some(Arc::clone(&program));
+                    let result = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                        evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                            .expect("indexed driver step").map(|_| ())
+                    });
+                    let error = result.expect_err("nested division fails");
+                    assert_eq!(error.kind, "division-by-zero");
+                    let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                        event.timing = Default::default();
+                        event
+                    }).collect::<Vec<_>>();
+                    ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+                };
+                let frames = run(true);
+                assert_eq!(run(false), frames);
+                let hits = |text: &str| frames.2.iter().filter_map(|event| {
+                    let crate::trace::TracePayload::Coverage { count, outcome: None } = &event.payload else { return None; };
+                    (program.sources.span_text(event.source_span?)?.trim() == text).then_some(*count)
+                }).sum::<u64>();
+                assert_eq!(hits("let before = value + 1"), u64::from(!argument_fails));
+                assert_eq!(hits("let bad = before / value"), u64::from(!argument_fails));
+                assert_eq!(hits("let after = bad + 3"), 0);
+                assert_eq!(hits("print \"unreached\""), 0);
+            }
         });
     }
 
