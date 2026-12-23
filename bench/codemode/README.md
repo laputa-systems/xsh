@@ -390,6 +390,26 @@ run context, which the route cannot remove. The run has its own muse config dire
 loads the user's `AGENTS.md` and skills catalog. On one short prompt that personal context was
 10,951 of 14,933 input tokens (muse 1.5.4, 2026-12-23).
 
+## Guide trials
+
+```sh
+CODEMODE_TOOLCHAIN=DIR bench/codemode/codemode guide-trials --guides GUIDES --split dev \
+  --out .work/codemode-runs/NAME [--task ID] [--samples 2] [--jobs 4] [--repair]
+```
+
+`guide-trials` compares XSH guides with each other, without a TypeScript arm. `GUIDES` holds one `NAME.md`
+per guide; every task runs with every guide, and the guide that goes first alternates by task and sample. The
+author is `muse-ember-1.1` on the route above and the ordinary trial judges each program. The toolchain may be
+any revision, because the question is often how a new checker and a new guide work together: `inputs.json`
+records its digests with those of the guides, tasks and images. The same command resumes a run, and refuses to
+when any input changed. The held split is refused.
+
+`--repair` gives a rejected program the repairs `EXACT_REPAIRS` names in `harness_xsh/config.xsh`
+(`xsht lint --fix --only ...`) and checks it once more before the author sees any feedback. The repaired
+program is what the trial judges, records as `code-N.repaired.xsh` and shows in the next prompt; `code-N.xsh`
+keeps the submission and `attempt-N/submitted-check.json` its rejection. A toolchain that lacks one of the
+repairs is refused before any call.
+
 ## Sessions
 
 ```sh

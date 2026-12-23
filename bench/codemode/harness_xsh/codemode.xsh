@@ -11,6 +11,7 @@
 ##!        xsh codemode.xsh -- luna-trials --out DIR [--split SPLIT] [--task ID]... [--samples N] [--jobs N] [--xsh NAME]
 ##!                            [--route ROUTE] [--limit N] [--resume] [--retry-infra]
 ##!        xsh codemode.xsh -- feedback-replay --cases DIR --variant NAME... --out DIR [--samples N] [--jobs N]
+##!        xsh codemode.xsh -- guide-trials --guides DIR --split SPLIT --out DIR [--task ID]... [--samples N] [--jobs N] [--repair]
 ##! --route muse-ember asks muse-ember-1.1 through muse exec instead of Luna through pi; only --split explore takes it.
 ##! luna-report is luna_report.xsh.
 
@@ -19,6 +20,7 @@ use config
 use contexts
 use evaluate
 use feedback_replay
+use guide_trials
 use guidecheck
 use luna
 use luna_queue
@@ -103,6 +105,8 @@ type ReportOptions = {runs: List[Str], taxonomy: List[Str], thresholds: Str?}
 type DraftOptions = {out: Str}
 
 type FeedbackOptions = {cases: Str?, variant: List[Str], samples: Int, jobs: Int, out: Str?}
+
+type GuideTrialOptions = {guides: Str?, split: Str?, task: List[Str], samples: Int, jobs: Int, repair: Bool, out: Str?}
 
 type ContextOptions = {write: Bool}
 
@@ -386,6 +390,33 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   }
 }
 
+proc guide_request(options: GuideTrialOptions) [fs, io, error] -> Result[guide_trials.Request, Error] {
+  let command = "guide-trials"
+  guard let guides = options.guides else {
+    usage_error(command, "the following arguments are required: --guides")
+    exit 2
+  }
+  guard let name = options.split else {
+    usage_error(command, "the following arguments are required: --split")
+    exit 2
+  }
+  guard let out = options.out else {
+    usage_error(command, "the following arguments are required: --out")
+    exit 2
+  }
+  let split = task_split(command, name)
+  if split == .Held {
+    usage_error(command, "the held split stays sealed")
+  }
+  if options.jobs < 1 or options.jobs > MAX_JOBS or options.samples < 1 {
+    usage_error(command, f"--jobs must be 1 to {MAX_JOBS} and --samples at least 1")
+  }
+  Ok(guide_trials.Request(
+    split:, guides: fp"{guides}", only: options.task, samples: options.samples, jobs: options.jobs, repair: options.repair,
+    out: path.absolute(fp"{out}")?,
+  ))
+}
+
 proc task_split(command: Str, split: Str) [io, error] -> tasks.Split {
   split.require(tasks.Split) ?? { |_|
     usage_error(command, f"argument --split: invalid choice: '{split}' (choose from {SPLITS})")
@@ -475,7 +506,7 @@ proc failures(options: FailureOptions) [fs, io, error] {
 
 proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
   guard let command = argv.get(0) else {
-    eprint "usage: codemode.xsh -- {references,judges,isolation,verify-guide,prompt,failures,report,taxonomy-draft,feedback-replay,context,measure-contexts,trials,sessions,luna-plan,luna-smoke,luna-trials} ..."
+    eprint "usage: codemode.xsh -- {references,judges,isolation,verify-guide,prompt,failures,report,taxonomy-draft,feedback-replay,guide-trials,context,measure-contexts,trials,sessions,luna-plan,luna-smoke,luna-trials} ..."
     exit 2
   }
   let paths = config.paths(process.script_path()?.resolve()?.parent())?
@@ -579,6 +610,14 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
         pi: fp"{env.get("HOME")?}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?, key: luna_key("feedback replay")?,
       ))
       feedback_replay.replay_all(paths, feedback_replay.Request(cases: fp"{cases}", variants: options.variant, samples: options.samples, jobs: options.jobs, out:), caller)?
+    }
+    "guide-trials" => {
+      let options: GuideTrialOptions = cli.parse(argv[1..], {
+        guides: {form: "--guides DIR"}, split: {form: "--split SPLIT"}, task: {form: "--task ID", repeated: true},
+        samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
+        repair: {form: "--repair", default: false}, out: {form: "--out DIR"},
+      })?
+      guide_trials.run_guides(paths, guide_request(options)?, fp"{env.get("HOME")?}/.config/muse")
     }
     "taxonomy-draft" => {
       let options: DraftOptions = cli.parse(argv[1..], {out: {form: "OUT"}})?

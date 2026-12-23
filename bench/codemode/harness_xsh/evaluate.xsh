@@ -337,6 +337,23 @@ export pure containers() -> Engine {
   Engine(check: check_program, variant: run_variant)
 }
 
+proc check_repaired(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let first = check_program(arm, program, tools)?
+  return Ok(first) unless arm == "xsh" and first.exit == 2
+  let main = fp"{program}/main.xsh"
+  let submitted = main.read_text()?
+  let repaired = boundary.repair_xsh(program, tools)?
+  return Ok(repaired) when repaired.exit == null
+  return Ok(first) when main.read_text()? == submitted
+  fp"{program.parent()}/submitted-check.json".write(json.encode(first, pretty: true)?)
+  check_program(arm, program, tools)
+}
+
+## The same boundary, but a rejected XSH program gets its exact repairs and one more check first.
+export pure repairing() -> Engine {
+  Engine(check: check_repaired, variant: run_variant)
+}
+
 proc run_variant_once_more(engine: Engine, judge: Judge, arm: Str, task: Task, program: Path, variant: Str, directory: Path, public: Bool) [fs, process, time, error] -> Result[VariantRun, Error] {
   match engine.variant(judge, arm, task, program, variant, directory, public) {
     Ok(found) => Ok(found)

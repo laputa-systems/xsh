@@ -79,6 +79,12 @@ export const LUNA_OUTPUT_TOKEN_LIMIT = 8192
 ## The longest an author call may run, in seconds.
 export const LUNA_AUTHOR_TIMEOUT_S = 180
 
+## The diagnostics a repairing run fixes before the author sees them: each has one fix that keeps the program's meaning.
+export const EXACT_REPAIRS = [
+  "parse.detached-else", "parse.quoted-field-label", "parse.not-prefix", "check.ambiguous-grouping", "check.mixed-logical",
+  "check.redundant-parens", "check.removed-abort", "check.removed-fs-function", "check.removed-set-function",
+]
+
 ## Programs per cell.
 export const MAX_PROGRAMS = 3
 

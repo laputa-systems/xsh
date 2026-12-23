@@ -177,3 +177,23 @@ test drift_foreign_content_budget_breaches_and_missing_live_tokens_never_reach_t
     }
   }?
 }
+
+proc check_and_fix(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let _ = tools
+  if program_text(arm, program)? == "repair" {
+    fp"{program}/main.xsh".write("fixed\n")
+  }
+  Ok(execution(0, ""))
+}
+
+test a_repaired_program_is_the_one_recorded_and_the_submission_is_kept { |ctx|
+  tempdir root {
+    let cell = prepared(ctx.file.parent().parent(), root, .XshLuna)?
+    let record = trial.run_with(cell, .Replay(["repair"]), true, scripted, evaluate.Engine(check: check_and_fix, variant: run_stub))?
+    let dir = trial.trial_directory(cell.out, TASK, .XshLuna, 0)
+    assert (record.attempts |> map .status) == ["correct"]
+    assert record.attempts[0].code_file == "code-0.repaired.xsh"
+    assert fp"{dir}/code-0.repaired.xsh".read_text()? == "fixed\n"
+    assert fp"{dir}/code-0.xsh".read_text()? == "repair\n"
+  }?
+}
