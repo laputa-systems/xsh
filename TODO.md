@@ -92,35 +92,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** L
 
-```xsh
-type S = {n: Int, items: List[Int], names: Map[Int]}
-
-pure add(state: S, i: Int) -> S {
-  var r = state
-  r.items += [i]
-  r.n += 1
-  r
-}
-
-pure add_name(state: S, i: Int) -> S {
-  var r = state
-  r.names[f"k{i}"] = 1
-  r
-}
-
-pure inner(state: S, i: Int) -> S {
-  add(state, i)
-}
-
-let size = args[0].parse_int() ?? 1000
-let mode = args[1]
-var s = S(n: 0, items: [], names: {})
-for i in range(size) {
-  if mode == "list" { s = add(s, i) } else if mode == "map" { s = add_name(s, i) } else { s = inner(s, i) }
-}
-print f"{s.n}"
-```
-
 ### XSH-446 · P2 · A reassigned top-level or block-local `var` passed to a generic function fails to load
 
 - **Area:** Runtime, lowering
