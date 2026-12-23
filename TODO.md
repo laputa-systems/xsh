@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-592 · P2 · The signal-storm oracle conflates cleanup registration with readiness
-
-- **Area:** CI reliability · signal lifecycle
-- **Where:** `tests/runtime/signal_storm.rs` (`run_seed`, `check_cleanup_sequence`, `SpawnSetup`)
-- **Problem:** [ARM64 Rust shard 158225817643](https://github.com/laputa-systems/xsh/actions/runs/51222404810/job/158225817643) of #1187's merge tree 6290dfe recorded seed 70, a single TERM during `SpawnSetup`, status 3, readiness absent, and just `outer`. The oracle checks a prefix of the fully registered `[outer-err,outer]` sequence even before readiness, when only `defer outer` may have registered. On checksum-verified local x86-64 XSH, real INT/TERM after explicit startup gates before, between, and after the two registrations give exactly `[]`, `[outer]`, and `[outer-err,outer]` respectively, all before readiness. The historical registration phase is unobserved; this does not establish a runtime cleanup bug.
-- **Recommendation:** Gate randomized fixture signals on an explicit acknowledgement after both registrations but before scenario operations; start each first delay from the observed gate and any escalation delay from the actual first send; preserve timing variation and the existing strict order, timeout, bystander, and no-orphan checks. Exercise the earlier phases separately with bounded, owned-process handshakes, including a post-registration/pre-readiness control that rejects a missing `outer-err`. Never accept an arbitrary suffix merely because readiness is absent. Qualify on the native ARM64 verification build that observed the failure.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-585 · P3 · tee rejects raw-byte output filenames
 
 - **Area:** Core applets · GNU compatibility
@@ -63,15 +54,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The existing Rust tests cover real initially absent stdio, including reopening and exec inheritance, not yet fully covered by native suites. Coordination in [#1184](https://github.com/laputa-systems/xsh/issues/1184).
 - **Recommendation:** Use existing fixed test-only POSIX exec redirections to establish actual kernel descriptor absence; keep assertions, cases and byte oracles native XSH. Preserve exact status, GNU vectors, reopening and exec behavior. Keep Linux RLIMIT_NPROC/drop-root in Rust; retire other originals only with matched Linux and Darwin receipts.
 - **Fix with:** none
-- **Effort:** M
-
-### XSH-568 · P2 · The native syscall helper-count test intermittently times out on hosted Linux
-
-- **Area:** Tests, syscall tracing, Linux process ownership
-- **Where:** `dev/tests/test-performance-workloads.xsh::test_a_real_syscall_trace_counts_its_helpers` and `crates/xsht/src/cli/trace/syscall_trace.rs`
-- **Problem:** The native ARM64 case hit its existing 120 s deadline on [master](https://github.com/laputa-systems/xsh/actions/runs/51093028059/job/157770481799) (5,744 passed, 1 failed, 75 skipped) and again on [#1055, exact `2d6b80232`](https://github.com/laputa-systems/xsh/actions/runs/51162359026/job/158030784641) (6,219 passed, 1 failed, 42 skipped). The [next master run](https://github.com/laputa-systems/xsh/actions/runs/51095572314/job/157779969637) passed in 27 ms. The first timeout predates the capture-reaping change; [#1034](https://github.com/laputa-systems/xsh/actions/runs/51144215378/job/157953571777) passed the same case in 35 ms and [#1019](https://github.com/laputa-systems/xsh/actions/runs/51144951095/job/157959891186) in 21 ms. The fixture and tracer source were unchanged. The cause is unproven; the closed XSH-336 Rust test is a different fixture.
-- **Recommendation:** On a ptrace-enabled native Linux host, repeat the exact three-helper fixture under a bounded watchdog. On a timeout capture bounded fixture-owned evidence to distinguish a missing ptrace wait event, a stopped tracee, or a still-open output pipe. Keep the 120 s deadline, successful exit, complete ordered JSONL trace, exactly three helpers, and positive syscall count. No skip, timeout increase, or closure on a green retry alone. Evidence and coordination are in [#1133](https://github.com/laputa-systems/xsh/issues/1133); a sandbox that denies `PTRACE_TRACEME` cannot reproduce it.
-- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
@@ -202,33 +184,6 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-576 · P2 · `test.mock` does not reach `par-map` workers, so a mocked call goes to the real host
-
-- **Area:** Testing, effects
-- **Where:** `src/runtime/eval.rs`, the evaluator built from shared state for a worker (`test_mocks: FxHashMap::default()`, `test_calls: Vec::new()`)
-- **Problem:** A native test that mocks `net.request` and runs the call inside `par-map(jobs: 2)` over two items performs the real request. The worker starts with an empty mock table, and an operation without mocks reaches the host. With `jobs: 1` the mock is used. A test meant to be offline can therefore write to a real service, and `test.calls` misses the call. Reproduced on release e9147045 and master ef855dfc3 with a mock whose matcher is `{}` and a request without `method`: the worker fails with the host's `missing \`method\`` instead of the mocked error.
-- **Recommendation:** Share one mock table and call log, with their `times` counts, between a test and the workers it starts, `spawn` included. Until then fail closed: a worker of a test that has mocks refuses the mockable operations. Test `par-map` with two or more jobs and items, and `spawn`.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-577 · P2 · A signal hook's exit status is lost while a byte pipeline runs
-
-- **Area:** Runtime, signals
-- **Where:** `run_pipeline_inherit_with_policy` in `src/runtime/process.rs` and its caller in `src/runtime/eval.rs`, against the single-command path
-- **Problem:** `on INT [process] { exit 9 }` followed by `run sh -c r"kill -INT $PPID; wait" | run cat` exits 3 with `canceled`. The same script without `| run cat` exits 9. QUIT behaves the same. Seen on release 88bad0d5 and master cfd1eb9e8, macOS arm64.
-- **Recommendation:** Give the pipeline wait the outcome handling of the single command. Test both forms with INT and QUIT.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-581 · P2 · Successful timed-out stream reaper handoff reports a false cleanup error
-
-- **Area:** Process streams
-- **Where:** `src/runtime/process.rs` (`reap_timeout_child`, `reap_canceled_stream`, `CANCELLATION_GRACE`)
-- **Problem:** The primary error remains Timeout, but a successful bounded background reap handoff attaches a synthetic IO cleanup error. The deterministic hook passed on [exact hosted source](https://github.com/laputa-systems/xsh/actions/runs/51217788989/job/158204482700), with byte-identical current process.rs.
-- **Recommendation:** Preserve the original Timeout and include status only when observed; a successful handoff is not a cleanup failure. Preserve actual cleanup causes, bounded grace and eventual owned reaping. Candidate [#1195](https://github.com/laputa-systems/xsh/pull/1195).
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
 
 - **Area:** IR verifier
@@ -256,39 +211,30 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-572 · P2 · `xsht check` lowers and verifies a shared module again for every file that imports it
+### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
 
 - **Area:** Dev tooling, performance
 - **Where:** `crates/xsht/src/cli/check.rs` (each root lowers through `CompactRootScope::from_view` in `src/lower.rs`, which links none of its imports)
-- **Problem:** A check of Stuff's 501 files lowers 7,868 imported modules where 253 are distinct: 94.3 MB of source for 5.06 MB. Lowering and its IR verification take 79% of the time with one worker, checking 15%. Checked modules are already shared across the run. The 253 imported modules are also roots, so each is parsed, checked and lowered once more. Measured at ef855dfc3 on macOS arm64, 18 cores, profile build.
-- **Recommendation:** First, don't take as a root a file that another root already imports. Passing only the 248 such files measured 18.8 to 12.3 s with one worker, 6.9 to 3.8 s with eight, 9.3 to 3.5 s with eighteen. A module checked as an entry (`main`, `cli`) can report what an import does not, so prove equal diagnostics on a tree with errors. Then link imports as shared units, as `module.load` does (`lowered_run/units.rs`); unit building is quadratic on long import chains, which has to be settled first. No query engine: the sharing it would add exists for checking and is only skipped for lowering.
+- **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
+- **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-### XSH-573 · P2 · `xsht check` keeps every file's checked record until it exits
-
-- **Area:** Dev tooling, performance
-- **Where:** `src/sema/check/module_record.rs`; `ResolvedBindings::merge_visible` in `scopecheck.rs`
-- **Problem:** Checking Stuff peaks at 2.7 to 2.9 GB with one worker and 4.0 to 4.2 GB with eighteen; on a 32-thread Linux host it was killed at a 4 GB limit. Of 1,448 MB live near the end, about 900 MB belongs to records of root files, which nothing reads again (0 of 501 reused), and 803 MB is one operation that clones all dependency bindings into every record.
-- **Recommendation:** Drop a root's record once its diagnostics are out, as the dynamic-load path in the same file does. Then share dependency bindings instead of cloning them. Accept by live heap and peak memory on the Stuff tree, on Linux as well.
-- **Fix with:** make-it-fast
-- **Effort:** S
 
 ### XSH-574 · P3 · `xsht check` gets slower beyond about eight workers
 
 - **Area:** Dev tooling, performance
 - **Where:** the worker count of `xsht check`, which is the machine's core count and has no flag
 - **Problem:** On an 18-core Mac the Stuff tree takes 9.3 s with eighteen workers and 6.9 s with eight, and each extra worker costs 70 to 80 MB. User CPU grows from 17.8 s with one worker to 44 s. About 5% of the samples wait on the lock in `checked_entry_domain`; the rest is not separated into slower cores and allocator contention.
-- **Recommendation:** Measure again after XSH-572 and XSH-573, on Linux too, before choosing a limit. Find the contention rather than hide it if it remains.
+- **Recommendation:** Measure again now that imported files are not roots and root records are released, on Linux too, before choosing a limit. Find the contention rather than hide it if it remains.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-575 · P2 · A host operation that is missing from the effect table counts as free of effects
+### XSH-575 · P2 · A test without declared effects reads as free of them, and top-level bindings are not counted
 
 - **Area:** Effects
-- **Where:** `module_call_effects` in `src/syntax/effects.rs`, which answers an empty list for a call without a row
-- **Problem:** Tests declared with an empty effect list pass `xsht check` while they read the CPU count (`cpu.count()`), the working directory (`path.absolute()`; only `path.resolve` has a row) or start a process (`test.run_script`). A top-level `let x = time.now()` that a test reads is not counted either. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
-- **Recommendation:** Fail closed: every host operation in the registry names its effects or is listed as having none, checked by a test over the registry. Add the missing rows and count effects of top-level bindings a body reads. Branch `fix/effect-rows` has the test and the rows, but keeps them beside the table: they belong in `formal/Xsh/Effects/ApiClassification.lean`, which generates it. The rows also make callers of `cpu.count()` and `path.absolute()` that list their effects fail `xsht check` (Laputa's `planner_jobs` is `pure`), so fix the consumers first; an older XSH accepts the extra effect.
+- **Where:** effect inference for a body that reads a top-level binding; the `test` declaration
+- **Problem:** Every host operation in the registry now has a row in `formal/Xsh/Effects/ApiClassification.lean`, and one without a row is refused. A top-level `let x = time.now()` that a test reads is still not counted. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
+- **Recommendation:** Count the effects of the top-level bindings a body reads, and have the checker say when a test has no declared limit.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -436,12 +382,12 @@ if true {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-522 · P2 · Managed cancellation and escalation can miss regrouped children
+### XSH-522 · P2 · Cancelling a pipeline, a stream or a timed capture can miss a regrouped child
 
 - **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, `cancel_managed` and `Cancellation::tick`
-- **Problem:** Managed cancellation and ordinary escalation signal only the process group, so a regrouped child can stay alive and delay cleanup indefinitely. This precedes XSH-256 and is unproven in a live run.
-- **Recommendation:** Test regrouped children for both cancellation paths. Signal the verified direct child as well and bound synchronous cleanup without losing the wait.
+- **Where:** `src/runtime/process.rs`, the cancellation targets of pipelines, streams and timed captures
+- **Problem:** Managed and foreground single commands now follow a verified direct child that leaves its process group ([#1186](https://github.com/laputa-systems/xsh/pull/1186)). Pipelines, streams and timed captures still signal only the group, so a regrouped child can stay alive and delay cleanup.
+- **Recommendation:** Give the three forms the same verified direct-child target and a bounded synchronous cleanup, with a live test for each.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -525,15 +471,6 @@ if true {
 - **Recommendation:** Add a proof demand at each ground call argument whose parameter is a validated type, or give positional arguments the checked-type fact named ones get; take it with XSH-313. Land the reduced test with the fix.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-282 · P3 · The IR verifier refuses a callable result whose type names its own callee's enum
-
-- **Area:** Runtime, IR verifier
-- **Where:** the `TypedCall` arm of `producer_target_walk` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` (the error "typed callable result depends on its own callee")
-- **Problem:** A valid program that calls a callable taken out of a recursive enum and feeds the result back to the same match (`enum Step { Next(pure(x: Int) -> Step), Done }` walked by a recursive `walk(f(1))` or by a loop that assigns `cur = f(1)`) fails to build with `err[compact.indexed-build]`. Before the XSH-266 fix it failed the same way with "ground callable has no resolved lexical function identity for ExprTypedCall", so this is a missing acceptance, not a regression; `test_recursive_enum_callable_result_is_refused_by_the_verifier` in `tests/xsh/module-returned-callables.xsh` pins the current diagnostic. The same review suspected that the nested producer-demand decoder inherited by `checked_binding_identity_writer_type` could skip a needed proof; it concluded the demand cannot reach an unchecked access, and no reproducer exists. Review: `.work/evidence/review-lane68-gemini.md`.
-- **Recommendation:** Accept the cycle co-inductively: assume the enum payload's declared callable type while proving the walk, and refuse a cycle whose producers disagree with that declaration. Land it with a forged-cycle test that the verifier must refuse, and turn the pinned test into an accepting one.
-- **Fix with:** root-cause
-- **Effort:** M
 
 ### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
 

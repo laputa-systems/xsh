@@ -34,16 +34,43 @@ pub struct Finish {
     pub checksum_verified: bool,
 }
 
+pub(crate) struct UnsupportedPayload {
+    pub(crate) message: &'static str,
+    pub(crate) offset: u64,
+}
+
+impl UnsupportedPayload {
+    fn error(&self, name: &[u8]) -> Error {
+        Error::unsupported(self.message).with_offset(self.offset).with_entry(name)
+    }
+}
+
+enum EntryBody<'a> {
+    Reader(Box<dyn Read + 'a>),
+    Unsupported(UnsupportedPayload),
+}
+
 pub struct Entry<'a> {
     meta: EntryMeta,
-    body: Box<dyn Read + 'a>,
+    body: EntryBody<'a>,
 }
 
 impl<'a> Entry<'a> {
     pub fn new(meta: EntryMeta, body: impl Read + 'a) -> Self {
         Self {
             meta,
-            body: Box::new(body),
+            body: EntryBody::Reader(Box::new(body)),
+        }
+    }
+
+    pub(crate) fn unsupported(meta: EntryMeta, reason: UnsupportedPayload) -> Self {
+        Self { meta, body: EntryBody::Unsupported(reason) }
+    }
+
+    pub(crate) fn require_payload(&self) -> Result<()> {
+        match &self.body {
+            EntryBody::Reader(_) => Ok(()),
+            EntryBody::Unsupported(reason) => Err(reason.error(&self.meta.name)),
         }
     }
 
@@ -58,12 +85,20 @@ impl<'a> Entry<'a> {
 
 impl Read for Entry<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.body.read(buffer)
+        match &mut self.body {
+            EntryBody::Reader(reader) => reader.read(buffer),
+            EntryBody::Unsupported(reason) => Err(reason.error(&self.meta.name).into()),
+        }
     }
 }
 
 pub trait Cursor: Send {
     fn next_entry(&mut self) -> Result<Option<Entry<'_>>>;
+
+    fn next_meta(&mut self) -> Result<Option<EntryMeta>> {
+        Ok(self.next_entry()?.map(|entry| entry.meta))
+    }
+
     fn finish(&mut self) -> Result<Finish>;
 }
 

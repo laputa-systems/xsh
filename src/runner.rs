@@ -1,6 +1,6 @@
 use xsh::host::json::Value as JsonValue;
 use crate::diagnostic::{DiagnosticRenderer, Severity};
-use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
+use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_COUNTED_V1_DIR, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
     EntrySource, parse_load_check_entry_source_with_token_table,
     EntryOperand, EntryScope, load_entry_for_run,
@@ -800,8 +800,10 @@ fn prepare_parsed_entry(
     .without_harness_control_env()
     .with_module_cache(cache.clone());
     if let Some(dir) = &coverage_trace_dir {
-        evaluator = evaluator.with_tracing();
-        evaluator = evaluator.with_coverage();
+        // Only the reader of this directory can opt in. A legacy reader in a
+        // nested process may inherit the opt-in path of a different reader.
+        let counted = std::env::var_os(XSH_COVERAGE_COUNTED_V1_DIR).as_deref() == Some(dir.as_os_str());
+        evaluator = if counted { evaluator.with_coverage_tracing() } else { evaluator.with_tracing().with_coverage() };
         evaluator =
             evaluator.with_env_var(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), path_bytes(dir));
     }
@@ -1258,6 +1260,53 @@ add_one(4)
         let _ = fs::remove_file(&path);
         if let Some(parent) = path.parent() {
             let _ = fs::remove_dir(parent);
+        }
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn prepared_test_full_trace_stays_expanded_with_coverage_environment() {
+        use crate::runtime::{eval::TestCancellation, value::Value};
+        use crate::trace::{TraceKind, TracePayload};
+
+        let name = "prepared-coverage-trace.xsh";
+        let source = r#"test coverage_trace {
+  var index = 0
+  while index < 4 {
+    assert bytes.unpack_be(b"\x01", 1)? == 1
+    index += 1
+  }
+}
+"#;
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(
+            name, crate::loader::entry_source_from_text(name, source.to_owned()), Vec::new(),
+        );
+        assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+        let id = parsed.arena.source_text_source_id().expect("script source");
+        let checked = Checker::check_compact_declarations(&parsed.arena, &sources, id);
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+        let prepared = Evaluator::new_with_sources(Vec::new(), sources)
+            .prepare_test_program(Arc::new(parsed.arena), id, checked).expect("test program");
+        let overlay = || vec![(XSH_COVERAGE_TRACE_DIR.as_bytes().to_vec(), b"unused".to_vec())];
+        for force_frames in [false, true] {
+            let full = prepared.eval_test("coverage_trace", Value::Unit, true, force_frames, overlay(), TestCancellation::default());
+            let compact = prepared.eval_test_for_coverage("coverage_trace", Value::Unit, force_frames, overlay(), TestCancellation::default());
+            for result in [&full, &compact] {
+                assert_eq!(result.output.status, 0, "{:?} {:?}", result.output.diagnostics, result.output.traceback);
+                assert!(result.output.trace_events.iter().any(|event| event.kind == TraceKind::CoverageBranch));
+            }
+            let is_unpack = |row: &&TraceEvent| {
+                row.kind == TraceKind::ModuleCall && row.api_id.as_deref() == Some("module.bytes.unpack_be")
+            };
+            let expanded = full.output.trace_events.iter().filter(is_unpack).collect::<Vec<_>>();
+            assert_eq!(expanded.len(), 4);
+            assert!(expanded.iter().all(|event| matches!(&event.payload, TracePayload::None)));
+            assert!(expanded.iter().all(|event| event.parent_event_id.is_some()));
+            assert!(expanded.windows(2).all(|rows| rows[0].event_id < rows[1].event_id));
+            let mut counted = compact.output.trace_events.iter().filter(is_unpack);
+            let event = counted.next().expect("counted call site");
+            assert!(matches!(&event.payload, TracePayload::Coverage { count: 4, outcome: None }));
+            assert!(counted.next().is_none());
         }
     }
 

@@ -8,8 +8,8 @@ mod platform {
     use crate::xsht::cli::{CliOutput, TraceOptions};
     use crate::xsht::trace::{SyscallSummary, SyscallSummaryRenderer, SyscallTraceRecord};
     use rustix::io::Errno;
-    use rustix::process::{Pid, WaitOptions, WaitStatus, waitpid};
-    use std::collections::BTreeMap;
+    use rustix::process::{Pid, WaitOptions, WaitStatus, wait, waitpid};
+    use std::collections::{BTreeMap, BTreeSet};
     use std::ffi::OsStr;
     use std::fs;
     use std::io::{self, Read};
@@ -36,6 +36,9 @@ mod platform {
     struct Supervisor {
         options: TraceOptions,
         tracees: BTreeMap<libc::pid_t, Tracee>,
+        /// Children stopped before the event of the parent that created them.
+        /// That event decides whether a child is traced or detached.
+        held: BTreeSet<libc::pid_t>,
         records: Vec<SyscallTraceRecord>,
         root_pid: libc::pid_t,
         root_status: Option<u8>,
@@ -50,6 +53,7 @@ mod platform {
             Self {
                 options,
                 tracees: BTreeMap::new(),
+                held: BTreeSet::new(),
                 records: Vec::new(),
                 root_pid: 0,
                 root_status: None,
@@ -177,6 +181,10 @@ mod platform {
                 }
                 self.handle_wait_status(pid, status)?;
             }
+            // Their parent died before it reported them.
+            for pid in std::mem::take(&mut self.held) {
+                let _ = detach(pid, 0);
+            }
 
             if let Some(error) = self.pending_esrch_error() {
                 return Err(error);
@@ -218,6 +226,11 @@ mod platform {
 
             let signal = status.stopping_signal().unwrap_or(0);
             let event = ptrace_event(status.as_raw());
+            if signal == libc::SIGSTOP && !self.tracees.contains_key(&pid) {
+                self.held.insert(pid);
+                return Ok(());
+            }
+
             if signal == (libc::SIGTRAP | PTRACE_SYSCALL_STOP) {
                 return self.handle_syscall_stop(pid);
             }
@@ -227,22 +240,48 @@ mod platform {
             }
 
             if signal == libc::SIGSTOP {
-                if let Some(tracee) = self.tracees.get_mut(&pid)
-                    && !tracee.options_set
-                {
-                    if let Err(error) = set_options(pid) {
-                        return self.reconcile_ptrace_error(pid, error);
-                    }
-                    tracee.options_set = true;
-                }
-                return self.resume_tracee(pid, 0);
+                return self.start_tracee(pid);
             }
 
             let delivered = if signal == libc::SIGTRAP { 0 } else { signal };
             self.resume_tracee(pid, delivered)
         }
 
+        /// Sets the options of a tracee at its first stop, and resumes it.
+        fn start_tracee(&mut self, pid: libc::pid_t) -> Result<(), String> {
+            if let Some(tracee) = self.tracees.get_mut(&pid)
+                && !tracee.options_set
+            {
+                if let Err(error) = set_options(pid) {
+                    return self.reconcile_ptrace_error(pid, error);
+                }
+                tracee.options_set = true;
+            }
+            self.resume_tracee(pid, 0)
+        }
+
+        /// Records the child a parent reported, and releases its held stop.
+        fn add_child(&mut self, pid: libc::pid_t, program: String, mode: ResumeMode) -> Result<(), String> {
+            self.tracees.entry(pid).or_insert_with(|| Tracee::new(program, false, mode));
+            if !self.held.remove(&pid) {
+                return Ok(());
+            }
+            if mode == ResumeMode::Syscall {
+                return self.start_tracee(pid);
+            }
+            match detach(pid, 0) {
+                Ok(()) => {
+                    self.tracees.remove(&pid);
+                    Ok(())
+                }
+                Err(error) => self.reconcile_ptrace_error(pid, error),
+            }
+        }
+
         fn record_terminal_status(&mut self, pid: libc::pid_t, status: WaitStatus) -> bool {
+            if status.exited() || status.signaled() {
+                self.held.remove(&pid);
+            }
             if status.exited() {
                 if pid == self.root_pid {
                     self.root_status = Some(status.exit_status().unwrap_or(0) as u8);
@@ -330,9 +369,7 @@ mod platform {
                         .get(&pid)
                         .map(|tracee| tracee.program.clone())
                         .unwrap_or_else(|| process_name(child_pid));
-                    self.tracees
-                        .entry(child_pid)
-                        .or_insert_with(|| Tracee::new(program, false, ResumeMode::Detach));
+                    self.add_child(child_pid, program, ResumeMode::Detach)?;
                 }
                 libc::PTRACE_EVENT_CLONE => {
                     let child_pid = match event_pid(pid) {
@@ -345,9 +382,7 @@ mod platform {
                         .map(|tracee| tracee.program.clone())
                         .unwrap_or_else(|| process_name(child_pid));
                     let mode = clone_resume_mode(pid, child_pid);
-                    self.tracees
-                        .entry(child_pid)
-                        .or_insert_with(|| Tracee::new(program, false, mode));
+                    self.add_child(child_pid, program, mode)?;
                 }
                 libc::PTRACE_EVENT_EXEC => {
                     if let Some(tracee) = self.tracees.get_mut(&pid) {
@@ -519,16 +554,18 @@ mod platform {
     }
 
     fn wait_any() -> Result<(libc::pid_t, WaitStatus), String> {
-        // `__WALL` is not exposed by rustix's `WaitOptions`; it has no rustix
-        // equivalent, so we keep the libc constant and pass its bits through.
-        let options = WaitOptions::from_bits_retain(libc::__WALL as _);
+        // rustix has no equivalent of these flags, so their bits pass through.
+        // `__WNOTHREAD` keeps the wait to the tracees of this thread. The wait
+        // is not `waitpid(None)`, which reports only children in the caller's
+        // process group: a spawned child leaves it with `setpgid`.
+        let options = WaitOptions::from_bits_retain((libc::__WALL | libc::__WNOTHREAD) as _);
         loop {
-            match waitpid(None, options) {
+            match wait(options) {
                 Ok(Some((pid, status))) => return Ok((pid.as_raw_pid(), status)),
                 Ok(None) => continue,
                 Err(error) if error == Errno::INTR => continue,
                 Err(error) => {
-                    return Err(format!("waitpid(-1) failed: {}", io::Error::from(error)));
+                    return Err(format!("wait failed: {}", io::Error::from(error)));
                 }
             }
         }
@@ -868,24 +905,26 @@ mod platform {
                         continue;
                     };
                     match waitpid(Some(target), wait_options(libc::WNOHANG)) {
-                        Ok(Some(_)) | Err(Errno::CHILD) => {}
-                        Ok(None) | Err(Errno::INTR) => live.push(pid),
+                        Ok(Some((_, status))) if status.exited() || status.signaled() => {}
+                        Err(Errno::CHILD) => {}
+                        Ok(_) | Err(Errno::INTR) => live.push(pid),
                         Err(_) => {}
                     }
                 }
-                for pid in live {
+                for &pid in &live {
                     // SAFETY: pid was just observed live and kill has no pointer arguments.
                     let _ = unsafe { libc::kill(pid, libc::SIGKILL) };
                 }
                 loop {
                     let mut pending = false;
-                    for &pid in &self.tracked {
+                    for &pid in &live {
                         let Some(target) = Pid::from_raw(pid) else {
                             continue;
                         };
                         match waitpid(Some(target), wait_options(libc::WNOHANG)) {
-                            Ok(Some(_)) | Err(Errno::CHILD) => {}
-                            Ok(None) | Err(Errno::INTR) => pending = true,
+                            Ok(Some((_, status))) if status.exited() || status.signaled() => {}
+                            Err(Errno::CHILD) => {}
+                            Ok(_) | Err(Errno::INTR) => pending = true,
                             Err(_) => {}
                         }
                     }
@@ -1209,6 +1248,116 @@ mod platform {
             assert_eq!(unsafe { libc::kill(root, libc::SIGKILL) }, 0);
             wait_worker_terminal_bounded(worker, Instant::now() + WAIT_TIMEOUT).unwrap();
             (supervisor, root, worker, helper)
+        }
+
+        #[test]
+        fn traces_a_child_outside_the_tracer_process_group() {
+            let (send, receive) = std::sync::mpsc::channel();
+            thread::spawn(move || {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", "exit 37"]).process_group(0);
+                // SAFETY: pre_exec only enables PTRACE_TRACEME.
+                unsafe {
+                    command.pre_exec(|| {
+                        if libc::ptrace(libc::PTRACE_TRACEME, 0,
+                            std::ptr::null_mut::<libc::c_void>(),
+                            std::ptr::null_mut::<libc::c_void>()) == -1 {
+                            return Err(io::Error::last_os_error());
+                        }
+                        Ok(())
+                    });
+                }
+                let mut supervisor = Supervisor::new(test_options());
+                supervisor.root_pid = command.spawn().unwrap().id() as libc::pid_t;
+                let result = supervisor.trace_child();
+                let _ = send.send((result, supervisor.root_status));
+            });
+            let (result, status) = receive.recv_timeout(WAIT_TIMEOUT).expect("the tracer missed a stop");
+            assert_eq!(result, Ok(()));
+            assert_eq!(status, Some(37));
+        }
+
+        #[test]
+        fn preserves_child_first_spawn_stop_until_parent_event() {
+            const SPAWN_HELPER: &str = "XSHT_TRACE_CHILD_FIRST_SPAWN_HELPER";
+            if std::env::var_os(SPAWN_HELPER).is_some() {
+                let args = [c"sh".as_ptr().cast_mut(), c"-c".as_ptr().cast_mut(),
+                    c"exit 37".as_ptr().cast_mut(), std::ptr::null_mut()];
+                let env = [std::ptr::null_mut()];
+                let mut pid = 0;
+                // SAFETY: all C strings and null-terminated pointer arrays outlive
+                // posix_spawn, which initializes pid on success.
+                let result = unsafe {
+                    libc::posix_spawn(&mut pid, c"/bin/sh".as_ptr(),
+                        std::ptr::null(), std::ptr::null(), args.as_ptr(), env.as_ptr())
+                };
+                assert_eq!(result, 0);
+                let status = wait_for_pid_bounded(pid, Instant::now() + WAIT_TIMEOUT).unwrap();
+                assert_eq!(status.exit_status(), Some(37));
+                return;
+            }
+
+            let test_name = "xsht::cli::trace::syscall_trace::platform::tests::preserves_child_first_spawn_stop_until_parent_event";
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args(["--exact", test_name, "--nocapture", "--test-threads=1"])
+                .env(SPAWN_HELPER, "1").stdout(Stdio::null()).stderr(Stdio::null());
+            // SAFETY: pre_exec only enables PTRACE_TRACEME.
+            unsafe {
+                command.pre_exec(|| {
+                    if libc::ptrace(libc::PTRACE_TRACEME, 0,
+                        std::ptr::null_mut::<libc::c_void>(),
+                        std::ptr::null_mut::<libc::c_void>()) == -1 {
+                        return Err(io::Error::last_os_error());
+                    }
+                    Ok(())
+                });
+            }
+            let root_child = command.spawn().unwrap();
+            let root = root_child.id() as libc::pid_t;
+            let mut helper = HelperChild::new(root_child);
+            let mut supervisor = Supervisor::new(test_options());
+            supervisor.root_pid = root;
+            supervisor.tracees.insert(root, Tracee::new("root".to_string(), true, ResumeMode::Syscall));
+            let deadline = Instant::now() + WAIT_TIMEOUT;
+            assert!(wait_for_pid_bounded(root, deadline).unwrap().stopped());
+            set_options(root).unwrap();
+            ptrace(libc::PTRACE_CONT as _, root, std::ptr::null_mut(), std::ptr::null_mut()).unwrap();
+
+            // Consume only known TIDs until a process-spawn parent event gives
+            // us the child PID. Deliberately dispatch its initial wait first.
+            loop {
+                let (pid, status) = wait_tracked(&helper.tracked, deadline).unwrap();
+                assert!(status.stopped(), "fixture exited before spawn: {status:?}");
+                let event = ptrace_event(status.as_raw());
+                if matches!(event, libc::PTRACE_EVENT_FORK | libc::PTRACE_EVENT_VFORK | libc::PTRACE_EVENT_CLONE) {
+                    let spawned = event_pid(pid).unwrap();
+                    helper.track(spawned);
+                    if event != libc::PTRACE_EVENT_CLONE || clone_resume_mode(pid, spawned) == ResumeMode::Detach {
+                        let first = wait_for_pid_bounded(spawned, deadline).unwrap();
+                        assert_eq!(first.stopping_signal(), Some(libc::SIGSTOP));
+                        supervisor.handle_wait_status(spawned, first).unwrap();
+                        // PTRACE_GETSIGINFO succeeds only while this consumed
+                        // stop remains acknowledged by the tracer. The old
+                        // unknown-PID fallback resumes it immediately.
+                        // SAFETY: siginfo is writable and spawned is owned by this tracer.
+                        let mut info = unsafe { std::mem::zeroed::<libc::siginfo_t>() };
+                        let still_stopped = ptrace(libc::PTRACE_GETSIGINFO as _, spawned,
+                            std::ptr::null_mut(), (&mut info as *mut libc::siginfo_t).cast());
+                        assert!(still_stopped.is_ok(), "child resumed before parent event: {still_stopped:?}");
+                        supervisor.handle_wait_status(pid, status).unwrap();
+                        assert!(!supervisor.tracees.contains_key(&spawned), "spawned process was not detached");
+                        drain_tracees(&mut supervisor).unwrap();
+                        assert_eq!(supervisor.root_status, Some(0));
+                        break;
+                    }
+                    supervisor.tracees.insert(spawned, Tracee::new("worker".to_string(), false, ResumeMode::Syscall));
+                }
+                if let Some(tracee) = supervisor.tracees.get_mut(&pid) && !tracee.options_set {
+                    set_options(pid).unwrap();
+                    tracee.options_set = true;
+                }
+                ptrace(libc::PTRACE_CONT as _, pid, std::ptr::null_mut(), std::ptr::null_mut()).unwrap();
+            }
         }
 
         #[test]

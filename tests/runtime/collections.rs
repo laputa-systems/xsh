@@ -255,15 +255,18 @@ fn call_form_allocations(form: &str, count: usize) -> (u64, String) {
 
 #[test]
 fn calls_and_record_constructions_allocate_only_their_values() {
+    let idle = call_form_allocations("idle", 500).0;
+    let idle_long = call_form_allocations("idle", 1500).0;
     for (form, limit, total) in [
         ("mapped", 0, "1500\n"),
         ("fallible", 2, "1125750\n"),
         ("held", 2, "1125750\n"),
         ("record", 3, "1124250\n"),
         ("defaulted", 8, "1124250\n"),
+        ("computed-callee", 5, "1125750\n"),
+        ("computed-argument", 6, "1125750\n"),
+        ("computed-both", 9, "1125750\n"),
     ] {
-        let idle = call_form_allocations("idle", 500).0;
-        let idle_long = call_form_allocations("idle", 1500).0;
         let (short, _) = call_form_allocations(form, 500);
         let (long, printed) = call_form_allocations(form, 1500);
         assert_eq!(printed, total, "{form}");
@@ -541,5 +544,38 @@ fn scoped_record_field_appends_scale_in_allocation_traffic() {
     assert!(
         small > 0 && large > 0 && large < small * 8,
         "scoped record append allocation bytes for 500 and 2000 rows: {small} and {large}"
+    );
+}
+
+#[test]
+fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/local-checked-record-append-scaling.xsh");
+    let allocated = |size: usize, expected: &[u8]| {
+        let report = temp_path(&format!("local-checked-record-append-{size}")).with_extension("json");
+        let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+            .args(["runtime-stats", "--json"])
+            .arg(&report)
+            .arg(&fixture)
+            .env("XSH_PREPARED_CACHE", "off")
+            .env("XSH_LOCAL_CHECKED_APPEND_SIZE", size.to_string())
+            .output()
+            .expect("run the owned checked record-field append fixture");
+        assert!(
+            output.status.success() && output.stderr.is_empty(),
+            "size={size} stderr: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(output.stdout.as_slice(), expected);
+        let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+        let _ = std::fs::remove_file(&report);
+        let report = json_parse(&report_text);
+        json_u64(json_field(json_field(&report, "execution"), "alloc_bytes"))
+    };
+    let small = allocated(400, b"400\n");
+    let large = allocated(1600, b"1600\n");
+    assert!(
+        small > 0 && large > 0 && large < small * 8,
+        "owned checked record list append allocation bytes: {small} at 400; {large} at 1600"
     );
 }

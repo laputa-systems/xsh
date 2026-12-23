@@ -192,7 +192,7 @@ diagnostic_codes! {
         ParseCliEntryScope = "parse.cli-entry-scope", error, "Reject `cli main` declared anywhere but the entry module's top level";
         ParseCommandCallExpr = "parse.command-call-expr", error, "Reject a call expression used as a command argument";
         ParseCompatibilityVocabulary = "parse.compatibility-vocabulary", error, "Reject a removed compatibility spelling such as `run.builtin`";
-        ParseDetachedElse = "parse.detached-else", error, "Reject `else` or `else if` on a new line after the closing `}` of an `if` block";
+        ParseDetachedElse = "parse.detached-else", error, fixable, "Reject `else` or `else if` on a new line after the closing `}` of an `if` block";
         ParseEmptyEnum = "parse.empty-enum", error, "Reject an `enum` declaration with no variants";
         ParseEnumBacking = "parse.enum-backing", error, "Reject a wire enum backed by any type other than `Str`";
         ParseEnumMigration = "parse.enum-migration", error, "Reject a tagged-union `type` declaration in favor of `enum Name { A, B }`";
@@ -247,7 +247,7 @@ diagnostic_codes! {
         ParsePatternTestAlternation = "parse.pattern-test-alternation", error, "Reject an ungrouped alternation in a pattern test; write `(P | Q)`";
         ParsePipelineHole = "parse.pipeline-hole", error, "Reject a value pipeline call without exactly one `_` argument placeholder";
         ParsePipelineRun = "parse.pipeline-run", error, "Reject a byte pipeline segment that does not start with `run`";
-        ParseQuotedFieldLabel = "parse.quoted-field-label", error, "Reject a quoted record field label that is an identifier; write the label bare";
+        ParseQuotedFieldLabel = "parse.quoted-field-label", error, fixable, "Reject a quoted record field label that is an identifier; write the label bare";
         ParseRepeatStatement = "parse.repeat-statement", error, "Reject the removed `repeat N times` statement; write `for _ in range(N)`";
         ParseRequiredSignature = "parse.required-signature", error, "Reject a function or `stream` producer declared without a parameter list";
         ParseRequiredValue = "parse.required-value", error, "Reject `yield` without a value";
@@ -270,7 +270,7 @@ diagnostic_codes! {
         ParseWithHandler = "parse.with-handler", error, "Reject the removed `with ... { } else { |error| ... }` handler; capture the initializers with `try` and `match` the failure";
         ParseForIndex = "parse.for-index", error, "Reject a destructured index in `for INDEX, ITEM in SOURCE`";
         ParseNestingDepth = "parse.nesting-depth", error, "Reject a construct nested more deeply than the limit every later pass is sized for";
-        ParseNotPrefix = "parse.not-prefix", error, "Reject `not` as a prefix operator; negate with `!`";
+        ParseNotPrefix = "parse.not-prefix", error, fixable, "Reject `not` as a prefix operator; negate with `!`";
         ParseTextPatternHole = "parse.text-pattern-hole", error, "Reject a hole of an f-string pattern that is not a name, `_`, or a name with a spec";
     }
     Check {

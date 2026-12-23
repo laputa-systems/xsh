@@ -863,10 +863,12 @@ impl Checker {
                     } else {
                         name
                     };
-                    for required in api_spec()
-                        .module_required_effects(&module.as_str(), &canonical_name.as_str())
+                    if let Some(effects) = api_spec()
+                        .uniform_module_effects(&module.as_str(), &canonical_name.as_str())
                     {
-                        self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+                        for required in effects {
+                            self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+                        }
                     }
                     return self.check_module_call_arena(
                         arena,
@@ -2631,6 +2633,13 @@ impl Checker {
             );
             (choice.sig(), true, matches!(choice, super::args::ModuleOverloadChoice::Retained(_)))
         };
+        // Only a uniform overload family has already charged its effects.
+        // A mixed family must charge the selected signature, not the first.
+        if overloads[1..].iter().any(|overload| overload.effects != overloads[0].effects) {
+            for required in sig.effects {
+                self.require_effect(required.clone(), span, &format!("`{module}.{name}`"));
+            }
+        }
         if matches!(sig.binding, crate::modules::signature::ImplBinding::Schema(_) | crate::modules::signature::ImplBinding::TypeConstant) {
             self.error(span, "this intrinsic requires an explicit trailing schema operand", DiagnosticCode::CheckRequireTarget);
             return Type::Invalid;

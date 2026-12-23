@@ -15,7 +15,8 @@ and its definition is code and Lean: the grammar and lexer in
 `xsht lint --list`. Where this page disagrees with them, the page is wrong.
 
 For ports, start with the [Python](python-porting-guide.md) or
-[TypeScript and JavaScript](typescript-porting-guide.md) porting guide.
+[TypeScript and JavaScript](typescript-porting-guide.md) porting guide, which
+`xsht guide python` and `xsht guide typescript` print.
 
 ## Values
 
