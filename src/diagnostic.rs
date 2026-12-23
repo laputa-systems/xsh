@@ -4,8 +4,6 @@
 //! spans are intended to remain usable across the frontend and tooling.
 
 use crate::source::{SourceMap, Span};
-use std::borrow::Cow;
-use unicode_width::UnicodeWidthChar;
 
 mod code;
 
@@ -601,9 +599,9 @@ impl DiagnosticRenderer {
             output.push('…');
         }
         if self.color {
-            highlight_xsh_line(&excerpt.text, output);
+            highlight_xsh_line(excerpt.text, output);
         } else {
-            output.push_str(&excerpt.text);
+            output.push_str(excerpt.text);
         }
         if excerpt.trailing {
             output.push('…');
@@ -636,7 +634,7 @@ impl DiagnosticRenderer {
 }
 
 struct SourceExcerpt<'a> {
-    text: Cow<'a, str>,
+    text: &'a str,
     leading: bool,
     trailing: bool,
     marker_indent: usize,
@@ -644,134 +642,37 @@ struct SourceExcerpt<'a> {
     marker_clipped: bool,
 }
 
-#[derive(Clone, Copy, Default)]
-struct DisplayPosition {
-    cells: usize,
-    // Charge at least one unit per scalar, so even a line of zero-width
-    // combining marks cannot make a diagnostic excerpt unbounded.
-    units: usize,
-}
-
-impl DisplayPosition {
-    fn advanced(self, ch: char) -> Self {
-        let width = source_char_cells(ch, self.cells);
-        Self {
-            cells: self.cells + width,
-            units: self.units + width.max(1),
-        }
-    }
-
-    fn past_line_end(self, scalars: usize) -> Self {
-        Self {
-            cells: self.cells + scalars,
-            units: self.units + scalars,
-        }
-    }
-}
-
-fn source_char_cells(ch: char, column: usize) -> usize {
-    const TAB_STOP: usize = 8;
-    if ch == '\t' {
-        TAB_STOP - column % TAB_STOP
-    } else {
-        ch.width().unwrap_or(1)
-    }
-}
-
-// Translate the scalar columns into display cells only for human output.
-// Include the margin and ellipses in the bounded window, and reserve a cell
-// for an empty span. Locations can extend past CRs trimmed from line text.
+// Source and marker columns share one Unicode-scalar window, including the
+// two-space margin and ellipses. Leave a column for an empty end-of-line span.
+// A location can extend past the carriage returns trimmed from line text.
 fn source_excerpt(line: &str, column: usize, underline_width: usize) -> SourceExcerpt<'_> {
     const WIDTH: usize = 160 - 2;
-    let start_scalar = column.saturating_sub(1);
-    let end_scalar = start_scalar + underline_width;
-    let mut position = DisplayPosition::default();
-    let mut label_start = None;
-    let mut label_end = None;
-    let mut scalars = 0;
-    for ch in line.chars() {
-        if scalars == start_scalar {
-            label_start = Some(position);
-        }
-        if scalars == end_scalar {
-            label_end = Some(position);
-        }
-        position = position.advanced(ch);
-        scalars += 1;
-    }
-    let label_start = label_start
-        .unwrap_or_else(|| position.past_line_end(start_scalar.saturating_sub(scalars)));
-    let label_end = label_end
-        .unwrap_or_else(|| position.past_line_end(end_scalar.saturating_sub(scalars)));
-    let marker_cells = (label_end.cells - label_start.cells).max(1);
-    let label_units = (label_end.units - label_start.units).max(marker_cells);
-    let virtual_width = position.units.max(label_start.units + label_units);
+    let line_width = line.chars().count();
+    let label_start = column.saturating_sub(1);
+    let virtual_width = line_width.max(label_start + underline_width);
     let (first, last) = if virtual_width <= WIDTH {
-        (0, position.units)
+        (0, line_width)
     } else {
         let content_width = WIDTH - 2;
-        let before = (content_width - label_units.min(content_width)) / 2;
+        let before = (content_width - underline_width.min(content_width)) / 2;
         let first = label_start
-            .units
             .saturating_sub(before)
             .min(virtual_width.saturating_sub(content_width));
-        (first, (first + content_width).min(position.units))
+        (first, (first + content_width).min(line_width))
     };
-
-    // Clip at whole scalars: a wide character or tab can straddle a window
-    // edge, but must not be counted or displayed only in part.
-    let (start_byte, start_cells, end_byte, end_cells) = if first == 0 && last == position.units {
-        (0, 0, line.len(), position.cells)
-    } else {
-        let mut cursor = DisplayPosition::default();
-        let mut start = None;
-        let mut end = (line.len(), position.cells);
-        for (byte, ch) in line.char_indices() {
-            if start.is_none() && cursor.units >= first {
-                start = Some((byte, cursor.cells));
-            }
-            let next = cursor.advanced(ch);
-            if next.units > last {
-                end = (byte, cursor.cells);
-                break;
-            }
-            cursor = next;
-        }
-        let (start_byte, start_cells) = start.unwrap_or_else(|| {
-            let beyond = first.saturating_sub(position.units);
-            (line.len(), position.past_line_end(beyond).cells)
-        });
-        (start_byte, start_cells, end.0, end.1)
-    };
+    let byte_at = |index| line.char_indices().nth(index).map_or(line.len(), |(byte, _)| byte);
     let leading = first > 0;
-    let trailing = end_byte < line.len();
-    let marker_indent = usize::from(leading) + label_start.cells.saturating_sub(start_cells);
+    let trailing = last < line_width;
+    let marker_indent = usize::from(leading) + label_start.saturating_sub(first);
     let visible_width = if trailing {
-        end_cells.saturating_sub(label_start.cells).max(1)
+        last.saturating_sub(label_start).max(1)
     } else {
         WIDTH - marker_indent
     };
-    let marker_clipped = marker_cells > visible_width;
-    let marker_width = marker_cells.min(visible_width - usize::from(marker_clipped && !trailing));
-    let text = &line[start_byte..end_byte];
-    let text = if text.contains('\t') {
-        let mut expanded = String::with_capacity(text.len());
-        let mut cells = start_cells;
-        for ch in text.chars() {
-            let width = source_char_cells(ch, cells);
-            if ch == '\t' {
-                expanded.extend(std::iter::repeat_n(' ', width));
-            } else {
-                expanded.push(ch);
-            }
-            cells += width;
-        }
-        Cow::Owned(expanded)
-    } else {
-        Cow::Borrowed(text)
-    };
+    let marker_clipped = underline_width > visible_width;
+    let marker_width = underline_width.min(visible_width - usize::from(marker_clipped && !trailing));
     SourceExcerpt {
-        text,
+        text: &line[byte_at(first)..byte_at(last)],
         leading,
         trailing,
         marker_indent,
@@ -1018,45 +919,6 @@ mod tests {
         assert_eq!((machine_span.start_column, machine_span.end_column), (1001, 1007));
         assert_eq!(before.labels[0].span, machine_span);
         assert_eq!(before.fix_hints[0].span.as_ref(), Some(&machine_span));
-    }
-
-    #[test]
-    fn displays_wide_labels_in_cells_without_changing_scalar_spans() {
-        let source = "a\t界e\u{301}z\n";
-        let mut sources = SourceMap::new();
-        let id = sources.add_file("example.xsh", source);
-        let span = Span::new(id, 2, 5);
-        let diagnostic = Diagnostic::error("invalid value")
-            .with_label(Label::primary(span, ""));
-        let machine = diagnostic.to_machine(&sources);
-        let plain = DiagnosticRenderer::new().with_color(false)
-            .render(std::slice::from_ref(&diagnostic), &sources);
-        let color = DiagnosticRenderer::new().with_color(true)
-            .render(std::slice::from_ref(&diagnostic), &sources);
-        assert_eq!(without_color(&color), plain);
-        assert_eq!(plain, "err: invalid value\n  example.xsh:1:3\n  a       界e\u{301}z\n          ^^\n");
-        let machine_span = machine.labels[0].span.clone();
-        assert_eq!((machine_span.start_column, machine_span.end_column), (3, 4));
-        assert_eq!((machine_span.start_offset, machine_span.end_offset), (2, 5));
-        assert_eq!(diagnostic.to_machine(&sources), machine);
-    }
-
-    #[test]
-    fn bounds_columns_and_scalars_around_a_mixed_width_excerpt() {
-        use unicode_width::UnicodeWidthStr;
-
-        let prefix = "界e\u{301}\t".repeat(400);
-        let source = format!("{prefix}NEEDLE{}", "\u{301}".repeat(1200));
-        let start = prefix.chars().count() + 1;
-        let excerpt = super::source_excerpt(&source, start, 6);
-        assert!(excerpt.leading && excerpt.trailing);
-        assert!(!excerpt.text.contains('\t'));
-        assert!(excerpt.text.chars().count() <= 156);
-        assert!(excerpt.text.width() <= 156);
-        let (before, _) = excerpt.text.split_once("NEEDLE").unwrap();
-        assert_eq!(excerpt.marker_indent, 1 + before.width());
-        assert_eq!(excerpt.marker_width, 6);
-        assert!(!excerpt.marker_clipped);
     }
 
     #[test]
