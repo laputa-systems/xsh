@@ -3,7 +3,7 @@ use super::{
     Arc, AssignOp, ExprView, FullExecution, FullTag, LoweredTypeCheck, LoweredValue, MapKey,
     Name, ResolvedAssignStep, RuntimeError, Span, indexed_error,
     indexed_value, lowered_assign_value, lowered_map_literal_key, lowered_record_field,
-    lowered_record_field_value, ValueView, value_matches_static_type,
+    lowered_freeze_large_slot_list, lowered_record_field_value, store_list_item, store_map_entry, ValueView, value_matches_static_type,
 };
 
 // A singleton RHS carries its item directly through assignment execution,
@@ -296,8 +296,10 @@ pub(super) fn apply_indexed_path_assignment(
     if let (Some(check), Some(replacement)) = (check, replacement.as_ref()) {
         validate_indexed_assignment(replacement, check, span)?;
     }
+    let mut replacement = replacement;
     let mut selected = root;
     for (position, step) in path.iter().enumerate() {
+        let last = position + 1 == path.len();
         selected = match step {
             ResolvedAssignStep::Field(name) => {
                 super::super::super::lowered_ops::lowered_record_field_mut(selected, *name, span)?
@@ -309,25 +311,28 @@ pub(super) fn apply_indexed_path_assignment(
                 let LoweredValue::Map(map) = selected else {
                     unreachable!("validated map path")
                 };
-                let map = Arc::make_mut(map);
-                if position + 1 == path.len() && op == AssignOp::Set {
-                    map.insert(key.clone(), replacement.expect("set replacement"));
+                if last && let Some(value) = replacement.take() {
+                    store_map_entry(map, key.as_ref(), value);
                     return Ok(());
                 }
-                map.get_mut(key).expect("validated map key")
+                Arc::make_mut(map).get_mut(key).expect("validated map key")
             }
             ResolvedAssignStep::List(index) => match selected {
                 LoweredValue::Map(map) => {
-                    let map = Arc::make_mut(map);
-                    if position + 1 == path.len() && op == AssignOp::Set {
-                        map.insert(MapKey::Int(*index), replacement.expect("set replacement"));
+                    if last && let Some(value) = replacement.take() {
+                        store_map_entry(map, crate::map_key::MapKeyRef::Int(*index), value);
                         return Ok(());
                     }
-                    map.get_mut(&MapKey::Int(*index))
-                        .expect("validated map key")
+                    Arc::make_mut(map).get_mut(&MapKey::Int(*index)).expect("validated map key")
                 }
                 LoweredValue::List(list) => &mut list[*index as usize],
-                LoweredValue::SharedList(list) => &mut Arc::make_mut(list)[*index as usize],
+                LoweredValue::SharedList(list) => {
+                    if last && let Some(value) = replacement.take() {
+                        store_list_item(list, *index as usize, value);
+                        return Ok(());
+                    }
+                    &mut Arc::make_mut(list)[*index as usize]
+                }
                 _ => unreachable!("validated list path"),
             },
         };
@@ -342,6 +347,7 @@ pub(super) fn apply_indexed_path_assignment(
             span,
         )?,
     };
+    lowered_freeze_large_slot_list(selected);
     Ok(())
 }
 
