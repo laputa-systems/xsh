@@ -12,6 +12,30 @@ print ${label(1, true)}
 
 type Captured = {status: Status, stdout: Str, stderr: Str}
 
+const depot_module = r"""##! Stock on hand.
+
+## The parts a depot holds.
+export type Part = {name: Str, count: Int}
+
+## Why a part cannot be taken.
+export error DepotError = Empty(name: Str) | Closed
+
+## Takes one part.
+export proc take(name: Str, spare: Int = 0) -> Result[Part, DepotError] {
+  return Err(DepotError.Empty(name: name)) when name == "bolt"
+  return {name, count: spare}
+}
+"""
+
+const labels_module = "##! Labels.\n\n## Marks a name.\nexport pure mark(name: Str) -> Str { \"*\" + name }\n"
+
+const takes_a_part = r"""match depot.take("nut") {
+  Ok(part) => print ${part.name}
+  Err(depot.DepotError.Empty {name}) => print ${name}
+  Err(depot.DepotError.Closed) => print closed
+}
+"""
+
 # Runs `xsht lint` with `arguments` on `file`.
 proc lint(file: Path, arguments: List[Str]) [process, env, error] -> Result[Captured] {
   run.capture --text "xsht" lint @arguments $file
@@ -177,10 +201,8 @@ let status = run.status --timeout=$limit true
 let rows = [{ran: $status.exited_with(0)}]
 print ${rows[0].ran} $limit
 """
-  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit").replace(
-    "$status",
-    with: "status",
-  )
+  assert fixed_by(file, "parse.dollar-name", source)? == source.replace("=$limit", with: "=limit")
+    .replace("$status", with: "status")
   assert_checks_and_formatted(file)
 }
 
@@ -358,4 +380,79 @@ test test_fix_leaves_a_detached_else_whose_comment_it_would_drop { |ctx|
   let file = fp"{dir}/label.xsh"
   let source = "let ready = false\nif ready {\n  print yes\n}\n# otherwise wait\nelse {\n  print no\n}\n"
   assert fixed_by(file, "parse.detached-else", source)? == source
+}
+
+test test_fix_imports_the_module_a_name_belongs_to { |ctx|
+  let dir = test.temp_dir(ctx, name: "missing-import")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  fp"{dir}/labels.xsh".write(labels_module)
+  let file = fp"{dir}/main.xsh"
+  let shebang = "#!/usr/bin/env xsh\n##! Takes a part.\n\n"
+  let documented = "## Prints a part.\nproc show(part: depot.Part) { print \${part.name} }\n"
+  let marked = "use labels\n\nprint \${labels.mark(\"a\")}\n"
+  for {source, fixed} in [
+    {source: takes_a_part, fixed: "use depot\n\n" + takes_a_part},
+    {source: shebang + takes_a_part, fixed: shebang + "use depot\n\n" + takes_a_part},
+    {source: documented + takes_a_part, fixed: "use depot\n\n" + documented + takes_a_part},
+    {source: marked + takes_a_part, fixed: "use depot\n" + marked + takes_a_part},
+  ] {
+    let repaired = fixed_by(file, "exact", source)?
+    assert repaired == fixed, repaired
+    let ran = run.capture --text "xsh" $file
+    assert ran.status.exited_with(0), ran.stderr
+    assert ran.stdout.ends_with("nut\n"), ran.stdout
+  }
+}
+
+test test_fix_imports_every_module_a_file_lacks { |ctx|
+  let dir = test.temp_dir(ctx, name: "missing-imports")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  fp"{dir}/labels.xsh".write(labels_module)
+  let file = fp"{dir}/main.xsh"
+  let repaired = fixed_by(file, "exact", "print \${labels.mark(\"a\")}\n" + takes_a_part)?
+  assert "use depot\n" in repaired, repaired
+  assert "use labels\n" in repaired, repaired
+  let ran = run.capture --text "xsh" $file
+  assert ran.stdout == "*a\nnut\n", ran.stderr
+}
+
+test test_an_import_that_reveals_errors_keeps_the_other_repairs { |ctx|
+  let dir = test.temp_dir(ctx, name: "revealing-import")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  let source = "let ready = false\nif not ready { print waiting }\nlet part: Int = depot.take(\"nut\")?\nprint $part\n"
+  let repaired = fixed_by(file, "exact", source)?
+  assert repaired == "use depot\n\n" + source.replace("not ready", with: "!ready"), repaired
+  let checked = run.capture --text "xsht" check $file
+  assert "err[check.type-mismatch]" in checked.stderr, checked.stderr
+}
+
+test test_no_import_is_offered_that_would_not_supply_the_name { |ctx|
+  let dir = test.temp_dir(ctx, name: "no-import")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  for source in [
+    "print \${absent.take(\"nut\")}\n",
+    "print \${depot.give(\"nut\")}\n",
+    "print \${depot.spare}\n",
+    "use depot as store\n\nprint \${store.take(\"nut\")?.name}\nprint \${depot.take(\"nut\")?.name}\n",
+  ] {
+    let repaired = fixed_by(file, "exact", source)?
+    assert repaired == source, repaired
+    let checked = run.capture --text "xsht" check $file
+    assert "err[check.unresolved-name]" in checked.stderr, checked.stderr
+    assert "check.missing-import" not in checked.stderr, checked.stderr
+  }
+}
+
+test test_the_runtime_and_the_checker_name_the_same_missing_import { |ctx|
+  let dir = test.temp_dir(ctx, name: "import-in-both")?
+  fp"{dir}/depot.xsh".write(depot_module)
+  let file = fp"{dir}/main.xsh"
+  file.write(takes_a_part)
+  for tool in [["xsh"], ["xsht", "check"]] {
+    let refused = run.capture --text @tool $file
+    assert refused.status.exited_with(2), refused.stderr
+    assert "err[check.missing-import]: module `depot` is not imported" in refused.stderr, refused.stderr
+  }
 }
