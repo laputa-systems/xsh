@@ -9136,7 +9136,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     slot_count: u32,
     pattern_ceiling: Cell<usize>,
     local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, LocalImmutableLetWriter>>>,
-    binding_identity_stack: OnceCell<Rc<RefCell<BTreeSet<u32>>>>,
+    binding_identity_stack: OnceCell<Rc<BindingIdentityWalk>>,
     binding_identity_types: OnceCell<Rc<RefCell<BTreeMap<(u32, u32, TypeId), Option<TypeId>>>>>,
     /// Slots for which `verify_callable_slot_initializers` compared a writer's
     /// checked type against the slot's callable type fact. This is the only
@@ -9280,6 +9280,12 @@ impl<'a> VerificationTables<'a> {
         let views = cell.get_or_init(|| OwnerViews::new(instruction_range.clone(), slot_count, tags));
         (views.instruction_range == *instruction_range && views.slot_count == slot_count).then_some(views)
     }
+}
+
+#[derive(Default)]
+struct BindingIdentityWalk {
+    active: RefCell<BTreeSet<u32>>,
+    splice_depth: Cell<usize>,
 }
 
 enum CheckedBindingWriterType {
@@ -10622,9 +10628,8 @@ impl<'a> FullDecoder<'a> {
         Ok(Some(actual_type))
     }
 
-    fn binding_identity_stack(&self) -> &Rc<RefCell<BTreeSet<u32>>> {
-        self.binding_identity_stack
-            .get_or_init(|| Rc::new(RefCell::new(BTreeSet::new())))
+    fn binding_identity_stack(&self) -> &Rc<BindingIdentityWalk> {
+        self.binding_identity_stack.get_or_init(Rc::default)
     }
 
     fn binding_identity_types(&self) -> &Rc<RefCell<BTreeMap<(u32, u32, TypeId), Option<TypeId>>>> {
@@ -10650,7 +10655,7 @@ impl<'a> FullDecoder<'a> {
                 if identity.owner != owner {
                     return Err(IrVerifyError::new("binding identity owner differs from its capture origin"));
                 }
-                if !self.binding_identity_stack().borrow_mut().insert(binding_identity) {
+                if !self.binding_identity_stack().active.borrow_mut().insert(binding_identity) {
                     return Err(IrVerifyError::new("binding writer type proof contains a cycle"));
                 }
                 entered.push((binding_identity, expected_type_id));
@@ -10678,7 +10683,7 @@ impl<'a> FullDecoder<'a> {
             Ok(result)
         })();
         for (binding, _) in entered {
-            self.binding_identity_stack().borrow_mut().remove(&binding);
+            self.binding_identity_stack().active.borrow_mut().remove(&binding);
         }
         if let Ok(ty) = result {
             self.binding_identity_types().borrow_mut().insert(query, ty);
@@ -10835,6 +10840,22 @@ impl<'a> FullDecoder<'a> {
                         Some(validation.ty)
                     }
                     None if ty == Some(LoweredType::Any) => Some(Type::Any),
+                    None if matches!(decoder.expression_view(value_instruction)?, schema::ExprView::ListBuild(_))
+                        && matches!(self.semantic_type(expected_type_id)?, Type::List(item) if matches!(item.as_ref(), Type::Module(_))) =>
+                    {
+                        // Only nested splice writers consume recursive depth.
+                        // Iterative alias hops still participate in cycle checks.
+                        const MAX_SPLICE_WRITER_DEPTH: usize = 8;
+                        let splice_depth = &self.binding_identity_stack().splice_depth;
+                        let depth = splice_depth.get();
+                        if depth >= MAX_SPLICE_WRITER_DEPTH {
+                            return Err(IrVerifyError::new("module list splice writer proof exceeds its depth bound"));
+                        }
+                        splice_depth.set(depth + 1);
+                        let result = decoder.derive_driver_module_list_build_type(value_instruction);
+                        splice_depth.set(depth);
+                        result?
+                    }
                     None => decoder.derive_checked_expression_type(value_instruction)?,
                 };
                 let Some(actual_type) = actual_type else {
@@ -12328,27 +12349,7 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Param(source) => self.checked_slot_type(source)?
                 .map(|id| self.semantic_type(id)).transpose()?,
             schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
-            schema::ExprView::ListBuild(values) => {
-                let mut merged = None;
-                for entry in values {
-                    // The last field is only the source span, not a contract.
-                    let (splice, value, _span) = entry?;
-                    let actual = self.derive_checked_expression_type(value.raw() as usize)?;
-                    let item = match (splice, actual) {
-                        (false, Some(actual @ Type::Module(_))) => actual,
-                        (true, Some(Type::List(item))) if matches!(item.as_ref(), Type::Module(_)) => *item,
-                        _ => return Ok(false),
-                    };
-                    merged = match merged {
-                        None => Some(item),
-                        Some(previous) => merge_list_literal_item_ty(&previous, &item),
-                    };
-                    if merged.is_none() {
-                        return Ok(false);
-                    }
-                }
-                merged.map(|item| Type::List(Box::new(item)))
-            }
+            schema::ExprView::ListBuild(_) => self.derive_driver_module_list_build_type(iter as usize)?,
             _ => return Ok(false),
         };
         if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
@@ -12379,6 +12380,31 @@ impl<'a> FullDecoder<'a> {
         BuildExprId::verify(&input, &mut cursor)?;
         cursor.finish()?;
         Ok(true)
+    }
+
+    fn derive_driver_module_list_build_type(&self, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
+        let schema::ExprView::ListBuild(values) = self.expression_view(instruction)? else {
+            return Ok(None);
+        };
+        let mut merged = None;
+        for entry in values {
+            // The last field is only the source span, not a contract.
+            let (splice, value, _span) = entry?;
+            let actual = self.derive_checked_expression_type(value.raw() as usize)?;
+            let item = match (splice, actual) {
+                (false, Some(actual @ Type::Module(_))) => actual,
+                (true, Some(Type::List(item))) if matches!(item.as_ref(), Type::Module(_)) => *item,
+                _ => return Ok(None),
+            };
+            merged = match merged {
+                None => Some(item),
+                Some(previous) => merge_list_literal_item_ty(&previous, &item),
+            };
+            if merged.is_none() {
+                return Ok(None);
+            }
+        }
+        Ok(merged.map(|item| Type::List(Box::new(item))))
     }
 
     /// A module field of a mutated local record needs evidence from each
