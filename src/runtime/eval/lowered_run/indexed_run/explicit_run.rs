@@ -14411,6 +14411,25 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
     }
 
+    fn observe_immediate_map_error(
+        &mut self,
+        stage_item: Option<(&'static str, usize)>,
+        error: RuntimeError,
+    ) -> RuntimeError {
+        // A scalar map can fail before suspending on its callback. Observe
+        // that failure while the stage traces are still open, just as the
+        // frame unwinder does for a suspended callback. Mark the unwind only
+        // after cleanup; the attribution deduplicates the event.
+        if self.evaluator.trace_enabled
+            && !self.evaluator.pending_stream_item_error_unwind
+            && let Some(("map", item_index)) = stage_item
+        {
+            self.evaluator.stream_item_runtime_error("map", item_index, error)
+        } else {
+            error
+        }
+    }
+
     fn step_for_pipeline(
         &mut self,
         index: usize,
@@ -14490,6 +14509,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let stage_item = pipeline
                     .pending_map_error_item()
                     .map(|item_index| ("map", item_index));
+                let error = self.observe_immediate_map_error(stage_item, error);
                 if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
                     pipeline.finish(evaluator, Some(&error))
                 }) {
@@ -14564,6 +14584,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             Err(error) => {
                 let stage_item = state.pipeline.pending_item_error();
+                let error = self.observe_immediate_map_error(stage_item, error);
                 if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
                     state.pipeline.finish(evaluator, Some(&error))
                 }) {
