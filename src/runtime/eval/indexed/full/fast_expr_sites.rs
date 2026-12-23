@@ -1,4 +1,4 @@
-use super::decode::RecordEntryView;
+use super::decode::{RecordEntryView, ValueCheckView};
 use super::schema::{ExprView, StmtView};
 use super::static_calls::StaticArgument;
 use super::{ExecutableOwner, FullCallableContract, FullExecution, FullTag, PreparedInvocationBindings};
@@ -191,6 +191,11 @@ impl FullExecution<'_> {
                 if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() && !program.has_invocation(instruction) =>
             {
                 child(base.raw())?;
+                false
+            }
+            // The check runs on the finished value and reads no binding.
+            ExprView::CheckedValue { value, check: ValueCheckView::RecordConstructor(_) | ValueCheckView::Ground(_), .. } => {
+                child(value.raw())?;
                 false
             }
             ExprView::StrByteLen { receiver, .. } => {
