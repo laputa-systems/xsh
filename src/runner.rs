@@ -2,7 +2,7 @@ use xsh::host::json::Value as JsonValue;
 use crate::diagnostic::{DiagnosticRenderer, Severity};
 use crate::execution::script::{RunOptions, ScriptOutput, XSH_COVERAGE_TRACE_DIR};
 use crate::loader::{
-    EntrySource, entry_source_from_bytes, parse_load_check_entry_source_with_token_table,
+    EntrySource, parse_load_check_entry_source_with_token_table,
     EntryOperand, EntryScope, load_entry_for_run,
 };
 use crate::mem_track::{self, AllocTraffic, WorkerTrafficTotals};
@@ -559,7 +559,7 @@ fn try_prepare_program_observed(
             return Ok(Err(route_witness_error_attempt(message)));
         }
     };
-    let entry_source = entry_source_from_bytes(&options.script, bytes);
+    let entry_source = crate::loader::entry_source_from_path(Path::new(&options.script), bytes);
     Ok(prepare_entry_source(options, &file, entry_source, phase_times, cli_lowering, parsed_entry).map(|mut prepared| {
         if let Some(capture) = &route_witness {
             prepared.evaluator.install_route_witness_sink(capture.sink());

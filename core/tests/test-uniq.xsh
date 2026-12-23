@@ -105,6 +105,23 @@ test test_uniq_zero_terminated { |ctx|
   assert uniq_run(ctx, root, ["-dz"], b"a\na\n")?.stdout == b"", "newlines are data under -z"
 }
 
+test test_uniq_zero_terminated_skip_fields_uses_newlines { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq")?
+  let input = b"a\nk\0b\nj\0b\nj"
+  let grouped = uniq_run(ctx, root, ["-z", "-f1"], input)?
+  assert grouped.status == 0
+  assert grouped.stderr == ""
+  assert grouped.stdout == b"a\nk\0b\nj\0"
+
+  let counted = uniq_run(ctx, root, ["-z", "-c", "-f1"], input)?
+  assert counted.status == 0
+  assert counted.stderr == ""
+  assert counted.stdout == b"      1 a\nk\0      2 b\nj\0"
+
+  assert uniq_run(ctx, root, ["-z", "-f1"], b"\n\ta\tk\0b\tk\0")?.stdout == b"\n\ta\tk\0"
+  assert uniq_run(ctx, root, ["-z", "-f1"], b"a\rk\0b\rj\0")?.stdout == b"a\rk\0"
+}
+
 test test_uniq_input_and_output_operands { |ctx|
   let root = test.temp_dir(ctx, name: "uniq")?
   fp"{root}/in".write("a\na\nb\n")

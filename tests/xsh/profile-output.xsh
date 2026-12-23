@@ -112,3 +112,73 @@ test test_profile_output_interrupted_run_is_incomplete { |ctx|
   let observed = report(path)?
   assert ! observed.complete and observed.completeness.dropped > 0
 }
+
+type AccountingSite = {name: Str, inclusive_ns: UInt, exclusive_ns: UInt, blocked_ns: UInt}
+type OpaqueRegion = {kind: Str, overlapping: Bool, wall_ns: UInt}
+type AccountingCompleteness = {
+  dropped: UInt,
+  omitted_path_calls: UInt,
+  overhead_ns_per_hook: UInt,
+  blocked_time_rule: Str,
+  opaque_regions: List[OpaqueRegion],
+}
+type AccountingReport = {
+  format: Str,
+  execution_status: Int,
+  critical_path_kind: Str,
+  complete: Bool,
+  completeness: AccountingCompleteness,
+  sites: List[AccountingSite],
+}
+
+proc accounting_profile(ctx: TestContext, name: Str) -> Result[AccountingReport] {
+  let root = test.temp_dir(ctx)?
+  let fixture = fp"crates/xsht/tests/fixtures/profile/{name}.xsh".resolve()?
+  let json_path = fp"{root}/profile.json"
+  let folded = fp"{root}/profile.folded"
+  let actual = profile(ctx, root, ["--json", json_path, "--folded", folded, fixture])?
+  assert actual.status.success, actual.stderr
+  assert ! folded.read_text()?.is_empty()
+  let observed = json.decode(json_path.read_text()?)?.require(AccountingReport)?
+  assert observed.format == "xsht-profile/1"
+  assert observed.execution_status == 0
+  assert observed.critical_path_kind == "dominant-aggregate-stack"
+  assert "profile: dominant aggregate stack" in actual.stdout.decode_lossy()
+  assert observed.complete
+  assert observed.completeness.dropped == 0
+  assert observed.completeness.omitted_path_calls == 0
+  assert observed.completeness.overhead_ns_per_hook > 0
+  assert "overlapping" in observed.completeness.blocked_time_rule
+  Ok(observed)
+}
+
+pure accounting_site(sites: List[AccountingSite], name: Str) -> AccountingSite? {
+  for site in sites {
+    return site when site.name == name
+  }
+  null
+}
+
+test test_profile_stream_lifetime_does_not_hide_consumer_work { |ctx|
+  let observed = accounting_profile(ctx, "stream")?
+  guard let consumer = accounting_site(observed.sites, "consumer") else {
+    fail "missing consumer profile site"
+  }
+  # Equivalent to exclusive_ns * 2 > inclusive_ns without an overflow.
+  assert consumer.exclusive_ns > consumer.inclusive_ns / 2
+  assert observed.completeness.opaque_regions |> any {
+    .kind == "external-stream" and .overlapping and .wall_ns > 0
+  }
+}
+
+test test_profile_synchronous_external_wait_is_blocked { |ctx|
+  let observed = accounting_profile(ctx, "external")?
+  guard let call = accounting_site(observed.sites, "external_wait") else {
+    fail "missing external_wait profile site"
+  }
+  # ceil(80% of inclusive_ns), with no intermediate multiplication.
+  assert call.blocked_ns >= call.inclusive_ns - call.inclusive_ns / 5
+  assert observed.completeness.opaque_regions |> any {
+    .kind == "external-command" and ! .overlapping and .wall_ns > 0
+  }
+}

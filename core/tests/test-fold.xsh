@@ -65,3 +65,31 @@ test test_fold_zero_width_chunk_preserves_following_wrap { |ctx|
   assert output.status.exited_with(0)
   assert output.stdout == bytes.concat([b"a", zeroes, b"\nb\n"])
 }
+
+test test_fold_reads_raw_operands_and_keeps_going_after_an_error { |ctx|
+  let root = test.temp_dir(ctx, name: "fold-raw-operands")?
+  let raw = bytes.concat([root.bytes(), b"/file\xff"]) as Path
+  if let Err(failure) = raw.write(b"abcdef\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let option_like = bytes.concat([root.bytes(), b"/-file\xfe"]) as Path
+  option_like.write(b"ab cdef\n")
+  fp"{root}/first".write(b"ab")
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/fold.xsh", "--"]
+  let files: List[Union[Str, Path]] = ["-w3", "first", b"missing\xff" as Path, b"file\xff" as Path]
+  let files_plan = process.command_argv(ctx.xsh_bin, prefix.extend(files), root, {LC_ALL: "C"}, b"", out, err)
+  let files_status = process.run(files_plan)?
+  assert files_status.exited_with(1)
+  assert out.read_bytes()? == b"ababc\ndef\n"
+  assert err.read_bytes()? == b"fold: 'missing'$'\\377': No such file or directory\n"
+  let dashed: List[Union[Str, Path]] = ["-sw3", "--", b"-file\xfe" as Path]
+  let dashed_plan = process.command_argv(ctx.xsh_bin, prefix.extend(dashed), root, {LC_ALL: "C"}, b"", out, err)
+  let dashed_status = process.run(dashed_plan)?
+  assert dashed_status.exited_with(0)
+  assert out.read_bytes()? == b"ab \ncde\nf\n"
+  assert err.read_bytes()? == b""
+}

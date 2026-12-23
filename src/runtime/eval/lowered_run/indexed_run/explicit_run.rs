@@ -1279,8 +1279,17 @@ struct ModuleArgumentsState {
         position: ModuleArgumentPosition,
         values: Vec<Option<LoweredValue>>,
         span: Span,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     }
+
+/// What a module call's arguments still need before the call runs.
+enum ModuleArgumentStep {
+    /// This argument needs frames of its own.
+    Evaluate(u32),
+    /// A `?` in an argument has already left the function.
+    Escaped,
+    Ready,
+}
 
 struct MethodReceiverState {
         instruction: u32,
@@ -9329,17 +9338,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let capacity = args.len();
                 args.preflight()
                     .map_err(|error| indexed_error(error, value_span))?;
-                let position = args.position();
-                self.step_module_arguments(
-                    index,
-                    instruction,
-                    position,
+                let mut state = ModuleArgumentsState {
                     op,
-                    call_plan.cloned(),
-                    Vec::with_capacity(capacity),
-                    value_span,
+                    call_plan: call_plan.cloned(),
+                    instruction,
+                    position: args.position(),
+                    values: Vec::with_capacity(capacity),
+                    span: value_span,
                     next,
-                )?;
+                };
+                match self.next_module_argument(index, &mut state)? {
+                    ModuleArgumentStep::Evaluate(argument) => {
+                        self.push_expr(index, argument, value_span, FrameContinuation::ModuleArguments(Box::new(state)));
+                    }
+                    ModuleArgumentStep::Escaped => {}
+                    ModuleArgumentStep::Ready => self.finish_module_arguments(index, state)?,
+                }
             }
             ExprViewKind::Call | ExprViewKind::SelfCall | ExprViewKind::DirectPureCall | ExprViewKind::ExternalCall => {
                 unreachable!("static calls start from their prepared site")
@@ -9789,30 +9803,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             } },
-            FrameContinuation::ModuleArguments(state) => { let ModuleArgumentsState {
-                op,
-                call_plan,
-                instruction,
-                position,
-                mut values,
-                span,
-                next,
-            } = *state; match value {
+            FrameContinuation::ModuleArguments(mut state) => match value {
                 FrameValue::Value(value) => {
-                    values.push(Some(value));
-                    self.step_module_arguments(
-                        index,
-                        instruction,
-                        position,
-                        op,
-                        call_plan,
-                        values,
-                        span,
-                        *next,
-                    )?;
+                    state.values.push(Some(value));
+                    match self.next_module_argument(index, &mut state)? {
+                        ModuleArgumentStep::Evaluate(argument) => {
+                            self.push_expr(index, argument, state.span, FrameContinuation::ModuleArguments(state));
+                        }
+                        ModuleArgumentStep::Escaped => {}
+                        ModuleArgumentStep::Ready => self.finish_module_arguments(index, *state)?,
+                    }
                 }
-                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            } },
+                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), state.next),
+            },
             FrameContinuation::UtilsCacheResult(state) => { let UtilsCacheResultState { key, span, next } = *state; {
                 let value = match value {
                     FrameValue::Value(value) => {
@@ -12362,66 +12365,42 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     // Argument holes preserve omitted native defaults; present operands run once
     // in source order without retaining recursive evaluator frames across calls.
-    fn step_module_arguments(
+    fn next_module_argument(
         &mut self,
         index: usize,
-        instruction: u32,
-        mut position: ModuleArgumentPosition,
-        op: super::RuntimeOp,
-        call_plan: Option<Arc<crate::runtime::eval::call_plan::ModuleCallPlan>>,
-        mut values: Vec<Option<LoweredValue>>,
-        span: Span,
-        next: FrameContinuation,
-    ) -> Result<(), RuntimeError> {
+        state: &mut ModuleArgumentsState,
+    ) -> Result<ModuleArgumentStep, RuntimeError> {
         while let Some((argument, next_position)) = module_argument_at(
             &self.calls[index].execution,
-            instruction,
-            position,
-            span,
+            state.instruction,
+            state.position,
+            state.span,
         )? {
-            if let Some(argument) = argument {
-                match self.eval_inline_expr(index, argument, span, 4)? {
-                    InlineOperand::Value(value) => {
-                        values.push(Some(value));
-                        position = next_position;
-                        continue;
-                    }
-                    InlineOperand::Escaped => return Ok(()),
-                    InlineOperand::Pending => {}
-                }
-                self.push_expr(
-                    index,
-                    argument,
-                    span,
-                    FrameContinuation::ModuleArguments(Box::new(ModuleArgumentsState {
-                        op,
-                        call_plan,
-                        instruction,
-                        position: next_position,
-                        values,
-                        span,
-                        next: Box::new(next),
-                    })),
-                );
-                return Ok(());
+            state.position = next_position;
+            let Some(argument) = argument else {
+                state.values.push(None);
+                continue;
+            };
+            match self.eval_inline_expr(index, argument, state.span, 4)? {
+                InlineOperand::Value(value) => state.values.push(Some(value)),
+                InlineOperand::Escaped => return Ok(ModuleArgumentStep::Escaped),
+                InlineOperand::Pending => return Ok(ModuleArgumentStep::Evaluate(argument)),
             }
-            values.push(None);
-            position = next_position;
         }
+        Ok(ModuleArgumentStep::Ready)
+    }
+
+    fn finish_module_arguments(
+        &mut self,
+        index: usize,
+        state: ModuleArgumentsState,
+    ) -> Result<(), RuntimeError> {
+        let ModuleArgumentsState { op, call_plan, values, span, next, .. } = state;
+        let values = super::super::NativeArgumentValues::new(values);
         if op == super::RuntimeOp::UtilsCache {
-            return self.step_utils_cache(
-                index,
-                super::super::NativeArgumentValues::new(values),
-                span,
-                next,
-            );
+            return self.step_utils_cache(index, values, span, next);
         }
-        let flow = self.evaluator.eval_indexed_module_call_values(
-            op,
-            super::super::NativeArgumentValues::new(values),
-            span,
-            call_plan.as_deref(),
-        )?;
+        let flow = self.evaluator.eval_indexed_module_call_values(op, values, span, call_plan.as_deref())?;
         self.push_value(
             index,
             match flow {

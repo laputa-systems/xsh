@@ -65,12 +65,8 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   var failed = false
   for operand in opts.paths {
     let name = argument_bytes(operand, prepared.raw)
-    let value = if let Ok(text) = name.utf8() {
-      if opts.canonical or opts.existing or opts.missing {
-        match fs_misc.canonical(text, mode) { Ok(value) => Ok(bytes.from_text(value)), Err(failure) => Err(failure) }
-      } else { link_value(name) }
-    } else if opts.canonical or opts.existing or opts.missing {
-      match Path.parse_bytes(name)?.resolve() { Ok(resolved_path) => Ok(resolved_path.bytes()), Err(failure) => Err(failure) }
+    let value = if opts.canonical or opts.existing or opts.missing {
+      fs_misc.canonical_bytes(name, mode)
     } else { link_value(name) }
     if let Ok(output_bytes) = value { gnu.write_bytes(bytes.concat([output_bytes, bytes.from_text(ending)])) } else if let Err(failure) = value { failed = true; if verbose { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}") } }
   }

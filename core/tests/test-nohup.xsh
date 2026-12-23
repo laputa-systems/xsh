@@ -84,22 +84,52 @@ test nohup_full_advisory_output_prevents_command_execution { |ctx|
   }
 }
 
+# With the last replica closed, read all chunks before the terminal EOF.
+proc terminal_output(master: Int) -> Result[Str] {
+  let linux = system.uname()?.sysname == "Linux"
+  let deadline = time.monotonic()? + 5000000000
+  var captured = b""
+  loop {
+    let remaining = deadline - time.monotonic()?
+    assert remaining > 0, "terminal output did not close within five seconds"
+    let events = unix.poll_fd(master, ["readable"], timeout_ms: (remaining + 999999) / 1000000)?
+    assert ! ("error" in events or "invalid" in events), f"terminal poll failed: {events.join(", ")}"
+    if "readable" not in events {
+      break when "hangup" in events
+      fail f"terminal output did not become readable before closing: {events.join(", ")}"
+    }
+    match unix.read_fd(master, 8192) {
+      Ok(chunk) => {
+        break when chunk.is_empty()
+        captured = bytes.concat([captured, chunk])
+        assert captured.len() <= 8192, "terminal output exceeds 8192 bytes"
+      }
+      Err(failure) => { break when linux and failure.errno == 5; return Err(failure) },
+    }
+  }
+  Ok(captured.utf8()?.replace("\r\n", with: "\n"))
+}
+
 test nohup_launch_diagnostic_uses_original_error_terminal { |ctx|
-  let pty = unix.open_pty()?
-  defer unix.close_fd(pty.master)
-  defer unix.close_fd(pty.replica)
   let root = test.temp_dir(ctx, name: "nohup-launch-error")?
   let out = fp"{root}/stdout"
   let script = fp"{ctx.core_dir}/nohup.xsh"
   let invalid_interpreter = fp"{root}/invalid-interpreter"
   invalid_interpreter.write("#!/nonexistent/xsh-interpreter\n", mode: 0o700)
   for command in [p"/nonexistent/xsh-command", invalid_interpreter] {
+    let pty = unix.open_pty()?
+    defer unix.close_fd(pty.master)
+    var replica_open = true
+    defer { if replica_open { unix.close_fd(pty.replica) } }
     let plan = process.command_argv(ctx.xsh_bin,
       [ctx.xsh_bin, script, command], root,
       {LC_ALL: "C"}, b"", out, fp"{pty.name}", timeout: 5s)
-    assert process.run(plan)?.shell_code()? == 127
+    let status = process.run(plan)?
+    unix.close_fd(pty.replica)
+    replica_open = false
+    assert status.shell_code()? == 127
     assert out.read_text()? == ""
-    assert unix.read_fd(pty.master, 8192)?.utf8()?.replace("\r\n", with: "\n") ==
+    assert terminal_output(pty.master)? ==
       f"nohup: redirecting standard error to standard output\nnohup: failed to run command '{command}': No such file or directory\n"
   }
 }

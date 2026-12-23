@@ -594,6 +594,11 @@ impl<'a> Parser<'a> {
         self.skip_newlines();
         let mut fields = Vec::new();
         while !self.at(TokenKindMatch::RBrace) && !self.at(TokenKindMatch::Eof) {
+            if !fields.is_empty() && fields.len() & 255 == 0
+                && let Some(checkpoint) = self.nested_preparation_checkpoint
+            {
+                checkpoint();
+            }
             let start = self.current_start();
             let name = self.expect_label_name("expected schema field label")?;
             self.expect(TokenKindMatch::Colon, "expected `:` after schema field");

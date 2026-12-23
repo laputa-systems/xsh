@@ -22,7 +22,7 @@ pub(crate) enum IndexSyntax { Ordinary, NegativeLiteral(std::num::NonZeroU32) }
 pub(crate) enum SliceBounds { Unbounded, Start, End, Both }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(crate) enum TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand }
+pub(crate) enum TypeDomain { SortKey, CountKey, CollectItem, MinMaxItem, OrderingOperand, NegationOperand, CacheCallback }
 
 impl TypeDomain {
     pub(crate) fn may_accept(self, ty: &Type) -> bool {
@@ -38,6 +38,9 @@ impl TypeDomain {
     pub(crate) fn accepts(self, ty: &Type) -> bool {
         if ty.contains_recovery() { return false; }
         match (self, ty.unvalidated()) {
+            // The host argument remains dynamic. Refuse only a visibly
+            // quantified handle; erased values keep the runtime checks.
+            (Self::CacheCallback, ty) => !matches!(ty, Type::SchemeCallable(_) | Type::Inference(_)),
             (Self::CollectItem, ty) => !matches!(ty, Type::Stream(_) | Type::Inference(_)),
             (Self::OrderingOperand, ty) => ty.can_be_ordering_operand(),
             (Self::NegationOperand, ty) => matches!(ty, Type::Int | Type::Float),

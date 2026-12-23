@@ -204,7 +204,7 @@ impl Checker {
     /// A nested script declaration is not a callable inference seed. Report
     /// the unsupported material use without turning inert lists into holes or
     /// changing the selected operation's type and effects.
-    pub(super) fn note_script_empty_list_len(
+    pub(super) fn note_script_empty_list_method(
         &mut self,
         program: &ArenaProgram,
         receiver: ExprId,
@@ -695,6 +695,7 @@ impl Checker {
         let projections = std::mem::take(&mut self.projections);
         let record_constructor_instances = std::mem::take(&mut self.record_constructor_instances);
         let checked_schema_origins = std::mem::take(&mut self.checked_schema_origins);
+        let export_schema_alternatives = std::mem::take(&mut self.export_schema_alternatives);
         let requirement_targets = std::mem::take(&mut self.requirement_targets);
         let requirement_expected_targets = std::mem::take(&mut self.requirement_expected_targets);
         let condition_proofs = std::mem::take(&mut self.condition_proofs);
@@ -742,6 +743,7 @@ impl Checker {
         self.projections = projections;
         self.record_constructor_instances = record_constructor_instances;
         self.checked_schema_origins = checked_schema_origins;
+        self.export_schema_alternatives = export_schema_alternatives;
         self.requirement_targets = requirement_targets;
         self.requirement_expected_targets = requirement_expected_targets;
         self.condition_proofs = condition_proofs;
