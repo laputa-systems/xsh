@@ -6725,6 +6725,12 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::Binary { op: crate::syntax::node::BinaryOp::Eq | crate::syntax::node::BinaryOp::Ne, left, right, .. } => {
+                // The operation, checked against its operands with the body,
+                // may relate two parameters that no type equation does.
+                if expected.as_ref() == &Type::Bool
+                    && matches!(self.store.sealed_operation_site(owner, instruction as u32)?, Some(super::super::schemes::FullSealedOperation::Equality { .. }))
+                    && matches!(self.scoped_expression_type(&decoder, instruction)?, Some(super::SchemeType::Ground(Type::Bool)))
+                { return Ok(()); }
                 if expected.as_ref() == &Type::Bool
                     && matches!(self.scoped_expression_type(&decoder, instruction)?, Some(super::SchemeType::Ground(Type::Bool)))
                     && let (Some(left), Some(right)) = (

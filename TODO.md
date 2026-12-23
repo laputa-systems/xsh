@@ -191,15 +191,6 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
-
-- **Area:** Runtime, performance
-- **Where:** generic procedure bodies; related to XSH-567 (the same loop costs more when a parameter type is inferred) and XSH-225
-- **Problem:** `for i in range(n) { if f"{i}" in out { continue }; out[f"{i}"] = ["a"] }` on a local `var out: Map[List[Str]]` is linear in a procedure with declared types: 16 ms for 10,000 entries. In a procedure that also has one inferred parameter, which the loop does not use, it is quadratic: 153 ms for 2,500 entries, 537 ms for 5,000 and 2,127 ms for 10,000. `out.len()` and `out.get(...)` before the write do the same; writes alone stay linear. Same on release e9147045 (Linux x86_64) and master ef855dfc3 (macOS arm64).
-- **Recommendation:** Give generic bodies the same slot ownership for locals whose type does not depend on the scheme. Accept with the loop above at 5,000, 10,000 and 20,000 entries, growing linearly.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-571 · P2 · `xsht test --cov` keeps a full trace event for every library call
 
 - **Area:** Dev tooling, coverage
@@ -243,15 +234,6 @@ if true {
 - **Problem:** Tests declared with an empty effect list pass `xsht check` while they read the CPU count (`cpu.count()`), the working directory (`path.absolute()`; only `path.resolve` has a row) or start a process (`test.run_script`). A top-level `let x = time.now()` that a test reads is not counted either. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
 - **Recommendation:** Fail closed: every host operation in the registry names its effects or is listed as having none, checked by a test over the registry. Add the missing rows and count effects of top-level bindings a body reads.
 - **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
-
-- **Area:** Runtime, performance
-- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
-- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
-- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
-- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-583 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build

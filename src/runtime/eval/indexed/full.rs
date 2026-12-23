@@ -9717,6 +9717,7 @@ impl<'a> FullDecoder<'a> {
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
                 || tag == FullTag::ExprField && (self.store.wrapper_site(self.owner, index as u32)?.is_some()
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
+                || tag == FullTag::ExprResultFallback && self.store.wrapper_site(self.owner, index as u32)?.is_some()
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
             let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
@@ -41751,6 +41752,24 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             forged.store.in_place.take();
             assert!(FullVerifier::verify(&forged).is_err(), "an immediate branch body belongs to its owner");
             assert!(forged.store.in_place.get().is_none());
+        });
+    }
+
+    #[test]
+    fn loops_over_an_inferred_parameter_run_on_rows() {
+        run_with_large_stack(|| {
+            let program = fixture("inferred-loop-rows.xsh", "pure nulls(values) {\n  var count = 0\n  for v in values { if v == null { count += 1 } }\n  count\n}\n\
+pure total(values) {\n  var sum = 0\n  for v in values { sum += v * 2 }\n  sum\n}\n\
+let optional: List[Int?] = [1, null]\nlet none = nulls(optional) + nulls([\"a\"])\nlet sum = total([1, 2])\n");
+            FullVerifier::verify(&program).unwrap();
+            let marks = program.store.in_place.get().unwrap();
+            for (function, tag) in [("nulls", FullTag::StmtIf), ("total", FullTag::StmtAssign)] {
+                let statements = function_instruction_indices(&program, function, tag);
+                assert_eq!(statements.len(), 1, "{function}");
+                let body = statement_blocks_of(&program, statements[0]);
+                assert!(body.iter().any(|&block| marks.immediate.admits(block)), "the loop body of `{function}` binds no temporaries");
+                assert!(function_instruction_indices(&program, function, FullTag::ExprValueBlock).is_empty(), "{function}");
+            }
         });
     }
 
