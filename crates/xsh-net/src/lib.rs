@@ -38,6 +38,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod http2;
+mod http2_delivery;
 mod request_head;
 mod response_stream;
 mod rooted_download;
