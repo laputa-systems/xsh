@@ -1045,12 +1045,14 @@ impl<'a> Writer<'a> {
     ) {
         use xsh::frontend::syntax::arena::ArenaTypeDefBody;
         let def = self.arena.type_def(def_id).clone();
-        if matches!(def.body, ArenaTypeDefBody::TagUnion(_))
-            && self.comments[self.next_comment..]
+        if matches!(
+            def.body,
+            ArenaTypeDefBody::TagUnion(_) | ArenaTypeDefBody::RecordSchema(_)
+        ) && self.comments[self.next_comment..]
                 .iter()
                 .any(|comment| span.range().contains(&comment.span.start()))
         {
-            // Keep variant and payload comments at their authored positions.
+            // Keep variant, payload and field comments at their authored positions.
             let raw = self
                 .source
                 .get(span.range())

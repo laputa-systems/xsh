@@ -567,6 +567,18 @@ fn builder_blocks_are_rejected_by_parser_and_grammar() {
 }
 
 #[test]
+fn record_types_accept_comments_between_fields() {
+    for source in [
+        "type A = {\n  # before\n  a: Int,\n}\n",
+        "type A = { # after the brace\n  a: Int, # after a field\n  # between\n  b: Str\n  # last\n}\n",
+        "type A = {a: Int # before the comma\n  , b: Str}\n",
+        "type A = {\n  # empty\n}\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn callable_parameters_allow_inferred_annotations() {
     for source in [
         "pure identity(value) { value }\n",
