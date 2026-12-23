@@ -124,6 +124,9 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Runtime · value ownership
 - **Where:** record field compound assignment (`r.items += [i]`, `r.names[k] = v`) on a record passed into a `pure` function and returned, called as `s = f(s)`
 - **Problem:** Inside a function `s = f(s)` now gives the callee the only reference (`src/runtime/eval/indexed/full/hand_over.rs`), and a checked map or list that has one entry replaced is not read again, so the threading is linear there. At script level `s` is a published binding and is still copied on every call, so the repro below stays quadratic. Repro (`xsh cow.xsh -- N list|map|inner`):
+- **Recommendation:** Extend the hand-over to script-level slots once XSH-225 has one binding representation. `tests/xsh/state-hand-over.xsh` holds the aliasing cases any extension has to keep.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ```xsh
 type S = {n: Int, items: List[Int], names: Map[Int]}
@@ -154,15 +157,14 @@ for i in range(size) {
 print f"{s.n}"
 ```
 
-- **Recommendation:** Extend the hand-over to script-level slots once XSH-225 has one binding representation. `tests/xsh/state-hand-over.xsh` holds the aliasing cases any extension has to keep.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
 
 - **Area:** Checker · lowering
 - **Where:** a `var x = []` inside an `if` or `for` block at script level (not in a function), followed by a method call on it
 - **Problem:** On 6c3cd5e9 this fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': condition producer has no checked contract ... ExprMethod` instead of the `err[check.local-inference]: local type needs an annotation` the same code gives inside a `pure` function. Top level and `var levels: List[Int] = []` are fine. Repro:
+- **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ```xsh
 if true {
@@ -172,9 +174,6 @@ if true {
 ```
 
   The same happens with `for item in [1, 2] { var levels = []; ... }`.
-- **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
@@ -504,8 +503,7 @@ if true {
 
 - **Area:** Build tooling
 - **Where:** product observation in dev/gates.xsh (`ExecutionError.ProductUnavailable`); kache cargo-gc collection, which runs after each gate cargo step (`Collected N stale units ... in target/aarch64-apple-darwin/debug`)
-- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately.
-- **Landed:** PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. A Linux fixture verifies that both cases stay current after simulated eviction and that changed evidence is still stale. It did not exercise Kache on macOS.
+- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. A Linux fixture verifies that both cases stay current after simulated eviction and that changed evidence is still stale. It did not exercise Kache on macOS.
 - **Recommendation:** Qualify macOS arm64 with normal Kache collection enabled. Run two Rust harness cases in one gate (for example, test-core-unit and test-ambient-fs-policy), verify that the later Cargo step evicts the first original executable, and confirm both cases show current in that scope's `--status`. A run without an observed eviction does not qualify the original incident.
 - **Fix with:** root-cause
 - **Effort:** M
@@ -1069,8 +1067,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 
 - **Area:** Tests, provider independence
 - **Where:** `core/tests/test-gnu-chown.xsh`, `core/tests/test-dhcp-reference.xsh`, `core/tests/test-ping.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-uu-rm.xsh`, `core/tests/support/util_linux.xsh`, `tests/xsh/stdlib/fs_write_mode.xsh`
-- **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root in that full run. A separate x86-64 Linux PATH control with its [matched static pair](https://github.com/joshuarli/crabc/actions/runs/50409147603/artifacts/17277307506) and XSH fixture source at `2c893a79` exercised the missing-tool branch on both providers. All four combinations (missing dnsmasq or tcpdump, Crabc or stock musl) reported the same skip reason and named only the missing tool on captured stderr.
-- **Progress:** Twelve additional x86-64 Linux cells used the same matched static pair and private kernel namespaces. Missing IPv6 loopback produced the same reason and bound-address detail for ping and tracepath; two private group databases produced one chown skip reason with two distinct group names/counts; the absent mountpoint and namei references shared one reason with the missing command named on stderr. Every case selected exactly one intentional skip in the native lifecycle stream.
+- **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root in that full run. A separate x86-64 Linux PATH control with its [matched static pair](https://github.com/joshuarli/crabc/actions/runs/50409147603/artifacts/17277307506) and XSH fixture source at `2c893a79` exercised the missing-tool branch on both providers. All four combinations (missing dnsmasq or tcpdump, Crabc or stock musl) reported the same skip reason and named only the missing tool on captured stderr. Progress: Twelve additional x86-64 Linux cells used the same matched static pair and private kernel namespaces. Missing IPv6 loopback produced the same reason and bound-address detail for ping and tracepath; two private group databases produced one chown skip reason with two distinct group names/counts; the absent mountpoint and namei references shared one reason with the missing command named on stderr. Every case selected exactly one intentional skip in the native lifecycle stream.
 - **Recommendation:** Qualify the IPv4 address and unavailable UDP-family branches and the two filesystem-dependent reasons (directory nesting limit and stripped mode bits) under matched provider conditions. Keep the skip reason fixed and verify the captured diagnostic where the fixture emits one.
 - **Fix with:** none
 - **Effort:** S
@@ -1089,6 +1086,9 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** Tooling / runtime statistics
 - **Where:** `xsht runtime-stats` execution accounting (`execution.live_bytes`) for par-map fed by `to_queue()`
 - **Problem:** On release-763c36a8 (Linux x86_64), `xsht runtime-stats --json s.json q.xsh -- 16384` on the script below reports `execution.live_bytes` of 126 MB at exit, about 7.7 KB per item, while plain `xsh` keeps RssAnon at 2.6 MB through 65,536 items (511 MB reported). A par-map over a list of the same items, and a plain loop, report 0. Under runtime-stats a nested `par-map(jobs: 1, settle: true)` variant also grows RSS (3.3 to 9.9 MB over 65k items), which plain xsh does not, so the instrumentation itself retains something. Found while checking XMCP's stdio server for a leak (none: RSS flat at 22-25 MiB over 16,384 calls); Big Pile of XSH FB-18.
+- **Recommendation:** The historical instrumentation retention slope no longer reproduces on fefd5975: 4,096→65,536 nested settled queue items grow TLS live from 5.64→90.65 MB but sampled anonymous RSS stays 2,820 KiB, 12 exact successful runs across controls. #961 bounded worker samples, #964 documents TLS meaning and #977 is separate profile mode. Keep existing JSON fields unchanged. If a real consumer needs process-wide accounting, qualify an opt-in signed requested-byte delta (alloc/free/realloc across joined threads), not absolute heap or RSS; include old-allocation free, failed realloc, overflow and report-off controls. Do not treat the original sampled retention as a current bug.
+- **Fix with:** root-cause
+- **Effort:** S
 
   ```
   let calls = args[0] as Int
@@ -1101,6 +1101,3 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   }
   print f"seen={seen}"
   ```
-- **Recommendation:** The historical instrumentation retention slope no longer reproduces on fefd5975: 4,096→65,536 nested settled queue items grow TLS live from 5.64→90.65 MB but sampled anonymous RSS stays 2,820 KiB, 12 exact successful runs across controls. #961 bounded worker samples, #964 documents TLS meaning and #977 is separate profile mode. Keep existing JSON fields unchanged. If a real consumer needs process-wide accounting, qualify an opt-in signed requested-byte delta (alloc/free/realloc across joined threads), not absolute heap or RSS; include old-allocation free, failed realloc, overflow and report-off controls. Do not treat the original sampled retention as a current bug.
-- **Fix with:** root-cause
-- **Effort:** S
