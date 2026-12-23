@@ -404,6 +404,8 @@ mod method;
 pub(crate) use method::nearest_name;
 #[path = "check/conversion.rs"]
 mod conversion;
+#[cfg(test)]
+mod conversion_cases_tests;
 #[path = "check/path_literal.rs"]
 mod path_literal;
 #[path = "check/pattern.rs"]

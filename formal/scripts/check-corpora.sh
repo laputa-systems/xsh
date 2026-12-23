@@ -15,6 +15,7 @@ corpora=(
   CleanupOrderCases
   CleanupPolicyCases
   ContextualResultCases
+  ConversionCases
   DeadlinePolicyCases
   DefaultParameterCases
   EffectCases
