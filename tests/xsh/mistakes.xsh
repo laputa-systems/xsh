@@ -1243,7 +1243,7 @@ print $label
 print done
 """,
       code: "check.duplicate-name",
-      cause: "note: rename it",
+      cause: "choose another name for this one",
       fix: "",
     },
   ] {
@@ -1617,6 +1617,13 @@ test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
   assert found[1].notes == [], json.encode(found)?
 }
 
+test test_a_declared_type_used_as_a_namespace_is_not_an_import { |ctx|
+  let source = "enum Color { Red }\npure code(color: Color.Red) -> Int { 1 }\n"
+  let found = check_json(ctx, "declared_type_namespace.xsh", bytes.from_text(source))?
+  assert found[0].message == "unknown type namespace", json.encode(found)?
+  assert found[0].notes == [], json.encode(found)?
+}
+
 test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
   let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
   let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
@@ -1734,7 +1741,7 @@ print $quoted
     {
       name: "type_of_a_renamed_module",
       source: "use store as shop\nproc show(order: store.Order) { print a }\nshow({id: 1})\n",
-      code: "check.unknown-type",
+      code: "check.unknown-namespace",
       note: "or write the name that its `use` gives it",
     },
     {
@@ -1776,7 +1783,7 @@ print $quoted
     {
       name: "type_of_a_module_not_imported",
       source: "proc show(order: store.Order) { print a }\nshow({id: 1})\n",
-      code: "check.unknown-type",
+      code: "check.unknown-namespace",
       note: "no module is loaded as `store`",
     },
     {
@@ -1807,7 +1814,7 @@ print $quoted
       name: "general_error_passed_as_one_family",
       source: "use store\npure name(e: store.Store) -> Str {\n  match e {\n    store.Store.Missing {..} => \"missing\"\n    store.Store.Closed => \"closed\"\n  }\n}\nmatch json.decode(\"1\") {\n  Ok(_) => print ok\n  Err(e) => print \${name(e)}\n}\n",
       code: "check.type-mismatch",
-      note: "take it as `Error` and end the match on it with an `else` arm",
+      note: "take an `Error` here and match its variants with an `else =>` arm",
     },
     {
       name: "unhandled_results_in_a_list",
@@ -1855,7 +1862,7 @@ print $quoted
       name: "digest_in_text",
       source: "let sum = hash.sha256(bytes.from_text(\"a\"))\nprint \${sum}\n",
       code: "check.display-conversion",
-      note: "`.hex()` gives the text of a digest",
+      note: "write the digest as text with `.hex()`",
     },
     {
       name: "int_for_a_duration",
