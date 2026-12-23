@@ -8,6 +8,11 @@ use lib.text_a2 as text
 type Options = {body: Str, header: Str, footer: Str, delimiter: Str, increment: Str, blanks: Str, format: Str, no_reset: Bool, separator: Str, start: Str, width: Str, help: Bool, version: Bool, paths: List[Str]}
 
 proc number(value: Str, what: Str, minimum: Int, maximum: Int) -> Int {
+  # GNU nl uses base ten and allows leading, not trailing, ASCII whitespace.
+  guard rx"^[\x09-\x0d ]*[+-]?[0-9]+\z".matches(value) else {
+    gnu.error(f"invalid {what}: {gnu.quote_value(value)}")
+    exit 1
+  }
   if value == "-9223372036854775808" and minimum == -9223372036854775807 - 1 { return minimum }
   if let Ok(parsed) = value.parse_int() {
     if parsed < minimum or parsed > maximum {
