@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 590
+Next: 592
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -50,6 +50,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The existing Rust tests cover real initially absent stdio, including reopening and exec inheritance, not yet fully covered by native suites. Coordination in [#1184](https://github.com/laputa-systems/xsh/issues/1184).
 - **Recommendation:** Use existing fixed test-only POSIX exec redirections to establish actual kernel descriptor absence; keep assertions, cases and byte oracles native XSH. Preserve exact status, GNU vectors, reopening and exec behavior. Keep Linux RLIMIT_NPROC/drop-root in Rust; retire other originals only with matched Linux and Darwin receipts.
 - **Effort:** M
+
+### XSH-590 · P2 · xargs waits for additional input after a full -n batch
+
+- **Area:** Core applets · streaming behavior
+- **Where:** `core/xargs.xsh` completed batch dispatch
+- **Problem:** On aa98a06d, a producer keeping a pipe open after sending one newline (or NUL with `-0`) to `xargs -n1 printf` receives no output until another item or EOF. GNU executes the full batch immediately. This can deadlock a producer/consumer handshake. Reproduced in [#1199](https://github.com/laputa-systems/xsh/issues/1199).
+- **Recommendation:** Dispatch completed `-n` batches immediately, keeping cap, overflow, status 255, process lifecycle and delimiter semantics. Require bounded actual open-pipe handshake regression in ordinary and forced frames.
+- **Effort:** S
+
+### XSH-591 · P3 · Retire five qualified Rust DNS and network black-box duplicates
+
+- **Area:** Native test migration · network
+- **Where:** `tests/runtime/modules.rs`; existing `tests/xsh/stdlib/dns.xsh` and native network wrappers
+- **Problem:** The explicit DNS A+AAAA, concurrent network-job progress, atomic download limit/redirect, and two H2-only loopback batch cases have exact native replacements. Named native and Rust tests passed on the same Linux ARM64 and Darwin builds; relevant fixture/source blobs unchanged. Coordination in [#1200](https://github.com/laputa-systems/xsh/issues/1200).
+- **Recommendation:** Retire only these five Rust equivalents. Preserve actual host servers/native wrappers, TLS version and other cases with distinct wire assertions, and quantitative Rust-only profile tests.
+- **Effort:** S
 
 ### XSH-568 · P2 · The native syscall helper-count test intermittently times out on hosted Linux
 
@@ -173,7 +189,7 @@ if true {
 - **Area:** Lowering
 - **Where:** `verify_driver_module_for_writer` in `src/runtime/eval/indexed/full.rs`
 - **Problem:** `for donor in modules { print level(donor) }` runs as a top-level statement since #1055. Inside `if true { ... }` the same loop fails with `temporary module slot has no unique local initializer`, because only the root statement is accepted as the writer. Found by reading in the review of #1055.
-- **Recommendation:** Accept the loop binder at any depth with the same guards. Add forged-IR tests for those guards (a list element pointing at the binder's own slot, a source slot with another item type) and for the ones in `captured_pipeline_errors`, which only source programs cover today.
+- **Recommendation:** Coordinate the existing root-loop proof with [#344](https://github.com/laputa-systems/xsh/issues/344) and [#1177](https://github.com/laputa-systems/xsh/pull/1177) rather than duplicating it. Accept the loop binder at additional depths only with verified scope and unique-writer guards. Add forged-IR tests for those guards (a list element pointing at the binder's own slot, a source slot with another item type) and for the ones in `captured_pipeline_errors`, which only source programs cover today.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -204,12 +220,12 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-581 · P2 · A timed-out process stream can lose its exit status when the child dies slowly
+### XSH-581 · P2 · Successful timed-out stream reaper handoff reports a false cleanup error
 
 - **Area:** Process streams
 - **Where:** `src/runtime/process.rs` (`reap_timeout_child`, `reap_canceled_stream`, `CANCELLATION_GRACE`)
-- **Problem:** After a stream times out, the runtime waits 150 ms for the signalled child and then hands it to the background reaper. A child that needs longer to die, for example under load, turns the timeout error into `io: could not reap timed out process stream`, without the exit status. Found by review of #1147; not reproduced.
-- **Recommendation:** Reproduce it with the existing deadline test hook. The error must stay a `timeout` error in every case, with the status attached when it is known. Then decide whether waiting longer after SIGKILL is worth it.
+- **Problem:** The primary error remains Timeout, but a successful bounded background reap handoff attaches a synthetic IO cleanup error. The deterministic hook passed on [exact hosted source](https://github.com/laputa-systems/xsh/actions/runs/51217788989/job/158204482700), with byte-identical current process.rs.
+- **Recommendation:** Preserve the original Timeout and include status only when observed; a successful handoff is not a cleanup failure. Preserve actual cleanup causes, bounded grace and eventual owned reaping. Candidate [#1195](https://github.com/laputa-systems/xsh/pull/1195).
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -297,8 +313,8 @@ if true {
 ### XSH-583 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build
 
 - **Area:** Checker · lowering
-- **Where:** `let wide: Map[Any] = {...ints}` where `ints: Map[Int]`; the ground producer proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `xsht check` accepts it, then the run stops with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground producer value disagrees with its checked contract`. Extra entries do not help (`{...ints, b: 1}`). Copying the entries in a loop works. Found on `c664a890`.
+- **Where:** A grounded call consumes a fresh map spread, e.g. `pure has_values(items: Map[Any]) -> Bool { !items.is_empty() }` followed by `has_values({...ints})` where `ints: Map[Int]`; ground producer proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`.
+- **Problem:** Bare annotated assignment now succeeds on aa98a06d. A demanded fresh spread, including extra/overwritten entries, still fails ordinary and forced execution with `compact.indexed-build` / ground producer contract disagreement. Candidate [#1194](https://github.com/laputa-systems/xsh/pull/1194).
 - **Recommendation:** Prove a spread entry by relating the operand's key and item types to the literal's, as a named entry's value already is, rather than requiring the operand to have the literal's own type.
 - **Effort:** S
 
