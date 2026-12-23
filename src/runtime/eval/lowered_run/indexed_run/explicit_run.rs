@@ -4412,7 +4412,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return_to: None,
         });
         self.leaf = Some(None);
-        let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record);
+        let run = self.run_immediate_rows::<false>(index, row, HandOffEntry::Record, false);
         let flow = self.leaf.take().flatten().unwrap_or(StmtFlow::None);
         run?;
         match flow {
@@ -4855,6 +4855,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
+                // The callee's body is a statement, so a deadline that passed
+                // while an earlier operand ran ends the expression here.
+                if !self.evaluator.within_deadlines.is_empty() {
+                    self.check_statement_interruptions(plan.call_span)?;
+                }
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
@@ -6355,16 +6360,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.store_assignment(index, slot, assignment, value_span)
     }
 
-    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span) -> Result<bool, RuntimeError> {
+    /// Runs an admitted loop body. `polled` says that nothing has run since the
+    /// last statement checkpoint, so a first row that does work takes none; the
+    /// row that ends the body always takes one, which bounds every loop.
+    fn run_immediate_block(&mut self, index: usize, body: u32, span: Span, polled: bool) -> Result<bool, RuntimeError> {
         if !self.scalar_fast_path_ready() || index == 0 && self.cli_entry.is_some() {
             self.push_statement_block(index, body, span)?;
             return Ok(false);
         }
         let rows = self.calls[index].execution.immediate_block_rows(body).expect("the driver runs only admitted blocks");
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block)?
+            self.run_immediate_rows::<true>(index, rows, HandOffEntry::Block, polled)?
         } else {
-            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block)?
+            self.run_immediate_rows::<false>(index, rows, HandOffEntry::Block, polled)?
         };
         Ok(match run {
             BlockRun::Completed | BlockRun::Continued => true,
@@ -6491,9 +6499,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return self.eval_statement(index, self.calls[index].execution.immediate_statement(row));
         }
         let run = if self.evaluator.coverage.is_some() {
-            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record)?
+            self.run_immediate_rows::<true>(index, row, HandOffEntry::Record, false)?
         } else {
-            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record)?
+            self.run_immediate_rows::<false>(index, row, HandOffEntry::Record, false)?
         };
         match run {
             BlockRun::Completed => self.finish_block_record(index),
@@ -6539,12 +6547,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     /// Runs a block's rows; `COVERED` emits the coverage events the frame
     /// route emits for the same statements.
-    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry) -> Result<BlockRun, RuntimeError> {
+    fn run_immediate_rows<const COVERED: bool>(&mut self, index: usize, mut row: u32, entry: HandOffEntry, mut polled: bool) -> Result<BlockRun, RuntimeError> {
         let call_span = self.calls[index].call_span;
         loop {
             self.refresh_root_slots(index)?;
-            self.check_statement_interruptions(call_span)?;
             let statement = self.calls[index].execution.immediate_row(row);
+            if !std::mem::take(&mut polled) || matches!(statement, ImmediateRow::End | ImmediateRow::Continue) {
+                self.check_statement_interruptions(call_span)?;
+            }
             if COVERED && matches!(statement, ImmediateRow::Frames) {
                 return self.stop_at_frames_row(index, row, entry);
             }
@@ -6616,7 +6626,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         self.cover_immediate_if(index, instruction, arm, call_span)?;
                     }
                     if selected != NO_ELSE {
-                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                        match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested, false)? {
                             BlockRun::Completed => {}
                             BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                             run => return Ok(run),
@@ -6635,7 +6645,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(instruction) = covered {
                         self.cover_immediate_select(index, instruction, key, span)?;
                     }
-                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested)? {
+                    match self.run_immediate_rows::<COVERED>(index, selected, HandOffEntry::Nested, false)? {
                         BlockRun::Completed => {}
                         BlockRun::HandOff => return self.resume_after_hand_off(index, row, entry),
                         run => return Ok(run),
@@ -8316,6 +8326,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let span = plan.call_span;
         if self.scalar_fast_path_ready()
+            && self.evaluator.due_within_deadline().is_none()
             && let Some(value) = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, caller, plan)
         {
             self.push_value(index, FrameValue::Value(value), next);
@@ -13618,14 +13629,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// admitted body on the driver, or on frames while the driver is not
     /// ready.
     fn step_for_range(&mut self, index: usize, slot: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        let mut polled = false;
         loop {
-            if let Err(error) = self.evaluator.service_pending_signal(span) {
-                self.calls[index].work.pop();
-                return Err(error);
-            }
-            if self.evaluator.shutting_down() {
-                self.calls[index].work.pop();
-                return Ok(());
+            if !polled {
+                if let Err(error) = self.evaluator.service_pending_signal(span) {
+                    self.calls[index].work.pop();
+                    return Err(error);
+                }
+                if self.evaluator.shutting_down() {
+                    self.calls[index].work.pop();
+                    return Ok(());
+                }
             }
             let call = &mut self.calls[index];
             let Some(FrameWork::ForRange { next, remaining, descending, .. }) = call.work.last_mut() else {
@@ -13643,9 +13657,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 return Ok(());
             };
             call.slots[slot] = LoweredValue::Int(item);
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, polled)? {
                 return Ok(());
             }
+            polled = true;
             self.refresh_root_slots(index)?;
         }
     }
@@ -13653,14 +13668,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// Runs a list loop whose admitted body the driver executes; its
     /// `ForItems` work stays on top, below the body, like the frame route's.
     fn drive_for_items(&mut self, index: usize, body: u32, span: Span) -> Result<(), RuntimeError> {
+        let mut polled = false;
         loop {
-            if let Err(error) = self.evaluator.service_pending_signal(span) {
-                self.calls[index].work.pop();
-                return Err(error);
-            }
-            if self.evaluator.shutting_down() {
-                self.calls[index].work.pop();
-                return Ok(());
+            if !polled {
+                if let Err(error) = self.evaluator.service_pending_signal(span) {
+                    self.calls[index].work.pop();
+                    return Err(error);
+                }
+                if self.evaluator.shutting_down() {
+                    self.calls[index].work.pop();
+                    return Ok(());
+                }
             }
             let call = &mut self.calls[index];
             let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
@@ -13677,9 +13695,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 call.work.pop();
                 return Err(error);
             }
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, polled)? {
                 return Ok(());
             }
+            polled = true;
             self.refresh_root_slots(index)?;
         }
     }
@@ -13791,7 +13810,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             return Ok(());
                         }
                         self.calls[index].work.push(FrameWork::While { condition, body, span });
-                        if !self.run_immediate_block(index, body, span)? {
+                        if !self.run_immediate_block(index, body, span, false)? {
                             return Ok(());
                         }
                         self.calls[index].work.pop();
@@ -14228,7 +14247,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             if !immediate {
                 return self.push_statement_block(index, body, span);
             }
-            if !self.run_immediate_block(index, body, span)? {
+            if !self.run_immediate_block(index, body, span, false)? {
                 return Ok(());
             }
             self.refresh_root_slots(index)?;

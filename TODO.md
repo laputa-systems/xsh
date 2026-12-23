@@ -47,15 +47,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-240 · P2 · Live deadlines and child handles turn off the scalar fast paths
-
-- **Area:** Runtime, performance
-- **Where:** `scalar_fast_path_ready` in `src/runtime/eval.rs`; its call, expression and integer-pipeline routes in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` and `serial_pipeline.rs`
-- **Problem:** The gate excludes deadlines, retained process handles, live process streams and network jobs, as well as observers and pending cancellation. The registered-signal-hook exclusion is gone since `6cb41a7d6`: a hook reads the bindings captured when it was armed (SPEC 12.2), so an idle hook never needed live publication, and hooked rows now cost what unhooked rows cost. Operational scripts such as Laputa's concurrent executor keep computing while they own children, so the measured abstraction gains may not reach them. The size of the gap is unmeasured. Measured 2026-12-05 (`.work/evidence/lane49r/`): with the exclusions lifted, a helper loop costs 39% to 40% fewer instructions under a deadline or with an owned child, and an integer pipeline 91% fewer under a hook, a deadline or an owned child. Lifting them safely needed one work budget on every route, which cost +0.9% to +2.3% with no live context and +0.68% on the Laputa world plan, so the exclusions stay until the statement-driver rewrite (roadmap item 17, slice (a)); the parked branch `perf/lane49-live-contexts` holds the trial (`53a7ce328`, `25d15b2cf`) and the measurement harness is on master (`dev/performance/abstraction.xsh` contexts). XSH-274 holds the liveness gaps found on the way.
-- **Recommendation:** Run one existing direct/helper pair and one loop/map-filter-fold pair with no context, under an unfired signal hook, under a nonexpiring deadline, and while owning an idle ready child; compare absolute times and exact results, with route evidence that does not itself force a route (XSH-234). Add untimed witnesses that deliver the signal, expire the deadline and cancel the child during computation. If the gap is material, prefer shared typed execution with safe polling; never drop a liveness guard.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
 
 - **Area:** Runtime, evaluator, observation

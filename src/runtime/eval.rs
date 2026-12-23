@@ -3814,10 +3814,31 @@ fn lowered_method_name(name: &str) -> bool {
 pub(super) struct WithinDeadline {
     id: u64,
     at: Instant,
+    /// While [`coarse_monotonic`] reads less than this, `at` has not passed.
+    quiet_until: Duration,
     limit: Duration,
     span: Span,
     delivered: bool,
 }
+
+/// A monotonic reading for a fraction of the cost of `Instant::now`, which
+/// every statement under a live deadline would otherwise pay. It lags by at
+/// most one timer tick, 10 ms on the slowest kernel configuration. A platform
+/// without one reads as if every quiet time had passed.
+#[inline]
+fn coarse_monotonic() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicCoarse);
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Duration::MAX
+    }
+}
+
+const COARSE_LAG: Duration = Duration::from_millis(20);
 
 #[must_use]
 struct CleanupShield(Vec<WithinDeadline>);
@@ -5545,6 +5566,7 @@ impl Evaluator {
     pub(super) fn open_within_deadline(&mut self, limit: Duration, span: Span) -> u64 {
         let id = self.next_within_id;
         self.next_within_id += 1;
+        let coarse = coarse_monotonic();
         let now = Instant::now();
         self.within_deadlines.push(WithinDeadline {
             id,
@@ -5552,6 +5574,7 @@ impl Evaluator {
             at: now
                 .checked_add(limit)
                 .unwrap_or(now + Duration::from_secs(u32::MAX as u64)),
+            quiet_until: coarse.saturating_add(limit).saturating_sub(COARSE_LAG),
             limit,
             span,
             delivered: false,
@@ -5566,8 +5589,12 @@ impl Evaluator {
 
     /// The open scope whose deadline has passed and has not been delivered:
     /// the earliest deadline, and of equal ones the outermost scope.
-    fn due_within_deadline(&self) -> Option<usize> {
+    pub(super) fn due_within_deadline(&self) -> Option<usize> {
         if self.within_deadlines.is_empty() {
+            return None;
+        }
+        let coarse = coarse_monotonic();
+        if self.within_deadlines.iter().all(|deadline| coarse < deadline.quiet_until) {
             return None;
         }
         let now = Instant::now();
@@ -5689,16 +5716,17 @@ impl Evaluator {
 
     /// Whether the fast routes may run. Observation does not change the
     /// answer: each route emits the profile, trace and coverage events the
-    /// frame route emits, or declines where it cannot.
+    /// frame route emits, or declines where it cannot. Nor does a deadline, a
+    /// child, a stream or a job that is live but idle: every loop a fast route
+    /// runs takes a checkpoint after a bounded amount of work. An interruption
+    /// that is pending, or was delivered and not yet rearmed, needs the
+    /// statement checkpoints of the frame route.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.within_deadlines.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
+            && self.within_deadlines.iter().all(|deadline| !deadline.delivered)
             && self.network_wait_depth == 0
             && !self.signal_state.hook_running
             && !self.signal_state.hook_started

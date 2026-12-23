@@ -2288,6 +2288,7 @@ impl IndexedMaterializedStage {
             let fold = self.fold.as_mut().expect("fold state remains active");
             if let Some(scalar) = &fold.scalar {
                 if fold.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
+                    evaluator.stage_checkpoint(self.span)?;
                     fold.scalar_burst = SCALAR_BURST;
                 }
                 if fold.scalar_burst > 0
