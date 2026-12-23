@@ -63,6 +63,7 @@ pub(in crate::runtime::eval) trait ScalarCallObserver {
     const OBSERVING: bool;
     fn enter(&mut self, site: ScalarSite);
     fn exit(&mut self);
+    fn recording_coverage(&self) -> bool { false }
     fn bool_coverage(&mut self, _span: Span, _value: Option<bool>) {}
     fn if_coverage(&mut self, _span: Span, _branches: u8, _selected: u8) {}
     fn statement_coverage(&mut self, _span: Span) {}
@@ -163,6 +164,12 @@ impl<'a> BodyView<'a> {
         };
         observer.enter(ScalarSite::Call(ScalarCallSite { function: target.function, definition_span: plan.definition_span, call_span }));
         let value = plan.eval_accepted_int_args_observed(args, observer)?;
+        if observer.recording_coverage() {
+            debug_assert!(plan.allows_forwarded_coverage);
+            for &span in plan.statement_spans.iter() {
+                observer.statement_coverage(span);
+            }
+        }
         observer.exit();
         Ok(value)
     }
@@ -481,6 +488,7 @@ pub(in crate::runtime::eval) struct ScalarBodyPlan {
     pub(in crate::runtime::eval) header: Arc<FunctionHeader>,
     pub(in crate::runtime::eval) statement_spans: Box<[Span]>,
     pub(in crate::runtime::eval) needs_frame_for_observation: bool,
+    allows_forwarded_coverage: bool,
     param_layouts: Box<[ScalarParamLayout]>,
     record_fields: Box<[RecordFieldSlot]>,
     kind: ScalarBodyKind,
@@ -535,6 +543,7 @@ impl ScalarBodyPlan {
             header: Arc::clone(header),
             statement_spans: compiled.statement_spans.into_boxed_slice(),
             needs_frame_for_observation: compiled.needs_frame_for_observation,
+            allows_forwarded_coverage: compiled.allows_forwarded_coverage,
             param_layouts: param_layouts.into_boxed_slice(),
             record_fields: compiled.record_fields.into_boxed_slice(),
             kind,
@@ -659,6 +668,7 @@ impl ScalarBodyPlan {
                 };
                 let mut locals = [0i64; MAX_LOCALS];
                 if !target_plan.accepts_int_args(arg_ops.len())
+                    || observer.recording_coverage() && !target_plan.allows_forwarded_coverage
                     || !load_value_args(&self.param_layouts, &self.record_fields, args, &mut locals)
                 {
                     return Ok(None);
@@ -1000,6 +1010,7 @@ struct CompiledBody {
     record_fields: Vec<RecordFieldSlot>,
     statement_spans: Vec<Span>,
     needs_frame_for_observation: bool,
+    allows_forwarded_coverage: bool,
     kind: ScalarBodyKind,
     call_sites: Vec<ScalarSite>,
     forward_call: Option<Span>,
@@ -1697,6 +1708,7 @@ fn compile_body(
             record_fields: compiler.record_fields,
             statement_spans,
             needs_frame_for_observation,
+            allows_forwarded_coverage: false,
             kind: ScalarBodyKind::IntBool {
                 ops: if needs_frame_for_observation && prefix_ops.iter().copied().any(is_coverage_marker) {
                     without_observation_markers(&prefix_ops, false)
@@ -1730,6 +1742,7 @@ fn compile_body(
                     record_fields: Vec::new(),
                     statement_spans,
                     needs_frame_for_observation: false,
+                    allows_forwarded_coverage: false,
                     kind: ScalarBodyKind::StrTrim { param_slot: slot as u8 },
                     call_sites: vec![ScalarSite::Method(ScalarMethodSite { receiver: "Str", name: "trim", span })],
                     forward_call: None,
@@ -1780,6 +1793,7 @@ fn compile_body(
             record_fields: compiler.record_fields,
             statement_spans,
             needs_frame_for_observation: compiler.needs_frame_for_observation,
+            allows_forwarded_coverage: false,
             kind: ScalarBodyKind::RecordReturn {
                 prefix_ops: prefix_ops.into_boxed_slice(),
                 fields: fields.into_boxed_slice(),
@@ -1814,10 +1828,21 @@ fn compile_body(
                     arg_ops.push(ops.into_boxed_slice());
                 }
                 if ok {
+                    // Under coverage admit only the small, straight-line
+                    // direct wrapper. The actual same-program target must
+                    // independently qualify before the speculative call.
+                    let covered_wrapper = prefix_ops.is_empty()
+                        && compiler.next_local as usize <= SMALL_LOCALS
+                        && param_layouts.iter().enumerate().all(|(slot, layout)|
+                            slot == callee_slot || *layout == ScalarParamLayout::Int)
+                        && !compiler.needs_frame_for_observation
+                        && !compiler.has_short_circuit && !compiler.has_if_expr && !compiler.has_value_block
+                        && compiler.call_sites.is_empty();
                     return Some(CompiledBody {
                         record_fields: compiler.record_fields,
                         statement_spans,
-                        needs_frame_for_observation: true,
+                        needs_frame_for_observation: !covered_wrapper,
+                        allows_forwarded_coverage: false,
                         kind: ScalarBodyKind::ForwardPureCall {
                             callee_param: callee_slot as u8,
                             prefix_ops: prefix_ops.into_boxed_slice(),
@@ -1858,10 +1883,17 @@ fn compile_body(
         } else {
             compiler.has_short_circuit && (compiler.has_value_block || !compiler.call_sites.is_empty())
         };
+    // A forwarded target must have no additional statements or decisions
+    // beyond those named in its own statement_spans. In particular an
+    // otherwise eligible value block can hide a statement.
+    let allows_forwarded_coverage = scalar_bool_coverage && !needs_frame_for_observation
+        && !compiler.has_value_block && !compiler.has_short_circuit && !compiler.has_if_expr
+        && compiler.call_sites.is_empty();
     Some(CompiledBody {
         record_fields: compiler.record_fields,
         statement_spans,
         needs_frame_for_observation,
+        allows_forwarded_coverage,
         kind: ScalarBodyKind::IntBool {
             ops: if needs_frame_for_observation && prefix_ops.iter().copied().any(is_coverage_marker) {
                 without_observation_markers(&prefix_ops, false)
@@ -2305,12 +2337,19 @@ impl ScalarCall {
                 }
                 let Some(target) = forward_target else { return Ok(None); };
                 let Some(target_plan) = program.scalar_function_plan(target.index()) else { return Ok(None); };
-                if !target_plan.accepts_int_args(arg_ops.len()) {
+                if !target_plan.accepts_int_args(arg_ops.len())
+                    || observer.recording_coverage() && !target_plan.allows_forwarded_coverage
+                {
                     return Ok(None);
                 }
                 view.forward_int_args(observer, target, target_plan, arg_ops, locals).map(Some)
             }
             _ => {
+                // Do not extend the prepared-input or other forwarding
+                // fallback under coverage. It is qualified separately.
+                if observer.recording_coverage() && matches!(view.kind, ScalarBodyKind::ForwardPureCall { .. }) {
+                    return Ok(None);
+                }
                 let Some(input) = self.prepare_input(program, slots)? else {
                     return Ok(None);
                 };
@@ -3862,6 +3901,155 @@ print "unreached"
                         .expect("indexed driver step").map(|_| ())
                 });
                 let error = result.expect_err("nested division fails");
+                assert_eq!(error.kind, "division-by-zero");
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+            };
+            let frames = run(true);
+            assert_eq!(run(false), frames);
+            let hits = |text: &str| frames.2.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: None } = &event.payload else { return None; };
+                (program.sources.span_text(event.source_span?)?.trim() == text).then_some(*count)
+            }).sum::<u64>();
+            assert_eq!(hits("let before = value + 1"), 1);
+            assert_eq!(hits("let bad = before / value"), 1);
+            assert_eq!(hits("let after = bad + 3"), 0);
+            assert_eq!(hits("print \"unreached\""), 0);
+        });
+    }
+
+    #[test]
+    fn covered_simple_forwarding_checks_the_actual_target_plan() {
+        use crate::runtime::eval::SiteKind;
+        run_with_large_stack(|| {
+            let source = r#"type F = pure(value: Int) -> Int
+pure straight_target(value: Int) -> Int {
+  let bumped = value + 1
+  bumped * 2
+}
+pure decision_target(value: Int) -> Int {
+  if value > 0 { return value + 1 } else { return value - 1 }
+}
+pure apply_line(f: F, value: Int) -> Int { f(value) }
+pure prefixed(f: F, value: Int) -> Int {
+  let next = value + 1
+  f(next)
+}
+assert apply_line(straight_target, 3) == 8
+let selected: F = straight_target
+assert apply_line(selected, 4) == 10
+assert apply_line(decision_target, 3) == 4
+assert prefixed(straight_target, 2) == 8
+"#;
+            let program = Arc::new(checked_program("covered-forwarding.xsh", source));
+            let run = |force_frames, coverage| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_profiling();
+                if coverage { evaluator = evaluator.with_coverage(); }
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").expect("forwarded scalar result");
+                }
+                let mut profile = *evaluator.profile.take().expect("profile state");
+                profile.finish();
+                let sites = profile.sites.iter().filter(|site| site.key.kind == SiteKind::Pure)
+                    .filter_map(|site| {
+                        let definition = evaluator.sources.span_text(site.key.definition?)?;
+                        Some((definition.to_owned(), site.calls, site.scalar_plan_calls))
+                    }).collect::<Vec<_>>();
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                (trace, sites)
+            };
+            let frames = run(true, true);
+            let covered = run(false, true);
+            let plain = run(false, false);
+            assert_eq!(covered.0, frames.0);
+            assert!(plain.0.iter().all(|event| !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })));
+            let route = |sites: &[(String, u64, u64)], name: &str| sites.iter()
+                .filter(|(definition, _, _)| definition.starts_with(&format!("pure {name}(")))
+                .fold((0, 0), |(calls, scalar), (_, c, s)| (calls + c, scalar + s));
+            // Two straight-line targets are eligible (static and callable
+            // slot); the decisionful target must decline this wrapper.
+            assert_eq!(route(&covered.1, "apply_line"), (3, 2));
+            assert_eq!(route(&plain.1, "apply_line"), (3, 3));
+            assert_eq!(route(&frames.1, "apply_line"), (3, 0));
+            assert_eq!(route(&covered.1, "prefixed"), (1, 0));
+            assert_eq!(route(&plain.1, "prefixed"), (1, 1));
+            assert_eq!(route(&frames.1, "prefixed"), (1, 0));
+            let hits = |text: &str| covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: None } = &event.payload else { return None; };
+                (program.sources.span_text(event.source_span?)?.trim() == text).then_some(*count)
+            }).sum::<u64>();
+            assert_eq!(hits("let bumped = value + 1"), 3);
+            assert_eq!(hits("bumped * 2"), 3);
+        });
+    }
+
+    #[test]
+    fn failed_covered_forwarding_discards_the_actual_target_call() {
+        run_with_large_stack(|| {
+            let source = r#"type F = pure(value: Int) -> Int
+pure broken_target(value: Int) -> Int {
+  let before = value + 1
+  let bad = before / value
+  let after = bad + 3
+  after
+}
+pure apply_line(f: F, value: Int) -> Int { f(value) }
+let _ = apply_line(broken_target, 0)
+print "unreached"
+"#;
+            let program = Arc::new(checked_program("covered-forwarding-fault.xsh", source));
+            let _symbols = program.symbol_owner().enter();
+            let mut attempted = 0;
+            for step in 0..program.driver_step_count().unwrap() {
+                let caller = program.driver_step_view(step).unwrap().execution().unwrap();
+                for instruction in caller.instruction_range.clone() {
+                    let Some(plan) = caller.scalar_call(instruction as u32) else { continue; };
+                    if !program.sources.span_text(plan.definition_span).unwrap().starts_with("pure apply_line(") { continue; }
+                    assert!(!plan.needs_frame_for_observation);
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                        .with_tracing().with_coverage();
+                    assert!(plan.header.captures.is_empty()
+                        || plan.header.script_argument_word.is_some_and(|word| evaluator.script_arguments.matches_word(word)));
+                    let site = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: plan.call_span };
+                    let result = evaluator.observe_scalar_plan(
+                        caller.sources(), site, (&plan.statement_spans, plan.needs_frame_for_observation), |recorder| {
+                            attempted += 1;
+                            let result = plan.evaluate_direct_observed(caller.program(), &[], recorder);
+                            assert_eq!(result.as_ref().expect_err("forwarded divide by zero").kind, "division-by-zero");
+                            assert!(recorder.calls().any(|(site, _)| matches!(site,
+                                Some(ScalarSite::Call(call)) if program.sources.span_text(call.definition_span)
+                                    .is_some_and(|text| text.starts_with("pure broken_target(")))));
+                            assert!(recorder.coverage_events().is_empty());
+                            result
+                        },
+                    );
+                    assert_eq!(result.expect_err("observer returns speculative fault").kind, "division-by-zero");
+                    assert!(evaluator.take_trace_events().iter().all(|event|
+                        !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })
+                            && !matches!(event.kind, crate::trace::TraceKind::PureEnter | crate::trace::TraceKind::PureExit)));
+                }
+            }
+            assert_eq!(attempted, 1);
+            let run = |force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_coverage();
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let result = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").map(|_| ())
+                });
+                let error = result.expect_err("forwarded division fails");
                 assert_eq!(error.kind, "division-by-zero");
                 let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
                     event.timing = Default::default();
