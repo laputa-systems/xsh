@@ -419,3 +419,105 @@ match failed {
   assert broad.stdout == "original input failure\n", broad.stdout
   assert broad.stderr == "", broad.stderr
 }
+
+test test_optional_result_constructor_retains_checked_any_list_context { |ctx|
+  let if_form = r"""
+proc note(value: Int) [io] -> Int { print "seen"; value }
+proc optional_list(flag: Bool) [io] -> Result[List[Any]]? {
+  if flag { Ok([note(7)]) } else { null }
+}
+"""
+  let match_form = r"""
+proc optional_list(flag: Bool) -> Result[List[Any]]? {
+  match flag { true => Ok([11]), false => null }
+}
+"""
+  let return_form = r"""
+proc optional_list(flag: Bool) -> Result[List[Any]]? {
+  if flag { return Ok([13]) }
+  return null
+}
+"""
+  let exercise = r"""
+let value = optional_list(true)
+let result: Result[List[Any]] = value ?? Ok([])
+print ${result?.len()}
+let missing = optional_list(false)
+print ${missing == null}
+"""
+  for fixture in [
+    {definition: if_form, stdout: "seen\n1\ntrue\n"},
+    {definition: match_form, stdout: "1\ntrue\n"},
+    {definition: return_form, stdout: "1\ntrue\n"},
+  ] {
+    let accepted = test.expect(ctx, fixture.definition + exercise, status: 0)?
+    assert accepted.stdout == fixture.stdout, accepted.stdout
+    assert accepted.stderr == "", accepted.stderr
+  }
+}
+
+test test_optional_result_constructor_preserves_other_payload_contracts { |ctx|
+  let typed = test.expect(
+    ctx,
+    r"""
+proc typed(flag: Bool) -> Result[List[Int]]? {
+  if flag { Ok([7]) } else { null }
+}
+print ${typed(false) == null}
+""",
+    status: 0,
+    stdout: ["true\n"],
+  )?
+  assert typed.stderr == "", typed.stderr
+
+  let pretyped = test.expect(
+    ctx,
+    r"""
+proc pretyped(flag: Bool) -> Result[List[Any]]? {
+  if flag { let items: List[Any] = [8]; Ok(items) } else { null }
+}
+let value = pretyped(true)
+let result: Result[List[Any]] = value ?? Ok([])
+print ${result?.len()}
+print ${pretyped(false) == null}
+""",
+    status: 0,
+    stdout: ["1\ntrue\n"],
+  )?
+  assert pretyped.stderr == "", pretyped.stderr
+
+  let required = test.expect(
+    ctx,
+    r"""
+proc required() -> Result[List[Any]] { Ok([9]) }
+print ${required()?.len()}
+""",
+    status: 0,
+    stdout: ["1\n"],
+  )?
+  assert required.stderr == "", required.stderr
+
+  let scalar = test.expect(
+    ctx,
+    r"""
+proc scalar(flag: Bool) -> Result[Any]? {
+  if flag { Ok(11) } else { null }
+}
+print ${scalar(false) == null}
+""",
+    status: 0,
+    stdout: ["true\n"],
+  )?
+  assert scalar.stderr == "", scalar.stderr
+
+  let refused = test.expect(
+    ctx,
+    r"""
+proc wrong() -> Result[List[Any]] { Ok("wrong") }
+let _ = wrong()
+""",
+    status: 2,
+    stderr: ["check.type-mismatch"],
+  )?
+  assert "compact.indexed-build" not in refused.stderr, refused.stderr
+}

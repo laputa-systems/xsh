@@ -4644,7 +4644,20 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::Glob { .. } => Some(Type::List(Box::new(Type::Path))),
             schema::ExprView::Range { .. } => Some(Type::Stream(Box::new(Type::Int))),
             schema::ExprView::Ok(value) => {
-                let Some(payload) = self.need_context(decoder, value.raw() as usize)? else { return Ok(None) };
+                let value = value.raw() as usize;
+                // Prefer the checked element type of this authored list over
+                // the narrower type inferred from its individual operands.
+                let payload = if self.store.tags[value] == FullTag::ExprList
+                    && let Some(ty) = self.producer_context_type(
+                        decoder, value, ProducerContextRole::LiteralListData,
+                    )?
+                    && matches!(ty.as_ref(), Type::List(item) if item.as_ref() == &Type::Any)
+                {
+                    Some(ty)
+                } else {
+                    self.need_context(decoder, value)?
+                };
+                let Some(payload) = payload else { return Ok(None) };
                 self.budget.charge_clone(&payload)?;
                 Some(Type::Result(Box::new((*payload).clone()), Box::new(Type::Error)))
             }
