@@ -39,13 +39,21 @@ pub(super) fn verify(
                 store.semantic.to_type_with_budget(id, &mut budget.semantic_types).map(SchemeType::Ground)
             }
         };
-        if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
-            || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
-        { return Err(invalid()); }
-        let mut proof = PlanProof { store, scopes, caller, nodes: &mut nodes, edges: &mut edges, leaves: &mut leaves, type_coverage, row_coverage, field_coverage, budget: &mut budget };
         let root = store.materialization_nodes.get(header.root as usize).ok_or_else(invalid)?;
-        let count = if root.kind == K::Module {
-            proof.module_node(header.root, &source, &destination,
+        let annotation = if root.kind == K::Module {
+            if caller.is_some() || checked_expression_type_id(store, value.raw()).is_some()
+                || checked_expression_type_id(store, instruction as u32).is_some()
+            { return Err(invalid()); }
+            Some(producer_proof.static_module_initializer_contract(instruction)?.ok_or_else(invalid)?)
+        } else {
+            if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
+                || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
+            { return Err(invalid()); }
+            None
+        };
+        let mut proof = PlanProof { store, scopes, caller, nodes: &mut nodes, edges: &mut edges, leaves: &mut leaves, type_coverage, row_coverage, field_coverage, budget: &mut budget };
+        let count = if let Some(annotation) = annotation {
+            proof.module_node(header.root, &source, &destination, &annotation,
                 |name, module| producer_proof.static_module_binding_export(value.raw() as usize, name, module))?
         } else {
             proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)?
@@ -187,16 +195,17 @@ impl PlanProof<'_, '_> {
     }
 
     fn module_node(
-        &mut self, id: u32, source: &SchemeType, destination: &SchemeType,
+        &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: &crate::sema::types::Type,
         mut export_target: impl FnMut(Name, &crate::sema::types::ModuleType) -> Result<Option<super::IrFunctionId>, IrVerifyError>,
     ) -> Result<usize, IrVerifyError> {
         use crate::sema::types::{CallableKind, Composite, ModuleExportType, Type, TypedCallable};
-        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(Type::Module(destination))) = (source, destination)
+        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination)), Type::Module(declared)) =
+            (source, destination, annotation)
         else { return Err(invalid()); };
-        if self.caller.is_some() || !source.exact || !destination.exact || !source.keys().eq(destination.keys()) {
-            return Err(invalid());
-        }
-        self.budget.charge(source.exports.len() + 1)?;
+        self.budget.charge(source.exports.len().saturating_add(declared.exports.len()).saturating_add(1))?;
+        if self.caller.is_some() || !source.exact || !destination.exact || !source.keys().eq(destination.keys())
+            || !destination_type.matches_expected(annotation)
+        { return Err(invalid()); }
         if std::mem::replace(self.nodes.get_mut(id as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
         let root = self.store.materialization_nodes.get(id as usize).ok_or_else(invalid)?;
         if root.kind != K::Module || root.reserved != [0; 3] || root.leaf != IR_NONE { return Err(invalid()); }
@@ -211,6 +220,7 @@ impl PlanProof<'_, '_> {
                 else { return Err(invalid()); };
             let Some(ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false }) = destination.get(&name)
                 else { return Err(invalid()); };
+            if declared.get(&name) != destination.get(&name) { return Err(invalid()); }
             if std::mem::replace(self.nodes.get_mut(child.node as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
             let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
             if node.kind != K::Callable || node.reserved != [0; 3]

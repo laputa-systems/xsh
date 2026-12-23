@@ -3648,6 +3648,46 @@ impl<'a> ProducerProof<'a> {
         Ok(Some((*actual).clone()))
     }
 
+    /// Authenticate the actual storage role and declared contract of a module
+    /// materialization before its endpoints may be used as producer evidence.
+    pub(super) fn static_module_initializer_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        use super::super::{DecodeContext, FullCodec, FullCursor, FullDriverTag, LoweredType, LoweredTypeCheck};
+        self.budget.charge(1)?;
+        let owner = self.index.instruction_owner(instruction)?;
+        let Some(step) = super::super::driver_owner_index(owner) else { return Ok(None); };
+        let decoder = self.owner(owner)?;
+        let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
+        prefix.verify_guard_value_owner(&decoder, instruction)?;
+        if let Some(wrapper) = decoder.instruction_parent_of(instruction)? {
+            if decoder.store.tags[wrapper] != FullTag::ExprCheckedValue { return Ok(None); }
+            let schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. } = decoder.expression_view(wrapper)? else { return Ok(None); };
+            if value.raw() as usize != instruction || check.schema.is_some() { return Ok(None); }
+            let Some(declaration) = decoder.instruction_parent_of(wrapper)? else { return Ok(None); };
+            if decoder.store.tags[declaration] != FullTag::StmtLet { return Ok(None); }
+            let schema::StmtView::Let { slot, value, annotation: Some(annotation) } = decoder.statement_view(declaration)? else { return Ok(None); };
+            let binding = ProducerBinding::ScopedDeclaration(declaration, slot);
+            if value.raw() as usize != wrapper || annotation.id != check.ty.id
+                || !prefix.evidence.writers.get(&binding).is_some_and(|writers| writers.as_slice() == [declaration])
+            { return Ok(None); }
+            return self.contract_type(annotation.id).map(Some);
+        }
+
+        let driver = decoder.store.driver_steps[step];
+        if driver.tag != FullDriverTag::Let { return Ok(None); }
+        let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);
+        let _: Name = FullCodec::decode(&decoder, &mut payload)?;
+        let kind: Option<LoweredType> = FullCodec::decode(&decoder, &mut payload)?;
+        let context = DecodeContext::from_decoder(&decoder);
+        let Some(validation) = Option::<LoweredTypeCheck>::borrow(context, &mut payload)? else { return Ok(None); };
+        let Some(annotation) = Option::<Type>::borrow(context, &mut payload)? else { return Ok(None); };
+        let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
+        let source = payload.raw()? as usize;
+        if kind != Some(LoweredType::Module) || mutable || source != instruction
+            || validation.schema.is_some() || annotation.id != validation.ty.id
+        { return Ok(None); }
+        self.contract_type(annotation.id).map(Some)
+    }
+
     pub(super) fn static_module_binding_export(&mut self, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType) -> Result<Option<IrFunctionId>, IrVerifyError> {
         let owner = self.index.instruction_owner(instruction)?;
         let decoder = self.owner(owner)?;
