@@ -265,7 +265,16 @@ test test_dynamic_module_initializer_obeys_trace_limit { |ctx|
   assert "\"type\":\"trace.incomplete\",\"limit\":3,\"stored_event_count\":3" in lines[3], lines[3]
 }
 
-type RegexObservationSpan = {start_offset: Int, end_offset: Int}
+type RegexObservationSpan = {
+  file: Str,
+  start_line: Int,
+  start_column: Int,
+  start_offset: Int,
+  end_line: Int,
+  end_column: Int,
+  end_offset: Int,
+}
+
 type RegexObservationEvent = {
   kind: Str,
   name: Str?,
@@ -274,7 +283,12 @@ type RegexObservationEvent = {
   parent_event_id: Int?,
   depth: Int,
   source_span: RegexObservationSpan?,
+  definition_span: RegexObservationSpan?,
+  payload: Any,
+  start_time_us: Int,
+  duration_us: Int?,
 }
+
 type RegexObservationLocation = {start: Int, end: Int}
 type RegexObservationSite = {kind: Str, name: Str, calls: Int, call_site_span: RegexObservationLocation?}
 type RegexObservationProfile = {complete: Bool, sites: List[RegexObservationSite], edges: List[InitializerProfileEdge]}
@@ -336,7 +350,28 @@ selected_lines(Path(args[1]))
     }
 
     let events = [json.decode(line)?.require(RegexObservationEvent)? for line in trace.read_lines()?]
-    if forced { assert normal == events, trace.read_text()? } else { normal = events }
+    for event in events {
+      assert event.start_time_us >= 0 and (event.duration_us ?? 0) >= 0
+    }
+
+    # Keep every trace field except absolute timestamps and elapsed durations,
+    # which differ between runs. A non-null duration remains non-null.
+    let stable: List[RegexObservationEvent] = [
+      {
+        kind: event.kind,
+        name: event.name,
+        api_id: event.api_id,
+        event_id: event.event_id,
+        parent_event_id: event.parent_event_id,
+        depth: event.depth,
+        source_span: event.source_span,
+        definition_span: event.definition_span,
+        payload: event.payload,
+        start_time_us: 0,
+        duration_us: if event.duration_us == null { null } else { 0 },
+      }
+      for event in events
+    ]
     let captures = [event for event in events if event.name == "Regex.captures"]
     assert captures.len() == 10, trace.read_text()?
     for index in range(5) {
@@ -374,5 +409,13 @@ selected_lines(Path(args[1]))
       }
     }
     assert observed_edges == 5, report.read_text()?
+    if forced {
+      assert normal.len() == stable.len(), "trace event count"
+      for index in range(stable.len()) {
+        assert normal[index] == stable[index], f"stable trace event {index + 1}"
+      }
+    } else {
+      normal = stable
+    }
   }
 }
