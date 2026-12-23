@@ -11,12 +11,12 @@ PLANS = {
         "updates": "web=1.5.0\ndb=5.2.1\n",
     },
     "edges": {
-        "lock": "tool=old\npkg=1\n# keep me\nlast=old",
-        "updates": "tool=  spaced  \npkg=1=2=3\nlast=\n",
+        "lock": "tool=old\npkg=1\nsame=value\n# keep me\nlast=old",
+        "updates": "tool=  spaced  \npkg=1=2=3\nsame=value\nlast=",
     },
     "unknown": {
         "lock": "web=1.4.0\ndb=5.2.0\n",
-        "updates": "web=2.0\ndb=5.2.1\nnope=3\n",
+        "updates": "web=2.0\ndb=5.2.1\nnope=3",
     },
     "repeated": {
         "lock": "web=1.4.0\ndb=5.2.0\n",
