@@ -3845,8 +3845,7 @@ pub(crate) fn macos_list_pids(kind: u32, argument: u32) -> io::Result<Vec<libc::
 pub fn session_members(session: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     const PROC_ALL_PIDS: u32 = 1;
     let mut pids = macos_list_pids(PROC_ALL_PIDS, 0)?;
-    // SAFETY: getsid takes a process ID by value and touches no memory of ours.
-    pids.retain(|pid| unsafe { libc::getsid(*pid) } == session);
+    pids.retain(|pid| rprocess::getsid(rprocess::Pid::from_raw(*pid)).is_ok_and(|id| id.as_raw_nonzero().get() == session));
     Ok(pids)
 }
 
