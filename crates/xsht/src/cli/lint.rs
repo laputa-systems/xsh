@@ -24,7 +24,7 @@ use xsh::diagnostic::{
 };
 use xsh::frontend::check::{CheckBundleView, CheckOptions};
 use xsh::frontend::load::{
-    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key,
+    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key, offer_missing_imports,
 };
 use xsh::frontend::source::{SourceId, SourceMap};
 use xsh::frontend::symbols::SymbolOwner;
@@ -854,6 +854,7 @@ fn check_lint_workspace_root(
         })
     });
     offer_module_record_require_fixes(&mut checked, &workspace.sources);
+    offer_missing_imports(&mut checked.diagnostics, &workspace.sources, &root_module.config.module_roots);
     // A check error leaves the checked facts incomplete, so the file is not
     // linted. A check warning does not: it is reported beside the lints.
     let unrelated_check_error = checked.diagnostics.iter().any(|diagnostic| {
@@ -2135,7 +2136,19 @@ fn apply_cst_fixes(
     // whole file would rewrite unrelated code.
     let only = config.lint_options.only.as_deref();
     let mut candidate = text.to_owned();
-    let mut fixes = fixes.to_vec();
+    let mut original_check_diagnostics = original_check_diagnostics.to_vec();
+    // The checker cannot judge the uses of a module the file does not import.
+    // The import is added alone, and the later rounds answer to what the
+    // checker then finds.
+    let imports = original_check_diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckMissingImport))
+        .flat_map(|diagnostic| &diagnostic.fix_hints)
+        .filter_map(|hint| Some((hint.span?.start(), hint.span?.end(), hint.replacement.clone()?)))
+        .filter(|import| fixes.contains(import))
+        .collect::<Vec<_>>();
+    let mut importing = !imports.is_empty();
+    let mut fixes = if importing { imports } else { fixes.to_vec() };
     let mut seen = FxHashSet::default();
     seen.insert(candidate.clone());
     let mut remaining_diagnostics = None;
@@ -2166,7 +2179,7 @@ fn apply_cst_fixes(
             let diagnostics = match remaining_diagnostics {
                 Some(diagnostics) => diagnostics,
                 None => {
-                    match validate_fixed_text(file, &candidate, config, original_check_diagnostics)
+                    match validate_fixed_text(file, &candidate, config, &original_check_diagnostics)
                     {
                         Ok(diagnostics) => diagnostics,
                         Err(FixedTextValidationError::Diagnostics(diagnostics)) => {
@@ -2208,7 +2221,9 @@ fn apply_cst_fixes(
                 .take()
                 .expect("checked program after clean parse"),
         );
-        if !check_diagnostics_are_preserved(original_check_diagnostics, &checked.diagnostics) {
+        if std::mem::take(&mut importing) {
+            original_check_diagnostics.clone_from(&checked.diagnostics);
+        } else if !check_diagnostics_are_preserved(&original_check_diagnostics, &checked.diagnostics) {
             return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &sources));
         }
         // Only the selected codes are reported; the rest of the file's check

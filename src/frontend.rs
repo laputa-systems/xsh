@@ -40,7 +40,7 @@ pub mod load {
         ArenaEntryInput, CompactFileUnit, CompactModuleGraph, CompactModuleImportEdge,
         EntrySource, LoadedArenaEntry, LoadedArenaWorkspace, LoadedImport, LoadedModule,
         LoadCancelled, ModuleLoader, StdlibLinkage, UserModuleResolution, add_source_bytes,
-        entry_source_from_bytes, entry_source_from_text, module_key, parse_load_check_bytes,
+        entry_source_from_bytes, entry_source_from_text, module_key, offer_missing_imports, parse_load_check_bytes,
         parse_load_check_entry_source, parse_load_check_entry_source_with_token_table,
         parse_load_check_file, parse_load_check_text, parse_load_entries_shared_arena_only,
         parse_load_entries_shared_arena_only_with_cancellation,

@@ -768,7 +768,7 @@ fn prepare_parsed_entry(
     drop(cst);
     let arena = Arc::new(arena);
     let sources = Arc::new(sources);
-    let check = observe_phase_time(
+    let mut check = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.check_solve_fact_build_exclusive)),
         || Checker::check_arena_with_sources_options_and_type_program(
             &arena,
@@ -783,6 +783,7 @@ fn prepare_parsed_entry(
         .iter()
         .any(|diagnostic| diagnostic.severity == Severity::Error)
     {
+        crate::loader::offer_missing_imports(&mut check.diagnostics, &sources, &module_roots);
         return Err(RunAttempt::Output(ScriptOutput {
             status: 2,
             stdout: Vec::new(),

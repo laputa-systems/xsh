@@ -1,11 +1,11 @@
-use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, Label};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label};
 use crate::modules::api_spec;
 use crate::sema::check::{
     CheckOptions, CheckOutput, Checker, CompactDeclOutput, CompactFunctionSig, CompactTypeDefInfo,
-    ErrorFamilyInfo,
+    ErrorFamilyInfo, UndeclaredNamespace,
 };
-use crate::source::{SourceId, SourceMap, Span};
-use crate::symbol::{Name, QualifiedName};
+use crate::source::{SourceFile, SourceId, SourceMap, Span};
+use crate::symbol::{Name, QualifiedName, SymbolOwner};
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, CliEntryProjection, StmtId, UseStmtId,
 };
@@ -608,7 +608,7 @@ pub fn parse_load_check_entry_source_with_token_table(
 ) -> CheckedEntry {
     let _ = token_table;
     let entry_source_id = entry_source.source_id;
-    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots);
+    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots.clone());
     sources
         .get(entry_source_id)
         .expect("entry source id must exist in the source map");
@@ -618,7 +618,7 @@ pub fn parse_load_check_entry_source_with_token_table(
         diagnostics,
     } = parsed;
     let type_program = Arc::new(arena);
-    let checked = diagnostics.is_empty().then(|| {
+    let mut checked = diagnostics.is_empty().then(|| {
         Checker::check_arena_with_sources_options_and_type_program(
             &type_program,
             &sources,
@@ -627,6 +627,9 @@ pub fn parse_load_check_entry_source_with_token_table(
             Arc::clone(&type_program),
         )
     });
+    if let Some(checked) = &mut checked {
+        offer_missing_imports(&mut checked.diagnostics, &sources, &module_roots);
+    }
     let arena = match Arc::try_unwrap(type_program) {
         Ok(arena) => arena,
         Err(_) => panic!("checker retained the loader's type program"),
@@ -1856,6 +1859,68 @@ fn resolve_user_module_recording(
         }
     }
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
+}
+
+/// Names the import a file lacks. The first diagnostic about each namespace
+/// that nothing declares becomes `check.missing-import`, with the edit that
+/// adds the `use`, when that `use` would load a module exporting the member.
+pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap, module_roots: &[PathBuf]) {
+    let mut considered = FxHashSet::default();
+    for diagnostic in diagnostics {
+        let Some(UndeclaredNamespace { file, namespace, member }) = UndeclaredNamespace::of(diagnostic, sources) else {
+            continue;
+        };
+        if !considered.insert((file.id(), namespace))
+            || !diagnostic.fix_hints.is_empty()
+            || !missing_import_exports(file, namespace, member, module_roots)
+        {
+            continue;
+        }
+        let (offset, on_import) = first_code_line(file.text());
+        diagnostic.code = Some(DiagnosticCode::CheckMissingImport);
+        diagnostic.message = format!("module `{namespace}` is not imported");
+        diagnostic.notes.clear();
+        diagnostic.fix_hints.push(FixHint::replacement(
+            Span::new(file.id(), offset, offset),
+            format!("add `use {namespace}` at the top of the file"),
+            format!("use {namespace}\n{}", if on_import { "" } else { "\n" }),
+        ));
+    }
+}
+
+fn missing_import_exports(file: &SourceFile, namespace: &str, member: &str, module_roots: &[PathBuf]) -> bool {
+    let imported = file.text().lines()
+        .filter_map(|line| line.trim_start().strip_prefix("use "))
+        .any(|path| path.split_whitespace().next() == Some(namespace));
+    if imported {
+        return false;
+    }
+    let resolution = SymbolOwner::new().with_current(|| {
+        resolve_user_module(&entry_import_path(Path::new(file.name())), &[Name::intern(namespace)], module_roots)
+    });
+    let Ok(UserModuleResolution::Found { bytes, .. }) = resolution else {
+        return false;
+    };
+    String::from_utf8_lossy(&bytes).lines()
+        .filter_map(|line| line.strip_prefix("export ")?.split(['(', '[', '=', ':', '{']).next())
+        .any(|declared| declared.split_whitespace().last() == Some(member))
+}
+
+/// Where a file's first statement starts, before its doc comment, and whether
+/// that statement is an import.
+fn first_code_line(text: &str) -> (usize, bool) {
+    let mut offset = 0;
+    let mut doc = None;
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start();
+        if code.starts_with("##") && !code.starts_with("##!") {
+            doc.get_or_insert(offset);
+        } else if !code.is_empty() && !code.starts_with('#') {
+            return (doc.unwrap_or(offset), code.starts_with("use "));
+        }
+        offset += line.len();
+    }
+    (offset, false)
 }
 
 struct ObservedImportResolution {
