@@ -60,10 +60,12 @@ type Reply = {
   dns: List[Int],
   routers: List[Int],
   classless: List[wire.ClasslessRoute],
+  mask: Int,
+  mtu: Int?,
 }
 
 pure reply(kind: Int, xid: Int) -> Reply {
-  Reply(kind:, xid:, server: SERVER, address: ADDRESS, lease_secs: 20, renewal: null, rebinding: null, dns: [3232235777], routers: [ROUTER], classless: [])
+  Reply(kind:, xid:, server: SERVER, address: ADDRESS, lease_secs: 20, renewal: null, rebinding: null, dns: [3232235777], routers: [ROUTER], classless: [], mask: MASK, mtu: null)
 }
 
 pure classless_entry(route: wire.ClasslessRoute) -> Bytes {
@@ -75,17 +77,19 @@ pure reply_bytes(r: Reply) -> Bytes {
   let classless: List[Bytes] = if r.classless.is_empty() { [] } else { [option(121, bytes.concat([classless_entry(route) for route in r.classless]))] }
   let renewal: List[Bytes] = if let seconds = r.renewal { [option(58, be32(seconds))] } else { [] }
   let rebinding: List[Bytes] = if let seconds = r.rebinding { [option(59, be32(seconds))] } else { [] }
+  let resize: List[Bytes] = if let mtu = r.mtu { [option(26, bytes.pack_be(mtu, 2) ?? b"")] } else { [] }
   let header = {op: 2, xid: r.xid, secs: 0, broadcast: false, ciaddr: 0, yiaddr: if r.kind == 6 { 0 } else { r.address }, siaddr: 0, giaddr: 0, chaddr: MAC}
   let options = [
     option(53, bytes.from_ints([r.kind]) ?? b""),
     option(54, be32(r.server)),
     option(51, be32(r.lease_secs)),
-    option(1, be32(MASK)),
+    option(1, be32(r.mask)),
     option(3, bytes.concat([be32(router) for router in r.routers])),
     option(6, bytes.concat([be32(server) for server in r.dns])),
     @renewal,
     @rebinding,
     @classless,
+    @resize,
   ]
   wire.encode_message(header, options) ?? b""
 }
@@ -466,6 +470,36 @@ test test_a_missing_mask_falls_back_to_the_classful_mask_and_foreign_routers_are
   let acknowledged = message(outside)?
   let lease = machine.lease_from_ack(acknowledged, 0, fast())?
   assert lease.routers == [ROUTER]
+}
+
+test test_a_host_prefix_keeps_routers_that_no_subnet_could_hold {
+  var ses = begin(fast())
+  let xid = sends(ses.effects)[0].xid
+  let host_only = {...reply(5, xid), mask: 4294967295, routers: [ADDRESS, 167772161]}
+  let lease = machine.lease_from_ack(message(host_only)?, 0, fast())?
+  assert lease.prefix == 32 and lease.routers == [167772161], "only the leased address itself is no router"
+}
+
+test test_a_lease_carries_an_mtu_only_when_the_link_can_keep_ipv6 {
+  var ses = begin(fast())
+  let xid = sends(ses.effects)[0].xid
+  let offered = {...reply(5, xid), mtu: 1460}
+  assert machine.lease_from_ack(message(offered)?, 0, fast())?.mtu == 1460
+  assert machine.lease_from_ack(message({...offered, mtu: 1280})?, 0, fast())?.mtu == 1280
+  assert machine.lease_from_ack(message({...offered, mtu: 1279})?, 0, fast())?.mtu == null
+  assert machine.lease_from_ack(message({...offered, mtu: null})?, 0, fast())?.mtu == null
+}
+
+test test_a_changed_or_omitted_mtu_on_renewal_reconfigures_the_interface {
+  var ses = bound_ses(fast())?
+  let sizes: List[Int?] = [1460, 1400, null]
+  for offered in sizes {
+    ses = feed(ses, .OnTick, ses.machine.lease?.renew_at ?? 0)
+    let changed = {...reply(5, ses.machine.xid), mtu: offered}
+    ses = feed(ses, .OnReceived(message(changed)?), ses.now + 1)
+    assert only_actions(ses.effects) == ["configure", "persist"] and ses.note == "options_changed"
+    assert ses.machine.lease?.mtu == offered
+  }
 }
 
 test test_link_loss_keeps_the_lease_and_revalidates_it_on_return {
