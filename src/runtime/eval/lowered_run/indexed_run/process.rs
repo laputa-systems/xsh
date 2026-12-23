@@ -271,6 +271,7 @@ impl Evaluator {
                         error: Some(error.clone()),
                     },
                 );
+                self.blocking_wait_abort(span)?;
                 let value = lowered_process_run_error(error);
                 if (crate::runtime::run::RunErrorBoundary::Pipeline { head }).propagates(invocations.iter().any(crate::runtime::run::status_form_fallible)) {
                     let value = self.lowered_question_propagation_value(value, span)?;

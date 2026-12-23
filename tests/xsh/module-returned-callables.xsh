@@ -212,7 +212,7 @@ test test_export_read_through_a_guarded_optional_module_variable { |ctx|
   test.expect(ctx, GUARDED, status: 9, args: [f"{producer}"], env: {XSH_MODULE_PATH: root})?
 }
 
-test test_recursive_enum_callable_result_is_refused_by_the_verifier { |ctx|
+test test_recursive_enum_callable_result_keeps_its_physical_targets { |ctx|
   let enum_source = """enum Step {
   Next(pure(x: Int) -> Step),
   Done
@@ -243,9 +243,25 @@ print f"{walk(Next(go))}"
 }
 print f"{count()}"
 """
-  for source in [recursive, looping] {
-    test.expect(ctx, source, status: 2, stderr: ["typed callable result depends on its own callee"])?
+  let chain = enum_source + """pure middle(x: Int) -> Step { Next(go) }
+pure start(x: Int) -> Step { Next(middle) }
+pure depth(cur: Step) -> Int {
+  match cur {
+    Next(f) => 1 + depth(f(1))
+    Done => 0
   }
+}
+print f"{depth(Next(start))}"
+"""
+  for row in [[recursive, "0\n"], [looping, "1\n"], [chain, "3\n"]] {
+    let output = test.expect(ctx, row[0], status: 0)?
+    assert output.stdout == row[1], output.stdout
+    assert output.stderr == "", output.stderr
+  }
+  let rejected = test.expect(ctx, enum_source + """pure wrong(x: Int) -> Int { x }
+let _ = Next(wrong)
+""", status: 2, stderr: ["[check.callable-mismatch]", "it returns Int, expected Step"])?
+  assert rejected.stdout == "", rejected.stdout
 }
 
 test test_export_read_through_a_guarded_require_result { |ctx|

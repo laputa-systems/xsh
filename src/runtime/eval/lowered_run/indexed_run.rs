@@ -1665,6 +1665,29 @@ impl Evaluator {
         Ok(Some(false))
     }
 
+    /// An in-place block, which is one statement giving its value.
+    fn eval_indexed_single_value_block(
+        &mut self,
+        execution: &FullExecution<'_>,
+        tag: FullTag,
+        payload: FullPayload<'_>,
+        slots: &mut [LoweredValue],
+        call_span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let ExprView::ValueBlock { body, span } = ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, call_span))? else {
+            unreachable!("value block tag has a typed block view")
+        };
+        if self.coverage.is_some()
+            && let Some(statement) = body.clone().next().transpose().map_err(|error| indexed_error(error, span))?
+            && let Some(statement_span) = execution.statement_span(statement.raw())
+        {
+            self.coverage_hit(execution.sources(), statement_span, None);
+        }
+        let value = operands::single_value_block_tail(execution, body, span)?
+            .ok_or_else(|| RuntimeError::new("indexed-ir", "in-place block does not give one value").with_span(span))?;
+        self.eval_indexed_expr(execution, value, slots, span)
+    }
+
     fn eval_indexed_expr_inner(
         &mut self,
         execution: &FullExecution<'_>,
@@ -1694,6 +1717,9 @@ impl Evaluator {
             return self
                 .eval_indexed_typed_bool(execution, instruction, slots, call_span)
                 .map(|flow| flow.map_continue(LoweredValue::Bool));
+        }
+        if tag == FullTag::ExprValueBlock {
+            return self.eval_indexed_single_value_block(execution, tag, payload, slots, call_span);
         }
         if matches!(tag, FullTag::ExprIf | FullTag::ExprMatch) {
             let view = ExprView::decode(execution, tag, payload)
