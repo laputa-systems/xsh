@@ -1252,6 +1252,13 @@ test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
   assert found[1].notes == [], json.encode(found)?
 }
 
+test test_a_declared_type_used_as_a_namespace_is_not_an_import { |ctx|
+  let source = "enum Color { Red }\npure code(color: Color.Red) -> Int { 1 }\n"
+  let found = check_json(ctx, "declared_type_namespace.xsh", bytes.from_text(source))?
+  assert found[0].message == "unknown type namespace", json.encode(found)?
+  assert found[0].notes == [], json.encode(found)?
+}
+
 test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
   let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
   let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?

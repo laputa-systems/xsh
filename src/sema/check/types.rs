@@ -1200,11 +1200,12 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            self.error(
-                span,
-                "unknown type namespace",
-                DiagnosticCode::CheckUnknownNamespace,
-            );
+            let code = if self.type_defs.contains_key(&namespace) || self.error_families.contains_key(&namespace) {
+                DiagnosticCode::CheckUnknownType
+            } else {
+                DiagnosticCode::CheckUnknownNamespace
+            };
+            self.error(span, "unknown type namespace", code);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {
