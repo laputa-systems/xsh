@@ -153,6 +153,20 @@ parse. `--timeout=` stops a run form with `ProcessError.Timeout`.
 by default it skips hidden entries and obeys `.gitignore` files. Entry paths begin with
 the root you pass: `entry.path.relative_to(root)`.
 
+`fs.open_root(dir)?` holds a directory open as an `FsRoot`. Its methods take a `RelPath`
+and cannot leave the directory through `..`, an absolute path or a symlink. Use it when
+the script runs as root, when a name comes from outside, such as an archive or a drive
+label, or when someone else can write to the directory. It does not confine a program
+you start.
+
+```xsh
+proc save(dir: Path, name: Str, text: Str) {
+  let root = fs.open_root(dir)?
+  let inside: RelPath = fp"{name}".require()?
+  root.write(inside, text)
+}
+```
+
 ## Example
 
 ```xsh
