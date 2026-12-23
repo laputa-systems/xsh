@@ -175,15 +175,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-533 · P2 · An `on SIGTERM` hook reads a top-level `var` as of its definition, not its current value
-
-- **Area:** Language design, signals
-- **Where:** signal hook capture of module vars (`on SIGNAL [...]` blocks); found porting niceforge scripts on release 50bcdcc5 and 6e765720
-- **Problem:** The Niceforge use case needs cleanup to see a flag assigned after hook registration. The hook instead sees the registration-time value, as specified in [the signal model](formal/Xsh/Host/SignalShutdown.lean) and tested in [XSH-281](https://github.com/laputa-systems/xsh/pull/527). Outer cleanup can read live bindings. A native witness on release e9147045 confirmed both observations.
-- **Recommendation:** Keep current behavior. Use live `defer` for cleanup during unwind, or capture stable state before arming the hook. Revisit only if a consumer must see live state before cancellation and cannot use either approach.
-- **Fix with:** architect
-- **Effort:** M
-
 ### XSH-556 · P2 · Threading a record through a pure function at script level copies its list and map fields on every call
 
 - **Area:** Runtime · value ownership
