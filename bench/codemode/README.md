@@ -511,4 +511,5 @@ failure exits 3 where Python exited 1 with a traceback.
 
 A task is a directory `tasks/SPLIT/ID/` with `task.json`, `fixture.py` (`setup` and
 `judge`), `reference.xsh`, `reference.mts`, and `wrong/` programs its judge must reject.
-Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows).
+Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows), and `pre`, `pre2`, `pre3` and
+`pre4` (24 tasks each, written before any model saw them). `guide-trials` runs `pre4`; no Luna plan is registered for it.
