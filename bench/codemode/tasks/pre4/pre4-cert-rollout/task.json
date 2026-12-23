@@ -14,7 +14,8 @@
     "unhealthy",
     "install-fail",
     "health-error",
-    "groups-fail"
+    "groups-fail",
+    "usage"
   ],
   "exit_codes": [
     0,
