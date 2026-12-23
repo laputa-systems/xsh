@@ -175,8 +175,11 @@ impl LocalInference {
 
 impl Checker {
     fn in_nested_entry_script_block(&self) -> bool {
-        self.boundary.block_depth > 0
-            && self.boundary.current_return.is_none()
+        self.boundary.block_depth > 0 && self.in_entry_script()
+    }
+
+    fn in_entry_script(&self) -> bool {
+        self.boundary.current_return.is_none()
             && self.current_namespace.is_none()
             && self.module_depth == 0
             && self.options.interactive_commands.is_none()
@@ -224,6 +227,26 @@ impl Checker {
             .and_then(|binding| self.local_inference.script_empty_list_aggregates.get(binding).copied())
             .or_else(|| self.resolved_bindings.immutable_value_source(program, expression))
             .unwrap_or(expression)
+    }
+
+    pub(super) fn record_script_empty_list_iteration(
+        &mut self, program: &ArenaProgram, target: BindingTargetId, iterable: ExprId, item: &Type,
+    ) {
+        if !self.in_entry_script()
+            || !matches!(item, Type::List(element) if element.as_ref() == &Type::Unknown)
+            || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
+        { return; }
+        let ArenaExprKind::List(elements) = program.arena.expr_kind(iterable) else { return; };
+        // Every iteration must deliver a physically empty list before the
+        // loop variable can own this one untyped origin. Mixed, spliced,
+        // empty, and large outer iterables prove nothing here.
+        if elements.is_empty() || elements.len() > 64 || !program.arena.list_elements(elements).all(|element| {
+            element.splice_span.is_none()
+                && matches!(program.arena.expr_kind(element.value), ArenaExprKind::List(items) if items.is_empty())
+        }) { return; }
+        if let Some(binding) = self.resolved_bindings.target(target) {
+            self.local_inference.script_empty_lists.insert(binding, program.arena.expr_span(iterable));
+        }
     }
 
     // Only explain an origin the checker can follow exactly. The shared walk
