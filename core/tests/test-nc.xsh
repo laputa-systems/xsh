@@ -388,15 +388,24 @@ test test_nc_scans_ascending_ranges_even_when_given_backwards { |ctx|
 }
 
 test test_nc_connects_over_ipv6_loopback { |ctx|
-  match tcp_listener("::1") {
-    Err(_) => test.skip("no IPv6 loopback in this network namespace")
-    Ok(server) => {
-      defer unix.close_fd(server.fd)
-      let ran = run_nc(ctx, ["-6", "-vz", "-n", "::1", f"{server.port}"])?
-      assert ran.status == 0
-      assert ran.stderr == f"Connection to ::1 {server.port} port [tcp/*] succeeded!\n", ran.stderr
-    }
+  requires.linux_kernel("IPv6 loopback is unavailable")
+  let c = linux.net_constants()
+  let fd = linux.socket(c.AF_INET6, c.SOCK_STREAM) ?? { |failure|
+    assert failure.errno == 93 or failure.errno == 97, failure.message
+    test.skip("IPv6 TCP socket family is unavailable")
+    return
   }
+  defer unix.close_fd(fd)
+  if let Err(failure) = linux.bind(fd, {family: "inet6", address: "::1", port: 0}) {
+    assert failure.errno == 99, failure.message
+    test.skip("IPv6 loopback address is unavailable")
+    return
+  }
+  linux.listen(fd, 8)
+  let port = linux.getsockname(fd)?.port
+  let ran = run_nc(ctx, ["-6", "-vz", "-n", "::1", f"{port}"])?
+  assert ran.status == 0
+  assert ran.stderr == f"Connection to ::1 {port} port [tcp/*] succeeded!\n", ran.stderr
 }
 
 test test_nc_interval_waits_between_ports { |ctx|
