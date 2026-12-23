@@ -53,3 +53,41 @@ export proc stable_atime(ctx: TestContext) [fs, time, error] -> Result[Unit, Err
   }
   Ok(())
 }
+
+## The namespace API reports a failed setup as a typed spawn error. Its
+## current contract includes the failed step in the message, but has no
+## separate step/errno fields. Never interpret a launched child's exit
+## status or output as an unavailable namespace.
+export pure mapped_user_namespace_refused(outcome: Result[Status, Error]) -> Bool {
+  if let Err(failure) = outcome {
+    return failure is ProcessError.Spawn and failure.message in [
+      "write failed /proc/self/setgroups: Permission denied",
+      "unshare failed: Operation not permitted",
+      "unshare failed: Permission denied",
+    ]
+  }
+
+  false
+}
+
+## Probe the mapped user namespace used by `unshare -r` without running
+## the applet under test. On a capable host an applet failure must fail.
+export proc mapped_user_namespace(ctx: TestContext) [fs, process, env, error] -> Result[Bool, Error] {
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    return false
+  }
+  let root = test.temp_dir(ctx, name: "mapped-user-namespace")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let plan = process.command_argv("true", ["true"], root, {LC_ALL: "C"}, b"", out, err, timeout: 20s)
+  let outcome = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+  if mapped_user_namespace_refused(outcome) {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    return false
+  }
+
+  let status = outcome?
+  assert status.exited_with(0) and out.read_text()? == "" and err.read_text()? == "", f"mapped user namespace probe failed ({status.shell_code()?}): {out.read_text()?}{err.read_text()?}"
+  true
+}

@@ -15,18 +15,76 @@ proc invoke(ctx: TestContext, args: List[Str], stdin = b"") [fs, process, error]
 
 # Skips the calling test when the kernel refuses an unprivileged user
 # namespace, which every namespace test below needs.
-proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
+proc require_user_namespaces(ctx: TestContext) [fs, process, env, error] -> Result[Bool] {
+  guard requires.mapped_user_namespace(ctx) else { return false }
   let probe = invoke(ctx, ["-r", "true"])?
-  if probe.status != 0 {
-    test.skip("the kernel refuses unprivileged user namespaces")
-    return false
-  }
+  assert probe.status == 0 and probe.stdout == "" and probe.stderr == "", f"unshare -r probe failed ({probe.status}): {probe.stdout}{probe.stderr}"
   true
 }
 
 # A child xsh program, so no test depends on which shell the host provides.
 proc program(ctx: TestContext, name: Str, source: Str) [fs, error] -> Path {
   test.temp_file(ctx, name:, contents: bytes.from_text(source))?
+}
+
+test test_unshare_user_namespace_skip_requires_setup_failure { |ctx|
+  requires.linux_kernel("namespaces are Linux-only")
+  for text in [
+    "write failed /proc/self/setgroups: Permission denied",
+    "unshare failed: Operation not permitted",
+    "unshare failed: Permission denied",
+  ] {
+    let refusal: Result[Status, Error] = Err(ProcessError.Spawn(text, null))
+    let unrelated: Result[Status, Error] = Err(ProcessError.Spawn(text + ": unrelated", null))
+    let different_kind: Result[Status, Error] = Err(error.failure(text))
+    assert requires.mapped_user_namespace_refused(refusal)
+    assert ! requires.mapped_user_namespace_refused(unrelated)
+    assert ! requires.mapped_user_namespace_refused(different_kind)
+  }
+
+  let root = test.temp_dir(ctx, name: "mapped-user-namespace-receipt")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let plan = process.command_argv("true", ["true"], root, {LC_ALL: "C"}, b"", out, err, timeout: 5s)
+  let capability = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+  match capability {
+    Err(failure) => assert requires.mapped_user_namespace_refused(capability), failure.message
+    Ok(status) => {
+      assert status.exited_with(0)
+      assert ! requires.mapped_user_namespace_refused(capability)
+    }
+  }
+
+  # These are real child failures, irrespective of a wrapper's wording.
+  # They must never be mistaken for a namespace setup failure.
+  for text in ["unshare: unshare failed: Operation not permitted", "wrapper could not load its applet"] {
+    let child = process.command_argv(
+      "sh",
+      ["sh", "-c", r"""printf '%s\n' "$1" >&2; exit 1""", "sh", text],
+      root,
+      {LC_ALL: "C"},
+      b"",
+      out,
+      err,
+      timeout: 5s,
+    )
+    let ordinary = process.run(child)
+    assert ordinary?.exited_with(1)
+    assert err.read_text()? == text + "\n"
+    assert ! requires.mapped_user_namespace_refused(ordinary)
+    let mapped = linux.run_in_namespaces(child, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+    if requires.mapped_user_namespace_refused(capability) {
+      assert requires.mapped_user_namespace_refused(mapped)
+    } else {
+      assert mapped?.exited_with(1)
+      assert err.read_text()? == text + "\n"
+      assert ! requires.mapped_user_namespace_refused(mapped)
+    }
+  }
+
+  let invalid = linux.run_in_namespaces(plan, unshare: ["bogus"])
+  test.error_kind(invalid, "invalid-argument")
+  assert ! requires.mapped_user_namespace_refused(invalid)
 }
 
 test test_unshare_map_root_user_makes_the_caller_root { |ctx|

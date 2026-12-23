@@ -1,3 +1,5 @@
+use support.requires
+
 type Ran = {status: Int, stdout: Str, stderr: Str}
 
 proc run_unshare(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran] {
@@ -29,12 +31,10 @@ proc lsns_here(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
+proc require_user_namespaces(ctx: TestContext) [fs, process, env, error] -> Result[Bool] {
+  guard requires.mapped_user_namespace(ctx) else { return false }
   let probe = run_unshare(ctx, ["-r", "true"])?
-  if probe.status != 0 {
-    test.skip("the kernel refuses unprivileged user namespaces")
-    return false
-  }
+  assert probe.status == 0 and probe.stdout == "" and probe.stderr == "", f"unshare -r probe failed ({probe.status}): {probe.stdout}{probe.stderr}"
   true
 }
 
