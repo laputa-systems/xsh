@@ -2644,8 +2644,7 @@ fn body_equality_matches(left: &SchemeType, right: &SchemeType, budget: &mut Sch
     if let (Some(left), Some(right)) = (left.closed_ground_type(), right.closed_ground_type()) {
         budget.charge_clone(&left)?;
         budget.charge_clone(&right)?;
-        let (left, right) = (left.equality_operand_type(), right.equality_operand_type());
-        return Ok(left.matches_expected(&right) || right.matches_expected(&left));
+        return Ok(left.may_equal(&right));
     }
     match (left, right) {
         (SchemeType::Ground(Type::Any), _) | (_, SchemeType::Ground(Type::Any)) => Ok(true),

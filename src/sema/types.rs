@@ -787,6 +787,25 @@ impl Type {
         }
     }
 
+    /// Whether a value of each type can equal one of the other. `Any` admits
+    /// every type at any depth, since a stored `Any` keeps no evidence.
+    pub(crate) fn may_equal(&self, other: &Self) -> bool {
+        let (left, right) = (self.equality_operand_type(), other.equality_operand_type());
+        if left.matches_expected(&right) || right.matches_expected(&left) { return true; }
+        match (&left, &right) {
+            (Self::Any, _) | (_, Self::Any) => true,
+            (Self::List(left), Self::List(right)) | (Self::Set(left), Self::Set(right)) => left.may_equal(right),
+            (Self::Map(left_key, left), Self::Map(right_key, right)) => left_key.may_equal(right_key) && left.may_equal(right),
+            (Self::Record(left), Self::Record(right)) => {
+                left.len() == right.len()
+                    && left.iter().all(|(name, left)| right.get(name).is_some_and(|right| left.may_equal(right)))
+            }
+            (Self::Optional(left), Self::Optional(right)) => left.may_equal(right),
+            (Self::Optional(inner), other) | (other, Self::Optional(inner)) => inner.may_equal(other),
+            _ => false,
+        }
+    }
+
     pub(crate) fn set_operator_result(&self, op: crate::syntax::node::BinaryOp, right: &Self) -> Option<Self> {
         if !matches!(op, crate::syntax::node::BinaryOp::Union | crate::syntax::node::BinaryOp::Intersect) { return None; }
         let (Self::Set(left), Self::Set(right_item)) = (self.unvalidated(), right.unvalidated()) else { return None };
@@ -2294,6 +2313,36 @@ mod tests {
     use crate::symbol::{Name, SymbolOwner};
     use crate::syntax::node::Effect;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn equality_admits_any_at_every_depth_and_no_other_mismatch() {
+        let list = |item| Type::List(Box::new(item));
+        let map = |item| Type::Map(Box::new(Type::Str), Box::new(item));
+        let optional = |item| Type::Optional(Box::new(item));
+        for (left, right) in [
+            (list(Type::Any), list(Type::Int)),
+            (map(list(Type::Any)), map(list(Type::Str))),
+            (optional(list(Type::Any)), list(Type::Int)),
+            (list(Type::Int), list(Type::Int)),
+        ] {
+            assert!(left.may_equal(&right) && right.may_equal(&left), "{left} {right}");
+        }
+        for (left, right) in [
+            (list(Type::Int), list(Type::Str)),
+            (list(Type::Any), Type::Int),
+            (list(Type::Any), map(Type::Int)),
+            (map(list(Type::Int)), map(list(Type::Str))),
+            (optional(Type::Int), optional(Type::Str)),
+        ] {
+            assert!(!left.may_equal(&right) && !right.may_equal(&left), "{left} {right}");
+        }
+        SymbolOwner::new().with_current(|| {
+            let record = |name: &str, item| Type::Record(crate::sema::types::Composite::new(BTreeMap::from([(Name::intern(name), item)])));
+            assert!(record("a", list(Type::Any)).may_equal(&record("a", list(Type::Int))));
+            assert!(!record("a", list(Type::Any)).may_equal(&record("b", list(Type::Int))));
+            assert!(!record("a", list(Type::Str)).may_equal(&record("a", list(Type::Int))));
+        });
+    }
 
     #[test]
     fn readonly_argv_compatibility_preserves_container_invariance() {
