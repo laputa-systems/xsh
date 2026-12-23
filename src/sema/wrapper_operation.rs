@@ -278,10 +278,11 @@ pub(crate) fn guarded_field_projection(
 }
 
 /// The type of `source ?? null` for a `Result` whose value cannot itself be
-/// null: the value, or null in place of the error.
+/// null: the value, or null in place of the error. A `Result[Unit]` has no
+/// value to keep, so there it would only discard the error.
 pub(crate) fn null_fallback_type(source: &Type, fallback: &Type) -> Option<Type> {
     let (Type::Result(value, _), Type::Null) = (source.unvalidated(), fallback) else { return None };
-    if value.contains_recovery() || value.contains_inference() || matches!(value.unvalidated(), Type::Optional(_) | Type::Null | Type::Any) { return None; }
+    if value.contains_recovery() || value.contains_inference() || matches!(value.unvalidated(), Type::Optional(_) | Type::Null | Type::Any | Type::Unit) { return None; }
     Some(Type::Optional(value.clone()))
 }
 

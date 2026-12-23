@@ -78,6 +78,8 @@ def cases : List Case :=
     ⟨"fallback-null-result-optional", .fallback (result (.optional int)) (.expression (.primitive .null)),
       "pure data() -> Result[Int?] { Ok(1) }\nlet selected = data() ?? null",
       some (.expression "data() ?? null")⟩,
+    ⟨"fallback-null-result-unit", .fallback (result (.primitive .unit)) (.expression (.primitive .null)),
+      "pure data() -> Result[Unit] { Ok() }\nlet selected = data() ?? null", none⟩,
     ⟨"fallback-null-bare", .fallback int (.expression (.primitive .null)), "let selected = 1 ?? null", none⟩,
     ⟨"fallback-bare", .fallback int (.expression int), "let selected = 1 ?? 2", some (.expression "1 ?? 2")⟩,
     ⟨"fallback-bare-mismatch", .fallback int (.expression str), "let selected = 1 ?? \"bad\"", none⟩,

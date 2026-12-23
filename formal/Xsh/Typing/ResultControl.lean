@@ -147,10 +147,10 @@ def checkFallback (left : Ty) (tail : FallbackTail) : Judgment :=
   | .expression right =>
     match left, right with
     -- `source ?? null` keeps the value and puts null in place of the error,
-    -- unless the value could already be null.
+    -- unless the value could already be null or there is no value to keep.
     | .result payload _, .primitive .null =>
       match payload with
-      | .optional _ | .primitive .null | .primitive .any => ⟨some payload, compare payload right⟩
+      | .optional _ | .primitive .null | .primitive .any | .primitive .unit => ⟨some payload, compare payload right⟩
       | present => ⟨some (.optional present), []⟩
     | .result payload _, _ | .optional payload, _ => ⟨some payload, compare payload right⟩
     | .primitive .any, _ | .primitive .null, _ => ⟨none, [.resultFallback]⟩

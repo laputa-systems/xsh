@@ -2437,7 +2437,7 @@ let inside = 0 <= offset < limit # error: parse.comparison-chain
 | `and` `or` | `Bool`; short-circuit | `Bool` |
 | `!` | `Bool`, or `Status` (meaning `!status.ok`) | `Bool` |
 | `in`, `not in` | see below | `Bool` |
-| `??` | `Result[T, E]` or `T?` on the left, `T` on the right; `null` after a `Result[T, E]` | `T`; `T?` for `null` |
+| `??` | `Result[T, E]` or `T?` on the left, `T` on the right; `null` after a `Result[T, E]` whose `T` is not `Unit` | `T`; `T?` for `null` |
 
 `|` and `&` are defined only on two sets of one element type
 (`check.set-operator`); the Boolean operators are the words `or` and `and`,

@@ -60,6 +60,10 @@ fallback-null-result-optional	-	data() ?? null	Int?
 pure data() -> Result[Int?] { Ok(1) }
 let selected = data() ?? null
 
+fallback-null-result-unit	check.type-mismatch	-	-
+pure data() -> Result[Unit] { Ok() }
+let selected = data() ?? null
+
 fallback-null-bare	check.type-mismatch	-	-
 let selected = 1 ?? null
 

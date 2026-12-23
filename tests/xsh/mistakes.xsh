@@ -630,6 +630,15 @@ print $port
       fix: "",
     },
     {
+      name: "null_fallback_discarding_an_error",
+      source: r"""proc clean(path: Path) [fs] -> Result[Unit] { path.remove() }
+clean(p"/nonexistent") ?? null
+""",
+      code: "check.type-mismatch",
+      cause: "expected Unit, found Null",
+      fix: "",
+    },
+    {
       name: "null_fallback_on_plain_value",
       source: r"""let port = 80 ?? null
 print ${port == null}
