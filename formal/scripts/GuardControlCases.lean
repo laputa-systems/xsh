@@ -206,9 +206,57 @@ private def explicitExitCases : List Case :=
       errors := checkGuardLet [] (.optional int) none 0 .exitScript, status := some 7 }
   ]
 
+private def exitCase (label source : String) (context : ExitContext)
+    (excluded : List Xsh.Syntax.Effect) (statusType : Ty) (status : Option Nat := none) : Case :=
+  { label, source, errors := checkExplicitExit context excluded statusType, status }
+
+private def exitTypingCases : List Case :=
+  let int : Ty := .primitive .integer
+  let uint : Ty := .primitive .unsignedInteger
+  let str : Ty := .primitive .string
+  let bool : Ty := .primitive .boolean
+  [
+    exitCase "exit-checked-script" "exit 17" .script [] int (some 17),
+    exitCase "exit-checked-inferred-proc" "proc finish() { exit 19 }\nfinish()"
+      .inferredProcedure [] int (some 19),
+    exitCase "exit-checked-declared-process" "proc finish() [process] { exit 23 }\nfinish()"
+      (.declaredProcedure [.process]) [] int (some 23),
+    exitCase "exit-checked-io-clause" "proc finish() [io] { exit 33 }\nfinish()"
+      (.declaredProcedure [.io]) [] int (some 33),
+    exitCase "exit-wrong-clause" "proc finish() [fs] { exit 37 }"
+      (.declaredProcedure [.fs]) [] int,
+    exitCase "exit-missing-process" "proc finish() [] { exit 23 }"
+      (.declaredProcedure []) [] int,
+    exitCase "exit-pure-function" "pure finish() -> Int { exit 23 }"
+      .pureFunction [] int,
+    exitCase "exit-without-process" "proc finish() [process] { without process { exit 23 } }"
+      (.declaredProcedure [.process]) [.process] int,
+    exitCase "exit-without-process-at-script" "without process { exit 23 }"
+      .script [.process] int,
+    exitCase "exit-without-process-inferred-proc" "proc finish() { without process { exit 23 } }"
+      .inferredProcedure [.process] int,
+    exitCase "exit-pure-without-process" "pure finish() -> Int { without process { exit 23 } }"
+      .pureFunction [.process] int,
+    exitCase "exit-without-fs" "proc finish() [process] { without fs { exit 29 } }\nfinish()"
+      (.declaredProcedure [.process]) [.fs] int (some 29),
+    exitCase "exit-without-io" "proc finish() [process] { without io { exit 35 } }\nfinish()"
+      (.declaredProcedure [.process]) [.io] int (some 35),
+    exitCase "exit-missing-clause-and-bound" "proc finish() [] { without process { exit 23 } }"
+      (.declaredProcedure []) [.process] int,
+    exitCase "exit-string-status" "exit \"no\"" .script [] str,
+    exitCase "exit-bool-status" "exit true" .script [] bool,
+    exitCase "exit-dynamic-status" "let code: Any = 1\nexit code" .script [] (.primitive .any),
+    exitCase "exit-optional-status" "let code: Int? = null\nexit code" .script [] (.optional int),
+    exitCase "exit-result-status" "let code: Result[Int] = Ok(1)\nexit code"
+      .script [] (.result int (.primitive .error)),
+    exitCase "exit-fits-uint-status" "let code: UInt = 31\nexit code" .script [] uint (some 31),
+    exitCase "exit-pure-and-bad-type" "pure finish() -> Int { exit \"no\" }"
+      .pureFunction [] str
+  ]
+
 def main : IO Unit := do
   IO.println "# case, checker errors, observed expression, checked type, optional script status"
-  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases ++ explicitExitCases do
+  for c in cases ++ optionalCases ++ patternLoopCases ++ cleanupLoopCases ++ cleanupReturnCases ++ explicitExitCases ++ exitTypingCases do
     let (expression, type) ← match c.observed with
       | none => pure ("-", "-")
       | some (text, ty) =>

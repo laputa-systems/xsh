@@ -1,7 +1,8 @@
 import Xsh.Effects.Lexical
 
 /-!
-A bounded model of five named host primitives and their effect requirements.
+A bounded model of named primitive operations and ordinary language forms
+and their effect requirements.
 The requirements are checked with the existing lexical permission model.
 This fragment does not classify arbitrary source syntax, prove registry or
 implementation correspondence, infer call graphs, model diagnostics, or
@@ -16,6 +17,9 @@ open Xsh.Syntax
 inductive PrimitiveOperation where
   | fileRead
   | run
+  | spawn
+  | cdScope
+  | waitUntilStatement
   | timeNow
   | socketConnect
   | print
@@ -25,6 +29,9 @@ inductive PrimitiveOperation where
 def classifyPrimitive : PrimitiveOperation → EffectSet
   | .fileRead => [.fs]
   | .run => [.process]
+  | .spawn => [.process]
+  | .cdScope => [.env]
+  | .waitUntilStatement => [.time, .error]
   | .timeNow => [.time]
   | .socketConnect => [.process, .net]
   | .print => []
@@ -70,6 +77,18 @@ theorem file_read_requires_filesystem : classifyPrimitive .fileRead = [.fs] := b
   rfl
 
 theorem run_requires_process : classifyPrimitive .run = [.process] := by
+  rfl
+
+theorem spawn_requires_process : classifyPrimitive .spawn = [.process] := by
+  rfl
+
+theorem cd_scope_requires_environment : classifyPrimitive .cdScope = [.env] := by
+  rfl
+
+/-- The ordinary polling statement propagates failure. Capturing the error
+uses the separate error-capture rule, not this direct statement fixture. -/
+theorem wait_until_statement_requires_time_and_error :
+    classifyPrimitive .waitUntilStatement = [.time, .error] := by
   rfl
 
 theorem time_now_requires_time : classifyPrimitive .timeNow = [.time] := by

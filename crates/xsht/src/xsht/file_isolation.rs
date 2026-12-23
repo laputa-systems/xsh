@@ -683,11 +683,21 @@ fn plan_files(cases: Vec<TestCase>) -> Result<VecDeque<Work>, String> {
     Ok(work)
 }
 
+// Empty selections and discovery failures never spawn a file supervisor.
+// Only a plan that can spawn one needs the Linux descendant-cleanup check.
+#[cfg(target_os = "linux")]
+fn require_worker_capability(work: VecDeque<Work>, check: impl FnOnce() -> Result<(), String>) -> Result<VecDeque<Work>, String> {
+    if work.iter().any(|item| matches!(item, Work::File(_))) {
+        check()?;
+    }
+    Ok(work)
+}
+
 pub(super) fn run_files(cases: Vec<TestCase>, options: &TestOptions, on_event: &mut impl FnMut(TestRunEvent) -> bool) -> FileResults {
     let mut active: Vec<Option<FileWorker>> = (0..worker_count(options, &cases)).map(|_| None).collect();
     let plan = plan_files(cases);
     #[cfg(target_os = "linux")]
-    let plan = plan.and_then(|work| children().map(|_| work));
+    let plan = plan.and_then(|work| require_worker_capability(work, || children().map(drop)));
     let mut work = match plan {
         Ok(work) => work,
         Err(error) => return FileResults { runner: Some(error), cleanup: None },
@@ -977,6 +987,19 @@ mod tests {
             ("worker", json_number(0)),
             ("start_offset_ns", json_number(1)),
         ]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn child_metadata_is_required_only_for_a_plan_with_workers() {
+        let unavailable = || Err("child metadata unavailable".into());
+        assert!(require_worker_capability(VecDeque::new(), unavailable).unwrap().is_empty());
+        let invalid = || Work::Invalid { id: "tests/broken.xsh".into(), message: "invalid".into() };
+        let plan = require_worker_capability(VecDeque::from([invalid()]), unavailable);
+        assert!(matches!(plan, Ok(work) if work.len() == 1 && matches!(work.front(), Some(Work::Invalid { .. }))));
+        let file = FilePlan::new("tests/peer.xsh".into(), vec!["tests/peer.xsh::peer".into()]).unwrap();
+        let plan = require_worker_capability(VecDeque::from([invalid(), Work::File(file)]), unavailable);
+        assert!(matches!(plan, Err(message) if message == "child metadata unavailable"));
     }
 
     #[test]
