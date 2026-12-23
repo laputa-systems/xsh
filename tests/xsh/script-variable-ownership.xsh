@@ -319,3 +319,25 @@ print log.join(", ")
 """, status: 0)
   assert output.stdout == "make 0, use 0, make 1, use 1, closed after 4, left\n", output.stdout
 }
+
+test test_a_cancelled_inner_stream_keeps_its_deferred_write { |ctx|
+  let output = test.expect(ctx, r"""pure ln(v: List[Int]) -> Int { v.len() }
+var fuel = 13
+var la: List[Int] = [5, 0, 8]
+var lb: List[Int] = [5]
+var cn: Int = 1
+stream nested(a: List[Int], k: Int) -> Stream[Int] {
+  fuel -= 1
+  return when fuel < 0
+  defer { la += [706] }
+  for item in nested(la, 0) {
+    yield item
+    break when item in a
+  }
+  yield k
+}
+cn = ln(nested(lb, 2) |> collect())
+print json.encode(la)?
+""", status: 0)
+  assert output.stdout == "[5,0,8,706,706,706,706,706,706,706,706,706,706,706,706,706]\n", output.stdout
+}
