@@ -3799,6 +3799,7 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(1)?;
         if !self.driver_scoped_argument_bindings.contains(&key) {
             if self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                || self.index.owners[&owner].comprehension_sources.contains_key(&binding)
                 || !matches!(decoder.statement_view(declaration)?,
                     schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
                         | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
@@ -3828,6 +3829,23 @@ impl<'a> ProducerProof<'a> {
             self.budget.charge_clone(&base_type)?;
             self.expression(owner, instruction, Arc::new(base_type.clone()), false);
             return Ok(Some(base_type));
+        }
+        if let schema::ExprView::Index { base, .. } | schema::ExprView::IndexFromEnd { base, .. } = decoder.expression_view(instruction)? {
+            let Some(base_type) = self.derived_argument_type(owner, base.raw() as usize)? else { return Ok(None) };
+            if !matches!(base_type.unvalidated(), Type::List(_) | Type::Map(..)) { return Ok(None); }
+            let item = FullDecoder::checked_index_type(base_type)?;
+            self.budget.charge_clone(&item)?;
+            self.expression(owner, instruction, Arc::new(item.clone()), false);
+            return Ok(Some(item));
+        }
+        if let schema::ExprView::Method { receiver, name, args, .. } = decoder.expression_view(instruction)? {
+            let arguments = args.map(|argument| argument.map(|argument| argument.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
+            self.budget.charge(arguments.len())?;
+            let Some(receiver) = self.derived_argument_type(owner, receiver.raw() as usize)? else { return Ok(None) };
+            let Some(result) = decoder.checked_method_return_type(&receiver, name, &arguments)? else { return Ok(None) };
+            self.budget.charge_clone(&result)?;
+            self.expression(owner, instruction, Arc::new(result.clone()), false);
+            return Ok(Some(result));
         }
         let conditional_arms = match decoder.expression_view(instruction)? {
             schema::ExprView::IfExpr { branches, else_value, .. } => Some(
@@ -3881,6 +3899,7 @@ impl<'a> ProducerProof<'a> {
             match binding {
                 ProducerBinding::ScopedDeclaration(declaration, _) => {
                     if !self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                        && !self.index.owners[&owner].comprehension_sources.contains_key(&binding)
                         && !matches!(decoder.statement_view(declaration)?, schema::StmtView::Let { .. } | schema::StmtView::LetInt { .. } | schema::StmtView::LetBool { .. } | schema::StmtView::For { .. } | schema::StmtView::ForStrLines { .. } | schema::StmtView::Guard { .. } | schema::StmtView::LetRecord { .. } | schema::StmtView::ForRecord { .. })
                     { return Ok(None); }
                 }

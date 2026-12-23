@@ -59,7 +59,7 @@ find here. Write a shell-to-XSH porting guide beside
 
 | Area | Tickets |
 | --- | --- |
-| Type and semantic correctness | XSH-481, XSH-446, XSH-376 |
+| Type and semantic correctness | XSH-481, XSH-376 |
 | Runtime integrity | XSH-465, XSH-380, XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-225, XSH-191, XSH-483 |

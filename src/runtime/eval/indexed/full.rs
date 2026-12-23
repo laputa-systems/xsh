@@ -11352,6 +11352,24 @@ impl<'a> FullDecoder<'a> {
         Ok(Some(*initializer))
     }
 
+    fn is_driver_block_local(
+        &self,
+        slot: usize,
+        charge: &mut impl FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        if driver_owner_index(self.owner).is_none() || !self.is_temporary_slot(slot, charge)? {
+            return Ok(false);
+        }
+        for instruction in self.instruction_range.clone() {
+            charge(1)?;
+            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool) { continue; }
+            let (schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
+                | schema::StmtView::LetBool { slot: bound, .. }) = self.statement_view(instruction)? else { continue };
+            if bound == slot { return Ok(true); }
+        }
+        Ok(false)
+    }
+
     fn is_construct_bound_slot(
         &self,
         slot: usize,
@@ -40319,6 +40337,45 @@ if true {
             let error = FullVerifier::verify(&forged).unwrap_err();
             assert_eq!(error.message, "unavailable root slot");
         }
+    }
+
+    #[test]
+    fn generic_arguments_prove_every_writer_of_a_driver_block_local() {
+        run_with_large_stack(|| {
+            for argument in [
+                "identity(local).len()", "identity(local[0])", "identity(local[-1])", "identity(local[0..1]).len()",
+                "identity(local.len())", "pair(1, b: local)", "local |> identity(_)",
+                "[identity(item) for item in local].len()", "[identity(item.len()) for item in [local]].len()",
+            ] {
+                let program = fixture("driver-local-writers.xsh", &format!(r#"pure identity(value) {{ value }}
+pure pair(a, b) {{ a }}
+if true {{
+  let numbers = [5]
+  let words = ["a"]
+  var local = [1]
+  local = numbers
+  let _ = {argument}
+  let _ = words.len()
+}}
+"#));
+                FullVerifier::verify(&program).unwrap();
+                let driver = (0..program.store.driver_steps.len())
+                    .filter_map(|step| program.store.driver_instruction_range(step).ok())
+                    .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtLet)).unwrap();
+                let words = |tag| driver.clone().filter(|instruction| program.store.tags[*instruction] == tag)
+                    .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
+                let lets = words(FullTag::StmtLet);
+                let (numbers, strings) = (program.store.extra[lets[0]], program.store.extra[lets[1]]);
+                let mut reads = words(FullTag::ExprParam);
+                reads.retain(|word| program.store.extra[*word] == numbers);
+                let [assigned] = reads.as_slice() else { panic!("{argument}: the later writer reads the list once: {reads:?}") };
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                forged.store.extra[*assigned] = strings;
+                let error = FullVerifier::verify(&forged).unwrap_err();
+                assert_eq!(error.message, "ground producer value disagrees with its checked contract", "{argument}");
+            }
+        });
     }
 
     #[test]

@@ -6096,10 +6096,10 @@ fn checked_argument_type_inner<'store>(
                     return Ok(Some(CheckedArgumentType::Known(actual)));
                 }
             }
-            let initializer = {
-                let mut charge = |amount| materialization.charge(amount);
-                decoder.match_bind_initializer_for_use(use_instruction, slot, &mut charge)?
-            };
+            let mut charge = |amount| materialization.charge(amount);
+            // Only the producer proof relates a block local to all its writers.
+            if decoder.is_driver_block_local(slot, &mut charge)? { return Ok(None); }
+            let initializer = decoder.match_bind_initializer_for_use(use_instruction, slot, &mut charge)?;
             if let Some(initializer) = initializer {
                 return checked_argument_type(
                     store,

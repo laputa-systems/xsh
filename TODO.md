@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 596
+Next: 597
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -327,15 +327,6 @@ if true {
 - **Recommendation:** The opt-in Linux exact-ID file-isolation worker landed in #951. Hosted ARM64 musl job 156494401437 passed owned abort/reaping, peer isolation, exact parity, and one foreground-group INT (exit 130, active defer executed, all pidfds reaped, workers directory clean). Keep shared preparation as the default. Remaining scope is explicitly selected isolation policy, isolated coverage and Darwin support; preserve exact selection, skip, failure and coverage semantics.
 - **Fix with:** none
 - **Effort:** L
-
-### XSH-446 · P2 · A reassigned top-level or block-local `var` passed to a generic function fails to load
-
-- **Area:** Runtime, lowering
-- **Where:** `match_bind_initializer_for_use` and `checked_argument_type` in `src/runtime/eval/indexed/full.rs` and `src/runtime/eval/indexed/full/verify_schemes.rs` (compact indexed build)
-- **Problem:** `pure identity(v) { v }` then `if true { var r = 1; r = 2; print ${identity(r)} }` fails to load with `err[compact.indexed-build]: … generic argument temporary is not bound on a unique path to its use`. The same program passes inside a `proc` and with `let r = 1`. In driver code a reassigned `var` is a temporary slot with no checked type the verifier trusts, so the generic argument has neither a hoisted match initializer nor a slot type. Found on `fix/ground-pattern-projection` (2026-12-13) by a soundness review, next to the match-statement binding case that branch fixes.
-- **Recommendation:** Type the argument from the binding's writers. One option: a type derived from the initializer, accepted only if a Slot obligation proves every writer against it, as `derive_slot_context_type_for_binding` already does for scoped declarations. Add a native test for block-local and top-level `var` arguments, and a forged-writer test that must still fail.
-- **Fix with:** root-cause
-- **Effort:** M
 
 ### XSH-461 · P2 · Qualify remaining FIFO redirect waits
 
@@ -704,6 +695,15 @@ if true {
 - **Recommendation:** Plan the instance at call arguments and at function-local bindings as the top-level `let` does, and extend `module_node` to a caller owner. Failing tests first in `tests/xsh/module-contract-parameters.xsh`, plus altered-IR tests.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-596 · P3 · A generic call on a method of a list literal of reassigned top-level locals fails to load
+
+- **Area:** Lowering, IR verifier
+- **Where:** `derived_argument_type` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `pure identity(v) { v }` then `if true { var s = "a"; s = "b"; let _ = identity([s, "x"].join(s)) }` fails with `generic call argument has no closed checked type`. The derivation follows a method, index or slice down to a binding, but not into a collection literal. Binding the list to a name first works, and so does the same code in a proc.
+- **Recommendation:** Derive a list, map or record literal from its elements, raising an obligation for each one as the binding case does. Add an altered-IR test that swaps an element's source.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
