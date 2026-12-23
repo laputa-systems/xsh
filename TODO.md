@@ -247,6 +247,24 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
+
+- **Area:** Runtime, performance
+- **Where:** generic procedure bodies; related to XSH-567 (the same loop costs more when a parameter type is inferred) and XSH-225
+- **Problem:** `for i in range(n) { if f"{i}" in out { continue }; out[f"{i}"] = ["a"] }` on a local `var out: Map[List[Str]]` is linear in a procedure with declared types: 16 ms for 10,000 entries. In a procedure that also has one inferred parameter, which the loop does not use, it is quadratic: 153 ms for 2,500 entries, 537 ms for 5,000 and 2,127 ms for 10,000. `out.len()` and `out.get(...)` before the write do the same; writes alone stay linear. Same on release e9147045 (Linux x86_64) and master ef855dfc3 (macOS arm64).
+- **Recommendation:** Give generic bodies the same slot ownership for locals whose type does not depend on the scheme. Accept with the loop above at 5,000, 10,000 and 20,000 entries, growing linearly.
+- **Fix with:** make-it-fast
+- **Effort:** M
+
+### XSH-571 · P2 · Counted coverage must preserve old readers and proc hit counts
+
+- **Area:** Dev tooling, coverage
+- **Where:** `src/runtime/eval.rs`, `src/runner.rs`, `crates/xsht/src/cli/coverage.rs`, native coverage driver
+- **Problem:** The merged #1228 count accumulator fixes the original unbounded per-call event retention for its measured workload, but source review of 8938f387 shows an unnegotiated counted wire format and proc collectors still increment by one. A real old XSHT reader previously counted one instead of three observations from an unnegotiated counted row. Expanded public trace plus coverage must also retain its per-event ordering and payload. The original performance improvement is not grounds to retire the compatibility/coverage contract. See [#1198](https://github.com/laputa-systems/xsh/issues/1198) and exact-green [#1222](https://github.com/laputa-systems/xsh/pull/1222).
+- **Recommendation:** Retain the merged aggregation and select counted mode only for an explicitly negotiated matching coverage sink; otherwise emit expanded events. Count both proc paths and API events accurately, preserving nested/worker behavior, exact coverage JSON and public expanded tracing. Require old/new and new/new reader/writer pairs, matching and stale capability-directory controls, repeated proc hits, and actual matched optimized memory receipts before retirement.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-572 · P2 · `xsht check` lowers and verifies a shared module again for every file that imports it
 
 - **Area:** Dev tooling, performance
@@ -291,6 +309,15 @@ if true {
 - **Recommendation:** Read the old GNU and PAX 1.0 sparse formats, or refuse them with an error that names the format instead of calling the archive corrupt.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
+
+- **Area:** Runtime, performance
+- **Where:** generic instantiation of ground-looking helpers; loop rows over a scheme parameter
+- **Problem:** `pure nulls(values) { … for v in values { if v == null { count += 1 } } … }` costs about 17,500 instructions and 1,960 bytes per item against 1,900 and 32 with `values: List[Int?]`, on `fefd5975` (BPOX FB-34). Nothing tells the author.
+- **Recommendation:** Run the loop on rows for operands whose instantiated type is known, or add a lint that suggests the annotation when a body loops over an inferred parameter.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ### XSH-583 · P2 · A map literal that spreads a narrower map into a wider type passes the checker and fails to build
 
