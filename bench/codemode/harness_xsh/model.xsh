@@ -131,7 +131,7 @@ export pure attestation(route: config.AuthorRoute, reply: Reply, source: Source,
   let output = reply.usage.output ?? 0
   let over_budget = reply.stop_reason == "timeout"
     or reply.wall_seconds > config.LUNA_AUTHOR_TIMEOUT_S.float()
-    or (reply.usage.output != null and output > config.LUNA_OUTPUT_TOKEN_LIMIT)
+    or (reply.usage.output != null and output > config.output_token_limit(route))
   let errored = reply.error != null and reply.stop_reason != "length"
   let mismatch = differs(actual.provider, wanted.provider) or differs(actual.model, wanted.model) or differs(actual.reasoning, reasoning)
   let incomplete = actual.provider == null or actual.model == null or (reasoning != null and actual.reasoning == null)

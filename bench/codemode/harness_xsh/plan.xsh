@@ -311,7 +311,7 @@ export pure luna_plan(inputs: Inputs, xsh: prompts.ConditionName) -> Result[Str,
     pyjson.Member(key: "cpus", value: text(config.CONTAINER_CPUS)?),
     pyjson.Member(key: "memory", value: text(config.CONTAINER_MEMORY)?),
     pyjson.Member(key: "pids", value: text(config.CONTAINER_PIDS)?),
-    pyjson.Member(key: "output_tokens_per_call", value: f"{config.LUNA_OUTPUT_TOKEN_LIMIT}"),
+    pyjson.Member(key: "output_tokens_per_call", value: f"{config.output_token_limit(inputs.route)}"),
     pyjson.Member(key: "author_seconds_per_call", value: f"{config.LUNA_AUTHOR_TIMEOUT_S}"),
   ])?
   let contexts = members([
