@@ -6654,6 +6654,30 @@ impl<'a> ProducerProof<'a> {
                     self.expression(owner, source, contract, false);
                     Ok(())
                 } else {
+                    // A declaration or signature guarantees the stored record, not the
+                    // narrower view at this read. Independently prove the latter before
+                    // asking the writers to establish their original storage contract.
+                    if let Some(narrowed @ Type::Record(_)) = actual.as_deref()
+                        && matches!(expected.as_ref(), Type::Record(_))
+                        && let Some(stored) = match binding {
+                            ProducerBinding::DriverBinding(_) => {
+                                let source = self.index.owners[&owner].storage_bindings.get(&binding).copied();
+                                match source {
+                                    Some(source) if source.identity != IR_NONE => self.driver_binding_type(source.identity)?,
+                                    _ => None,
+                                }
+                            }
+                            ProducerBinding::HeaderParameter(_)
+                                if matches!(self.store.functions[function_index(owner)?].contract, FullCallableContract::Ground(_)) =>
+                            {
+                                self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
+                            }
+                            _ => None,
+                        }
+                        && self.index.guarded_record_read_matches_type(&decoder, instruction, &stored, narrowed, &mut self.budget)?
+                    {
+                        return self.binding_slot(owner, binding, slot, stored);
+                    }
                     if matches!(binding, ProducerBinding::HeaderParameter(_))
                         && matches!(self.store.functions[function_index(owner)?].contract, FullCallableContract::Ground(_))
                         && matches!(expected.as_ref(), Type::Record(_))
