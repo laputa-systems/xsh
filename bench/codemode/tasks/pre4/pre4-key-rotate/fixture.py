@@ -57,6 +57,12 @@ PLANS = {
         },
         "failures": {("revoke", "auth"): "PermissionDenied"},
     },
+    "empty": {
+        "group": "empty",
+        "accounts": [],
+        "keys": {},
+        "failures": {},
+    },
 }
 
 
@@ -135,6 +141,8 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
         return Verdict.wrong("calls overlapped; they are made one at a time")
     if outcome.exit != status:
         return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")
+    if outcome.stderr != "":
+        return Verdict.wrong("the program wrote to standard error")
     printed, problem = stdout_json(outcome)
     if problem:
         return Verdict.wrong(problem)
