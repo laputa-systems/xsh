@@ -3763,9 +3763,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         }
         let span = state.span;
         let ev = &*self.evaluator;
-        // There is no borrowed publication table to refresh at this entry.
+        // A lone stable Int binding can be refreshed by the ordinary checkpoint:
+        // it identifies this borrowed frame, and its live value and revision agree
+        // with the slot. The hook runs against a separate registration snapshot.
+        // Other publication tables retain their existing unwind behavior.
+        if let Some(root) = &ev.indexed_root_slots {
+            if root.address != call.slots.as_ptr() as usize
+                || root.caller.is_some() || !root.faults.is_empty()
+                || root.scope_revision != ev.scope_write_revision
+                || root.bindings.len() > call.slots.len()
+            {
+                return None;
+            }
+            let mut bindings = root.bindings.iter().enumerate()
+                .filter_map(|(index, binding)| binding.as_ref().map(|binding| (index, binding)));
+            let (index, binding) = bindings.next()?;
+            if bindings.next().is_some() || binding.kind != LoweredType::Int
+                || binding.unsettled || ev.binding_graph_edges.contains_key(binding.identity.as_ref())
+            {
+                return None;
+            }
+            let live = ev.binding_values.get(binding.identity.as_ref())?;
+            if !live.mutable || live.revision != binding.write_revision
+                || !matches!((&call.slots[index], &live.value),
+                    (LoweredValue::Int(slot), LoweredValue::Int(value)) if slot == value)
+            {
+                return None;
+            }
+        }
         // The standard checkpoint still owns hook execution and publication.
-        if ev.indexed_root_slots.is_some() || ev.root_refresh_pending
+        if ev.root_refresh_pending
             || ev.pending_traceback.is_some() || ev.cleanup_depth != 0
             || !ev.cleanup_error_contexts.is_empty() || ev.stage_abandoned.is_some()
             || ev.stage_abandon_delivered || ev.par_map_depth.is_some()
