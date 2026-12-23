@@ -1214,10 +1214,9 @@ mod isolated_file_acceptance {
     use super::{
         native_event_field, native_event_number, native_event_text, reconciled_native_events,
     };
-    use rustix::io::Errno;
-    use rustix::process::{self, Pid, PidfdFlags, Signal, WaitId, WaitIdOptions};
+    use rustix::process::{self, Pid, PidfdFlags, Signal};
     use std::fs;
-    use std::os::fd::{AsFd, AsRawFd, OwnedFd};
+    use std::os::fd::{AsRawFd, OwnedFd};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, ExitStatus, Output, Stdio};
     use std::thread;
@@ -1227,7 +1226,7 @@ mod isolated_file_acceptance {
 
     const FIRST: &str = "tests/abort.xsh::a_previous_pass";
     const ABORT: &str = "tests/abort.xsh::b_owned_evaluator";
-    const PENDING: &str = "tests/abort.xsh::z_never_admitted";
+    const PENDING: &str = "tests/abort.xsh::z_pending";
     const PEER: &str = "tests/peer::second\nline.xsh::unrelated_peer";
 
     fn fixture() -> TempDir {
@@ -1247,12 +1246,7 @@ mod isolated_file_acceptance {
     }
 
     fn linux_capability() -> Result<(), &'static str> {
-        fs::read_to_string("/proc/thread-self/children").map_err(|_| "procfs child metadata")?;
-        let fd = process::pidfd_open(process::getpid(), PidfdFlags::empty()).map_err(|_| "needs pidfds")?;
-        match process::waitid(WaitId::PidFd(fd.as_fd()), WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT | WaitIdOptions::EXITED) {
-            Err(Errno::CHILD) => Ok(()),
-            _ => Err("pidfd-based child waits"),
-        }
+        fs::read_to_string("/proc/thread-self/children").map(drop).map_err(|_| "procfs child metadata")
     }
 
     fn report_unavailable_positive_case(fixture: &str, missing: &str) {
@@ -1371,9 +1365,13 @@ test ordinary_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(2s) }
             if !parsed.as_seq()?.iter().map(|v| v.as_str()).eq([Some(FIRST), Some(ABORT), Some(PENDING)]) {
                 continue;
             }
-            let worker = fs::read_to_string(directory.join("worker.pid")).ok()?
-                .parse::<i32>().ok().and_then(Pid::from_raw)?;
-            let supervisor = children_of(runner).into_iter().find(|pid| children_of(*pid).contains(&worker))?;
+            let (supervisor, worker) = children_of(runner).into_iter().find_map(|supervisor| {
+                let worker = children_of(supervisor).into_iter().find(|pid| {
+                    let command = fs::read_to_string(format!("/proc/{}/cmdline", pid.as_raw_nonzero())).unwrap_or_default();
+                    command.contains("__test-file-worker") && command.contains(directory.to_str().unwrap())
+                })?;
+                Some((supervisor, worker))
+            })?;
             // Bracket opening the evaluator's pidfd with the parent check,
             // and pin its ordinary nested test.run_script child and sleep.
             let supervisor_fd = pin_owned_child(runner, supervisor)?;
@@ -1476,7 +1474,7 @@ test b_owned_evaluator { |ctx|
   let output = test.run_script(ctx, "run sleep 30\nprint \"nested sleeper finished\"", [])?
   assert output.success
 }
-test z_never_admitted { assert false, "pending fixture ran" }
+test z_pending { assert false, "pending fixture ran" }
 "#).unwrap();
         let released = root.path().join("release-peer");
         fs::write(root.path().join("tests/peer::second\nline.xsh"), format!(r#"test unrelated_peer {{
@@ -1525,18 +1523,21 @@ test z_never_admitted { assert false, "pending fixture ran" }
             panic!("owned abort did not drain before the fixture deadline{}", runner.diagnostics(&events))
         });
         let output = runner.output(status);
-        assert_exit(&output, 2);
-        let (outcomes, summary) = reconciled_native_events(&events, 2);
+        assert_exit(&output, 1);
+        let (outcomes, summary) = reconciled_native_events(&events, 1);
         assert_eq!(outcomes[FIRST], "passed");
         assert_eq!(outcomes[ABORT], "failed");
-        assert_eq!(outcomes[PENDING], "not_executed");
+        assert_eq!(outcomes[PENDING], "failed");
         assert_eq!(outcomes[PEER], "passed");
         let abort = rows(&events).into_iter().find(|row| {
             row.get("event").and_then(|v| v.as_str()) == Some("case_finished")
                 && row.get("case_id").and_then(|v| v.as_str()) == Some(ABORT)
         }).unwrap();
-        assert_eq!(native_event_text(native_event_field(native_event_field(&abort, "reason"), "kind")), "missing_result");
-        assert_eq!(native_event_text(native_event_field(native_event_field(&summary, "reason"), "kind")), "runner_failure");
+        let reason = native_event_field(&abort, "reason");
+        assert_eq!(native_event_text(native_event_field(reason, "kind")), "test_failure");
+        assert_eq!(native_event_text(native_event_field(reason, "detail")), "the test process was ended by SIGKILL (signal 9) before the test finished");
+        assert!(native_event_field(&summary, "reason").is_null());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("pending fixture ran"), "the test after the abort did not run");
         assert_eq!(native_event_number(native_event_field(&summary, "completed")), 4);
         assert!(ownership.iter().all(|fd| pinned_pid(fd) == -1), "the evaluator or an owned descendant was not reaped");
         assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
@@ -1555,7 +1556,7 @@ test b_owned_evaluator {{ |ctx|
   let output = test.run_script(ctx, "run sleep 30\nprint \"nested sleeper finished\"", [])?
   assert output.success
 }}
-test z_never_admitted {{ assert false, "pending fixture ran" }}
+test z_pending {{ assert false, "pending fixture ran" }}
 "#, deferred)).unwrap();
         fs::write(root.path().join("tests/peer::second\nline.xsh"), "test unrelated_peer { assert true }\n").unwrap();
         let ids = [FIRST, ABORT, PENDING, PEER];
@@ -1620,5 +1621,250 @@ test z_never_admitted {{ assert false, "pending fixture ran" }}
         assert!(stdout.contains("test result: CANCELLED. 2 passed; 0 failed; 0 skipped"), "{stdout}");
         assert!(owned.iter().all(|fd| pinned_pid(fd) == -1), "an owned foreground process was not reaped");
         assert!(fs::read_dir(root.path().join("workers")).unwrap().next().is_none(), "private worker state was not cleaned");
+    }
+}
+
+mod isolated_files {
+    use super::{native_event_field, native_event_text, reconciled_native_events};
+    use std::fs;
+    use std::path::Path;
+    use std::process::{Command, Output, Stdio};
+    use std::thread;
+    use std::time::{Duration, Instant};
+    use tempfile::TempDir;
+    use xsh::host::json;
+
+    const ORDINARY: &str = r#"test a_pass { print "printed by a_pass" }
+test b_skip { test.skip("known fixture skip") }
+test c_failure { print "printed by c_failure"; assert false, "known fixture failure" }
+test d_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(20s) }
+test e_pass { |ctx| assert ctx.file.exists()?; run echo "written by a child" }
+"#;
+
+    const LIBRARY: &str = r#"##! Fixture module.
+## Classify a number.
+export pure classify(n: Int) -> Str {
+  if n < 0 { return "negative" }
+  if n == 0 { return "zero" }
+  "positive"
+}
+"#;
+
+    fn fixture(files: &[(&str, &str)]) -> TempDir {
+        let root = tempfile::Builder::new().prefix("xsht-i-").tempdir().unwrap();
+        fs::create_dir(root.path().join("tests")).unwrap();
+        fs::create_dir(root.path().join("tmp")).unwrap();
+        for (name, text) in files { fs::write(root.path().join(name), text).unwrap(); }
+        root
+    }
+
+    fn run(root: &Path, isolate: bool, args: &[&str]) -> Output {
+        let mut command = Command::new(test_bin!("xsht"));
+        command.current_dir(root).env("TMPDIR", root.join("tmp")).arg("test").args(args);
+        if isolate { command.arg("--isolate-files"); }
+        command.output().unwrap()
+    }
+
+    fn text(bytes: &[u8]) -> String { String::from_utf8(bytes.to_vec()).unwrap() }
+
+    /// The output without the duration that ends each result line.
+    fn untimed(output: &Output) -> (Option<i32>, String, String) {
+        let stdout = text(&output.stdout).lines().map(|line| match line.rsplit_once(' ') {
+            Some((result, _)) if line.contains(" ... ") => result.to_owned(),
+            _ => line.to_owned(),
+        }).collect::<Vec<_>>().join("\n");
+        (output.status.code(), stdout, text(&output.stderr))
+    }
+
+    fn assert_no_leftovers(root: &Path) {
+        let left = fs::read_dir(root.join("tmp")).unwrap().map(|entry| entry.unwrap().file_name()).collect::<Vec<_>>();
+        assert!(left.is_empty(), "left in TMPDIR: {left:?}");
+    }
+
+    #[test]
+    fn each_ended_test_fails_by_name_and_the_rest_still_report() {
+        let root = fixture(&[
+            ("tests/mixed.xsh", r#"test a_pass { assert true }
+test b_abort { |ctx|
+  (ctx.temp_root / "left").write("behind")?
+  run sh -c r"sleep 60 >/dev/null 2>&1 & echo $! > orphan.pid; kill -ABRT $PPID"
+  time.sleep(20s)
+}
+test c_killed { run sh -c r"kill -KILL $PPID"; time.sleep(20s) }
+test d_told_to_stop { run sh -c r"kill -TERM $PPID"; time.sleep(20s) }
+test e_timeout { |ctx| test.timeout(ctx, 40ms); time.sleep(20s) }
+test f_skip { test.skip("known fixture skip") }
+test g_failure { assert false, "known fixture failure" }
+test h_pass { assert true }
+"#),
+            ("tests/peer.xsh", "test peer { assert true }\n"),
+        ]);
+        let events = root.path().join("events.jsonl");
+        let output = run(root.path(), true, &["tests/", "--events-jsonl", events.to_str().unwrap()]);
+        let stdout = text(&output.stdout);
+        assert_eq!(output.status.code(), Some(1), "{stdout}{}", text(&output.stderr));
+        let (outcomes, summary) = reconciled_native_events(&events, 1);
+        let outcomes = outcomes.iter().map(|(id, outcome)| (id.as_str(), outcome.as_str())).collect::<Vec<_>>();
+        assert_eq!(outcomes, [
+            ("tests/mixed.xsh::a_pass", "passed"),
+            ("tests/mixed.xsh::b_abort", "failed"),
+            ("tests/mixed.xsh::c_killed", "failed"),
+            ("tests/mixed.xsh::d_told_to_stop", "failed"),
+            ("tests/mixed.xsh::e_timeout", "timed_out"),
+            ("tests/mixed.xsh::f_skip", "skipped"),
+            ("tests/mixed.xsh::g_failure", "failed"),
+            ("tests/mixed.xsh::h_pass", "passed"),
+            ("tests/peer.xsh::peer", "passed"),
+        ]);
+        assert!(native_event_field(&summary, "reason").is_null());
+        let detail = |name: &str| {
+            let rows = fs::read_to_string(&events).unwrap();
+            let row = rows.lines().map(|line| json::parse(line).unwrap()).find(|row| {
+                row.get("event").and_then(|v| v.as_str()) == Some("case_finished")
+                    && row.get("case_id").and_then(|v| v.as_str()) == Some(&format!("tests/mixed.xsh::{name}"))
+            }).unwrap();
+            native_event_text(native_event_field(native_event_field(&row, "reason"), "detail")).to_owned()
+        };
+        assert_eq!(detail("b_abort"), "the test process was ended by SIGABRT (signal 6) before the test finished");
+        assert_eq!(detail("c_killed"), "the test process was ended by SIGKILL (signal 9) before the test finished");
+        assert!(detail("d_told_to_stop").starts_with("the test process got a signal to stop that the runner did not send"));
+        assert!(detail("g_failure").contains("known fixture failure"));
+        assert!(stdout.contains("---- tests/mixed.xsh::b_abort ----\nthe test process was ended by SIGABRT (signal 6)"), "{stdout}");
+        assert!(stdout.ends_with("test result: FAILED. 3 passed; 5 failed; 1 skipped\n"), "{stdout}");
+        assert_no_leftovers(root.path());
+
+        let orphan = fs::read_to_string(root.path().join("orphan.pid")).unwrap().trim().parse::<i32>().unwrap();
+        let orphan = rustix::process::Pid::from_raw(orphan).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while rustix::process::test_kill_process(orphan).is_ok() {
+            assert!(Instant::now() < deadline, "a process that the aborted test left behind is alive");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn ordinary_selections_report_the_same_with_and_without_isolation() {
+        let root = fixture(&[
+            ("tests/broken.xsh", "test never { let n: Int = \"text\" }\n"),
+            ("tests/ordinary.xsh", ORDINARY),
+            ("tests/peer.xsh", "test peer { assert true }\n"),
+        ]);
+        let selections: [(&[&str], i32); 9] = [
+            (&[], 1),
+            (&["tests/ordinary.xsh::"], 1),
+            (&["_pass", "peer"], 0),
+            (&["--exact", "tests/ordinary.xsh::b_skip"], 0),
+            (&["--exact-id", "tests/ordinary.xsh::b_skip"], 2),
+            (&["--nocapture", "ordinary"], 1),
+            (&["--fail-fast"], 1),
+            (&["--fail-fast", "ordinary", "peer"], 1),
+            (&["--timeout", "none", "peer", "--force-frames"], 0),
+        ];
+        for (args, status) in selections {
+            let args = [args, &["--jobs", "1"]].concat();
+            let ordinary = untimed(&run(root.path(), false, &args));
+            assert_eq!(ordinary.0, Some(status), "{args:?}: {ordinary:?}");
+            assert_eq!(untimed(&run(root.path(), true, &args)), ordinary, "{args:?}");
+            assert_no_leftovers(root.path());
+        }
+        assert!(run(root.path(), true, &["--keep-temp", "e_pass"]).status.success());
+        assert_eq!(fs::read_dir(root.path().join("tmp")).unwrap().count(), 1, "--keep-temp kept no test directory");
+    }
+
+    #[test]
+    fn isolated_output_and_failure_details_are_whole() {
+        let root = fixture(&[("tests/large.xsh", r#"test a_large {
+  for _ in range(30000) { print "0123456789012345678901234567890123456789" }
+  assert false, "large"
+}
+test b_quiet { assert false, "quiet" }
+"#)]);
+        let ordinary = untimed(&run(root.path(), false, &["--jobs", "1"]));
+        let isolated = untimed(&run(root.path(), true, &["--jobs", "1"]));
+        assert!(ordinary.1.len() > 1_200_000, "{}", ordinary.1.len());
+        assert!(isolated == ordinary, "isolated output differs: {} and {} bytes", isolated.1.len(), ordinary.1.len());
+    }
+
+    #[test]
+    fn isolated_coverage_is_the_shared_runners() {
+        let root = fixture(&[
+            ("xsht-config.ini", "module_path = .\n"),
+            ("classify.xsh", LIBRARY),
+            ("unused.xsh", "##! Fixture module.\n## Never called.\nexport pure unused() -> Int { 1 }\n"),
+            ("child.xsh", "if args.is_empty() { print \"none\" } else { print \"some\" }\n"),
+            ("tests/one.xsh", r#"use classify
+test negative { assert classify.classify(-1) == "negative" }
+test zero { assert classify.classify(0) == "zero" }
+test child { |ctx| let xsh = ctx.xsh_bin; run $xsh child.xsh one }
+"#),
+            ("tests/two.xsh", r#"use classify
+test zero_again { assert classify.classify(0) == "zero" }
+test fails { assert classify.classify(0) == "positive" }
+"#),
+        ]);
+        let report = |name: &str, isolate| {
+            let json = root.path().join(name);
+            let output = run(root.path(), isolate, &["--jobs", "2", "--cov", "--api", "--cov-json", json.to_str().unwrap()]);
+            assert_eq!(output.status.code(), Some(1), "{}{}", text(&output.stdout), text(&output.stderr));
+            let stdout = text(&output.stdout);
+            let table = stdout[..stdout.find("\nfailures:").unwrap()].lines().filter(|line| !line.contains(" ... "))
+                .map(str::to_owned).collect::<Vec<_>>();
+            (table, json::parse(&fs::read_to_string(json).unwrap()).unwrap())
+        };
+        let shared = report("shared.json", false);
+        let isolated = report("isolated.json", true);
+        let covered = json::encode(&shared.1).unwrap();
+        for id in ["tests/one.xsh::negative", "tests/one.xsh::child", "tests/two.xsh::zero_again"] {
+            assert!(covered.matches(id).count() > 1, "{id} covered nothing: {covered}");
+        }
+        assert_eq!(isolated.0, shared.0);
+        assert_eq!(json::encode(&isolated.1).unwrap(), json::encode(&shared.1).unwrap());
+    }
+
+    #[test]
+    fn an_interrupt_runs_the_active_tests_defer_and_stops_its_children() {
+        use std::os::unix::process::CommandExt;
+
+        let root = fixture(&[("tests/long.xsh", r#"test a_active {
+  defer p"deferred".write("ran")?
+  run sh -c r"echo $$ > child.pid; exec sleep 60"
+}
+test b_pending { assert true }
+"#)]);
+        let events = root.path().join("events.jsonl");
+        let mut child = Command::new(test_bin!("xsht")).current_dir(root.path()).env("TMPDIR", root.path().join("tmp"))
+            .args(["test", "--isolate-files", "--events-jsonl"]).arg(&events)
+            .process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let sleeper = loop {
+            let pid = fs::read_to_string(root.path().join("child.pid")).unwrap_or_default();
+            if pid.ends_with('\n') { break rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap(); }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("the test did not start: {:?}", child.wait());
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::INT).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        let (outcomes, _) = reconciled_native_events(&events, 130);
+        assert_eq!(outcomes["tests/long.xsh::a_active"], "cancelled");
+        assert_eq!(outcomes["tests/long.xsh::b_pending"], "not_executed");
+        assert_eq!(fs::read_to_string(root.path().join("deferred")).unwrap(), "ran");
+        assert_no_leftovers(root.path());
+        while rustix::process::test_kill_process(sleeper).is_ok() {
+            assert!(Instant::now() < deadline, "the interrupted test's child is alive");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn isolation_refuses_only_listing() {
+        let root = fixture(&[("tests/peer.xsh", "test peer { assert true }\n")]);
+        for listing in ["--list", "--list-json"] {
+            let output = run(root.path(), true, &[listing]);
+            assert_eq!(output.status.code(), Some(2));
+            assert_eq!(text(&output.stderr), format!("xsht: `--isolate-files` cannot combine with `{listing}`, which runs no test\n"));
+        }
     }
 }

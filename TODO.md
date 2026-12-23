@@ -83,12 +83,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-443 · P2 · One test that aborts the process ends the whole `xsht test` run
+### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
 
 - **Area:** Tooling, test runner
-- **Where:** `run_native_test_with_timeout` in `crates/xsht/src/xsht/test.rs`: native tests run on threads of the runner process
-- **Problem:** An unwinding panic in a test is caught at `handle.join()` and reported as that test's failure, but a non-unwinding panic or an abort ends the runner: the misaligned `gr_mem` read fixed in `fix(group)` aborted every `xsht test` that reached core/tests on macOS arm64 with "thread caused non-unwinding panic. aborting.", with no result for any other test and no name for the one that crashed. Debug builds turn several kinds of undefined behavior into such aborts. Progress: #577 flushes `case_started` before admission with `--events-jsonl`. Unfinished starts name the possibly active tests after an abort; this does not isolate them or complete the run. Evidence: On pinned Linux x86-64 musl XSHT `702157aa`, 16 real tests in 11 files had identical successful ID ledgers in seven warm alternating pairs. Re-executing the existing CLI once per file raised serial median wall/child CPU from 118/118 to 213/181 ms; at four slots, from 67/139 to 80/206 ms. This is a small cloud sample, not full-suite qualification.
-- **Recommendation:** The opt-in Linux exact-ID file-isolation worker landed in #951. Hosted ARM64 musl job 156494401437 passed owned abort/reaping, peer isolation, exact parity, and one foreground-group INT (exit 130, active defer executed, all pidfds reaped, workers directory clean). Keep shared preparation as the default. Remaining scope is explicitly selected isolation policy, isolated coverage and Darwin support; preserve exact selection, skip, failure and coverage semantics.
+- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
+- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
+- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
 - **Fix with:** none
 - **Effort:** L
 

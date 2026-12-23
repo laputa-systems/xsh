@@ -27,3 +27,5 @@ pub use crate::runtime::process::{
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
     wait_managed,
 };
+#[cfg(target_os = "macos")]
+pub use crate::runtime::process::session_members;

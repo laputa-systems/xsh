@@ -425,14 +425,29 @@ pub(crate) const TEST: &[HelpSection] = &[
 `xsht test` discovers native `test NAME { ... }` declarations under `tests/`,
 or under the config's `test_roots` (see `xsht help config`). It does not take
 trace options. Selected declarations of one source module share one prepared
-program. On Linux, `--isolate-files` runs each file in an exact ID set in a
-separate, serial worker. A stopped worker leaves an incomplete result, but
-other files can finish. Isolation requires a finite timeout, procfs and pidfds.
-The file worker is capped at the command's timeout multiplied by its test
-count, plus startup and bounded cleanup. A shorter per-test timeout still
-applies; a longer override cannot extend the file worker's cap. Isolation
-cannot be combined with listing, coverage, fail-fast, live output or keeping
-test temp files.
+program, and all of them run on threads of one process.
+"#,
+    },
+    HelpSection {
+        title: "Isolation (--isolate-files)",
+        text: r#"
+`--isolate-files` runs each test file in a process of its own. A test that
+aborts, or that a signal ends, then fails with its ID and the signal, a new
+process runs the rest of its file, and every other test still reports a
+result. Selection, skips, failures, timeouts, output, coverage and exit status
+are otherwise those of an ordinary run.
+
+The differences: tests of one file run one after another, `--jobs` counts
+files, and each process prepares its file again, which costs CPU time. A test
+reads an empty standard input. Finding and checking the test files still
+happens in the runner itself, so a crash there ends the run.
+
+Processes that a test leaves behind are killed when its file's process ends.
+On Linux that covers every descendant and needs procfs with child lists; on
+macOS it covers the ones that stay in the process's session. A process that
+does not respond within 30 seconds of its test's limit is killed and the test
+reports the timeout. `--isolate-files` cannot combine with `--list` or
+`--list-json`.
 "#,
     },
     HelpSection {
@@ -503,7 +518,8 @@ lifecycle and reports event-write and cleanup errors.
 With event output enabled, the runner flushes each `case_started` row before
 running that case, even with parallel workers. After a process abort, inspect
 complete start rows without a matching finish to find the possible active IDs.
-A missing finish does not by itself identify the cause of an abort.
+A missing finish does not by itself identify the cause of an abort;
+`--isolate-files` does.
 
 A consumer must reject unknown schemas, malformed or duplicate records, invalid
 order, missing terminal outcomes and streams without the final row: a partial
@@ -511,7 +527,8 @@ file cannot establish success. It must also require the process status to agree
 with the final row, because a failed final write or flush can leave readable
 bytes while the runner exits unsuccessfully. Durations describe execution and
 scheduling, not performance. Nested `test.run_*` results keep their raw child
-`status`; native cases run in-process and have no child exit status.
+`status`; native cases have no exit status of their own, and one whose isolated
+process died has the signal in its reason's `detail`.
 "#,
     },
     HelpSection {

@@ -92,10 +92,10 @@ pub fn main() -> ExitCode {
             }
             finish_command(|| test_scripts(options))
         }
-        #[cfg(all(feature = "native-tests", target_os = "linux"))]
-        Ok(Command::TestFileSupervisor { directory, timeout, parent }) => {
-            match crate::xsht::test::supervise_test_file(&directory, timeout, parent) {
-                Ok(status) => ExitCode::from(status),
+        #[cfg(feature = "native-tests")]
+        Ok(Command::TestFileSupervisor { directory, parent, options }) => {
+            match crate::xsht::test::supervise_test_file(&directory, parent, &options) {
+                Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
                     eprintln!("xsht: {}", error.detail());
                     ExitCode::from(error.exit_code())
@@ -177,8 +177,8 @@ enum Command {
     Test {
         options: TestOptions,
     },
-    #[cfg(all(feature = "native-tests", target_os = "linux"))]
-    TestFileSupervisor { directory: std::path::PathBuf, timeout: std::time::Duration, parent: rustix::process::Pid },
+    #[cfg(feature = "native-tests")]
+    TestFileSupervisor { directory: std::path::PathBuf, parent: rustix::process::Pid, options: Vec<String> },
     Grep {
         pattern: String,
         files: Vec<String>,
@@ -223,24 +223,23 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "api" => parse_api(&args[1..]),
         "ir-tags" => parse_ir_tags(&args[1..]),
         "test" => parse_test(&args[1..]),
-        #[cfg(all(feature = "native-tests", target_os = "linux"))]
+        #[cfg(feature = "native-tests")]
         "__test-file-worker" => {
-            let Some(socket) = args.get(1) else { return Err("missing file worker socket".into()); };
+            let Some(directory) = args.get(1) else { return Err("missing file worker directory".into()); };
             match parse_test(&args[2..])? {
                 Command::Test { mut options } => {
                     if options.isolate_files { return Err("a file worker cannot itself isolate files".into()); }
-                    options.worker_socket = Some(socket.into());
+                    options.worker_directory = Some(directory.into());
                     Ok(Command::Test { options })
                 }
                 _ => Err("invalid file worker request".into()),
             }
         }
-        #[cfg(all(feature = "native-tests", target_os = "linux"))]
+        #[cfg(feature = "native-tests")]
         "__test-file-supervisor" => {
-            let [_, directory, timeout, parent] = args.as_slice() else { return Err("invalid file supervisor request".into()); };
-            let timeout = parse_test_timeout(timeout)?.ok_or("file supervisor timeout must be finite")?;
+            let [_, directory, parent, options @ ..] = args.as_slice() else { return Err("invalid file supervisor request".into()); };
             let parent = parent.parse::<i32>().ok().and_then(rustix::process::Pid::from_raw).ok_or("invalid file supervisor parent")?;
-            Ok(Command::TestFileSupervisor { directory: directory.into(), timeout, parent })
+            Ok(Command::TestFileSupervisor { directory: directory.into(), parent, options: options.to_vec() })
         }
         "grep" => parse_grep(&args[1..]),
         "refactor" => parse_refactor(&args[1..]),
@@ -475,7 +474,7 @@ fn parse_test(args: &[String]) -> Result<Command, String> {
                 exact,
                 exact_ids,
                 isolate_files: parsed.flag("--isolate-files"),
-                worker_socket: None,
+                worker_directory: None,
                 exact_ids_file,
                 events_jsonl,
                 progress: parsed.flag("--progress"),
