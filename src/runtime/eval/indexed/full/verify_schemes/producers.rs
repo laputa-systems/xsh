@@ -2182,7 +2182,7 @@ impl GroundProducerIndex {
         if !selected_demand {
             selected_demand = store.call_instantiations.iter().any(|call| {
                 effect_demand_work += 1;
-                matches!(store.tags.get(call.instruction as usize), Some(FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall))
+                matches!(store.tags.get(call.instruction as usize), Some(FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall | FullTag::ExprField | FullTag::ExprParam))
             });
         }
         if !selected_demand {
