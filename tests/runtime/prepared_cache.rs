@@ -1262,7 +1262,8 @@ fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_s
 #[test]
 fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
     let fixture = Fixture::new();
-    let plugin = fixture.script("tested.xsh", "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n");
+    fixture.script("tested_arith.xsh", "##! Arithmetic.\n## Doubles.\nexport pure twice(n: Int) -> Int { n * 2 }\n");
+    let plugin = fixture.script("tested.xsh", "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(2) == 4 }\n");
     let host = fixture.script("test-host.xsh", &format!(
         "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
     ));
@@ -1277,7 +1278,7 @@ fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
     assert_same_run("warm", &expected, &warm);
     assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
     let images = module_images(&cache);
-    std::fs::write(&plugin, "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { let wrong: Int = \"bad\"; assert wrong == 4 }\n").unwrap();
+    std::fs::write(&plugin, "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(\"bad\") == 4 }\n").unwrap();
     let expected = xsh(&host, &[], None);
     assert_eq!(expected.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&expected.stderr).contains("failed to check"));
@@ -2497,6 +2498,44 @@ fn prepared_cache_declines_inferred_schema_unit_without_changing_results() {
     assert_same_run("warm", &off, &warm);
     assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit_checked", 2), ("none", 2)], &[]));
     assert_eq!(stored_entries(&cache), stored, "warm rebuilt the cache");
+}
+
+#[test]
+fn prepared_cache_ignores_import_demand_from_omitted_native_tests() {
+    let fixture = Fixture::new();
+    fixture.script("arith.xsh", "##! Arithmetic.\n## Doubles a value.\nexport pure twice(x: Int) -> Int { x * 2 }\n");
+    for (name, body, native_test, linked) in [
+        ("test-only", "x + 6", "test doubles { assert arith.twice(5) == 10 }", false),
+        ("nested-sugar", "x + 6", "test doubles {\n  for i, row in [[5]] {\n    for j, item in row {\n      assert arith.twice(item) == 10 + i + j\n    }\n  }\n}", false),
+        ("runtime-only", "arith.twice(x) + 1", "", true),
+        ("test-and-runtime", "arith.twice(x) + 1", "test doubles { assert arith.twice(5) == 10 }", true),
+    ] {
+        let plugin = fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Plugin.\nuse arith\n\n## Value.\nexport pure value(x: Int) -> Int {{ {body} }}\n\n{native_test}\n",
+        ));
+        let host = fixture.script(&format!("{name}-host.xsh"), &format!(
+            "type Plugin = module {{ export pure value(x: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint (plugin.value(5))\n",
+        ));
+        let cache = fixture.cache(name);
+        let receipt = receipt_path(&cache);
+        let expected = xsh(&host, &[], None);
+        assert_eq!(expected.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+        assert_eq!(expected.stdout, b"11\n", "{name}");
+        assert!(expected.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+
+        let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &cold);
+        let cold_units: &[(&str, u32)] = if linked { &[("built", 1), ("stored", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 1), ("stored", 1)], cold_units), "{name} cold");
+        let stored = stored_entries(&cache);
+        assert_eq!(stored.keys().filter(|entry| entry.ends_with(".unit.xshprep")).count(), if linked { 1 } else { 0 }, "{name}");
+
+        let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &warm);
+        let warm_units: &[(&str, u32)] = if linked { &[("hit", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit", 1), ("none", 1)], warm_units), "{name} warm");
+        assert_eq!(stored_entries(&cache), stored, "{name} warm rebuilt an image");
+    }
 }
 
 #[test]
