@@ -21,6 +21,7 @@ corpora=(
   EffectPredicateCases
   FiniteIterationCases
   GuardControlCases
+  GuardedPostfixCases
   MembershipCases
   MembershipPreparedCases
   OrdinaryInvocationCases

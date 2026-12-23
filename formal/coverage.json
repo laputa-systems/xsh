@@ -3997,6 +3997,60 @@
       "boundary": "The model's zero-variable effect bound and singleton filesystem masking path, not inferred effects."
     },
     {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Err receiver raises its nominal error before any arguments execute.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An absent Optional receiver skips all operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failing first operand runs after the receiver and stops subsequent operand evaluation.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reordered named operands preserve their written order after the receiver.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary Result-owned method receives Err as data and evaluates its operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raised Result receiver error uses the nearest try propagation boundary.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
       "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
       "module": "Xsh.Results.Diagnostics",
       "declaration": "Xsh.Results.Diagnostics.result_context_preserves_success",
