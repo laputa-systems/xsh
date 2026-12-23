@@ -90,7 +90,6 @@ pub(super) fn validate_indexed_assignment(
     Ok(())
 }
 
-
 fn assignment_constraint_error(check: &LoweredTypeCheck, span: Span) -> RuntimeError {
     RuntimeError::new(
         "type-error",

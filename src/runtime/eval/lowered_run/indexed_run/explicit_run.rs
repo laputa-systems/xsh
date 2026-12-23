@@ -14455,7 +14455,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Ok(())
             }
             Ok(IndexedStageStep::Expr(expression)) => {
-                // The callback resumes this same owned stage work.
                 self.calls[index].work.push(FrameWork::StageValue(state));
                 self.push_expr(index, expression, span, FrameContinuation::StageResult);
                 Ok(())
