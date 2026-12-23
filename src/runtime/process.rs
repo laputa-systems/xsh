@@ -3175,10 +3175,7 @@ impl ProcessStream {
                     self.child.consumed = true;
                     return Err(self.timeout_error(None));
                 }
-                return match self.reap_timeout_child() {
-                    Ok(status) => Err(self.timeout_error(Some(status))),
-                    Err(cleanup) => Err(with_cleanup_error(self.timeout_error(None), cleanup)),
-                };
+                return Err(self.finish_timed_out_pull());
             }
             check_cancellation_with_identity(
                 self.child.process_group(),
@@ -3253,28 +3250,31 @@ impl ProcessStream {
         error
     }
 
-    fn reap_timeout_child(&mut self) -> Result<ProcessStatus, RunError> {
-        if let Some(status) = &self.status {
-            return Ok(status.clone());
+    fn finish_timed_out_pull(&mut self) -> RunError {
+        if self.child.consumed || self.status.is_some() {
+            return self.timeout_error(self.status.clone());
         }
-        let (status, usage) = match reap_canceled_stream(&self.identity)? {
-            StreamWaitOutcome::Reaped((status, usage)) => (status, usage),
-            StreamWaitOutcome::OwnershipLost => {
+        let status = match reap_canceled_stream(&self.identity) {
+            Ok(StreamWaitOutcome::Reaped((status, usage))) => {
                 self.child.consumed = true;
-                return Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)));
+                let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
+                self.status = Some(status.clone());
+                Some(status)
             }
-            StreamWaitOutcome::HandedToReaper => {
+            Ok(StreamWaitOutcome::HandedToReaper) => {
+                // A successful handoff is not a cleanup failure. Only the
+                // background reaper can observe the child's eventual status.
                 self.child.consumed = true;
-                return Err(RunError::new(
-                    "io",
-                    "could not reap timed out process stream",
-                ));
+                None
             }
+            Ok(StreamWaitOutcome::OwnershipLost) => {
+                self.child.consumed = true;
+                let cleanup = map_wait_error(io::Error::from_raw_os_error(libc::ECHILD));
+                return with_cleanup_error(self.timeout_error(None), cleanup);
+            }
+            Err(cleanup) => return with_cleanup_error(self.timeout_error(None), cleanup),
         };
-        self.child.consumed = true;
-        let status = process_status(status, 0, &self.child.target, Some(self.child.pid), usage);
-        self.status = Some(status.clone());
-        Ok(status)
+        self.timeout_error(status)
     }
 
     fn timeout_error(&self, status: Option<ProcessStatus>) -> RunError {
@@ -5685,13 +5685,7 @@ mod tests {
         assert!(!marker.exists());
     }
 
-    #[test]
-    fn stream_timeout_missed_deadline_transfers_reap_to_background() {
-        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        let mut invocation = sleep_invocation();
-        invocation.timeout = Some(Duration::from_millis(20));
-        let mut stream = ProcessStream::start(&invocation).unwrap();
-        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+    fn wait_for_stream_timeout(stream: &mut ProcessStream) {
         // Observe the actual timeout without consuming a child wait. `next`
         // may already reap a dead child before reaching the timeout cleanup.
         let limit = Instant::now() + Duration::from_secs(5);
@@ -5700,11 +5694,57 @@ mod tests {
             assert!(Instant::now() < limit, "the timeout watcher did not finish");
             std::thread::sleep(WAIT_POLL);
         }
+    }
+
+    #[test]
+    fn stream_timeout_missed_deadline_transfers_reap_to_background() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.timeout = Some(Duration::from_millis(20));
+        let mut stream = ProcessStream::start(&invocation).unwrap();
+        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        wait_for_stream_timeout(&mut stream);
         EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
-        let error = stream.reap_timeout_child().unwrap_err();
-        assert_eq!(error.message, "could not reap timed out process stream");
+        let error = stream.finish_timed_out_pull();
+        assert_eq!(error.kind, "timeout");
+        assert_eq!(error.message, "process timed out");
+        assert!(error.status.is_none(), "handoff cannot report an unobserved status");
+        assert!(error.contexts.is_empty(), "handoff is not a cleanup failure: {error:?}");
+        assert!(error.cause.is_none());
         assert!(stream.child.consumed, "the admitted background reaper owns the wait");
         drop(stream);
+        wait_until_reaped(pid);
+    }
+
+    #[test]
+    fn stream_timeout_preserves_observed_sigkill_status() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let mut invocation = sleep_invocation();
+        invocation.timeout = Some(Duration::from_millis(20));
+        let mut stream = ProcessStream::start(&invocation).unwrap();
+        let pid = rprocess::Pid::from_raw(stream.child.pid as i32).unwrap();
+        wait_for_stream_timeout(&mut stream);
+        let limit = Instant::now() + Duration::from_secs(5);
+        loop {
+            match stream.identity.observe().unwrap() {
+                ChildIdentityObservation::Exited => break,
+                ChildIdentityObservation::Running => {
+                    assert!(Instant::now() < limit, "SIGKILL did not stop the timed-out child");
+                    std::thread::sleep(WAIT_POLL);
+                }
+                ChildIdentityObservation::Lost => panic!("the timed-out child lost its wait owner"),
+            }
+        }
+        let error = stream.finish_timed_out_pull();
+        assert_eq!(error.kind, "timeout");
+        let status = error.status.as_deref().expect("timeout retains the observed wait status");
+        assert_eq!(status.kind, ProcessStatusKind::Signal);
+        assert_eq!(status.code, Some(libc::SIGKILL));
+        assert_eq!(status.segments[0].pid, Some(stream.child.pid));
+        assert_eq!(stream.status.as_ref(), Some(status));
+        assert!(stream.child.consumed);
+        assert!(error.contexts.is_empty());
+        assert!(error.cause.is_none());
         wait_until_reaped(pid);
     }
 
