@@ -31,7 +31,7 @@ use xsh::frontend::symbols::SymbolOwner;
 use xsh::frontend::syntax::arena::{
     ArenaProgram, ArenaProgramBuilder, ArenaRange,
 };
-use xsh::frontend::syntax::grouping::grouping_diagnostics_in_range;
+use xsh::frontend::syntax::grouping::grouping_errors;
 use xsh::frontend::syntax::parser::Parser;
 pub fn lint_files(
     files: &[String],
@@ -1080,14 +1080,14 @@ fn finish_lint_workspace_root(
         let module_grouping = if key == root {
             Vec::new()
         } else {
-            grouping_diagnostics_in_range(&workspace.program, module.statements, &module.text)
+            grouping_errors(&workspace.program, module.statements, &module.text)
         };
         if !fix {
             linted.diagnostics.extend(
                 checked_diagnostics
                     .iter()
                     .filter(|diagnostic| {
-                        (spelling_only(diagnostic) || reported_check_finding(diagnostic))
+                        reported_check_finding(diagnostic)
                             && diagnostic_mentions_source(diagnostic, module.source_id)
                     })
                     .cloned(),
@@ -1616,18 +1616,11 @@ fn callable_reachability_sources(workspace: &LintWorkspace) -> FxHashSet<SourceI
     sources
 }
 
-/// Source parentheses that do not change the parse leave every checked fact
-/// intact, so they never hide lint diagnostics.
 /// A check diagnostic `xsht lint` reports as the checker's own finding: not
-/// one a lint code stands for, and not a spelling the lint run judges.
+/// one a lint code stands for.
 fn reported_check_finding(diagnostic: &Diagnostic) -> bool {
     migration_lint_code(diagnostic.code).is_none()
         && diagnostic.code != Some(DiagnosticCode::CheckRemovedMembership)
-        && !spelling_only(diagnostic)
-}
-
-fn spelling_only(diagnostic: &Diagnostic) -> bool {
-    diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
 }
 
 fn diagnostic_mentions_source(diagnostic: &Diagnostic, source_id: SourceId) -> bool {
@@ -2369,12 +2362,7 @@ fn check_diagnostics_are_preserved(original: &[Diagnostic], current: &[Diagnosti
             .entry(check_diagnostic_signature(diagnostic))
             .or_insert(0usize) += 1;
     }
-    // Removing a pair of parentheses lets the pairs inside it be judged on the
-    // next round, so their count may grow while the fixes converge.
-    for diagnostic in current
-        .iter()
-        .filter(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckRedundantParens))
-    {
+    for diagnostic in current {
         let Some(count) = remaining.get_mut(&check_diagnostic_signature(diagnostic)) else {
             return false;
         };

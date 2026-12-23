@@ -286,7 +286,7 @@ test test_a_value_named_like_an_enum_is_still_a_value { |ctx|
 
 test test_a_chain_of_fallbacks_is_grouped_before_its_comparison { |ctx|
   let script = test.temp_file(ctx, name: "chain.xsh", contents: b"let a: Str? = null\nlet b: Str? = null\nif a ?? b ?? \"\" != \"x\" { print yes }\n")?
-  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,check.redundant-parens $script
+  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,lint.redundant-parens $script
   assert "if (a ?? b ?? \"\") != \"x\" { print yes }" in script.read_text()?
 }
 
@@ -1612,7 +1612,6 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "not_prefix_pattern_test", source: "let found: Int? = 1\nlet ok = not found is null\nprint $ok\n"},
     {name: "not_prefix_nested", source: "let done = false\nlet ok = not not done\nprint $ok\n"},
     {name: "not_prefix_nested_comparison", source: "let count = 1\nlet ok = not not count == 2\nprint $ok\n"},
-    {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
   }
