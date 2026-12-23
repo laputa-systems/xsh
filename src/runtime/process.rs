@@ -1154,6 +1154,8 @@ pub struct ProcessInvocation {
     pub cpu_max: Option<i64>,
     /// Optional creation mask installed only in the new child.
     pub child_umask: Option<u16>,
+    /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
+    pub address_space: Option<u64>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
     pub namespaces: Option<crate::runtime::namespace::NamespaceEntry>,
@@ -1796,6 +1798,7 @@ pub fn run_pipeline_capture_with_policy(
                 drain_capture_fd(
                     fd,
                     &mut captured_stdout,
+                    CAPTURE_LIMIT,
                     &mut capture_limit_hit,
                     group,
                     &started.children,
@@ -1806,6 +1809,7 @@ pub fn run_pipeline_capture_with_policy(
                 drain_capture_fd(
                     fd,
                     &mut captured_stderr,
+                    CAPTURE_LIMIT,
                     &mut capture_limit_hit,
                     group,
                     &started.children,
@@ -1836,7 +1840,7 @@ pub fn run_pipeline_capture_with_policy(
                 return Err(with_optional_cleanup(canceled.error(None), cleanup));
             }
             let mut pollfds = Vec::new();
-            for fd in [stdout_fd, stderr_fd].into_iter().flatten() {
+            for fd in [stdout_fd, stderr_fd].into_iter().flatten().filter(|_| !capture_limit_hit) {
                 let fd = unsafe { BorrowedFd::borrow_raw(fd) };
                 pollfds.push(revent::PollFd::from_borrowed_fd(fd, revent::PollFlags::IN));
             }
@@ -1876,31 +1880,40 @@ pub fn run_pipeline_capture_with_policy(
 
 pub fn run_capture(invocation: &ProcessInvocation) -> Result<ProcessOutput, RunError> {
     let mut policy = DefaultCancellationPolicy;
-    run_capture_stdio(invocation, false, &mut policy)
+    run_capture_stdio(invocation, false, CAPTURE_LIMIT, &mut policy)
 }
 
 pub fn run_capture_with_stderr(invocation: &ProcessInvocation) -> Result<ProcessOutput, RunError> {
     let mut policy = DefaultCancellationPolicy;
-    run_capture_stdio(invocation, true, &mut policy)
+    run_capture_stdio(invocation, true, CAPTURE_LIMIT, &mut policy)
 }
 
 pub fn run_capture_with_policy(
     invocation: &ProcessInvocation,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
-    run_capture_stdio(invocation, false, policy)
+    run_capture_stdio(invocation, false, CAPTURE_LIMIT, policy)
 }
 
 pub fn run_capture_with_stderr_policy(
     invocation: &ProcessInvocation,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
-    run_capture_stdio(invocation, true, policy)
+    run_capture_stdio(invocation, true, CAPTURE_LIMIT, policy)
+}
+
+pub(crate) fn run_capture_with_limit(
+    invocation: &ProcessInvocation,
+    limit: usize,
+    policy: &mut dyn CancellationPolicy,
+) -> Result<ProcessOutput, RunError> {
+    run_capture_stdio(invocation, true, limit, policy)
 }
 
 fn run_capture_stdio(
     invocation: &ProcessInvocation,
     capture_stderr: bool,
+    limit: usize,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
     let executable = invocation_program(invocation)?;
@@ -1965,10 +1978,14 @@ fn run_capture_stdio(
 
     let status = loop {
         feed_input(&mut input).map_err(abandon)?;
+        // Look before draining, so the drain gets all that an exited child
+        // wrote, and without reaping, so an overflow can still kill its group.
+        let exited = !matches!(identity.observe(), Ok(ChildIdentityObservation::Running));
         if let Some(stdout_fd) = stdout_fd {
             drain_capture_fd(
                 stdout_fd,
                 &mut captured_stdout,
+                limit,
                 &mut capture_limit_hit,
                 group,
                 std::slice::from_ref(&identity),
@@ -1979,6 +1996,7 @@ fn run_capture_stdio(
             drain_capture_fd(
                 stderr_fd,
                 &mut captured_stderr,
+                limit,
                 &mut capture_limit_hit,
                 group,
                 std::slice::from_ref(&identity),
@@ -1989,31 +2007,10 @@ fn run_capture_stdio(
         // Keep the group leader unreaped until cancellation has escalated.
         // Otherwise a leader that exits on the first signal can leave a
         // descendant alive, and its group ID is no longer safe to signal.
-        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed_at.is_some()))
+        if exited
+            && (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed_at.is_some()))
             && let Some((status, usage)) = identity.poll_exit()?
         {
-            if !capture_limit_hit {
-                if let Some(stdout_fd) = stdout_fd {
-                    drain_capture_fd(
-                        stdout_fd,
-                        &mut captured_stdout,
-                        &mut capture_limit_hit,
-                        group,
-                        std::slice::from_ref(&identity),
-                        &mut buf,
-                    );
-                }
-                if let Some(stderr_fd) = stderr_fd {
-                    drain_capture_fd(
-                        stderr_fd,
-                        &mut captured_stderr,
-                        &mut capture_limit_hit,
-                        group,
-                        std::slice::from_ref(&identity),
-                        &mut buf,
-                    );
-                }
-            }
             break process_status(status, 0, &invocation.target, pid, usage);
         }
 
@@ -2047,14 +2044,14 @@ fn run_capture_stdio(
         if let Some(writer) = input.as_ref().and_then(|input| input.writer.as_ref()) {
             pollfds.push(revent::PollFd::new(writer, revent::PollFlags::OUT));
         }
-        if let Some(stdout_fd) = stdout_fd {
+        if let Some(stdout_fd) = stdout_fd.filter(|_| !capture_limit_hit) {
             let stdout = unsafe { BorrowedFd::borrow_raw(stdout_fd) };
             pollfds.push(revent::PollFd::from_borrowed_fd(
                 stdout,
                 revent::PollFlags::IN,
             ));
         }
-        if let Some(stderr_fd) = stderr_fd {
+        if let Some(stderr_fd) = stderr_fd.filter(|_| !capture_limit_hit) {
             let stderr = unsafe { BorrowedFd::borrow_raw(stderr_fd) };
             pollfds.push(revent::PollFd::from_borrowed_fd(
                 stderr,
@@ -2069,17 +2066,16 @@ fn run_capture_stdio(
         }
     };
 
+    policy.process_group_finished(group);
     if capture_limit_hit && cancellation.is_none() {
         return Err(RunError::new(
             "capture-limit",
-            "captured stdout exceeded the capture limit",
+            format!("captured output exceeded the capture limit of {limit} bytes"),
         ));
     }
     if let Some(cancellation) = cancellation {
-        policy.process_group_finished(group);
         return Err(cancellation.error(Some(status)));
     }
-    policy.process_group_finished(group);
     if let Some(error) = completion_error(&status, &[invocation.accepted_exit_codes], false) {
         return Err(error);
     }
@@ -2097,12 +2093,13 @@ fn run_capture_stdio(
 fn drain_capture_fd<M: Borrow<TimedChildIdentity>>(
     fd: RawFd,
     captured: &mut Vec<u8>,
+    limit: usize,
     capture_limit_hit: &mut bool,
     group: ProcessGroup,
     members: &[M],
     buf: &mut [u8],
 ) {
-    loop {
+    while !*capture_limit_hit {
         let fd = unsafe { BorrowedFd::borrow_raw(fd) };
         let Ok(n) = rio::read(fd, &mut *buf) else {
             break;
@@ -2110,10 +2107,7 @@ fn drain_capture_fd<M: Borrow<TimedChildIdentity>>(
         if n == 0 {
             break;
         }
-        if *capture_limit_hit {
-            continue;
-        }
-        if captured.len() + n > CAPTURE_LIMIT {
+        if captured.len() + n > limit {
             *capture_limit_hit = true;
             signal_owned_children(members, group, libc::SIGKILL);
         } else {
@@ -5015,6 +5009,15 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
             return Err(RunError::new("spawn", "child umask requires Linux"));
         }
     }
+    if let Some(bytes) = invocation.address_space {
+        #[cfg(target_os = "linux")]
+        command.child_address_space(bytes);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = bytes;
+            return Err(RunError::new("spawn", "a child address space limit requires Linux"));
+        }
+    }
     Ok(command)
 }
 
@@ -5805,6 +5808,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5999,6 +6003,30 @@ mod tests {
         assert!(!marker.exists(), "capture launched without a reaper reservation");
         run_capture(&invocation).unwrap();
         assert!(marker.exists(), "admitted control did not launch child");
+    }
+
+    #[test]
+    fn capture_overflow_releases_its_process_group() {
+        #[derive(Default)]
+        struct Groups { seen: Option<ProcessGroup>, finished: Option<ProcessGroup> }
+        impl CancellationPolicy for Groups {
+            fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
+                self.seen = Some(group);
+                CancellationDecision::Continue
+            }
+            fn process_group_finished(&mut self, group: ProcessGroup) {
+                self.finished = Some(group);
+            }
+        }
+        let mut invocation = sleep_invocation();
+        invocation.target = b"/bin/sh".to_vec();
+        invocation.argv0 = invocation.target.clone();
+        invocation.argv = vec![b"-c".to_vec(), b"/bin/sleep 0.1; echo over; /bin/sleep 30".to_vec()];
+        let mut policy = Groups::default();
+        let error = run_capture_with_limit(&invocation, 4, &mut policy).unwrap_err();
+        assert_eq!(error.kind, "capture-limit");
+        assert!(policy.seen.is_some());
+        assert_eq!(policy.finished, policy.seen);
     }
 
     #[test]
@@ -6600,6 +6628,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6672,6 +6701,7 @@ mod tests {
                 timeout: None,
                 cpu_max: None,
                 child_umask: None,
+                address_space: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -6807,6 +6837,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
