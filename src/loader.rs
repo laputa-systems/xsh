@@ -1409,7 +1409,10 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
         let original_bytes = bytes.clone();
         let (source_id, mut diagnostics) =
             add_source_bytes(self.sources, &path.to_string_lossy(), bytes);
-        if let Ok(origin) = path.canonicalize() && origin.is_file() {
+        if crate::stdlib::library_by_key(&physical_key).is_none()
+            && let Ok(origin) = path.canonicalize()
+            && origin.is_file()
+        {
             self.sources.record_origin(source_id, origin);
         }
         let text = self
@@ -1524,6 +1527,20 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             };
             match resolution {
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, .. }) => {}
+                Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), .. }) => {
+                    let path = PathBuf::from(library.key);
+                    let target = self.identity_key(library.key, module_roots);
+                    import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
+                    self.load_with_cancellation(
+                        path,
+                        library.key.to_string(),
+                        library.source.as_bytes().to_vec(),
+                        module_roots.to_vec(),
+                        cancellation_requested,
+                    )?;
+                    self.arena.set_use_resolved(use_id, Arc::from(target.as_str()));
+                    import.target = Some(target);
+                }
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(paths), .. }) => {
                     import.resolution = ImportResolution::Missing(Arc::clone(&paths));
                     self.arena.set_use_searched_candidates(use_id, paths);
@@ -1774,6 +1791,8 @@ pub fn module_key(path: &Path) -> String {
 /// input; a candidate that cannot be read is a loading error.
 pub enum UserModuleResolution {
     Standard,
+    /// A library whose source this executable carries, whatever files exist.
+    Library(&'static crate::stdlib::StdlibLibrary),
     Found { path: PathBuf, bytes: Vec<u8> },
     Missing(Arc<[PathBuf]>),
 }
@@ -1835,6 +1854,9 @@ fn resolve_user_module_recording(
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
+    }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots);
     for candidate in &candidates {
         let read = if probes.is_some() {
@@ -1861,6 +1883,31 @@ fn resolve_user_module_recording(
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
 }
 
+/// The embedded source always answers the import. A different file on the search
+/// path is an error, so neither one replaces the other unnoticed.
+fn resolve_library(
+    library: &'static crate::stdlib::StdlibLibrary,
+    candidates: Vec<PathBuf>,
+    mut probes: Option<&mut EntryProbes>,
+) -> Result<ObservedImportResolution, String> {
+    for candidate in candidates {
+        match fs::read(&candidate) {
+            Ok(bytes) if bytes == library.source.as_bytes() => {
+                if let Some(probes) = probes.as_deref_mut() { probes.uncacheable = true; }
+            }
+            Ok(_) => return Err(format!(
+                "`stdlib.{0}` is `stdlib/{0}.xsh` inside this XSH executable, and `{1}` is another module of that name; rename the file",
+                library.name, candidate.display(),
+            )),
+            Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory) => {
+                if let Some(probes) = probes.as_deref_mut() { probes.missing.insert(candidate); }
+            }
+            Err(error) => return Err(format!("`{}`: {error}", candidate.display())),
+        }
+    }
+    Ok(ObservedImportResolution { resolution: UserModuleResolution::Library(library), identity: None })
+}
+
 struct ObservedImportResolution {
     resolution: UserModuleResolution,
     identity: Option<SourceIdentity>,
@@ -1875,6 +1922,9 @@ fn resolve_user_module_observed(
 ) -> Result<ObservedImportResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
+    }
+    if let Some(library) = crate::stdlib::imported_library(path) {
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
     }
     let candidates = resolve_module_path_candidates(importer, path, extra_roots);
     for candidate in &candidates {

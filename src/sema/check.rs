@@ -427,6 +427,8 @@ mod producer_callback_tests;
 mod ordinary_iteration_tests;
 #[cfg(test)]
 mod result_control_tests;
+#[cfg(test)]
+mod return_domain_tests;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;

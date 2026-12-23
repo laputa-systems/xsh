@@ -3997,6 +3997,60 @@
       "boundary": "The model's zero-variable effect bound and singleton filesystem masking path, not inferred effects."
     },
     {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Err receiver raises its nominal error before any arguments execute.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An absent Optional receiver skips all operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failing first operand runs after the receiver and stops subsequent operand evaluation.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reordered named operands preserve their written order after the receiver.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary Result-owned method receives Err as data and evaluates its operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raised Result receiver error uses the nearest try propagation boundary.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
       "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
       "module": "Xsh.Results.Diagnostics",
       "declaration": "Xsh.Results.Diagnostics.result_context_preserves_success",
@@ -16597,6 +16651,114 @@
       "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Null-only return is a closed inferred type.",
+      "boundary": "Ground ordinary return admission; optional payload inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An empty structural record return is a closed inferred type.",
+      "boundary": "Ground ordinary structural return admission, not record schema construction."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested inside a record's list field is not a concrete inferred return.",
+      "boundary": "Finite nested record/list ground return evidence."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A List return domain depends on its element type, not runtime contents.",
+      "boundary": "Ground ordinary List domain; constraint solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An entry proc's value completion requires an explicit return even when the type is underdetermined.",
+      "boundary": "Ordinary entry completion classification is supplied."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unresolved ordinary pure return needs a return annotation.",
+      "boundary": "Already selected ordinary return evidence; recursive inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked explicit Any return is admitted without inferring its domain.",
+      "boundary": "The ordinary authored return must have already passed its own type check."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc with no value completion has Result[Unit, Error].",
+      "boundary": "Ordinary empty completion list and no separately propagated errors."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A sole failure-only completion supplies an error domain and Unit success.",
+      "boundary": "Ordinary ground nominal error; normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failure-only completion does not constrain a separate Int success.",
+      "boundary": "Finite ordinary nominal failure and scalar success completion pair."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Incompatible Int and Str success completions do not produce a common proc result.",
+      "boundary": "Finite ground scalar completion mismatch; general type solving excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result inside an authored optional return stays data, not an automatic failure or nested wrapper.",
+      "boundary": "Ordinary authored Optional Result completion classification using the existing value projection."
+    },
+    {
       "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
       "module": "Xsh.Calls.VariadicLayout",
       "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
@@ -17747,6 +17909,69 @@
       "status": "fragment",
       "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
       "boundary": "Signals are Linux numbers. Runtime agreement, handler installation, thread signal masks and asynchronous delivery lie outside this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bare block preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ground actual type, authored non-Unit Result return."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A tail branch preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ordinary branch type; branch inference and incompatible joins excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct Result-valued tail is retained rather than implicitly nested.",
+      "boundary": "Authored non-Unit Result completion, not inferred returns."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A capturing scope wraps a Result-valued body as data.",
+      "boundary": "Compatible scope error type supplied; propagation and runtime resource management excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raw Result[Int] body in a capture returning a nonnested Result[Int] produces two mismatches.",
+      "boundary": "Ground Int and Error, checker body and outer-value checks."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain Int body fits the capture of Result[Int].",
+      "boundary": "Ground Int and Error, with compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result[Int] body fits a capture of Result[Result[Int]].",
+      "boundary": "Ground nested result data and compatible scope error."
     }
   ],
   "artifact_certificates": [

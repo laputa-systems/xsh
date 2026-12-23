@@ -650,8 +650,25 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .ok()?;
         let mut bindings = Vec::new();
         let mut overrides = Vec::new();
-        if let ArenaExprKind::Field { base, name } = self.program.arena.expr_kind(callee) {
-            let namespace = self
+        let receiver = match self.program.arena.expr_kind(callee) {
+            ArenaExprKind::Field { base, name } => Some((base, name, false)),
+            // An explicit Result hop must propagate the receiver failure before
+            // preparing any named arguments. Optional hops are already guarded
+            // by their enclosing match; retain the existing resource, module,
+            // callable and aggregate receiver paths.
+            ArenaExprKind::NullSafeField { base, name }
+                if !slots.postfix_receivers.contains_key(&base)
+                    && self.bodies.api_calls.get(&id).is_some_and(|plan| plan.receiver.is_some())
+                    && matches!(self.checked_expr_type(base), Some(Type::Result(ok, _))
+                        if matches!(*ok, Type::Str | Type::Bytes | Type::Path | Type::Int
+                            | Type::Float | Type::Regex | Type::Digest)) =>
+            {
+                Some((base, name, true))
+            }
+            _ => None,
+        };
+        if let Some((base, name, guarded_result)) = receiver {
+            let namespace = !guarded_result && (self
                 .resolved_compact_error_family_key(base)
                 .and_then(|key| compact_error_family_info(self.declarations, key))
                 .is_some()
@@ -665,13 +682,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .bodies
                     .resolved_type_expressions
                     .instantiations
-                    .contains_key(&id);
+                    .contains_key(&id));
             if !namespace {
-                // As the checker reads it, a method `Result` does not define is
-                // called on the `Ok` value, so the failure leaves before the arguments run.
+                // Explicit Result hops and implicit calls to methods not
+                // defined on Result use the Ok payload before arguments run.
                 let unwrapped = match self.checked_expr_type(base) {
                     Some(Type::Result(ok, _))
-                        if api_spec()
+                        if guarded_result || api_spec()
                             .method_overloads(crate::modules::MethodReceiver::Result, &name.as_str())
                             .is_none() =>
                     {

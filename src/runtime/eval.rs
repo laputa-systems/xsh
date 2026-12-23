@@ -63,6 +63,8 @@ mod declaration_trace;
 mod statement_cases_tests;
 #[cfg(test)]
 mod result_diagnostics_tests;
+#[cfg(test)]
+mod guarded_postfix_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
@@ -6644,7 +6646,9 @@ impl Evaluator {
             crate::runtime::eval::lower::StdlibLowerLinkage::Local,
             scope,
         )
-        .map_err(|error| compact_build_diagnostic(error, entry_source_id))?;
+        .map_err(|error| {
+            compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
+        })?;
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
         let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
             .and_then(|definition| {
@@ -10448,6 +10452,64 @@ fn compact_build_diagnostic(error: indexed::IrBuildError, entry_source_id: Sourc
         None => format!("indexed IR could not encode `{}`", error.construct),
     };
     compact_lowerability_diagnostic(span, &message, DiagnosticCode::CompactIndexedBuild)
+}
+
+// A standalone top-level reveal is a checker directive. A nested one can
+// obstruct preparation, but preparation still has to report failed builds.
+fn compact_checker_only_build_diagnostic(
+    error: indexed::IrBuildError,
+    entry_source_id: SourceId,
+    program: &ArenaProgram,
+    allow_checker_only: bool,
+) -> Diagnostic {
+    let reveal = if allow_checker_only {
+        error.span.and_then(|blocker| {
+            let function_blocker = error.construct == "full_ir_function_blocker"
+                && error.detail.as_deref() == Some("call `reveal_type`");
+            let statement_blocker = matches!(
+                error.construct,
+                "top_level_boundary_blocker" | "module_top_level_boundary_blocker"
+            );
+            if !function_blocker && !statement_blocker {
+                return None;
+            }
+            (0..program.arena.expr_tags.len()).find_map(|index| {
+                let expr = ExprId::from_index(index);
+                let span = program.arena.expr(expr).span;
+                if span.source_id != blocker.source_id
+                    || !compact_expr_is_reveal_type_call(program, expr)
+                {
+                    return None;
+                }
+                let ArenaExprKind::Call { callee, .. } = program.arena.expr(expr).kind else {
+                    return None;
+                };
+                if function_blocker {
+                    (program.arena.expr(callee).span == blocker).then_some(span)
+                } else {
+                    (blocker.start() <= span.start() && span.end() <= blocker.end()
+                        && blocker != span)
+                        .then_some(span)
+                }
+            })
+        })
+    } else {
+        None
+    };
+    let diagnostic = compact_build_diagnostic(error, entry_source_id);
+    let Some(reveal) = reveal else {
+        return diagnostic;
+    };
+    let blocker = diagnostic.labels[0].span;
+    // A statement blocker can have other unsupported constructs as well.
+    // Keep the original failed-build code, location, and explanation.
+    compact_lowerability_diagnostic(
+        blocker,
+        "cannot prepare code containing a nested `reveal_type`; use a standalone top-level call in `xsht check`",
+        DiagnosticCode::CompactIndexedBuild,
+    )
+    .with_label(crate::diagnostic::Label::secondary(reveal, "checker-only directive"))
+    .with_note(diagnostic.message)
 }
 
 fn compact_lowerability_diagnostic(span: Span, message: &str, code: DiagnosticCode) -> Diagnostic {
