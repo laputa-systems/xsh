@@ -107,9 +107,8 @@ export proc output(
   args: List[Str],
   variables: List[Str] = [],
   input = b"",
-  timeout = 120s,
 ) [process, error] -> Result[Bytes, Error] {
-  let ended = ran(root, args, ["GIT_TERMINAL_PROMPT=0", @variables], input, timeout)?
+  let ended = ran(root, args, ["GIT_TERMINAL_PROMPT=0", @variables], input, 120s)?
   return Err(failed(args[..2].join(" "), ended)) unless ended.status.ok
   Ok(ended.stdout)
 }
@@ -120,9 +119,8 @@ export proc text(
   args: List[Str],
   variables: List[Str] = [],
   input = b"",
-  timeout = 120s,
 ) [process, error] -> Result[Str, Error] {
-  output(root, args, variables, input, timeout)?.utf8()
+  output(root, args, variables, input)?.utf8()
 }
 
 ## The full ID of the commit that a revision names.
