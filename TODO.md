@@ -579,15 +579,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-578 · P3 · Two stream reaper tests fail on macOS
-
-- **Area:** Runtime, process cancellation, macOS
-- **Where:** `failed_reaper_start_keeps_stream_ownership` and `failed_reaper_start_during_stream_construction_still_collects_child` in `src/runtime/process.rs`
-- **Problem:** Both fail in every run of `cargo test -p xsh --lib process::` on macOS arm64 at cfd1eb9e8. Whether the tests or the reaper assume Linux is not known.
-- **Recommendation:** Find out which, together with XSH-522 and XSH-524, which own the same code.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
 
 - **Area:** IR verifier
