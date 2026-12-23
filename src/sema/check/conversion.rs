@@ -226,7 +226,7 @@ impl Checker {
             if let Some(existing) = self.local_inference.conversions.iter_mut().find(|existing| existing.owner == pending.owner && existing.span == span) { *existing = pending; }
             else { self.local_inference.conversions.push(pending); }
         } else if !self.publish_conversion(&from, &to, span) {
-            return to;
+            return if matches!(to, Type::Optional(_)) { Type::Invalid } else { to };
         }
         let reported = self.diagnostics.len();
         let deferred = self.deferred_effect_checks.len();
