@@ -387,7 +387,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
-                call.resume_context(&mut evaluator);
+                call.resume_context(&mut evaluator, &producer.header);
                 // The body is on the call path only while it runs: a suspended
                 // producer must not appear in tracebacks of its consumer.
                 evaluator.push_producer_traceback_frame(producer);
@@ -502,7 +502,7 @@ impl Evaluator {
                     )
                     .with_span(span)
                 })?;
-                call.resume_context(&mut evaluator);
+                call.resume_context(&mut evaluator, &producer.header);
                 evaluator.push_producer_traceback_frame(producer);
                 let mut frames = ExplicitFrames::new(&mut evaluator, program.as_ref());
                 frames.run_cancelled_producer(call, span)

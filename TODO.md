@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-225 · P1 · Binding publication copies whole values, so top-level collection growth can be quadratic
-
-- **Area:** Runtime, performance
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`step_statements` publication before a statement) and `assign_binding_identity` in `src/runtime/eval.rs`
-- **Problem:** Appends to a list variable are linear inside procedures and at top level when the loop body's statements read only slots (`items = items.push(i)`, `.extend`, `+`, `+=`: -99% instructions at 8,000 and 16,000 appends). A top-level loop statement that may read published bindings (a call such as `items.push(line.trim())` or `x = x + f(i)`, a method other than `push`/`extend`, `print`, `run`, a pipeline or a `match`) still publishes the changed list first, and publishing converts and copies the whole list, so such loops stay quadratic (8,000 appends with a `match` in the body: 11.0 G instructions).
-- **Recommendation:** Owner steering (2026-12-05) makes this a primary architecture task: remove the synchronization and conversion between indexed slots and published bindings instead of adding more guarded fast paths. Compare three designs: selective publication from verified read sets; collection representations shared across both sides so publication does not rebuild lists and records; and one canonical binding representation with indexed access. The third is the most promising and the hardest to integrate. Preserve aliasing, captured writes, resource ownership, context-scope checks, signal observations, failed-assignment atomicity (`29cdb0153`) and cleanup. Acceptance: ordinary collection construction scales linearly with calls, branches, `match` and transformations in the loop body. Keep `tests/xsh/list-append-top-level-aliasing.xsh` passing and add those scaling cases. Top-level maps and sets grow linearly since `6327463e8` (`table = table.set(k, v)`, `table[k] = v`, `seen = seen.add(x)` and path assignments write through the binding store); a map spread `table = {...table, [k]: v}` still copies by its semantics, and a map or set that holds callables still copies on each write. Hooked top-level growth is linear since `6cb41a7d6`; growth under trace or inside a context scope still copies. Acceptance (2026-12-05 supplement): a generated inventory at N, 2N and 4N rows (N = 2,000): each row has an ID, a kind, a whitespace-padded label and a value; the loop trims, calls a typed helper, branches or matches on kind, appends the transformed record, and keeps one midway snapshot used after completion. Top-level, procedure, callback and stream forms; exact records, order, count, digest and snapshot; absolute CPU and allocation growth must be linear in the mixed form, not only in a `push`-only loop. Existing aliasing, capture, failed-assignment atomicity and scope tests stay the semantic guardrails.
-- **Fix with:** make-it-fast
-- **Effort:** L
-
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
@@ -102,35 +93,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Effort:** L
 
 ```xsh
-type S = {n: Int, items: List[Int], names: Map[Int]}
-
-pure add(state: S, i: Int) -> S {
-  var r = state
-  r.items += [i]
-  r.n += 1
-  r
-}
-
-pure add_name(state: S, i: Int) -> S {
-  var r = state
-  r.names[f"k{i}"] = 1
-  r
-}
-
-pure inner(state: S, i: Int) -> S {
-  add(state, i)
-}
-
-let size = args[0].parse_int() ?? 1000
-let mode = args[1]
-var s = S(n: 0, items: [], names: {})
-for i in range(size) {
-  if mode == "list" { s = add(s, i) } else if mode == "map" { s = add_name(s, i) } else { s = inner(s, i) }
-}
-print f"{s.n}"
-```
-
-```xsh
 if true {
   var levels = []
   print f"{levels.len()}"
@@ -166,15 +128,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-556 · P2 · Threading a record through a pure function at script level copies its list and map fields on every call
-
-- **Area:** Runtime · value ownership
-- **Where:** record field compound assignment (`r.items += [i]`, `r.names[k] = v`) on a record passed into a `pure` function and returned, called as `s = f(s)`
-- **Problem:** Inside a function `s = f(s)` now gives the callee the only reference (`src/runtime/eval/indexed/full/hand_over.rs`), and a checked map or list that has one entry replaced is not read again, so the threading is linear there. At script level `s` is a published binding and is still copied on every call, so the repro below stays quadratic. Repro (`xsh cow.xsh -- N list|map|inner`):
-- **Recommendation:** Extend the hand-over to script-level slots once XSH-225 has one binding representation. `tests/xsh/state-hand-over.xsh` holds the aliasing cases any extension has to keep.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
 - **Area:** Runtime · calls
@@ -200,6 +153,15 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. A Linux fixture verifies that both cases stay current after simulated eviction and that changed evidence is still stale. It did not exercise Kache on macOS.
 - **Recommendation:** Qualify macOS arm64 with normal Kache collection enabled. Run two Rust harness cases in one gate (for example, test-core-unit and test-ambient-fs-policy), verify that the later Cargo step evicts the first original executable, and confirm both cases show current in that scope's `--status`. A run without an observed eviction does not qualify the original incident.
 - **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-225 · P3 · Three ways of growing a collection still copy it on every step
+
+- **Area:** Runtime, performance
+- **Where:** `only_reader_is_owner` in `src/runtime/eval/indexed/full/hand_over.rs`; `take_root_value` and `update_root_container` in `src/runtime/eval/lowered_run/indexed_run/driver.rs`
+- **Problem:** The binding store owns every script variable and ordinary growth is linear (`tests/xsh/script-variable-ownership.xsh`). Three forms still copy the collection on each step. (1) `s = f(s)` at script level when any function captures `s` or the script has a top-level `defer`: that code could read `s` while `f` holds it (4,000 record appends: 615 M instructions, 102 M without the capture). (2) `S(items: state.items.push(i))`, where the list is read from a field of a record that is still held (597 M). (3) A collection local to a function, grown inside an `env` or `cd` block of that function (891 M). A script list, map or set that holds callables also copies on each write.
+- **Recommendation:** Measure whether fleet scripts use these forms before changing them. For (1), a proof that `f` calls nothing that captures `s` would be enough; do not leave the variable readable without a value.
+- **Fix with:** make-it-fast
 - **Effort:** M
 
 ### XSH-234 · P3 · Coverage still sends four route families to frames

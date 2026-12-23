@@ -1725,14 +1725,24 @@ waits, cancellation, and detached reaping. `src/runtime/signal.rs` records
 signals in the handler; the evaluator interprets them at checkpoints. Process
 groups are the unit of cancellation.
 
-Top-level statements read indexed frame slots. Name scopes resolve through
-binding identities to the published values. A root assignment publishes its
-result before the next instruction, including cleanup or unwind. When a
-capture writes through the store, the root frame refreshes its slots before
-resuming. Procedure captures, script stream pulls and cancellation read the
-same published bindings. A signal hook snapshots bindings at registration.
-Workers and dynamically loaded modules start with a shared binding map and
-copy it on a write.
+The binding store owns the value of every script variable. A frame that names
+script variables (a top-level statement, a signal hook, a function or a
+stream producer) binds them to its slots through one table, and each slot
+shares the stored value. An assignment to a bound slot writes the store
+before the next instruction, including cleanup or unwind. When another frame
+has written the store, the running frame refreshes its slots before resuming.
+Before a frame calls a `proc` or pulls a stream, it gives up the
+collections its slots share, so the code it runs can change them in place;
+the store stays complete, since a cancelled stream or a `defer` can read it
+at any cleanup. A signal hook snapshots bindings at registration. Workers and
+dynamically loaded modules start with a shared binding map and copy it on a
+write.
+
+`s = step(s)` hands the callee the only reference to `s`, also when `s`
+is a script variable. The binding then has no value until the assignment, so
+`hand_over.rs` allows this only where nothing can read it in between: no
+function captures the variable and the script registers no top-level
+`defer`. An interactive session never does it.
 
 A root list assignment keeps the evaluated prefix alive while its arguments
 run. A self-append computes the suffix through ordinary list dispatch and

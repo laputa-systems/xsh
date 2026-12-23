@@ -1643,7 +1643,6 @@ enum FrameContinuation {
     BreakLoop { transfers_resource: bool },
     RetryDelay(Box<RetryFrameState>, Box<FrameContinuation>),
     Yield {
-        span: Span,
         transfers_resource: bool,
     },
     YieldDelegate {
@@ -3172,8 +3171,11 @@ impl<'p> CallFrame<'p> {
         self.function_view(span)?.header().map_err(|error| indexed_error(error, span))
     }
 
-    pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator) {
+    /// Prepares the frame of a producer to run again. Its captures were just
+    /// read from the binding store.
+    pub(super) fn resume_context(&mut self, evaluator: &mut Evaluator, header: &FunctionHeader) {
         ScopeRestores::outermost(&mut self.work).swap(evaluator);
+        evaluator.bind_captured_variables(&header.captures, &mut self.slots);
     }
 
     fn owns_scope(&self) -> bool {
@@ -3385,11 +3387,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
         }
         if let Some(suspension) = self.suspended.take() {
-            let state = self
-                .calls
-                .pop()
-                .expect("suspended producer frame")
-                .into_state();
+            let mut call = self.calls.pop().expect("suspended producer frame");
+            self.evaluator.lend_root_slots(&mut call.slots);
+            self.evaluator.unbind_root_slots(&call.slots);
+            let state = call.into_state();
             return match suspension {
                 ProducerSuspension::Yielded(value) => ProducerStep::Yielded { value, state },
                 ProducerSuspension::Delegated { value, span } => {
@@ -4010,15 +4011,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     fn discard_calls(&mut self) {
         while let Some(mut call) = self.calls.pop() {
-            if matches!(call.owner, FrameOwner::Function(..))
-                && let Ok(header) = call.function_header(call.call_span)
-            {
-                let _ = self.evaluator.write_back_lowered_captures(
-                    &header,
-                    &call.slots,
-                    call.call_span,
-                );
-            }
+            if matches!(call.owner, FrameOwner::Function(..)) { self.evaluator.unbind_root_slots(&call.slots); }
             // Forced discard skips user defers but still closes inner owned
             // scopes before restoring each evaluator context in lexical order.
             for work in call.work.drain(..).rev() {
@@ -4275,47 +4268,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .ok_or_else(|| RuntimeError::new("indexed-ir", "checked omitted argument has no prepared default").with_span(span))
     }
 
-    fn publish_caller_bindings(
-        &mut self,
-        index: usize,
-        span: Span,
-    ) -> Result<(), RuntimeError> {
-        match self.calls[index].owner {
-            FrameOwner::Block { .. } => {
-                let call = &mut self.calls[index];
-                self.evaluator
-                    .sync_indexed_root_slots(&mut call.slots, span)
-            }
-            FrameOwner::Function(..) => {
-                let header = self.calls[index].function_header(span)?;
-                self.evaluator
-                    .write_back_lowered_captures(header, &self.calls[index].slots, span)
-            }
+    /// Lets code about to run change the collections this frame shares with the
+    /// binding store. Only this program's functions can name its variables.
+    fn lend_caller_bindings(&mut self, index: usize) {
+        let call = &mut self.calls[index];
+        if call.execution.program().has_captured_variables() {
+            self.evaluator.lend_root_slots(&mut call.slots);
         }
     }
 
-    fn refresh_caller_bindings(
-        &mut self,
-        index: usize,
-        span: Span,
-    ) -> Result<(), RuntimeError> {
-        match self.calls[index].owner {
-            FrameOwner::Block { .. } => {
-                let call = &mut self.calls[index];
-                self.evaluator
-                    .sync_indexed_root_slots(&mut call.slots, span)
-            }
-            FrameOwner::Function(..) => {
-                let header = self.calls[index].function_header(span)?;
-                if !header.captures.iter().any(|capture| capture.mutable) {
-                    return Ok(());
-                }
-                let header = Arc::clone(header);
-                let call = &mut self.calls[index];
-                self.evaluator
-                    .refresh_mutable_lowered_captures(&header, &mut call.slots, span)
-            }
-        }
+    fn refresh_caller_bindings(&mut self, index: usize, span: Span) -> Result<(), RuntimeError> {
+        self.evaluator.sync_indexed_root_slots(&mut self.calls[index].slots, span)
     }
 
     fn push_resolved_target(
@@ -4329,7 +4292,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if let CallArguments::Values(values) = &mut arguments {
             self.retain_cross_program_arguments(index, &resolved, values, span)?;
         }
-        self.publish_caller_bindings(index, span)?;
         if resolved.kind == CallableKind::Stream {
             let CallArguments::Values(values) = arguments else {
                 unreachable!("a stream call takes unbound arguments")
@@ -4375,6 +4337,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
             return Ok(());
+        }
+        if resolved.kind == CallableKind::Proc {
+            self.lend_caller_bindings(index);
         }
         self.push_call_in_owner(index, resolved, arguments, span, Some(next))
     }
@@ -4557,7 +4522,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 StaticArgument::DynamicDefault(_) => unreachable!("a target in this program has its defaults"),
             }
         }
-        self.publish_caller_bindings(index, site.span)?;
         let result = self.run_leaf(resolved, CallArguments::Values(values), row, site.span);
         if self.calls.len() == index + 1 {
             self.refresh_caller_bindings(index, site.span)?;
@@ -5153,10 +5117,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !matches!(call.slots.get(slot)?, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::Map(_)
                 | LoweredValue::Set(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_))
             || call.execution.program().has_scheme_callable_values()
-            || self.evaluator.indexed_root_binds(&call.slots, slot)
             || self.slot_take_blocked(index, slot, span)
         {
             return None;
+        }
+        if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot) {
+            return self.evaluator.take_root_value(&mut self.calls[index].slots, slot);
         }
         Some(std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit))
     }
@@ -5618,6 +5584,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         } else {
             self.evaluator.retain_call_binding_namespace(namespace)
         };
+        self.evaluator.bind_captured_variables(&header.captures, &mut slots);
         self.calls.push(CallFrame {
             owner: FrameOwner::Function(function, kind),
             producer: false,
@@ -5721,7 +5688,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     }
 
     fn damaged_root(&self, index: usize) -> Option<&crate::runtime::eval::IndexedRootSlots> {
-        self.evaluator.indexed_root_slots.as_ref().filter(|root| !root.faults.is_empty()
+        self.evaluator.indexed_root_slots.as_deref().filter(|root| !root.faults.is_empty()
             && root.address == self.calls[index].slots.as_ptr() as usize)
     }
 
@@ -7711,10 +7678,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 transfers_resource,
             }
         } else {
-            FrameContinuation::Yield {
-                span,
-                transfers_resource,
-            }
+            FrameContinuation::Yield { transfers_resource }
         };
         self.push_expr(index, value, span, continuation);
         Ok(())
@@ -8365,7 +8329,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let Some(input) = plan.prepare_input(caller.program(), &self.calls[index].slots)? else {
             return Ok(Some(next));
         };
-        self.publish_caller_bindings(index, span)?;
         self.check_call_depth(plan.function, span)?;
         self.evaluator.validate_unused_scalar_captures(&plan.header, span)?;
         let name = caller.program().function_view_at(plan.index).expect("scalar call target is a verified function")
@@ -11763,7 +11726,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 transfers_resource,
             } => match value {
                 FrameValue::Value(value) => {
-                    self.publish_caller_bindings(index, span)?;
                     if transfers_resource {
                         let producer_scope = self.calls[index].scope_id;
                         let consumer_scope = self
@@ -11785,13 +11747,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     return self.complete_call(index, StmtFlow::Propagate(value));
                 }
             },
-            FrameContinuation::Yield {
-                span,
-                transfers_resource,
-            } => match value {
+            FrameContinuation::Yield { transfers_resource } => match value {
                 FrameValue::Value(value) => {
                     self.check_context_scope_value_escape(index, &value)?;
-                    self.publish_caller_bindings(index, span)?;
                     if transfers_resource {
                         let producer_scope = self.calls[index].scope_id;
                         let consumer_scope = self
@@ -12200,12 +12158,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         span: Span,
         action: impl FnOnce(&mut Evaluator) -> Result<(), RuntimeError>,
     ) -> Result<(), RuntimeError> {
-        let publication = self.publish_caller_bindings(index, span);
-        let publication_traceback = if publication.is_err() {
-            self.evaluator.pending_traceback.take()
-        } else {
-            None
-        };
         let cancellation = action(self.evaluator);
         let action_traceback = if cancellation.is_err() {
             self.evaluator.pending_traceback.take()
@@ -12220,7 +12172,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let mut failure = CleanupFailures::default();
         for (result, traceback) in [
-            (publication, publication_traceback),
             (cancellation, action_traceback),
             (refresh, refresh_traceback),
         ] {
@@ -12343,7 +12294,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     self.evaluator
                         .service_pending_signal(active.span)?;
                     let consumer_span = active.span;
-                    self.publish_caller_bindings(index, consumer_span)?;
+                    self.lend_caller_bindings(index);
                     let item = {
                         let mut streams = state
                             .streams
@@ -12574,10 +12525,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let consumes_stream = name == "collect"
             && values.is_empty()
             && matches!(&receiver, LoweredValue::Stream(_));
-        if consumes_stream {
-            self.publish_caller_bindings(index, span)?;
-        }
         let result = if consumes_stream {
+            self.lend_caller_bindings(index);
             let program = std::ptr::from_ref(self.calls[index].execution.program()) as usize;
             StreamConsumerGuard::new(self.evaluator, program).eval_indexed_method_dispatch(receiver, name, values, span)
         } else {
@@ -13228,11 +13177,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let mut call = self.calls.pop().expect("active indexed frame");
         let is_function = matches!(call.owner, FrameOwner::Function(..));
-        if let Some(header) = header {
-            let _ =
-                self.evaluator
-                    .write_back_lowered_captures(&header, &call.slots, call.call_span);
-        }
+        if is_function { self.evaluator.unbind_root_slots(&call.slots); }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
             && error.propagated
@@ -13439,9 +13384,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             Err(error)
         });
-        let write_back =
-            self.evaluator
-                .write_back_lowered_captures(&header, &call.slots, call.call_span);
+        self.evaluator.unbind_root_slots(&call.slots);
         if let Err(error) = &value
             && error.abort.is_none()
             && error.propagated
@@ -13465,10 +13408,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 Err(error)
             }
-            Ok(value) => match write_back {
-                Err(error) => Err(error),
-                Ok(()) => cleanup.map(|()| value),
-            },
+            Ok(value) => cleanup.map(|()| value),
         };
         if let Some(guards) = &mut call.namespace_guards {
             drop(guards.binding_namespace.take());
@@ -14205,22 +14145,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.cancel_stream_with_bindings(index, &mut state.stream, span)?;
                 return Ok(());
             }
-            let publish = match self.calls[index].work.last() {
+            let observed = match self.calls[index].work.last() {
                 Some(FrameWork::ForStream(state)) => {
                     self.evaluator.stream_pull_observes_bindings(&state.stream)
                 }
                 _ => unreachable!("stream loop work is on top"),
             };
-            if publish && let Err(error) = self.publish_caller_bindings(index, span) {
-                self.pop_for_stream(index);
-                return Err(error);
+            if observed {
+                self.lend_caller_bindings(index);
             }
             let fast_pattern_eligible = match self.calls[index].work.last() {
                 Some(FrameWork::ForStream(state)) => state.fast_pattern_eligible,
                 _ => false,
             };
             if fast_pattern_eligible
-                && !publish
+                && !observed
                 && !self.evaluator.force_frames
                 && self.evaluator.route_witness_sink.is_none()
                 && self.evaluator.coverage.is_none()
@@ -14238,7 +14177,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Some(FrameWork::ForStream(state)) => StreamConsumerGuard::new(self.evaluator, program).stream_next(&mut state.stream, span),
                 _ => unreachable!("stream loop work is on top"),
             };
-            if publish && let Err(error) = self.refresh_caller_bindings(index, span) {
+            if observed && let Err(error) = self.refresh_caller_bindings(index, span) {
                 self.pop_for_stream(index);
                 return Err(error);
             }
@@ -14341,9 +14280,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if self.evaluator.shutting_down() {
             return self.leave_work_list(index, state, Ok(()));
         }
-        if let Err(error) = self.publish_caller_bindings(index, span) {
-            return self.leave_work_list(index, state, Err(error));
-        }
         let advanced = {
             let call = &self.calls[index];
             state.list.advance(self.evaluator, &call.slots)
@@ -14436,7 +14372,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 pipeline.finish(evaluator, None)
             });
         }
-        self.publish_caller_bindings(index, span)?;
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
@@ -14531,7 +14466,6 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return Err(error);
         }
-        self.publish_caller_bindings(index, span)?;
         let pulled = {
             let call = &mut self.calls[index];
             let program = std::ptr::from_ref(call.execution.program()) as usize;
@@ -16414,7 +16348,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
 
     #[test]
     fn failed_root_refresh_runs_defer_and_returns_error_once() {
-        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        use crate::runtime::eval::{Binding, RootBinding, RuntimeBindingIdentity};
         crate::runtime::eval::run_eval(|| {
             let (program, source_id) = full_program("proc consume(n: Int, m: Int) { defer { print \"cleanup\" }; defer { print $m }; defer { print $n }; print $n }\n");
             program.symbol_owner().with_current(|| {
@@ -16438,12 +16372,8 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                     let store = Arc::make_mut(&mut eval.binding_values);
                     store.insert(identity.clone(), Binding { value: LoweredValue::Int(2), revision: 0, mutable: true });
                     let index = store.get_index_of(&identity).unwrap();
-                    eval.indexed_root_slots = Some(IndexedRootSlots {
-                        faults: Vec::new(),
-                        address: frames.calls[0].slots.as_ptr() as usize, scope_revision: eval.scope_write_revision,
-                        bindings: vec![Some(RootBinding { identity: identity.clone(), kind: LoweredType::Int,
-                            index, keys_revision: eval.binding_keys_revision, write_revision: 0 })],
-                    });
+                    eval.bind_root_slots(&frames.calls[0].slots, vec![Some(RootBinding { identity: Arc::new(identity.clone()), kind: LoweredType::Int,
+                            index, keys_revision: eval.binding_keys_revision, write_revision: 0, unsettled: false })]);
                     let store = Arc::make_mut(&mut eval.binding_values);
                     if missing {
                         store.swap_remove(&identity);
@@ -16484,7 +16414,7 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
 
     #[test]
     fn root_refresh_reports_each_changed_failure_and_rearms_on_assignment() {
-        use crate::runtime::eval::{Binding, IndexedRootSlots, RootBinding, RuntimeBindingIdentity};
+        use crate::runtime::eval::{Binding, RootBinding, RuntimeBindingIdentity};
         crate::runtime::eval::run_eval(|| {
             let (program, source_id) = full_program("proc consume(n: Int, m: Int) { print $n $m }\n");
             program.symbol_owner().with_current(|| {
@@ -16500,14 +16430,11 @@ pure main() -> Str { extract("aa") + ":" + extract("b") }
                     };
                     let (index, _) = Arc::make_mut(&mut evaluator.binding_values).insert_full(identity.clone(),
                         Binding { value: LoweredValue::Bool(false), revision: 1, mutable: true });
-                    bindings.push(Some(RootBinding { identity: identity.clone(),
-                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0 }));
+                    bindings.push(Some(RootBinding { identity: Arc::new(identity.clone()),
+                        kind: LoweredType::Int, index, keys_revision: evaluator.binding_keys_revision, write_revision: 0, unsettled: false }));
                     identities.push(identity);
                 }
-                evaluator.indexed_root_slots = Some(IndexedRootSlots {
-                    faults: Vec::new(),
-                    address: slots.as_ptr() as usize, scope_revision: evaluator.scope_write_revision, bindings,
-                });
+                evaluator.bind_root_slots(&slots, bindings);
                 let refresh = |eval: &mut Evaluator, slots: &mut [LoweredValue]| {
                     eval.scope_write_revision += 1;
                     eval.update_root_refresh_pending();
@@ -16838,6 +16765,8 @@ proc parent() {
                     .expect("child captures checks")
                     .slot;
                 frames.calls[1].slots[child_capture] = LoweredValue::Int(1);
+                frames.evaluator.publish_indexed_root_assignment(&mut frames.calls[1].slots, child_capture, span)
+                    .expect("child assignment reaches its binding");
 
                 frames
                     .evaluator

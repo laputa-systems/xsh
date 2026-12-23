@@ -63,12 +63,11 @@ find here. Write a shell-to-XSH porting guide beside
 | Type and semantic correctness | XSH-481, XSH-376 |
 | Runtime integrity | XSH-465, XSH-380, XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
-| Performance | XSH-225, XSH-191, XSH-483 |
+| Performance | XSH-191, XSH-483 |
 | Tooling and formal verification | XSH-443, XSH-149 |
 
-XSH-225 (quadratic collection growth) and XSH-273 (fast-path and ordinary
-evaluation disagree) lead. These tickets are also the groundwork for
-[native compilation](#campaign-native-compilation); see its prerequisites.
+XSH-273 (fast-path and ordinary evaluation disagree) leads. These tickets are
+also the groundwork for [native compilation](#campaign-native-compilation); see its prerequisites.
 
 The phase ends at a qualified revision on which every known Linux-relevant P1
 and P2 semantic and runtime-integrity defect is resolved, each deferred platform
@@ -178,7 +177,7 @@ this is not a release qualification.
 **Owner steering for the next phase (2026-12-05).** Prefer structural improvements that remove machinery over narrow fast paths. Planned split: module preparation and reusable artifacts about 35%, binding and value representation 30%, general calls, expressions and pipelines 20%, profiler fidelity and qualification 15%. Defer specialist utility tuning, scheduler redesign (XSH-192) and marginal instruction-count reductions. Instruction counts are supplementary evidence; results qualify on shipping products in a quiet timing window. Keep the scoreboard's primary targets open and specialist applications separately budgeted. In order:
 
 1. **Persistent verified prepared programs (XSH-229), landed in `4c98de932`; not yet qualified.** Default on under the user cache directory; `XSH_PREPARED_CACHE=off` keeps fresh-source rows. A hit still loads and parses the source closure, digests it, decodes the image and runs the full verifier. `module.load` is not covered yet (lane 40). The landing's numbers are verification-build instruction and task-clock counts; the macOS runtime-identity path (Mach-O `LC_UUID`) passed on native macOS arm64 at `0a2154958` (macOS 27.2.1, verification build: its unit test, the seven `prepared_cache` and three `module_resolution` integration tests, and an end-to-end pass over first store, unrewritten hit, edit and restore, four kinds of damage, off, the default `~/Library/Caches/xsh/prepared` directory and a copied binary; a hit ran 299M instructions against 624M off and 716M cold). Qualify on shipping products per the supplement before any headline claim. The module error contract stays (D5, XSH-233).
-2. **Binding publication architecture (XSH-225).** Compare selective publication from verified read sets, shared collection representations, and one canonical binding representation with indexed access. Acceptance is linear collection construction with calls, branches, `match` and transformations in the loop body. The ticket's mixed-inventory workload is the acceptance.
+2. **Binding publication architecture (XSH-225), landed.** Of selective publication, shared collection representations and one canonical binding representation with indexed access, the last was built: the binding store owns each script variable and every frame binds its slots to it ([architecture](ARCHITECTURE.md#runtime-design)). The mixed-inventory workload is linear in its top-level, procedure, callback and stream forms (`tests/xsh/script-variable-ownership.xsh`). XSH-225 keeps the forms that still copy.
 3. **Observer route fidelity (XSH-234).** Profile and trace observation no longer change execution routes, and since lane 79 coverage keeps the statement driver, inline expressions, straight-line scalar plans and pipeline scalars; four route families still fall back to frames under coverage (XSH-234). Required attribution stays in `xsht`; hardware counters stay optional.
 4. **Natural abstraction.** Common typed execution machinery for procedures, pure functions, callbacks and stages. Report absolute performance of both helper and direct forms; the ratio alone does not judge a change. Include the live operational contexts of XSH-240.
 5. **Verified execution boundary (XSH-235).** Make payload/store provenance a type invariant; focused formal work only on boundaries that justify unchecked access, publication elision, prepared-program reuse and ownership transfer. The language definition is a separate campaign, not part of this item: see **Language definition in Lean** under [Status](#status).
@@ -1669,7 +1668,6 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-225: quadratic collection growth | A canonical value and storage model |
 | XSH-273: execution routes disagree | Backend-independent observable semantics |
 | XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
@@ -1680,12 +1678,11 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 XSH-273 shows the risk: routes already disagree on tracebacks, resource
 lifetimes, method observations and call-depth limits, and a further backend
-would multiply that. Judge the XSH-225 redesign by whether it removes the
-quadratic behavior and also by whether its storage model suits native
-compilation. The interpreter and the compiler may use different physical
+would multiply that. The binding store owns every script variable, so
+compiled code has one place to read and write it. The interpreter and the
+compiler may use different physical
 representations, but they must agree on value identity, mutation, aliasing,
-ownership and publication. Do not run another campaign of interpreter-only fast
-paths around the current slot and binding split.
+ownership and publication.
 
 Keep investing in typed intermediate representations, canonical storage, static
 callable identities, accurate semantic summaries, allocation elimination and
@@ -1798,7 +1795,7 @@ These come from the campaign but are language design, each needing its own RFC:
   checks. Do not add a Rust-style borrow checker to ordinary XSH. Include
   in-place reuse in the style of Koka's Perceus and FBIP work: an update to a
   collection that has one owner mutates its storage instead of copying it,
-  with no observable difference. XSH-225's storage model must allow this.
+  with no observable difference. The binding store allows this.
 
 ### Principles
 
@@ -2077,11 +2074,11 @@ Why not now:
 - The runtime is larger than the frontend and stays in Rust, so the port would not remove
   the Rust toolchain from the build.
 - [XTS](https://github.com/laputa-systems/xts) already is a compiler written in XSH and finds
-  the same deficiencies, XSH-556 among them.
+  the same deficiencies.
 
 Revisit its viability when all of these hold:
 
-1. The [stabilization phase](#status) has ended, and XSH-225 and XSH-556 are fixed.
+1. The [stabilization phase](#status) has ended.
 2. [Native compilation](#campaign-native-compilation) is qualified on fleet workloads.
 3. The natively compiled XSH lexer agrees with the Rust lexer on the whole corpus at a speed
    close enough to replace it.

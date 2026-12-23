@@ -140,18 +140,10 @@ impl Evaluator {
             }
             slots[slot.slot] = Self::share_indexed_root_value(value);
             if slot.mutable {
-                crate::runtime::eval::RootBinding::track(&mut bindings, slot, identity, &self.binding_values, self.binding_keys_revision, binding.revision);
+                crate::runtime::eval::RootBinding::track(&mut bindings, slot, identity, &self.binding_values, self.binding_keys_revision);
             }
         }
-        let previous_root_slots = self
-            .indexed_root_slots
-            .replace(super::super::super::IndexedRootSlots {
-                faults: Vec::new(),
-                address: slots.as_ptr() as usize,
-                scope_revision: self.scope_write_revision,
-                bindings,
-            });
-        self.root_refresh_pending = false;
+        self.bind_root_slots(&slots, bindings);
         let result = (|| {
             let row = view
                 .decode_payload(&execution, payload)
@@ -400,7 +392,7 @@ impl Evaluator {
                         lowered_value_from_runtime_any(&value)
                             .expect("compound assignment results are lowerable")
                     };
-                    self.assign_binding_identity(&identity, value, span)?;
+                    self.assign_binding_identity(&identity, crate::runtime::eval::lowered_ops::stored_binding_value(value), span)?;
                     Flow::Continue(Value::Unit)
                 }
                 DriverPayloadView::LetRecord {
@@ -537,8 +529,8 @@ impl Evaluator {
             Ok(Some(flow))
         })();
         let publication = self.sync_indexed_root_slots(&mut slots, call_span);
-        self.indexed_root_slots = previous_root_slots;
-        self.update_root_refresh_pending();
+        self.settle_root_bindings(&slots);
+        self.unbind_root_slots(&slots);
         match (result, publication) {
             (Err(error), _) => Err(error),
             (Ok(_), Err(error)) => Err(error),
@@ -598,7 +590,7 @@ impl Evaluator {
             && binding.write_revision == stored.revision
             && (Arc::ptr_eq(items, &prefix)
                 || (matches!(&slots[slot], LoweredValue::SharedList(current) if Arc::ptr_eq(current, &prefix))
-                    && self.binding_graph_edges.contains_key(&binding.identity)))
+                    && self.binding_graph_edges.contains_key(binding.identity.as_ref())))
         {
             slots[slot] = LoweredValue::List(Vec::new());
             if !has_edges && Arc::ptr_eq(items, &prefix) {
@@ -614,7 +606,7 @@ impl Evaluator {
                     }
                     if !edges.is_empty() {
                         let graph = Arc::make_mut(&mut self.binding_graph_edges);
-                        let targets = graph.entry(binding.identity.clone()).or_default();
+                        let targets = graph.entry(binding.identity.as_ref().clone()).or_default();
                         for edge in edges {
                             if let Err(index) = targets.binary_search(&edge) { targets.insert(index, edge); }
                         }
@@ -655,7 +647,7 @@ impl Evaluator {
         let handle = match &mut self.indexed_root_slots {
             Some(root) if root.address == slots.as_ptr() as usize && root.scope_revision == self.scope_write_revision => {
                 root.bindings.get_mut(slot).and_then(Option::as_mut)
-                    .filter(|binding| !self.binding_graph_edges.contains_key(&binding.identity))
+                    .filter(|binding| !self.binding_graph_edges.contains_key(binding.identity.as_ref()))
                     .and_then(|binding| {
                         let handle = binding.store_index(&self.binding_values, self.binding_keys_revision)?;
                         let (_, stored) = self.binding_values.get_index(handle)?;
@@ -712,6 +704,7 @@ impl Evaluator {
         })
     }
 
+    /// Stores what a statement assigned to `slot` in the binding it is bound to.
     pub(super) fn publish_indexed_root_assignment(
         &mut self, slots: &mut [LoweredValue], slot: usize, span: Span,
     ) -> Result<(), RuntimeError> {
@@ -748,7 +741,13 @@ impl Evaluator {
             return Ok(());
         }
         let identity = binding.identity.clone();
-        let value = crate::runtime::eval::lowered_ops::stored_binding_value(std::mem::replace(&mut slots[slot], LoweredValue::Unit));
+        binding.unsettled = matches!(stored.value, LoweredValue::UnavailableBinding);
+        let value = std::mem::replace(&mut slots[slot], LoweredValue::Unit);
+        let value = if binding.unsettled {
+            Self::share_indexed_root_value(value)
+        } else {
+            crate::runtime::eval::lowered_ops::stored_binding_value(value)
+        };
         slots[slot] = value.clone();
         self.assign_binding_identity(&identity, value, span)?;
         let root = self.indexed_root_slots.as_mut().expect("assignment retains the driver frame");
@@ -758,6 +757,97 @@ impl Evaluator {
         if current { root.scope_revision = self.scope_write_revision; }
         self.root_refresh_pending = !current || !root.faults.is_empty();
         Ok(())
+    }
+
+    pub(in crate::runtime::eval) fn bind_root_slots(
+        &mut self, slots: &[LoweredValue], bindings: Vec<Option<crate::runtime::eval::RootBinding>>,
+    ) {
+        self.root_refresh_pending = false;
+        if bindings.is_empty() { return; }
+        let caller = self.indexed_root_slots.take();
+        self.indexed_root_slots = Some(Box::new(crate::runtime::eval::IndexedRootSlots {
+            faults: Vec::new(),
+            address: slots.as_ptr() as usize,
+            scope_revision: self.scope_write_revision,
+            bindings,
+            caller,
+        }));
+    }
+
+    /// Ends the binding of `slots`, if they have one, once their frame is done.
+    pub(super) fn unbind_root_slots(&mut self, slots: &[LoweredValue]) {
+        if let Some(root) = &mut self.indexed_root_slots
+            && root.address == slots.as_ptr() as usize
+        {
+            self.indexed_root_slots = root.caller.take();
+        }
+        self.update_root_refresh_pending();
+    }
+
+    /// Binds the slots of a function frame that hold captured variables.
+    pub(super) fn bind_captured_variables(&mut self, captures: &[LoweredTopLevelSlot], slots: &mut [LoweredValue]) {
+        let mut bindings = Vec::new();
+        for capture in captures.iter().filter(|capture| capture.mutable) {
+            let identity = capture.runtime_identity.as_ref().expect("a hydrated capture has a binding identity");
+            crate::runtime::eval::RootBinding::track(&mut bindings, capture, identity, &self.binding_values, self.binding_keys_revision);
+            let value = std::mem::replace(&mut slots[capture.slot], LoweredValue::Unit);
+            slots[capture.slot] = Self::share_indexed_root_value(value);
+        }
+        self.bind_root_slots(slots, bindings);
+    }
+
+    /// Takes a value whose only later use is the assignment that replaces it out
+    /// of `slot` and its binding.
+    pub(super) fn take_root_value(&mut self, slots: &mut [LoweredValue], slot: usize) -> Option<LoweredValue> {
+        let root = self.indexed_root_slots.as_mut()?;
+        // The next line of an interactive session can read what a failed one left.
+        if self.interactive || root.scope_revision != self.scope_write_revision { return None; }
+        let binding = root.bindings.get_mut(slot)?.as_mut()?;
+        if self.binding_graph_edges.contains_key(binding.identity.as_ref()) { return None; }
+        let handle = binding.store_index(&self.binding_values, self.binding_keys_revision)?;
+        let (_, stored) = Arc::make_mut(&mut self.binding_values).get_index_mut(handle)?;
+        if !stored.mutable || stored.revision != binding.write_revision { return None; }
+        stored.value = LoweredValue::UnavailableBinding;
+        Some(std::mem::replace(&mut slots[slot], LoweredValue::UnavailableBinding))
+    }
+
+    /// Puts the values this script step threaded through calls in stored form.
+    /// Doing so after every call would walk the whole value each time.
+    fn settle_root_bindings(&mut self, slots: &[LoweredValue]) {
+        let Some(root) = &mut self.indexed_root_slots else { return };
+        if root.address != slots.as_ptr() as usize { return }
+        for binding in root.bindings.iter_mut().flatten().filter(|binding| binding.unsettled) {
+            let Some(handle) = binding.store_index(&self.binding_values, self.binding_keys_revision) else { continue };
+            let Some((_, stored)) = Arc::make_mut(&mut self.binding_values).get_index_mut(handle) else { continue };
+            if !matches!(stored.value, LoweredValue::UnavailableBinding) {
+                crate::runtime::eval::lowered_ops::normalize_binding_item(&mut stored.value);
+            }
+        }
+    }
+
+    /// Gives up the collections the running frame's slots share with the binding
+    /// store, so that code about to run can change them in place. The slots
+    /// reload before the frame reads them again.
+    pub(super) fn lend_root_slots(&mut self, slots: &mut [LoweredValue]) {
+        let Some(root) = &mut self.indexed_root_slots else { return };
+        if root.address != slots.as_ptr() as usize { return }
+        let mut lent = false;
+        for (slot, binding) in slots.iter_mut().zip(&mut root.bindings) {
+            let Some(binding) = binding else { continue };
+            if !matches!(slot, LoweredValue::SharedList(_) | LoweredValue::Map(_) | LoweredValue::Set(_)
+                    | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::Tag(_))
+                || self.binding_graph_edges.contains_key(binding.identity.as_ref())
+            {
+                continue;
+            }
+            *slot = LoweredValue::UnavailableBinding;
+            binding.write_revision = binding.write_revision.wrapping_sub(1);
+            lent = true;
+        }
+        if lent {
+            root.scope_revision = self.scope_write_revision.wrapping_sub(1);
+            self.root_refresh_pending = true;
+        }
     }
 
     pub(in crate::runtime::eval) fn sync_indexed_root_slots(
@@ -808,7 +898,7 @@ impl Evaluator {
         let handle = binding.store_index(&self.binding_values, self.binding_keys_revision).ok_or(RootRefreshFault::Missing)?;
         let (identity, entry) = self.binding_values.get_index(handle).ok_or(RootRefreshFault::Missing)?;
         if !recovering && entry.revision == binding.write_revision { return Ok(()); }
-        if identity != &binding.identity { return Err(RootRefreshFault::Missing); }
+        if *identity != *binding.identity { return Err(RootRefreshFault::Missing); }
         let stored = self.binding_by_identity(identity).ok_or(RootRefreshFault::Missing)?;
         let value = lowered_binding_for_kind(&stored.value, binding.kind).ok_or_else(|| RootRefreshFault::WrongType {
             revision: stored.revision, actual: stored.value.type_name(),
