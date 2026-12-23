@@ -49,12 +49,15 @@ PLANS = {
             "ghost": [
                 {"id": "g-1", "at": "2026-03-01T01:00:00Z", "message": "ghost one"},
                 {"id": "g-2", "at": "2026-03-01T02:00:00Z", "message": "ghost two"},
+                {"id": "g-3", "at": "2026-03-01T04:00:00Z", "message": "ghost three"},
+                {"id": "g-4", "at": "2026-03-01T05:00:00Z", "message": "ghost four"},
+                {"id": "g-5", "at": "2026-03-01T06:00:00Z", "message": "ghost five"},
             ],
             "zebra": [
                 {"id": "z-1", "at": "2026-03-01T03:00:00Z", "message": "zebra one"},
             ],
         },
-        "fail": {("alpha", 0): "Unavailable"},
+        "fail": {("alpha", 0): "Unavailable", ("ghost", 3): "Unavailable"},
     },
     "ties": {
         "argv": ["src-b", "src-a"],
@@ -156,6 +159,8 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
         )
     if outcome.after != outcome.before:
         return Verdict.wrong("files in /work changed")
+    if outcome.stderr != "":
+        return Verdict.wrong("something was printed to standard error")
     status = 4 if wanted["unavailable"] else 0
     if outcome.exit != status:
         return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")

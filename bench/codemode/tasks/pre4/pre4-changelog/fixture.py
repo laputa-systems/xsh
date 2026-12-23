@@ -52,8 +52,14 @@ PLANS = {
             "feat: first feature\n"
             "feat(zeta): zeta feature\n"
             "feat(alpha): alpha feature\n"
+            "feat(Core2): mixed case scope\n"
             "chore(build): split crate\n"
             "test(build): add fixture\n"
+            "refactor(core): move parser\n"
+            "build: update toolchain\n"
+            "ci: add lint job\n"
+            "style: tidy imports\n"
+            "revert: undo change\n"
         ),
         "argv": [],
     },
@@ -62,6 +68,8 @@ PLANS = {
             "Feat: uppercase type\n"
             "feat missing colon\n"
             "feat: \n"
+            "feat:missing space\n"
+            "feature: unknown type\n"
             "feat(): empty scope\n"
             "feat(BadScope!): bad chars\n"
             "fix: valid fix\n"
@@ -75,6 +83,17 @@ PLANS = {
     "usage": {
         "commits": "feat: add thing\n",
         "argv": ["--all"],
+    },
+    "empty": {
+        "commits": " \t\n\n\t \n",
+        "argv": [],
+    },
+    "all-invalid": {
+        "commits": (
+            "feature: unknown type\n"
+            "feat:missing space\n"
+        ),
+        "argv": [],
     },
 }
 

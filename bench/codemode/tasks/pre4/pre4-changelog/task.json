@@ -14,7 +14,9 @@
     "breaking",
     "scopes",
     "invalid",
-    "usage"
+    "usage",
+    "empty",
+    "all-invalid"
   ],
   "exit_codes": [
     0,

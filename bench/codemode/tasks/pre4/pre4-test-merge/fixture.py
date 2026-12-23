@@ -14,9 +14,9 @@ PLANS = {
         "argv": None,
     },
     "retries": {
-        "tests": "test_a\ntest_b\ntest_c\n",
+        "tests": "  test_a \t\n\n\ttest_b\t\n   \ntest_c\n",
         "runs": [
-            '{"test": "test_a", "status": "fail"}\n{"test": "test_b", "status": "pass"}\n'
+            '{"test": "test_a", "status": "fail", "duration_ms": 12}\n{"test": "test_b", "status": "pass"}\n'
             '{"test": "test_c", "status": "fail"}\n',
             '{"test": "test_a", "status": "pass"}\n\n   \n'
             '{"test": "test_b", "status": "fail"}\n{"test": "test_c", "status": "pass"}\n',
@@ -41,6 +41,26 @@ PLANS = {
         "tests": "test_one\n",
         "runs": [],
         "argv": [],
+    },
+    "unreadable": {
+        "tests": "test_alpha\n",
+        "runs": [],
+        "argv": ["/work/missing.jsonl"],
+    },
+    "no-tests": {
+        "tests": " \t\n\n",
+        "runs": [""],
+        "argv": None,
+    },
+    "malformed-json": {
+        "tests": "test_valid\n",
+        "runs": ['{"test": "test_valid", "status": "pass"}\nnot json\n'],
+        "argv": None,
+    },
+    "malformed-field": {
+        "tests": "test_valid\n",
+        "runs": ['{"test": 123, "status": "pass"}\n'],
+        "argv": None,
     },
 }
 
@@ -93,7 +113,7 @@ def setup(variant: str, work: Path) -> Setup:
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if outcome.after != outcome.before:
         return Verdict.wrong("the file system changed")
-    if variant in ("usage", "malformed"):
+    if variant in ("usage", "malformed", "unreadable", "malformed-json", "malformed-field"):
         if outcome.exit != 2:
             return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
         if outcome.stdout != "":

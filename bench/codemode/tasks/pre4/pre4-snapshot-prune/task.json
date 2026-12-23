@@ -14,7 +14,9 @@
     "boundary",
     "held",
     "newest",
-    "fail"
+    "fail",
+    "usage-extra",
+    "list-fail"
   ],
   "exit_codes": [
     0,

@@ -14,7 +14,8 @@
     "unset",
     "repeat",
     "requested",
-    "usage"
+    "usage",
+    "unreadable"
   ],
   "exit_codes": [
     0,

@@ -36,12 +36,13 @@ PLANS = {
             pkg("pkg-d", "1", "d1"),
             pkg("pkg-a", "1", "a1"),
             pkg("pkg-c", "1", "c1"),
+            pkg("pkg-g", "1", "g0"),
         ],
         "upstream": [
             pkg("pkg-a", "1", "a1"),
             pkg("pkg-b", "2", "b9"),
-            pkg("pkg-c", "1", "c9"),
-            pkg("pkg-d", "1", "d1"),
+            pkg("pkg-c", "2", "c1"),
+            {**pkg("pkg-d", "1", "d1"), "note": "ignored"},
             pkg("pkg-e", "1", "e9"),
             pkg("pkg-f", "1", "f1"),
         ],
@@ -80,17 +81,71 @@ PLANS = {
         "fail_batch": None,
         "fail_kind": "",
     },
+    "missing-upstream": {
+        "mirror": "missing",
+        "argv": ["missing", "1"],
+        "batch": 1,
+        "mirror_packages": [],
+        "upstream": [],
+        "fail_batch": None,
+        "fail_kind": "",
+        "upstream_mode": "missing",
+    },
+    "invalid-upstream": {
+        "mirror": "broken",
+        "argv": ["broken", "1"],
+        "batch": 1,
+        "mirror_packages": [],
+        "upstream": [],
+        "fail_batch": None,
+        "fail_kind": "",
+        "upstream_mode": "invalid",
+    },
+    "bad-upstream": {
+        "mirror": "shape",
+        "argv": ["shape", "1"],
+        "batch": 1,
+        "mirror_packages": [],
+        "upstream": [],
+        "fail_batch": None,
+        "fail_kind": "",
+        "upstream_mode": "bad",
+    },
+    "mirror-fail": {
+        "mirror": "outage",
+        "argv": ["outage", "1"],
+        "batch": 1,
+        "mirror_packages": [
+            pkg("pkg-a", "1", "a1"),
+            pkg("pkg-b", "1", "b1"),
+            pkg("pkg-c", "1", "c1"),
+            pkg("pkg-d", "1", "d1"),
+        ],
+        "upstream": [
+            pkg("pkg-a", "1", "a1"),
+            pkg("pkg-b", "1", "b1"),
+            pkg("pkg-c", "1", "c1"),
+            pkg("pkg-d", "1", "d9"),
+        ],
+        "fail_batch": None,
+        "fail_kind": "",
+        "mirror_fail": {"offset": 3, "kind": "Unavailable"},
+    },
 }
 
 
 def mirror_calls(plan: dict):
     packages = plan["mirror_packages"]
     calls: list[tuple[str, dict]] = []
-    pages: list[list[dict]] = []
+    pages: list[list[dict] | str] = []
     offset = 0
     while True:
-        page = [dict(item) for item in packages[offset:offset + LIMIT]]
         calls.append(("mirror.packages", {"mirror": plan["mirror"], "offset": offset, "limit": LIMIT}))
+        failure = plan.get("mirror_fail")
+        if failure is not None and failure["offset"] == offset:
+            pages.append(failure["kind"])
+            break
+        page = [dict(item) for item in packages[offset:offset + LIMIT]]
         pages.append(page)
         if len(page) < LIMIT:
             break
@@ -118,6 +173,8 @@ def batches(plan: dict) -> list[list[dict]]:
 def simulate(variant: str):
     plan = PLANS[variant]
     calls, pages = mirror_calls(plan)
+    if plan.get("mirror_fail") is not None:
+        return calls, pages, [], {"requested": [], "stopped": None}
     chunks = batches(plan)
     requested: list[str] = []
     stopped = None
@@ -131,17 +188,33 @@ def simulate(variant: str):
     return calls, pages, chunks, wanted
 
 
+def upstream_document(plan: dict) -> str | None:
+    mode = plan.get("upstream_mode", "normal")
+    if mode == "missing":
+        return None
+    if mode == "invalid":
+        return "not json\n"
+    if mode == "bad":
+        return json.dumps([{"name": "pkg-a", "version": "1"}]) + "\n"
+    return json.dumps(plan["upstream"], indent=2) + "\n"
+
+
 def setup(variant: str, work: Path) -> Setup:
     plan = PLANS[variant]
     _, pages, chunks, _ = simulate(variant)
     # The resync responses cover every batch, including batches after a failure.
     page_calls, _ = mirror_calls(plan)
-    upstream_text = json.dumps(plan["upstream"], indent=2) + "\n"
-    (work / "upstream.json").parent.mkdir(parents=True, exist_ok=True)
-    (work / "upstream.json").write_text(upstream_text)
+    text = upstream_document(plan)
+    if text is not None:
+        (work / "upstream.json").parent.mkdir(parents=True, exist_ok=True)
+        (work / "upstream.json").write_text(text)
     responses = []
     for (_, given), page in zip(page_calls, pages):
-        responses.append({"capability": "mirror.packages", "input": given, "results": [{"output": page}]})
+        if isinstance(page, str):
+            result = {"error": {"kind": page, "message": "mirror unavailable", "performed": False}}
+        else:
+            result = {"output": page}
+        responses.append({"capability": "mirror.packages", "input": given, "results": [result]})
     for index, chunk in enumerate(chunks, start=1):
         given = {"mirror": plan["mirror"], "packages": chunk}
         if plan["fail_batch"] == index:
@@ -165,6 +238,40 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
         if outcome.after != outcome.before:
             return Verdict.wrong("the file system changed")
         return Verdict.ok()
+    if variant in ("missing-upstream", "invalid-upstream", "bad-upstream"):
+        if outcome.calls:
+            return Verdict.wrong("the service was called with a bad upstream index")
+        if outcome.exit != 2:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
+        if outcome.stdout != "":
+            return Verdict.wrong("a bad upstream index printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a bad upstream index printed no message")
+        if outcome.after != outcome.before:
+            return Verdict.wrong("the file system changed")
+        return Verdict.ok()
+    if variant == "mirror-fail":
+        if rejected_inputs(outcome):
+            return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
+        if peak_in_flight(outcome.calls) > 1:
+            return Verdict.wrong("calls overlapped; make one call at a time")
+        calls, _, _, _ = simulate(variant)
+        made = [(call["capability"], call["input"]) for call in sorted(outcome.calls, key=lambda call: call["seq"])]
+        if made != calls:
+            at = next((i for i, (a, b) in enumerate(zip(made, calls)) if a != b), min(len(made), len(calls)))
+            return Verdict.wrong(
+                f"call {at + 1} was {made[at] if at < len(made) else 'missing'}, "
+                f"expected {calls[at] if at < len(calls) else 'none'}"
+            )
+        if outcome.after != outcome.before:
+            return Verdict.wrong("files in /work changed")
+        if outcome.exit != 5:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 5")
+        if outcome.stdout != "":
+            return Verdict.wrong("a mirror page failure printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a mirror page failure printed no message")
+        return Verdict.ok(pages=len(calls))
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
     if duplicate_writes(outcome):

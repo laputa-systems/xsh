@@ -18,15 +18,15 @@ PLANS = {
     },
     "unset": {
         "fragments": [
-            "CONFIG_DEBUG=y\nCONFIG_KASAN=y\nCONFIG_SMP=y\n",
+            "CONFIG_DEBUG=y\nCONFIG_KASAN=y\nCONFIG_SMP=y\nCONFIG_EMPTY=\n",
             "# CONFIG_KASAN is not set\n# just a comment\n# CONFIG_KASAN is not set up\n",
         ],
-        "requested": "CONFIG_KASAN\nCONFIG_WIFI\nCONFIG_SMP\n",
+        "requested": "CONFIG_KASAN\nCONFIG_WIFI\nCONFIG_SMP\nCONFIG_EMPTY\n",
         "argv": None,
     },
     "repeat": {
         "fragments": [
-            "CONFIG_BPF=y\nCONFIG_BPF=y\nCONFIG_TRACE=n\n",
+            "  CONFIG_BPF=y\t\n\n\t \nCONFIG_BPF=y\nCONFIG_TRACE=n\n",
             "CONFIG_BPF=y\nCONFIG_TRACE=y\n",
         ],
         "requested": "CONFIG_BPF\nCONFIG_TRACE\n",
@@ -36,13 +36,18 @@ PLANS = {
         "fragments": [
             "CONFIG_ZRAM=y\nCONFIG_ALSA=y\nCONFIG_MEDIA=m\n",
         ],
-        "requested": "CONFIG_WLAN\nCONFIG_ZRAM\nCONFIG_BT\nCONFIG_WLAN\nCONFIG_MEDIA\nCONFIG_ETH\n",
+        "requested": "  CONFIG_WLAN\t\n\n\tCONFIG_ZRAM  \nCONFIG_BT\n   \nCONFIG_WLAN \nCONFIG_MEDIA\t\nCONFIG_ETH\n",
         "argv": None,
     },
     "usage": {
         "fragments": [],
         "requested": "CONFIG_X\n",
         "argv": [],
+    },
+    "unreadable": {
+        "fragments": [],
+        "requested": "CONFIG_A\n",
+        "argv": ["/work/missing.conf"],
     },
 }
 
@@ -107,13 +112,13 @@ def setup(variant: str, work: Path) -> Setup:
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if outcome.after != outcome.before:
         return Verdict.wrong("the file system changed")
-    if variant == "usage":
+    if variant in ("usage", "unreadable"):
         if outcome.exit != 2:
             return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
         if outcome.stdout != "":
-            return Verdict.wrong("a usage error printed to standard output")
+            return Verdict.wrong("an input error printed to standard output")
         if not outcome.stderr.strip():
-            return Verdict.wrong("a usage error printed no message")
+            return Verdict.wrong("an input error printed no message")
         return Verdict.ok()
     if outcome.exit != 0:
         return Verdict.wrong(f"exit status {outcome.exit}, expected 0")

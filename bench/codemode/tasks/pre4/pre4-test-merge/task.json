@@ -14,7 +14,11 @@
     "retries",
     "missing",
     "malformed",
-    "usage"
+    "usage",
+    "unreadable",
+    "no-tests",
+    "malformed-json",
+    "malformed-field"
   ],
   "exit_codes": [
     0,
