@@ -586,7 +586,7 @@ impl<'a> Parser<'a> {
         Some(())
     }
 
-    fn parse_record_schema_arena_only(
+    pub(super) fn parse_record_schema_arena_only(
         &mut self,
         arena: &mut ArenaProgramBuilder<'_>,
     ) -> Option<crate::syntax::arena::ArenaRange> {

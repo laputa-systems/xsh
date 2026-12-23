@@ -1330,11 +1330,13 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 ### 4.11 Runtime-owned values
 
 - `Status` is a completed process state, obtained only from process forms.
-  It has `ok` and `success: Bool`, `kind` (`"exit"` or `"signal"`), and the
-  methods `exited()`, `signaled()`, `exited_with(code)`,
-  `exit_code() -> Result[Int]`, `signal_number() -> Result[Int]`, and
-  `shell_code() -> Result[Int]`, the code a shell reports: the exit code, or
-  128 plus the signal. `!status` is `!status.ok`.
+  It has `ok` and `success: Bool`, `kind` (`"exit"`, `"signal"`, or `"exec"`
+  for a program that could not start), and the methods `exited()`,
+  `signaled()`, `exited_with(code)`, `exit_code() -> Result[Int]`,
+  `signal_number() -> Result[Int]`, and `shell_code() -> Result[Int]`, the code
+  a shell reports: the exit code, or 128 plus the signal. An `"exec"` status is
+  neither exited nor signaled, and those three fail with the reason the program
+  did not start. `!status` is `!status.ok`.
 - `ProcessHandle` is a live child started by `spawn` (see 11.7).
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
@@ -1894,7 +1896,10 @@ intended meaning at a glance:
   initializer, argument, element, field value, arm body, or condition stays
   bare;
 - a pipeline that an operator, a prefix, `is`, or `as` applies to
-  (`check.ambiguous-grouping`): write `(xs |> count) > 3`.
+  (`check.ambiguous-grouping`): write `(xs |> count) > 3`;
+- a comparison after `a ?? b` where `a` holds no `Bool`
+  (`check.ambiguous-grouping`): `??` binds loosest, so `a ?? b != c` falls
+  back to the `Bool` of `b != c`. Write `(a ?? b) != c`.
 
 A suffix after a pipeline whose last stage is complete chains left to right
 like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
@@ -4276,8 +4281,8 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
 - `time.sleep`, `retry` delays, `wait` on a process handle, network
   operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
-- Computation is checked before each statement, at each iteration of a loop
-  or stream stage, and when a failure starts to propagate. One long call
+- Computation is checked before each statement, at each iteration of a loop,
+  within a stage or comprehension, and when a failure starts to propagate. One long call
   into the runtime (hashing a large file, a blocking read of a file or
   pipe) is not interrupted, and the deadline is noticed when it returns.
 
@@ -4471,7 +4476,7 @@ call and never searches `PATH`.
 | Form | Value position | Statement position |
 |---|---|---|
 | `run cmd ...` | `Status` | asserts success; propagates `ProcessError` |
-| `run.status cmd ...` | `Status`, never fails on exit status | status discarded |
+| `run.status cmd ...` | `Status`, never fails on exit status or on a program that cannot start | status discarded |
 | `run.text cmd ...` | `Str` (stdout); propagates `ProcessError` | output discarded |
 | `run.bytes cmd ...` | `Bytes` (stdout); propagates `ProcessError` | output discarded |
 | `run.capture --text cmd ...` | `{status, stdout: Str, stderr: Str}`; propagates `ProcessError` | output discarded |

@@ -212,6 +212,7 @@ diagnostic_codes! {
         ParseExpectedStreamStage = "parse.expected-stream-stage", error, "Reject a missing stream stage name";
         ParseExpectedTerminator = "parse.expected-terminator", error, "Reject a statement that is not followed by a terminator";
         ParseExpectedToken = "parse.expected-token", error, "Reject a missing required token such as an assignment operator or the `{` after `cd (PATH)`";
+        ParseDollarName = "parse.dollar-name", error, fixable, "Reject `$name` in expression context; write `name`";
         ParseExpectedWord = "parse.expected-word", error, "Reject a command word that is not a literal word";
         ParseEnvStringName = "parse.env-string-name", error, "Reject an `e\"...\"` literal whose contents are not one identifier-shaped environment variable name";
         ParseExportTarget = "parse.export-target", error, "Reject `export` applied to anything but a definition";
@@ -237,6 +238,7 @@ diagnostic_codes! {
         ParseListPatternRest = "parse.list-pattern-rest", error, "Reject a list pattern whose rest element is repeated or not last";
         ParseMapComprehensionEntries = "parse.map-comprehension-entries", error, "Reject entries written before a map comprehension in the same braces";
         ParseMatchElseArm = "parse.match-else-arm", error, "Reject an `else` match arm that has a guard or is not the last arm";
+        ParseMatchGuard = "parse.match-guard", error, fixable, "Reject `when` before a match guard; write `if`";
         ParseMatchWildcardArm = "parse.match-wildcard-arm", error, "Reject an unguarded `_` match arm; write the catch-all `else =>`";
         ParseMixedComparison = "parse.mixed-comparison", error, "Reject ordering mixed with equality, membership, or pattern tests without parentheses";
         ParseModuleCycle = "parse.module-cycle", error, "Reject a module import that forms a cycle";
@@ -260,10 +262,11 @@ diagnostic_codes! {
         ParseStreamOptionMigration = "parse.stream-option-migration", error, "Reject stream stage flags in favor of ordinary named arguments";
         ParseTestNested = "parse.test-nested", error, "Reject a `test` declaration that is not at the top level";
         ParseTestParams = "parse.test-params", error, "Reject a `test` with more than one parameter or one that is not an immutable `TestContext`";
+        ParseTryExpression = "parse.try-expression", error, fixable, "Reject `try` before an expression; a failing call already returns its `Result`";
         ParseUnknownEffect = "parse.unknown-effect", error, "Reject an unknown effect name in an effect list";
         ParseUnknownRunForm = "parse.unknown-run-form", error, "Reject an unknown `run.NAME` form";
         ParseUnknownStreamStage = "parse.unknown-stream-stage", error, "Reject an unknown stream stage name";
-        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
+        ParseUnsupportedBooleanOperator = "parse.unsupported-boolean-operator", error, fixable, "Reject `&&` and `||` in favor of the `and` and `or` word forms";
         ParseUnsupportedIntegerDivision = "parse.unsupported-integer-division", error, "Reject a `//` or `div` integer-division operator; use `/` on Int operands";
         ParseUnsupportedThen = "parse.unsupported-then", error, "Reject the `then` keyword after an `if`, `while`, or `for` head";
         ParseUnterminatedInterpolation = "parse.unterminated-interpolation", error, "Reject a string interpolation or f-string `{` with no closing delimiter";
@@ -479,7 +482,8 @@ diagnostic_codes! {
         CheckUnknownMethod = "check.unknown-method", error, "Reject a method call the receiver type does not have";
         CheckUnknownModule = "check.unknown-module", error, "Reject `use` of an unknown module or a module path that is not a standard module";
         CheckUnknownModuleApi = "check.unknown-module-api", error, "Reject a call to a function the standard module does not provide";
-        CheckUnknownType = "check.unknown-type", error, "Reject a type name, type namespace, or exported type that does not exist";
+        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type qualified by a name that is not an imported module";
+        CheckUnknownType = "check.unknown-type", error, "Reject a type name or exported type that does not exist";
         CheckUnreachableMatchArm = "check.unreachable-match-arm", warning, "Warn about a `match` arm already covered by earlier unguarded patterns";
         CheckUnresolvedCall = "check.unresolved-call", error, "Reject a call to a pure function that does not resolve";
         CheckUnresolvedName = "check.unresolved-name", error, "Reject a reference to a name that does not resolve";
@@ -652,6 +656,7 @@ diagnostic_codes! {
         LintStringlyTypedMatch = "lint.stringly-typed-match", warning, "Suggest a tag union type for a match with three or more string-literal arms";
         LintUnsortedImports = "lint.unsorted-imports", warning, "Sort a contiguous import block by module path and alias";
         LintTryResultAssertion = "lint.try-result-assertion", note, "Explain nested Result data when an assertion tests the outer try result";
+        LintTryResultMatch = "lint.try-result-match", note, "Explain when a match on try discards the final call's Result";
         LintUnusedCallable = "lint.unused-callable", warning, "Flag an unexported callable not reachable from a bundle entry point";
         LintUnusedConst = "lint.unused-const", warning, "Flag a private constant that is never read";
         LintUnusedExport = "lint.unused-export", mixed, "Flag an exported declaration no module references; note one only tests or its own module use";

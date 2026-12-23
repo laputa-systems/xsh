@@ -9,10 +9,14 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::records::standard_record_type;
 use crate::sema::wrapper_operation::{WrapperErrorContribution, WrapperRequirementKind};
 use crate::symbol::{Name, Symbol};
+use crate::syntax::grouping;
+use crate::syntax::node::BinaryOp;
 use crate::syntax::arena::{
     ArenaExprKind, ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, BlockId, ContextScopeKind, ExprId,
     TypeExprId,
 };
+use std::collections::BTreeSet;
+use crate::modules::api_spec;
 use xsh_registry::types::BuiltinTypeName;
 
 // The generic producer requires the entire payload to fit one error domain.
@@ -618,9 +622,27 @@ impl Checker {
             };
             let unvalidated = Self::validated_mismatch_note(expected, actual);
             let unwrap_help = match actual {
+                Type::Result(ok, _) if !expected.is_result() && matches!(**ok, Type::Unknown) => Some(format!(
+                    "`fail` and `Err(...)` give a Result; a function that can fail this way returns `Result[{expected}]`"
+                )),
                 Type::Result(ok, _) if !expected.is_result() && ok.matches_expected(expected) => {
                     Some(Self::result_unwrap_help(None, ok))
                 }
+                _ => None,
+            };
+            let unhandled_items = matches!(
+                (expected, actual),
+                (Type::List(expected), Type::List(actual))
+                    if !expected.is_result()
+                        && matches!(actual.as_ref(), Type::Result(ok, _) if ok.matches_expected(expected))
+            );
+            let general_error =
+                matches!((expected, actual), (Type::ErrorFamily(_), Type::Error));
+            let duration_note = match (expected, actual) {
+                (Type::Duration, Type::Int) => {
+                    Some("a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`")
+                }
+                (Type::Duration, Type::Str) => Some("a Duration is written `30s` or `250ms`, without quotes"),
                 _ => None,
             };
             let (expected, actual) = self.mismatch_labels(expected, actual);
@@ -661,6 +683,14 @@ impl Checker {
             if let Some(help) = unwrap_help {
                 diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
             }
+            if let Some(note) = duration_note {
+                diagnostic = diagnostic.with_note(note);
+            }
+            if unhandled_items {
+                diagnostic = diagnostic.with_note(
+                    "each item is still a Result: handle it where the list is built, with `?` or a `match` on the item",
+                );
+            }
             if member_collection {
                 diagnostic = diagnostic.with_note(
                     "a List is invariant in its element type; build the list with the union element type, for example `[item for item in items]` where the union list is expected",
@@ -668,6 +698,11 @@ impl Checker {
             }
             for reason in unmet_exports {
                 diagnostic = diagnostic.with_note(reason);
+            }
+            if general_error {
+                diagnostic = diagnostic.with_note(format!(
+                    "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take an `Error` here and match its variants with an `else =>` arm, or match `Err({expected}.Variant {{..}})` on the Result itself"
+                ));
             }
             self.diagnostics.push(diagnostic);
         } else {
@@ -1155,13 +1190,13 @@ impl Checker {
             );
             return Type::Invalid;
         }
+        if let Some(body) = self.type_defs.get(&name).cloned() {
+            return self.type_from_body(name, body, span);
+        }
         if let Some(builtin) = Type::builtin_from_name(&name.as_str()) {
             return builtin;
         }
         if let Some(record) = standard_record_type(&name.as_str()) {
-            if let Some(body) = self.type_defs.get(&name).cloned() {
-                return self.type_from_body(name, body, span);
-            }
             return record;
         }
         if self.error_families.contains_key(&name) {
@@ -1170,11 +1205,55 @@ impl Checker {
         if self.error_facets.contains(&name) {
             return Type::ErrorFacet(name);
         }
-        let Some(body) = self.type_defs.get(&name).cloned() else {
+        self.report_unknown_type(name, span);
+        Type::Invalid
+    }
+
+    /// Whether `name` before a dot is an imported or standard module, or a type
+    /// that is built in or that this file declares.
+    fn is_known_qualifier(&self, name: Name) -> bool {
+        self.type_namespaces.contains_key(&name)
+            || self.type_defs.contains_key(&name)
+            || self.error_families.contains_key(&name)
+            || super::decl::is_builtin_or_standard_record_type_name(name.as_str())
+            || api_spec().is_standard_module(&name.as_str())
+    }
+
+    /// Reports a name qualified by `module`, and says so when nothing in this
+    /// file has that name.
+    pub(super) fn report_in_module(&mut self, module: &str, span: Span, message: &str, code: DiagnosticCode) {
+        if self.is_known_qualifier(Name::from(module)) {
+            self.error(span, message, code);
+            return;
+        }
+        self.error_with_note(
+            span,
+            message,
+            code,
+            format!(
+                "no module is loaded as `{module}`; add `use {module}` at the top of the file, or write the name that its `use` gives it"
+            ),
+        );
+    }
+
+    fn report_unknown_type(&mut self, name: Name, span: Span) {
+        let exporters = self
+            .type_namespaces
+            .iter()
+            .filter(|(_, types)| types.contains_key(&name))
+            .map(|(namespace, _)| format!("`{namespace}.{name}`"))
+            .collect::<BTreeSet<_>>();
+        if exporters.is_empty() {
             self.error(span, "unknown type", DiagnosticCode::CheckUnknownType);
-            return Type::Invalid;
-        };
-        self.type_from_body(name, body, span)
+            return;
+        }
+        let exporters = exporters.into_iter().collect::<Vec<_>>().join(" or ");
+        self.error_with_note(
+            span,
+            "unknown type",
+            DiagnosticCode::CheckUnknownType,
+            format!("an imported type keeps its module name; write {exporters}"),
+        );
     }
 
     pub(super) fn type_from_qualified_name(
@@ -1194,11 +1273,12 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            self.error(
-                span,
-                "unknown type namespace",
-                DiagnosticCode::CheckUnknownType,
-            );
+            let code = if self.is_known_qualifier(namespace) {
+                DiagnosticCode::CheckUnknownType
+            } else {
+                DiagnosticCode::CheckUnknownNamespace
+            };
+            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", code);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {
@@ -1638,6 +1718,126 @@ impl Checker {
             diagnostic = diagnostic.with_fix_hint(FixHint::new(format!("drop `??` and its fallback `{right}`")));
         }
         self.diagnostics.push(diagnostic);
+    }
+
+    /// `check.ambiguous-grouping`: `a < b ?? c` recovers the Bool of
+    /// `a < b`, which never fails. Where `b` can be absent or failed and
+    /// `b` holds no Bool, the fallback was meant for `b`. `reported` counts the
+    /// diagnostics from before `left` was checked.
+    pub(super) fn reject_ungrouped_compared_fallback(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        left: ExprId,
+        right: ExprId,
+        reported: usize,
+    ) -> Option<Type> {
+        let ArenaExprKind::Binary { op, right: fallible, .. } = arena.arena.expr_kind(left) else {
+            return None;
+        };
+        let comparison = arena.arena.expr_span(left);
+        let (fallible, right_span) = (arena.arena.expr_span(fallible), arena.arena.expr_span(right));
+        let ungrouped = source.get(fallible.end()..right_span.start()).is_some_and(|between| between.trim() == "??");
+        let separate = matches!(
+            arena.arena.expr_kind(right),
+            ArenaExprKind::Null | ArenaExprKind::ValueBlock(_) | ArenaExprKind::Binary { op: BinaryOp::And | BinaryOp::Or, .. }
+        );
+        if !grouping::is_comparison(op) || !ungrouped || separate {
+            return None;
+        }
+        let operand = self.expr_types.get(&fallible)?;
+        let value = operand.result_ok().or_else(|| operand.optional_inner())?.clone();
+        if value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(&value) {
+            return None;
+        }
+        // The grouping mistake explains what the comparison said about its
+        // unrecovered operand. A comparison that said nothing is one two
+        // Optionals allow, and its Bool may take a fallback.
+        let (unrecovered, earlier): (Vec<_>, Vec<_>) = self
+            .diagnostics
+            .split_off(reported)
+            .into_iter()
+            .partition(|diagnostic| {
+                diagnostic.labels.first().is_some_and(|label| label.span == comparison || label.span == fallible)
+            });
+        self.diagnostics.extend(earlier);
+        if unrecovered.is_empty() {
+            return None;
+        }
+        let found = self.check_expr_arena(arena, source, right, Some(&value));
+        self.expect_type(&value, &found, right_span);
+        self.report_ungrouped_fallback(source, &value, Span::new(fallible.source_id, fallible.start(), right_span.end()));
+        Some(Type::Bool)
+    }
+
+    fn report_ungrouped_fallback(&mut self, source: &str, value: &Type, grouped: Span) {
+        let mut diagnostic = Diagnostic::error("group a `??` that a comparison applies to")
+            .with_code(DiagnosticCode::CheckAmbiguousGrouping)
+            .with_label(Label::primary(grouped, "add parentheses around this operand"))
+            .with_note(format!(
+                "the rule: `??` binds looser than a comparison, so without parentheses the fallback for this {value} is the comparison's Bool"
+            ));
+        if let Some(text) = source.get(grouped.range()) {
+            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
+    /// `check.ambiguous-grouping`: `a ?? b != c` falls back to the Bool of
+    /// `b != c`, because `??` binds loosest. Where `a` holds no Bool, the
+    /// comparison was meant to apply to the whole `a ?? b`.
+    pub(super) fn reject_ungrouped_fallback_comparison(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        value: &Type,
+        left: Span,
+        right: ExprId,
+    ) -> Option<Type> {
+        let ArenaExprKind::Binary { op, left: fallback, right: compared } = arena.arena.expr_kind(right) else {
+            return None;
+        };
+        let right = arena.arena.expr_span(right);
+        // A parenthesis after `??` groups the comparison on purpose.
+        let ungrouped = source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
+        if !grouping::is_comparison(op) || !ungrouped || value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(value) {
+            return None;
+        }
+        let fallback_span = arena.arena.expr_span(fallback);
+        let found = self.check_expr_arena(arena, source, fallback, Some(value));
+        self.expect_type(value, &found, fallback_span);
+        let compared_with = (!matches!(op, BinaryOp::In | BinaryOp::NotIn)).then_some(value);
+        self.check_expr_arena(arena, source, compared, compared_with);
+        let grouped = Span::new(left.source_id, left.start(), fallback_span.end());
+        self.report_ungrouped_fallback(source, value, grouped);
+        Some(Type::Bool)
+    }
+
+    /// `check.type-mismatch`: `x ?? null`, where the result of `??` is never
+    /// null. Reports whether `value` leaves no room for a null fallback.
+    pub(super) fn reject_null_fallback(&mut self, source: &str, subject: &Type, value: &Type, left: Span, right: Span) -> bool {
+        if value.contains_recovery() || matches!(value, Type::Optional(_) | Type::Null | Type::Any | Type::Inference(_)) {
+            return false;
+        }
+        let mut diagnostic = Diagnostic::error("`??` cannot fall back to `null`")
+            .with_code(DiagnosticCode::CheckTypeMismatch)
+            .with_label(Label::primary(right, format!("expected {value}, found Null")));
+        let fallback = Span::new(left.source_id, left.end(), right.end());
+        let written = source.get(left.range()).filter(|text| !text.contains('\n')).unwrap_or("VALUE");
+        diagnostic = if subject.optional_inner().is_some() {
+            let hint = "drop the `?? null`; the value is already null when it is missing";
+            if source.get(fallback.range()).is_some_and(|text| text.split_whitespace().eq(["??", "null"])) {
+                diagnostic.with_edit(source, FixHint::deletion(fallback, hint))
+            } else {
+                diagnostic.with_fix_hint(FixHint::new(hint))
+            }
+        } else {
+            diagnostic.with_fix_hint(FixHint::new(format!(
+                "where an optional is expected, write `if let Ok(value) = {written} {{ value }} else {{ null }}`"
+            )))
+        };
+        self.diagnostics.push(diagnostic);
+        true
     }
 
     /// `check.null-safe-field`: `?.` after a value of type `ty`, which is

@@ -2541,13 +2541,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "rename") => Some((
             "Renames a path to an explicit destination.",
-            "The operation is a host rename boundary and does not silently copy across filesystems. The destination takes the required label to:; passing it by position is rejected with check.named-arg.",
-            &["path", "filesystem", "rename"],
+            "The overwrite option defaults to false. An existing destination, including a dangling symbolic link, is an error. Use overwrite: true to replace the destination entry itself. The existence check and the host rename are separate operations. A cross-filesystem rename fails without copying. Pass the destination by name with to: or the checker reports check.named-arg.",
+            &["path", "filesystem", "rename", "overwrite", "replace"],
         )),
         ("Path", "mkdir") => Some((
             "Creates a directory at a path.",
-            "The parents option controls ancestor creation; existing non-directories remain errors.",
-            &["path", "filesystem", "directory"],
+            "The parents option defaults to true. Missing ancestors are created and an existing directory succeeds. With parents: false the parent must already exist and the destination must be absent. An existing non-directory is an error in either mode.",
+            &["path", "filesystem", "directory", "parents"],
         )),
         ("Path", "remove") => Some((
             "Removes a file, symlink, or directory tree, leaving the path gone.",

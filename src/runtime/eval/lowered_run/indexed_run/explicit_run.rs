@@ -459,6 +459,7 @@ struct ListCompState {
     streams: CompStreams,
     values: Vec<LoweredValue>,
     map_values: BTreeMap<MapKey, LoweredValue>,
+    pulls: u32,
     span: Span,
 }
 
@@ -8931,6 +8932,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     streams,
                     values: Vec::new(),
                     map_values: BTreeMap::new(),
+                    pulls: 0,
                     span: value_span,
                 };
                 self.step_comp_qualifier(index, Box::new(state), Box::new(next))?;
@@ -12278,21 +12280,21 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         next: Box<FrameContinuation>,
     ) -> Result<(), RuntimeError> {
         while !state.iterators.is_empty() {
+            state.pulls = state.pulls.wrapping_add(1);
+            if state.pulls & 63 == 0 {
+                self.evaluator.stage_checkpoint(state.span)?;
+            }
             let item = match state.iterators.last_mut().expect("active comprehension iterator") {
                 CompIterator::Items { items, .. } => items.next(),
                 CompIterator::Map { cursor, .. } => cursor.next(),
                 CompIterator::Scalars { cursor, active } => {
-                    self.evaluator
-                        .service_pending_signal(active.span)?;
-                    if self.evaluator.shutting_down() {
-                        None
-                    } else {
-                        cursor.next()
-                    }
+                    self.evaluator.service_pending_signal(active.span)?;
+                    self.evaluator.shutdown_abort(active.span)?;
+                    cursor.next()
                 }
                 CompIterator::Stream { stream, active } => {
-                    self.evaluator
-                        .service_pending_signal(active.span)?;
+                    self.evaluator.service_pending_signal(active.span)?;
+                    self.evaluator.shutdown_abort(active.span)?;
                     let consumer_span = active.span;
                     self.lend_caller_bindings(index);
                     let item = {

@@ -30,6 +30,55 @@ pub struct Lexer<'a> {
     token_ends: Vec<u32>,
 }
 
+pub(crate) const RAW_QUOTE_NOTE: &str = "a raw literal has no escapes, so it ends at its first `\"`; to put a quote inside it, use three quotes on each side, as in `rx\"\"\"a\"b\"\"\"`";
+
+impl CompactLexerOutput {
+    /// Notes on the stray characters after a raw literal that ended at a `\"`
+    /// its author meant as a quote. Notes are advice, so this stays outside the
+    /// lexing that `Lexer.lean` defines.
+    pub(crate) fn note_escaped_raw_quotes(&mut self, source: &str) {
+        let mut line = 0..0;
+        let mut cut_literal = None;
+        for diagnostic in &mut self.diagnostics {
+            let Some(label) = diagnostic
+                .labels
+                .first()
+                .filter(|_| diagnostic.code == Some(DiagnosticCode::LexUnexpectedCharacter))
+            else {
+                continue;
+            };
+            let start = label.span.start();
+            if !line.contains(&start) {
+                line = source[..start].rfind('\n').map_or(0, |newline| newline + 1)
+                    ..source[start..].find('\n').map_or(source.len(), |newline| start + newline);
+                cut_literal = cut_raw_literal(source, &self.quoted, &line);
+            }
+            if cut_literal.is_some_and(|end| end <= start) {
+                diagnostic.notes.push(RAW_QUOTE_NOTE.into());
+            }
+        }
+    }
+}
+
+/// The end of the first raw literal on `line` that stopped at a `\"`, when
+/// that leaves the quote meant to end it unpaired on the rest of the line.
+fn cut_raw_literal(
+    source: &str,
+    quoted: &[(usize, literal::QuotedLiteral)],
+    line: &std::ops::Range<usize>,
+) -> Option<usize> {
+    let bytes = source.as_bytes();
+    let first = quoted.partition_point(|(start, _)| *start < line.start);
+    let (_, literal) = quoted[first..]
+        .iter()
+        .take_while(|(start, _)| *start < line.end)
+        .find(|(_, literal)| literal.raw && literal.delimiter_len == 1 && literal::is_escaped(bytes, literal.content_end))?;
+    let quotes = (literal.end..line.end)
+        .filter(|offset| bytes[*offset] == b'"' && !literal::is_escaped(bytes, *offset))
+        .count();
+    (quotes % 2 == 1).then_some(literal.end)
+}
+
 /// How the tokens after an f-string `{` end.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum InterpolationEnd {

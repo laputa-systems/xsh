@@ -1053,7 +1053,9 @@ impl<'a> Linter<'a> {
             diagnostics: Vec::new(),
             checked_binding_uses: BTreeMap::new(),
             borrowed_root_receivers: BTreeMap::new(),
-            non_expression_binding_uses: if rule_selection.enabled(DiagnosticCode::LintRedundantClose) {
+            non_expression_binding_uses: if rule_selection.enabled(DiagnosticCode::LintRedundantClose)
+                || rule_selection.enabled(DiagnosticCode::LintTryResultMatch)
+            {
                 checked_output.as_deref().map_or_else(BTreeMap::new, |checked| {
                     redundant_close::non_expression_binding_uses(&program.arena, checked)
                 })

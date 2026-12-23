@@ -7,7 +7,7 @@
 //! parse or breaks a grouping rule.
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
-use crate::source::Span;
+use crate::source::{SourceId, Span};
 use crate::syntax::arena::{
     ArenaExprKind, ArenaFmtPart, ArenaProgram, ArenaRange, ArenaRecordFieldKind,
     ArenaSpawnTarget, ArenaStmtKind, AstArena, ExprId,
@@ -17,7 +17,7 @@ use crate::syntax::grammar::{
     binary_right_operand_precedence,
 };
 use crate::syntax::lexer::{lex_spellings, tokens_stay_separate};
-use crate::syntax::node::BinaryOp;
+use crate::syntax::node::{BinaryOp, UnaryOp};
 use crate::syntax::token::{Keyword, TokenTag};
 use rustc_hash::FxHashMap;
 
@@ -1487,9 +1487,21 @@ pub fn grouping_diagnostics_in_range(
             }
         }
         if let ArenaExprKind::Binary { op, left, right } = expr.kind {
+            if op == BinaryOp::ResultFallback
+                && [left, right].iter().any(|operand| {
+                    !grouped.contains_key(operand) && mixes_logical(op, &arena.expr(*operand).kind)
+                })
+                && let Some(value) = compared_fallback(arena, source_id, parent, &grouped)
+            {
+                let diagnostic = mixed_logical(value, source);
+                if !diagnostics.contains(&diagnostic) {
+                    diagnostics.push(diagnostic);
+                }
+                continue;
+            }
             for operand in [left, right] {
                 if !grouped.contains_key(&operand) && mixes_logical(op, &arena.expr(operand).kind) {
-                    diagnostics.push(mixed_logical(arena, operand, source));
+                    diagnostics.push(mixed_logical(arena.expr(operand).span, source));
                 }
             }
         }
@@ -1852,8 +1864,93 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
         ))
 }
 
-fn mixed_logical(arena: &AstArena, operand: ExprId, source: &str) -> Diagnostic {
-    let span = arena.expr(operand).span;
+/// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
+/// whole when it ends a longer chain of fallbacks. A literal beside `??` that
+/// is not a `Bool` is the fallback value, since a comparison gives a `Bool`.
+fn compared_fallback(
+    arena: &AstArena,
+    source_id: SourceId,
+    fallback: ExprId,
+    grouped: &FxHashMap<ExprId, Vec<Span>>,
+) -> Option<Span> {
+    let rows = arena.source_rows();
+    let mut start = fallback;
+    while !grouped.contains_key(&start)
+        && let Some(outer) = rows.expr_ids(source_id).find(|outer| {
+            matches!(
+                arena.expr(*outer).kind,
+                ArenaExprKind::Binary { op: BinaryOp::ResultFallback, right, .. } if right == start
+            )
+        })
+    {
+        start = outer;
+    }
+    if let ArenaExprKind::Binary { left, .. } = arena.expr(start).kind {
+        start = left;
+    }
+    while let ArenaExprKind::Binary { op, right, .. } = arena.expr(start).kind
+        && is_logical(op)
+        && !grouped.contains_key(&start)
+    {
+        start = right;
+    }
+    let tested = match arena.expr(start).kind {
+        ArenaExprKind::Binary { op, right, .. } if is_comparison(op) && !grouped.contains_key(&start) => {
+            start = right;
+            true
+        }
+        _ => false,
+    };
+    let mut end = fallback;
+    while let ArenaExprKind::Binary {
+        op: BinaryOp::ResultFallback,
+        right,
+        ..
+    } = arena.expr(end).kind
+        && (end == fallback || !grouped.contains_key(&end))
+    {
+        end = right;
+    }
+    let mut innermost = None;
+    while let ArenaExprKind::Binary { op, left, .. } = arena.expr(end).kind
+        && !grouped.contains_key(&end)
+    {
+        innermost = Some(op);
+        end = left;
+    }
+    let compared = match innermost {
+        Some(op) if is_comparison(op) => !tested,
+        Some(op) if !is_logical(op) => false,
+        _ => tested,
+    };
+    let value = match arena.expr(end).kind {
+        ArenaExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } if !grouped.contains_key(&end) => expr,
+        _ => end,
+    };
+    let literal = !grouped.contains_key(&value)
+        && matches!(
+            arena.expr(value).kind,
+            ArenaExprKind::Int(_)
+                | ArenaExprKind::Float(_)
+                | ArenaExprKind::Duration(_)
+                | ArenaExprKind::Str(_)
+                | ArenaExprKind::FmtString(_)
+                | ArenaExprKind::PathStr(_)
+                | ArenaExprKind::PathFmtString(_)
+                | ArenaExprKind::Bytes(_)
+        );
+    let start = grouped
+        .get(&start)
+        .and_then(|groups| groups.iter().map(|group| group.start()).min())
+        .unwrap_or(arena.expr(start).span.start());
+    let end = arena.expr(end).span;
+    (compared && literal).then(|| Span::new(end.source_id, start, end.end()))
+}
+
+fn mixed_logical(span: Span, source: &str) -> Diagnostic {
     let text = &source[span.range()];
     Diagnostic::error("group `and`, `or`, and `??` explicitly when mixing them")
         .with_code(DiagnosticCode::CheckMixedLogical)

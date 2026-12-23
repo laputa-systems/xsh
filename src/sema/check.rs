@@ -9,6 +9,8 @@ pub(crate) use crate::sema::types::{CallableParamType, CallableType, ModuleExpor
 pub(crate) use crate::source::Span;
 use crate::source::{SourceId, SourceMap};
 pub(crate) use crate::symbol::{Name, QualifiedName};
+use crate::syntax::lexer::RAW_QUOTE_NOTE;
+use crate::syntax::literal::is_escaped;
 use crate::syntax::arena::{ArenaCallArgKind, ArenaExprKind, ArenaProgram, ArenaRange, ArenaStmtKind, ArenaUserModule, ExprId, StmtId, TypeExprId};
 pub(crate) use crate::syntax::node::{BinaryOp, CoreCommand, Effect, RunKind, UnaryOp};
 
@@ -2231,9 +2233,16 @@ impl Checker {
                     .as_ref()
                     .err()
                     .map(|message| {
-                        Diagnostic::error(format!("invalid regex literal: {message}"))
+                        let diagnostic = Diagnostic::error(format!("invalid regex literal: {message}"))
                             .with_code(DiagnosticCode::CheckRegexLiteral)
-                            .with_label(Label::primary(literal.span, "invalid regular expression"))
+                            .with_label(Label::primary(literal.span, "invalid regular expression"));
+                        let pattern = literal.pattern.as_bytes();
+                        let one_quote = literal.span.end() - literal.span.start() == pattern.len() + r#"rx"""#.len();
+                        if one_quote && is_escaped(pattern, pattern.len()) {
+                            diagnostic.with_note(RAW_QUOTE_NOTE)
+                        } else {
+                            diagnostic
+                        }
                     })
             })
             .collect()
@@ -3156,6 +3165,17 @@ impl Checker {
         self.scopes.pop();
     }
 
+    /// Whether this check already rejects the program, so a type left invalid
+    /// by an earlier error needs no second one. `xsht lint` reports a removed
+    /// `record.require` as a warning it can fix, so that error alone does not
+    /// speak for the uses of its result.
+    pub(super) fn has_errors(&self) -> bool {
+        self.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == Severity::Error
+                && diagnostic.code != Some(DiagnosticCode::CheckRemovedRecordRequire)
+        })
+    }
+
     pub(crate) fn error(&mut self, span: Span, message: &str, code: DiagnosticCode) {
         if self.diagnostics.iter().any(|reported| {
             reported.code == Some(code)
@@ -3169,6 +3189,21 @@ impl Checker {
                 .with_code(code)
                 .with_label(Label::primary(span, message)),
         );
+    }
+
+    /// `error` with a note that says what to write instead.
+    pub(crate) fn error_with_note(
+        &mut self,
+        span: Span,
+        message: &str,
+        code: DiagnosticCode,
+        note: impl Into<String>,
+    ) {
+        let reported = self.diagnostics.len();
+        self.error(span, message, code);
+        if let Some(diagnostic) = self.diagnostics.get_mut(reported) {
+            diagnostic.notes.push(note.into());
+        }
     }
 
     /// Reports the value of a managed `with` binding whose type is not a

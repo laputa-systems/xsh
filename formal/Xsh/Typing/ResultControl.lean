@@ -73,6 +73,51 @@ def checkQuestion (context : Context) (operand : Ty) : Judgment :=
   -- `?` on a plain value is the value: it cannot fail.
   | plain => ⟨some plain, []⟩
 
+/-- Control positions propagate only through grouping and the operands of
+    logical operators. An ordinary child (including a call argument or a
+    comparison operand) is a value position even within a condition. -/
+inductive ConditionPosition where
+  | control | value
+  deriving DecidableEq
+
+inductive ConditionChild where
+  | group | logical | ordinary
+
+def ConditionPosition.descend (position : ConditionPosition) : List ConditionChild → ConditionPosition
+  | [] => position
+  | .group :: rest | .logical :: rest => position.descend rest
+  | .ordinary :: rest => ConditionPosition.value.descend rest
+
+/-- This is the implicit propagation pass, before the enclosing condition
+    checks its final type. Only a checked Result[Bool] in a control position
+    is consumed; a Result in a value position remains data. -/
+def conditionPropagates (position : ConditionPosition) (operand : Ty) : Bool :=
+  match position, operand with
+  | .control, .result (.primitive .boolean) _ => true
+  | _, _ => false
+
+def checkImplicitCondition (context : Context) (position : ConditionPosition) (operand : Ty) : Judgment :=
+  if conditionPropagates position operand then
+    ⟨some (.primitive .boolean), context.effectErrors⟩
+  else ⟨some operand, []⟩
+
+theorem ordinary_condition_child_is_data (position : ConditionPosition) :
+    position.descend [.ordinary] = .value := rfl
+
+theorem logical_children_keep_control (position : ConditionPosition) :
+    position.descend [.group, .logical, .logical] = position := rfl
+
+theorem implicit_condition_result_bool_needs_error (error : Ty) :
+    checkImplicitCondition (.procedure false none) .control (.result (.primitive .boolean) error) =
+      ⟨some (.primitive .boolean), [.effectViolation]⟩ := rfl
+
+theorem implicit_condition_data_is_unchanged (context : Context) (operand : Ty) :
+    checkImplicitCondition context .value operand = ⟨some operand, []⟩ := rfl
+
+theorem implicit_condition_result_status_is_unchanged (context : Context) (error : Ty) :
+    checkImplicitCondition context .control (.result (.primitive .status) error) =
+      ⟨some (.result (.primitive .status) error), []⟩ := rfl
+
 def checkAssert (context : Context) (condition : Ty) (message : Option Ty) : Judgment :=
   let failure := checkQuestion context (.result (.primitive .unit) (.errorFamily "AssertionError"))
   let conditionErrors :=

@@ -1,4 +1,4 @@
-# case, checker errors, observed expression, checked type
+# case, checker errors, observed expression, checked type or condition use
 
 assert-bool	-	-	-
 assert true
@@ -192,3 +192,44 @@ let selected = data() ?? { |_| 1 }
 handler-wrapped-unit-matching-tail	-	-	-
 pure data() -> Result[Result[Unit]] { Ok(Ok()) }
 let selected = data() ?? { |_| Ok() }
+
+condition-implicit-result-bool	-	value	condition-propagates
+proc inspect(value: Result[Bool]) [error] -> Unit { if value { let _ = 1 } }
+
+condition-implicit-missing-effect	check.effect-violation	-	-
+proc inspect(value: Result[Bool]) [] -> Unit { if value { let _ = 1 } }
+
+condition-implicit-while-missing-effect	check.effect-violation	-	-
+proc inspect(value: Result[Bool]) [] -> Unit { while value { break } }
+
+condition-implicit-logical-not	check.effect-violation	-	-
+proc inspect(value: Result[Bool]) [] -> Unit { if !value { let _ = 1 } }
+
+condition-implicit-logical-and	check.effect-violation	-	-
+proc inspect(value: Result[Bool]) [] -> Unit { if false and value { let _ = 1 } }
+
+condition-implicit-logical-or	check.effect-violation	-	-
+proc inspect(value: Result[Bool]) [] -> Unit { if true or value { let _ = 1 } }
+
+condition-implicit-logical-nested	-	value	condition-propagates
+proc inspect(value: Result[Bool]) [error] -> Unit { if !value or !value { let _ = 1 } }
+
+condition-implicit-capture	-	value	condition-propagates
+proc inspect(value: Result[Bool]) [] -> Result[Int] { try { if value { let _ = 1 }; 7 } }
+
+condition-value-bound-result	-	value	condition-data
+proc inspect(value: Result[Bool]) [] -> Unit { let stored = value; let _ = stored }
+
+condition-value-call-argument	-	value	condition-data
+pure examine(data: Result[Bool]) -> Bool { data is Ok(_) }
+proc inspect(value: Result[Bool]) [] -> Unit { if examine(value) { let _ = 1 } }
+
+condition-value-nested-call-argument	-	value	condition-data
+pure examine(data: Result[Bool]) -> Bool { data is Ok(_) }
+proc inspect(value: Result[Bool]) [] -> Unit { if !examine(value) { let _ = 1 } }
+
+condition-value-pattern-subject	-	value	condition-data
+proc inspect(value: Result[Bool]) [] -> Unit { if value is Err(_) { let _ = 1 } }
+
+condition-value-result-int	-	value	condition-data
+proc inspect(value: Result[Int]) [] -> Unit { let stored = value; let _ = stored }

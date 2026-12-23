@@ -91,7 +91,7 @@ impl Checker {
         {
             return None;
         }
-        if !is_module_path(program, base) {
+        if !is_module_path(program, base) || self.enum_qualifier(program, base).is_some() {
             return None;
         }
         let Type::Module(exports) = self.check_expr_arena(program, source, base, None) else {
