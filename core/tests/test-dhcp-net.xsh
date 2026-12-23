@@ -477,7 +477,7 @@ test test_an_mtu_change_that_took_despite_a_failed_reply_stays_claimed {
   for feedback in [network.Observed(before), network.Persisted, network.Observed(before), network.MutationFailed("no reply"), network.Mutated, network.Mutated, network.Observed(configured_link(1460)), network.Persisted] {
     move = network.advance(move.walk, feedback)
   }
-  if let network.Finished(outcome) = move.action {
+  if let .Finished(outcome) = move.action {
     assert outcome.settled == .Converged and outcome.conflicts.is_empty()
     assert outcome.owned.mtu == network.MtuClaim(LINK_MTU, [1460])
   } else {
