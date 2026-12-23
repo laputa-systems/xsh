@@ -4215,6 +4215,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Unknown => Type::Unknown,
+            Type::Invalid if self.has_errors() => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
             // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {

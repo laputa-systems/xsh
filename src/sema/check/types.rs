@@ -678,11 +678,6 @@ impl Checker {
             if let Some(help) = unwrap_help {
                 diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
             }
-            if general_error {
-                diagnostic = diagnostic.with_note(
-                    "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take it as `Error` and end the match on it with an `else` arm",
-                );
-            }
             if unscaled_duration {
                 diagnostic = diagnostic.with_note(
                     "a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`",
@@ -700,6 +695,11 @@ impl Checker {
             }
             for reason in unmet_exports {
                 diagnostic = diagnostic.with_note(reason);
+            }
+            if general_error {
+                diagnostic = diagnostic.with_note(format!(
+                    "`Err(e)` binds the general `Error`, which may come from any family; take an `Error` here and match its variants with an `else =>` arm, or match `Err({expected}.Variant {{..}})` on the Result itself"
+                ));
             }
             self.diagnostics.push(diagnostic);
         } else {
@@ -1265,7 +1265,7 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", DiagnosticCode::CheckUnknownType);
+            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", DiagnosticCode::CheckUnknownNamespace);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {

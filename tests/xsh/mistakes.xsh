@@ -804,6 +804,73 @@ print ${entry.nmae}
       fix: "",
     },
     {
+      name: "destructured_field_typo",
+      source: r"""let entry = {name: "a", size: 1}
+let {nmae, size} = entry
+print ${nmae} ${size}
+""",
+      code: "check.destructure-field",
+      cause: "did you mean `name`?",
+      fix: "",
+    },
+    {
+      name: "map_entry_named_by_the_loop",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, count} in counts {
+  print ${address} ${count}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address, value: count`",
+    },
+    {
+      name: "map_entry_with_one_field_renamed",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, value} in counts {
+  print ${address} ${value}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address`",
+    },
+    {
+      name: "module_used_without_import",
+      source: r"""let price = stock.lookup("bolt")?
+print ${price}
+""",
+      code: "check.unresolved-name",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "module_type_used_without_import",
+      source: r"""pure why(e: stock.StockError) -> Str { e.message }
+print "ready"
+""",
+      code: "check.unknown-namespace",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "general_error_passed_as_a_family",
+      source: r"""error StockError = Empty | Closed
+pure why(e: StockError) -> Str { e.message }
+proc lookup(name: Str) -> Result[Str] {
+  return Err(StockError.Empty("no name")) if name == ""
+  Ok(name)
+}
+match lookup("bolt") {
+  Ok(v) => print $v
+  Err(e) => print ${why(e)}
+}
+""",
+      code: "check.type-mismatch",
+      cause: "match `Err(StockError.Variant {..})` on the Result itself",
+      fix: "",
+    },
+    {
       name: "module_function_typo",
       source: r"""let here = fs.cwdd()?
 print $here
@@ -1442,6 +1509,20 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     }
     assert fixes >= 1, program.name
   }
+}
+
+test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
+  let found = check_json(ctx, "module_not_found.xsh", b"use stock\nlet price = stock.lookup(\"bolt\")?\nprint $price\n")?
+  assert [diagnostic.code for diagnostic in found] == ["check.unknown-module", "check.unresolved-name"], json.encode(found)?
+  assert found[1].notes == [], json.encode(found)?
+}
+
+test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
+  let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
+  let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
+  let unknown = [diagnostic for diagnostic in found if diagnostic.message == "unknown destructured field `address`"]
+  assert unknown.len() == 1, json.encode(found)?
+  assert unknown[0].helps == [], json.encode(found)?
 }
 
 # Where an edit would not check, or the type came from an earlier error, the
