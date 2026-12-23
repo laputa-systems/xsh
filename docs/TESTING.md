@@ -829,9 +829,9 @@ SIGINT/SIGTERM injection (optionally escalated by a second signal); and
 an early-closed stdout. Seeds replay the plan, not the OS scheduling. The
 oracle checks bounded exit, no live process carrying the run's environment tag,
 one-time ordered cleanup, pipeline output, and an untouched bystander process.
-It treats death by an uncaught signal before the script is ready as
-non-cooperative, and it accepts a cancelled script that is not yet ready without
-its `errdefer`, which may not be registered. A companion case SIGKILLs the runner after its children start
+Each script records when its cleanup is registered. Death by an uncaught signal
+before that point is non-cooperative, and a script cancelled before it may lack
+its `errdefer`; from that point on every registered cleanup must run. A companion case SIGKILLs the runner after its children start
 and requires that no cleanup ran and that the owned process groups are still
 running, as the SPEC states. Terminal-mode restoration is covered separately, on Linux
 and macOS, by the interactive storm in `crates/xshi/tests/cli.rs`

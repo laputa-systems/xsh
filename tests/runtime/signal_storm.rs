@@ -15,6 +15,9 @@ const PRELUDE: &str = r#"proc mark(dir: Path, name: Str) [fs, error] {
   let n = fs.children(dir)? |> count()
   fp"{dir}/e{n}-{name}".write("")?
 }
+proc registered(dir: Path) [fs, error] {
+  fp"{dir}/registered".write("")?
+}
 proc ready(dir: Path) [fs, error] {
   fp"{dir}/ready".write("")?
 }
@@ -24,6 +27,7 @@ const HANDLES_AND_PIPELINE: &str = r#"proc main(...argv: List[Str]) [fs, process
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   let a = spawn run sleep 0.6 ?
   let b = spawn run sh -c "sleep 0.6 & wait" ?
   ready(dir)?
@@ -35,6 +39,7 @@ const LIVE_STREAM: &str = r#"proc main(...argv: List[Str]) [fs, process, time, e
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   let rows = run.stream --text sh -c "while :; do echo row; sleep 0.01; done"
   ready(dir)?
   var n = 0
@@ -49,6 +54,7 @@ const PIPELINE_STATUS: &str = r#"proc main(...argv: List[Str]) [fs, process, tim
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   ready(dir)?
   let failing = run.status sh -c "sleep 0.2; exit 7" | run sh -c "cat >/dev/null"
   let broken_pipe = run.status yes | run head -n 3
@@ -63,6 +69,7 @@ const PTY_STDIN: &str = r#"proc main(...argv: List[Str]) [fs, process, time, err
   defer { unix.close_fd(pty.master)? }
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   ready(dir)?
   let replica = Path(pty.name)
   run sleep 0.6 < $replica
@@ -74,6 +81,7 @@ on INT --pre-cancel=0ms [fs, error] { mark(dir, "hook")? }
 on TERM --pre-cancel=0ms [fs, error] { mark(dir, "hook")? }
 defer { mark(dir, "outer")? }
 errdefer { mark(dir, "outer-err")? }
+registered(dir)?
 ready(dir)?
 run sleep 0.6
 "#;
@@ -82,6 +90,7 @@ const CLOSED_STDOUT: &str = r#"proc main(...argv: List[Str]) [fs, io, process, t
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   let rows = run.stream --text sh -c "while :; do echo row; sleep 0.005; done"
   ready(dir)?
   var n = 0
@@ -98,6 +107,7 @@ const SPAWN_SETUP: &str = r#"proc main(...argv: List[Str]) [fs, process, time, e
   let dir = Path(argv[0])
   defer { mark(dir, "outer")? }
   errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
   ready(dir)?
   for i in range(60) {
     let h = spawn run sleep 0.4 ?
@@ -249,11 +259,30 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Phase {
+    Starting,
+    Registered,
+    Ready,
+}
+
+impl Phase {
+    fn observed(markers_dir: &Path) -> Self {
+        if markers_dir.join("ready").exists() {
+            Self::Ready
+        } else if markers_dir.join("registered").exists() {
+            Self::Registered
+        } else {
+            Self::Starting
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Outcome {
     exit: std::process::ExitStatus,
     stdout: Vec<u8>,
-    ready: bool,
+    phase: Phase,
     markers: Vec<String>,
     elapsed: Duration,
     signaled_at: Option<Duration>,
@@ -482,7 +511,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
     let stdout = receiver.recv_timeout(STALL_BOUND).unwrap_or_default();
     let _ = reader.join();
 
-    let ready = markers_dir.join("ready").exists();
+    let phase = Phase::observed(&markers_dir);
     let mut numbered: Vec<(u64, String)> = Vec::new();
     for entry in fs::read_dir(&markers_dir).expect("read marks").flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -496,7 +525,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
     Outcome {
         exit,
         stdout,
-        ready,
+        phase,
         markers: numbered.into_iter().map(|(_, label)| label).collect(),
         elapsed,
         signaled_at,
@@ -507,7 +536,7 @@ fn execute_with(plan: &Plan, body: &str, liveness: Liveness) -> Outcome {
 fn check_cleanup_sequence(
     plan: &Plan,
     exited_cancelled: bool,
-    ready: bool,
+    phase: Phase,
     markers: &[String],
 ) -> Result<(), String> {
     let mut seen = std::collections::BTreeSet::new();
@@ -521,7 +550,8 @@ fn check_cleanup_sequence(
     } else {
         plan.scenario.completed_sequence()
     };
-    let escalated = plan.second.is_some() || !ready;
+    let starting = phase == Phase::Starting;
+    let escalated = plan.second.is_some() || starting;
     let hook_may_be_absent = plan.scenario == Scenario::SignalHook;
     let ran = match expected.split_first() {
         Some((&"hook", without_hook)) if hook_may_be_absent && escalated && markers.first().is_none_or(|first| first != "hook") => {
@@ -530,7 +560,7 @@ fn check_cleanup_sequence(
         _ => expected,
     };
     let has = |label: &str| markers.iter().any(|marker| marker == label);
-    let ran: Vec<&str> = ran.iter().copied().filter(|label| ready || *label != "outer-err" || has(label)).collect();
+    let ran: Vec<&str> = ran.iter().copied().filter(|label| !starting || *label != "outer-err" || has(label)).collect();
     let matches_prefix = markers.len() <= ran.len() && markers.iter().zip(&ran).all(|(marker, want)| marker == want);
     if !matches_prefix {
         return Err(format!("cleanup order {markers:?} is not a prefix of {expected:?}"));
@@ -547,8 +577,8 @@ fn check_cleanup_sequence(
 fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Bystander) -> Result<(), String> {
     let cancelled = outcome.exit.code() == Some(3);
     let completed = outcome.exit.code() == Some(0);
-    let signalled_before_handlers = outcome.exit.signal().is_some() && !outcome.ready;
-    let killed_after_teardown = outcome.ready
+    let signalled_before_handlers = outcome.exit.signal().is_some() && outcome.phase == Phase::Starting;
+    let killed_after_teardown = outcome.phase != Phase::Starting
         && outcome.exit.signal().is_some_and(|signal| {
             plan.second.is_some_and(|second| second.signal == signal)
         });
@@ -556,10 +586,10 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
         && matches!(outcome.exit.code(), Some(1 | 3));
     if !(cancelled || completed || signalled_before_handlers || killed_after_teardown || closed_stdout_failure) {
         return Err(format!(
-            "unexpected exit {:?} (signal {:?}, ready {})",
+            "unexpected exit {:?} (signal {:?}, phase {:?})",
             outcome.exit.code(),
             outcome.exit.signal(),
-            outcome.ready
+            outcome.phase
         ));
     }
     if outcome.elapsed > EXIT_CAP {
@@ -588,16 +618,16 @@ fn check_outcome(plan: &Plan, tag: &str, outcome: &Outcome, bystander: &mut Byst
         if outcome.markers.is_empty() {
             return Ok(());
         }
-        return Err("a run killed before readiness still ran cleanup".to_owned());
+        return Err("a run killed before registration still ran cleanup".to_owned());
     }
-    if !outcome.ready && !cancelled {
+    if outcome.phase != Phase::Ready && !(cancelled || killed_after_teardown) {
         return Err(format!("a script that never became ready exited {:?}", outcome.exit.code()));
     }
     if killed_after_teardown {
         let settled = Plan { second: None, ..*plan };
-        return check_cleanup_sequence(&settled, true, true, &outcome.markers);
+        return check_cleanup_sequence(&settled, true, outcome.phase, &outcome.markers);
     }
-    check_cleanup_sequence(plan, cancelled || closed_stdout_failure, outcome.ready, &outcome.markers)?;
+    check_cleanup_sequence(plan, cancelled || closed_stdout_failure, outcome.phase, &outcome.markers)?;
     if completed
         && plan.close_stdout_after.is_none()
         && let Some(want) = plan.scenario.completed_stdout()
@@ -699,25 +729,73 @@ fn signal_storm_oracle_rejects_duplicated_and_reordered_cleanup() {
     };
     let owned = |labels: &[&str]| labels.iter().map(|label| (*label).to_owned()).collect::<Vec<_>>();
     let scenario = plan.scenario;
-    assert!(check_cleanup_sequence(&plan, true, true, &owned(scenario.cancelled_sequence())).is_ok());
-    assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer", "outer-err"])).is_err());
-    assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err", "outer", "outer"])).is_err());
-    assert!(check_cleanup_sequence(&plan, true, true, &owned(&["outer-err"])).is_err());
-    assert!(check_cleanup_sequence(&plan, true, true, &owned(scenario.completed_sequence())).is_err());
-    assert!(check_cleanup_sequence(&plan, true, false, &owned(&["outer"])).is_ok());
-    assert!(check_cleanup_sequence(&plan, true, false, &owned(&["outer", "outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Ready, &owned(scenario.cancelled_sequence())).is_ok());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Ready, &owned(&["outer", "outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Ready, &owned(&["outer-err", "outer", "outer"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Ready, &owned(&["outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Ready, &owned(scenario.completed_sequence())).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Starting, &owned(&["outer"])).is_ok());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Starting, &owned(&["outer", "outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Registered, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Registered, &owned(&["outer"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Registered, &owned(&["outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&plan, true, Phase::Registered, &[]).is_err());
 
     let injection = Injection { signal: libc::SIGINT, after: Duration::ZERO };
     let hooked = Plan { scenario: Scenario::SignalHook, first: Some(injection), second: Some(injection), ..plan };
-    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer-err", "outer"])).is_ok());
-    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["hook", "outer-err"])).is_ok());
-    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer-err", "hook", "outer"])).is_err());
-    assert!(check_cleanup_sequence(&hooked, true, true, &owned(&["outer", "outer-err"])).is_err());
+    assert!(check_cleanup_sequence(&hooked, true, Phase::Ready, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&hooked, true, Phase::Ready, &owned(&["hook", "outer-err"])).is_ok());
+    assert!(check_cleanup_sequence(&hooked, true, Phase::Ready, &owned(&["outer-err", "hook", "outer"])).is_err());
+    assert!(check_cleanup_sequence(&hooked, true, Phase::Ready, &owned(&["outer", "outer-err"])).is_err());
     let single = Plan { second: None, ..hooked };
-    assert!(check_cleanup_sequence(&single, true, true, &owned(&["outer-err", "outer"])).is_err());
-    assert!(check_cleanup_sequence(&single, true, false, &owned(&["outer-err", "outer"])).is_ok());
-    assert!(check_cleanup_sequence(&single, true, false, &owned(&["hook", "outer"])).is_ok());
-    assert!(check_cleanup_sequence(&single, true, true, &owned(&["hook", "outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&single, true, Phase::Ready, &owned(&["outer-err", "outer"])).is_err());
+    assert!(check_cleanup_sequence(&single, true, Phase::Starting, &owned(&["outer-err", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&single, true, Phase::Starting, &owned(&["hook", "outer"])).is_ok());
+    assert!(check_cleanup_sequence(&single, true, Phase::Ready, &owned(&["hook", "outer-err", "outer"])).is_ok());
+}
+
+const SIGNAL_DURING_REGISTRATION: &str = r#"proc main(...argv: List[Str]) [fs, process, time, error] {
+  let dir = Path(argv[0])
+  BEFORE
+  defer { mark(dir, "outer")? }
+  BETWEEN
+  errdefer { mark(dir, "outer-err")? }
+  registered(dir)?
+  AFTER
+  ready(dir)?
+}
+"#;
+
+#[test]
+fn signal_storm_startup_signal_runs_the_cleanup_registered_so_far() {
+    let cases: [(&str, Phase, &[&str]); 3] = [
+        ("BEFORE", Phase::Starting, &[]),
+        ("BETWEEN", Phase::Starting, &["outer"]),
+        ("AFTER", Phase::Registered, &["outer-err", "outer"]),
+    ];
+    for (offset, signal) in ["INT", "TERM"].into_iter().enumerate() {
+        for (index, (position, phase, markers)) in cases.into_iter().enumerate() {
+            let plan = Plan {
+                seed: 9_000_400 + 10 * offset as u64 + index as u64,
+                scenario: Scenario::HandlesAndPipeline,
+                first: None,
+                second: None,
+                close_stdout_after: None,
+            };
+            let interrupt = format!("process.kill(process.current_pid()?, \"{signal}\")?\n  time.sleep(1h)?");
+            let body = cases.iter().fold(SIGNAL_DURING_REGISTRATION.to_owned(), |body, (other, ..)| {
+                body.replace(other, if *other == position { &interrupt } else { "" })
+            });
+            let mut bystander = Bystander::start();
+            let outcome = execute(&plan, &body);
+            let verdict = check_outcome(&plan, &tag_for(plan.seed), &outcome, &mut bystander);
+            let _ = fs::remove_dir_all(format!(".work/tmp/storm-{}", tag_for(plan.seed)));
+            assert_eq!(outcome.exit.code(), Some(3), "{signal} {position}: {outcome:?}");
+            assert_eq!(outcome.phase, phase, "{signal} {position}");
+            assert_eq!(outcome.markers, markers, "{signal} {position}");
+            assert_eq!(verdict, Ok(()), "{signal} {position}");
+        }
+    }
 }
 
 const SIGNAL_INSIDE_OUTER_DEFER: &str = r#"proc main(...argv: List[Str]) [fs, process, error] {
