@@ -557,38 +557,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-608 · P3 · Three unannotated function bodies pass the checker and cannot be compiled
-
-- **Area:** Lowering, inference
-- **Where:** `lower_scheme_expression` and the tail lowering in `src/runtime/eval/lower.rs`
-- **Problem:** The checker finds no type error, then the loader refuses the program even when nothing calls the function. Annotating the parameters makes each load. A rewrite sweep on 2026-12-23 hit the first form in 13 programs, the second in 10.
-
-  Refused with `generic tail value could not be lowered`:
-
-  ```xsh
-  pure pick(result) -> Int { if let Ok(n) = result { return n } else { return 0 } }
-  print "x"
-  ```
-
-  Refused with `generic expression is outside the supported parameter projection path`:
-
-  ```xsh
-  proc probe(unused) [env, error] { let _ = env.PATH.pop() }
-  print "x"
-  ```
-
-  Refused with `generic positional splice must target the final rest parameter`:
-
-  ```xsh
-  pure accepts(value) { let _ = value; 0 }
-  pure forward(value) { accepts(@[value]) }
-  print "x"
-  ```
-
-- **Recommendation:** Lower each form as the annotated function is lowered, or refuse it in the checker with a message that names the missing annotation.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
 
 - **Area:** Verifier, inference
