@@ -230,6 +230,30 @@ if ready and count ?? 0 == 0 and count == null { print empty }
   assert ran.stdout == "empty\n", ran.stderr
 }
 
+test test_fix_repairs_try_before_an_expression { |ctx|
+  let dir = test.temp_dir(ctx, name: "rejected-try")?
+  let file = fp"{dir}/numbers.xsh"
+  let source = r"""let kept = try "12".parse_int()
+let captured = try "x".parse_int()?
+let nested = try "a".repeat("2".parse_int()?)
+let home = env.get("HOME")
+let safe = try home?.trim()
+"""
+  let repaired = fixed_by(file, "parse.try-expression", source)?
+  assert repaired == r"""let kept = "12".parse_int()
+let captured = try { "x".parse_int()? }
+let nested = try "a".repeat("2".parse_int()?)
+let home = env.get("HOME")
+let safe = home?.trim()
+"""
+
+  file.write(
+    repaired.replace("try \"a\".repeat(\"2\".parse_int()?)", with: "try { \"a\".repeat(\"2\".parse_int()?)? }"),
+  )
+  let ran = run.capture --text "xsh" $file
+  assert ran.status.exited_with(0), ran.stderr
+}
+
 test test_fix_keeps_spelling_repairs_beside_other_errors { |ctx|
   let dir = test.temp_dir(ctx, name: "rejected-beside-errors")?
   let file = fp"{dir}/label.xsh"

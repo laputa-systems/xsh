@@ -262,6 +262,7 @@ diagnostic_codes! {
         ParseStreamOptionMigration = "parse.stream-option-migration", error, "Reject stream stage flags in favor of ordinary named arguments";
         ParseTestNested = "parse.test-nested", error, "Reject a `test` declaration that is not at the top level";
         ParseTestParams = "parse.test-params", error, "Reject a `test` with more than one parameter or one that is not an immutable `TestContext`";
+        ParseTryExpression = "parse.try-expression", error, fixable, "Reject `try` before an expression; a failing call already returns its `Result`";
         ParseUnknownEffect = "parse.unknown-effect", error, "Reject an unknown effect name in an effect list";
         ParseUnknownRunForm = "parse.unknown-run-form", error, "Reject an unknown `run.NAME` form";
         ParseUnknownStreamStage = "parse.unknown-stream-stage", error, "Reject an unknown stream stage name";

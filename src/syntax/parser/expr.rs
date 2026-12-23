@@ -3151,7 +3151,17 @@ impl<'a> Parser<'a> {
             || self.lookahead_is_tempdir_scope()
             || self.at_keyword(Keyword::Within)
             || self.current_keyword() == Some(Keyword::With);
+        let first = self.index;
         let operand = self.parse_precedence_arena_only(0, arena)?;
+        let propagates = (first..self.index).any(|index| {
+            self.token_table.tag_at(index) == Some(TokenTag::Question)
+                && !matches!(
+                    self.token_table.tag_at(index + 1),
+                    Some(TokenTag::Dot | TokenTag::LBracket)
+                )
+        });
+        let operand_kind = arena.expr_kind(operand.id);
+        let ends_propagated = matches!(operand_kind, ArenaExprKind::Try(_));
         let written = self.source[operand.span.range()].trim();
         let first_line = written.lines().next().unwrap_or(written);
         let shown = if first_line.len() == written.len() {
@@ -3163,7 +3173,7 @@ impl<'a> Parser<'a> {
         let mut diagnostic = Diagnostic::error(format!(
             "`try` takes a block or a run form, not the expression `{shown}`"
         ))
-        .with_code(DiagnosticCode::ParseExpectedToken)
+        .with_code(DiagnosticCode::ParseTryExpression)
         .with_label(Label::primary(
             operand.span,
             if is_scope {
@@ -3173,22 +3183,36 @@ impl<'a> Parser<'a> {
             },
         ));
         let single_line = first_line.len() == written.len();
-        let call_help = format!(
-            "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `try {{ {shown}? }}` to capture failures inside a larger block"
-        );
+        let block = if matches!(operand_kind, ArenaExprKind::Call { .. }) {
+            format!("try {{ {shown}? }}")
+        } else {
+            format!("try {{ {shown} }}")
+        };
         diagnostic = if is_scope {
             diagnostic.with_fix_hint(FixHint::deletion(
                 self.span(try_span.start(), operand.span.start()),
                 "the scope block already yields a `Result` when used as a value: drop `try`",
             ))
-        } else if single_line {
-            diagnostic.with_fix_hint(FixHint::replacement(
-                whole,
-                call_help,
-                shown,
-            ))
         } else {
-            diagnostic.with_fix_hint(FixHint::new(call_help))
+            let (help, fix) = if propagates {
+                (
+                    format!(
+                        "`?` passes a failure on, so capture it inside a block: write `{block}`"
+                    ),
+                    ends_propagated.then_some(block),
+                )
+            } else {
+                (
+                    format!(
+                        "a call that can fail already returns its `Result`: drop `try` (`let r = {shown}`) to keep the `Result`, or write `{block}` to capture failures inside a larger block"
+                    ),
+                    Some(shown),
+                )
+            };
+            diagnostic.with_fix_hint(match fix.filter(|_| single_line) {
+                Some(fix) => FixHint::replacement(whole, help, fix),
+                None => FixHint::new(help),
+            })
         };
         self.diagnostics.push(diagnostic);
         Some(operand)
