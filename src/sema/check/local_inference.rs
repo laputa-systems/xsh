@@ -227,7 +227,8 @@ impl Checker {
     }
 
     // Only explain an origin the checker can follow exactly. The shared walk
-    // budget bounds traversing branches and leaves unsupported shapes alone.
+    // budget charges inspected branches, fields and list items; unsupported or
+    // exhausted shapes remain untouched.
     fn empty_list_query_origin(
         &self, program: &ArenaProgram, expression: ExprId, remaining: &mut usize,
     ) -> Option<Span> {
@@ -255,6 +256,7 @@ impl Checker {
                 let ArenaExprKind::Record(fields) = arena.expr_kind(producer) else { return None; };
                 let mut selected = None;
                 for field in arena.record_fields(fields) {
+                    *remaining = remaining.checked_sub(1)?;
                     let ArenaRecordFieldKind::Named { name: field_name, value, .. } = field.kind else { return None; };
                     if field_name == name && selected.replace(value).is_some() { return None; }
                 }
@@ -267,6 +269,7 @@ impl Checker {
                 let index = usize::try_from(arena.int_literal(index).value()?).ok()?;
                 if index >= items.len() { return None; }
                 for (position, item) in arena.list_elements(items).enumerate() {
+                    *remaining = remaining.checked_sub(1)?;
                     if item.splice_span.is_some() { return None; }
                     if position == index {
                         return self.empty_list_query_origin(program, item.value, remaining);
