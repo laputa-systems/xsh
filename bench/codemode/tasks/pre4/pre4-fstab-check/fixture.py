@@ -23,7 +23,7 @@ PLANS = {
             "/dev/sda1 / ext4 defaults 0 1\n"
             "/dev/sda2 /home ext4 rw 0 2\n"
         ),
-        "required": "/home rw\n/srv ext4\n",
+        "required": "/zeta rw\n/srv ext4\n/home rw\n",
     },
     "option": {
         "fstab": (
@@ -31,25 +31,37 @@ PLANS = {
             "/dev/sda2 /home ext4 rw,noatime 0 2\n"
             "/dev/sdb1 /mnt/data xfs nodev,rw 0 0\n"
         ),
-        "required": "/home ro noatime\n/mnt/data nosuid nodev\n",
+        "required": "/mnt/data nosuid nodev\n /home ro zzz noatime \t\n",
     },
     "duplicate": {
         "fstab": (
+            "# header comment\n"
+            "  \t# indented comment\n"
+            "\t \n"
             "/dev/sda1 / ext4 defaults 0 1\n"
-            "/dev/sdb1 /data ext4 rw,nodev 0 0\n"
-            "/dev/sdc1 /data ext4 rw 0 0\n"
+            " \t/dev/sda2 /zeta ext4 rw,nodev 0 0 \t\n"
+            "/dev/sda3 /alpha ext4 rw 0 0\n"
+            "bad line\n"
+            "/dev/sda4 /zeta ext4 rw 0 0\n"
+            "/dev/sda5 /alpha ext4 rw,nodev 0 0\n"
         ),
-        "required": "/ defaults\n/data nodev\n",
+        "required": "/zzz rw\n/alpha nodev\n/zeta nodev\n/mmm ext4\n",
     },
     "malformed": {
         "fstab": (
+            "  \t# indented comment\n"
+            "\t   \n"
             "/dev/sda1 / ext4 defaults 0 1\n"
             "bad line here\n"
             "/dev/sdb1 /boot ext4 rw,,ro 0 2\n"
             "/dev/sdc1 rel ext4 rw 0 0\n"
             "/dev/sdd1 /var ext4 rw 0\n"
         ),
-        "required": "/ defaults\n",
+        "required": "",
+    },
+    "empty": {
+        "fstab": "",
+        "required": "/var rw\n",
     },
 }
 
