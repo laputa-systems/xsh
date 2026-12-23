@@ -348,13 +348,7 @@ impl WorkList {
                 }
             }
             evaluator.service_pending_signal(self.span)?;
-            if evaluator.shutting_down() {
-                return Err(RuntimeError::abort(
-                    evaluator.signal_state.shutdown_status.unwrap_or(3),
-                    evaluator.signal_state.shutdown_force,
-                )
-                .with_span(self.span));
-            }
+            evaluator.shutdown_abort(self.span)?;
         }
     }
 

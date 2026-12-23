@@ -5340,11 +5340,36 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let fold = matches!(stage.kind, StreamStageKind::Fold | StreamStageKind::Reduce);
                 if stage.block.is_some() && !fold { return self.block_scheme_lowering_expr(expression); }
                 let mut configuration = Vec::new();
-                let arguments = self.lower_scheme_call_arguments(expression, stage.args, None, slots, current_function, facts, visited, lowered_types, &mut configuration)?;
+                // A checked take(0) never pulls its source. Preserve the
+                // literal for the indexed demand proof; an arbitrary
+                // configuration still needs its block and evaluation order.
+                let keep_zero_take = matches!(
+                    self.program.arena.call_args(stage.args),
+                    [argument] if stage.kind == StreamStageKind::Take
+                        && match &argument.kind {
+                            ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } =>
+                                matches!(self.program.arena.expr_kind(*value), ArenaExprKind::Int(literal)
+                                    if self.program.arena.int_literal(literal).value() == Some(0))
+                                && facts.expression_types().get(value) == Some(&SchemeType::Ground(Type::Int)),
+                            _ => false,
+                        }
+                );
+                let saved_operands = slots.scheme_operands;
+                if keep_zero_take { slots.scheme_operands = Some(SchemeOperands::Reads); }
+                let arguments = self.lower_scheme_call_arguments(expression, stage.args, None, slots, current_function, facts, visited, lowered_types, &mut configuration);
+                slots.scheme_operands = saved_operands;
+                let arguments = arguments?;
                 let lowered = match stage.kind {
                     StreamStageKind::Drop | StreamStageKind::Take | StreamStageKind::Fold | StreamStageKind::Reduce => {
                         if arguments.len() != 1 || self.bodies.argument_bindings.get(&self.program.arena.span(stage.span))?.argument_slots.as_slice() != [0] { return self.block_scheme_lowering_expr(expression); }
                         let value = arguments[0].lowered?;
+                        if keep_zero_take
+                            && configuration.is_empty()
+                            && matches!(self.scratch.borrow().expressions[value.index()], BuildExprRow::Int(0))
+                        {
+                            lowered_stages.push(LoweredPipelineStage::Take(value));
+                            continue;
+                        }
                         let ty = lowered_types.get(&value)?.clone();
                         configuration.push(push_build_row!(self, stmt, BuildStmtRow::Value { value }));
                         let value = push_build_row!(self, expr, BuildExprRow::ValueBlock { body: configuration, span: self.program.arena.span(stage.span) });

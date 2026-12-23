@@ -124,6 +124,51 @@ test test_prepared_cache_empty_setting_writes_nothing { |ctx|
   assert names(home)?.is_empty()
 }
 
+test test_raw_dynamic_module_paths_have_distinct_initializers { |ctx|
+  let root = test.temp_dir(ctx, name: "dynamic-module-raw-keys")?.resolve()?
+  let first = bytes.concat([root.bytes(), b"/plugin-\xff.xsh"]) as Path
+  let second = bytes.concat([root.bytes(), b"/plugin-\xfe.xsh"]) as Path
+  let plugin = r"""##! A plugin with observable initialization.
+proc announce() -> Int {
+  let ledger = p"init.log"
+  ledger.write(ledger.read_text()? + "MARK\n")
+  NUMBER
+}
+## The value computed by initialization.
+export let value = announce()
+"""
+  if let Err(failure) = first.write(plugin.replace("MARK", with: "first").replace("NUMBER", with: "101")) {
+    assert (failure.errno ?? 0) in [84, 92, 95, 45], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  second.write(plugin.replace("MARK", with: "second").replace("NUMBER", with: "202"))
+  fp"{root}/alias.xsh".symlink(to: first)
+  let script = fp"{root}/main.xsh"
+  script.write(r"""
+type Plugin = module { export let value: Int }
+let a = b"plugin-\xff.xsh" as Path
+let b = b"plugin-\xfe.xsh" as Path
+let first = module.load(a)?.require(Plugin)?
+let second = module.load(b)?.require(Plugin)?
+let alias_value = module.load(p"alias.xsh")?.require(Plugin)?
+let repeated_first = module.load(a)?.require(Plugin)?
+let repeated_second = module.load(b)?.require(Plugin)?
+print f"{first.value} {second.value} {alias_value.value} {repeated_first.value} {repeated_second.value}"
+""")
+  let cache = fp"{root}/cache"
+  cache.mkdir()
+  let ledger = fp"{root}/init.log"
+  for setting in ["off", cache.display(), cache.display()] {
+    ledger.write("")
+    let result = invoke(ctx, script, root, setting:)?
+    assert result.code == 0, result.stderr.decode_lossy()
+    assert result.stdout == b"101 202 101 101 202\n", result.stdout.decode_lossy()
+    assert result.stderr == b"", result.stderr.decode_lossy()
+    assert ledger.read_text()? == "first\nsecond\n"
+  }
+}
+
 test test_prepared_cache_default_home_and_xdg_policy { |ctx|
   let root = fixture(ctx)?
   let home = fp"{root}/home"

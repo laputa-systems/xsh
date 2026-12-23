@@ -20,8 +20,9 @@ fn reissued(program: &FullProgram, owner: usize, edit: impl FnOnce(&mut crate::s
     forged
 }
 
-const OPTIONAL_LIST_ARGUMENT: &str = "pure first_word(words: List[Str]? = null) -> Bool { words != null }\n\
-pure named() -> Bool { first_word(words: []) }\n\
+// Naming the second parameter first keeps each argument in a slot of its own.
+const OPTIONAL_LIST_ARGUMENT: &str = "pure first_word(words: List[Str]? = null, more: Int = 0) -> Bool { words != null and more > 0 }\n\
+pure named() -> Bool { first_word(more: 1, words: []) }\n\
 assert named()\n";
 
 #[test]
@@ -43,8 +44,8 @@ fn empty_list_reaches_an_optional_record_field_only_through_a_record_contract() 
     let program = checked_program(
         "optional-record-argument.xsh",
         "type Holder = {words: List[Str]}\n\
-         pure held(holder: Holder?) -> Bool { holder != null }\n\
-         pure named() -> Bool { held(holder: {words: []}) }\n\
+         pure held(holder: Holder?, more: Int) -> Bool { holder != null and more > 0 }\n\
+         pure named() -> Bool { held(more: 1, holder: {words: []}) }\n\
          assert named()\n",
     );
     FullVerifier::verify(&program).unwrap();
@@ -56,6 +57,23 @@ fn empty_list_reaches_an_optional_record_field_only_through_a_record_contract() 
         FullVerifier::verify(&forged).unwrap_err().message,
         "contextual aggregate argument has an incompatible consumer contract",
     );
+}
+
+#[test]
+fn a_named_argument_passed_without_a_slot_still_needs_its_contract() {
+    let program = checked_program(
+        "passed-list-argument.xsh",
+        "pure first_word(words: List[Str]? = null) -> Bool { words != null }\n\
+         pure named() -> Bool { first_word(words: []) }\n\
+         assert named()\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let named = function_index(&program, "named");
+    assert!(function_view_decoder(&program.store, named).instruction_range.clone().all(|site| program.store.tags[site] != FullTag::ExprMatch));
+    let forged = reissued(&program, function_index(&program, "first_word"), |callable| {
+        callable.params[0].ty = Type::Optional(Box::new(Type::Map(Box::new(Type::Str), Box::new(Type::Str))));
+    });
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground list producer has no item contract");
 }
 
 fn instruction_with_tag(program: &FullProgram, owner: usize, tag: FullTag, nth: usize) -> usize {

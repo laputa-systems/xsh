@@ -36,6 +36,32 @@ test test_nl_numeric_errors_match_gnu { |ctx|
   assert error.read_text()? == "nl: invalid line number increment: '9223372036854775808': Value too large for data type\n"
 }
 
+test test_nl_numeric_options_require_decimal_syntax { |ctx|
+  let input = test.temp_file(ctx, name: "lines", contents: b"a\nb\n")?
+  let output = test.temp_path(ctx, name: "stdout")
+  let error = test.temp_path(ctx, name: "stderr")
+  let cases = [
+    {option: "--line-increment=0x10", what: "line number increment", value: "0x10"},
+    {option: "-v0b10", what: "starting line number", value: "0b10"},
+    {option: "-l0o10", what: "line number of blank lines", value: "0o10"},
+    {option: "--number-width=1_2", what: "line number field width", value: "1_2"},
+    {option: "--line-increment=12 ", what: "line number increment", value: "12 "},
+    {option: "--line-increment=12\n", what: "line number increment", value: "12\\n"},
+  ]
+  for row in cases {
+    let status = run.status env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- ${row.option} $input > $output 2> $error
+    assert status.exited_with(1)
+    assert output.read_bytes()? == b""
+    assert error.read_text()? == f"nl: invalid {row.what}: '{row.value}'\n"
+  }
+}
+
+test test_nl_accepts_signed_zero_padded_decimal_options { |ctx|
+  let input = test.temp_file(ctx, name: "lines", contents: b"a\nb\n")?
+  let output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -w4 -w02 --line-increment=+02 -i 0003 -v " \t-01" -s : $input
+  assert output == "-1:a\n 2:b\n"
+}
+
 test test_nl_preserves_non_utf8_paths_and_number_separators { |ctx|
   let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
   let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path

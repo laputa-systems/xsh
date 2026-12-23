@@ -93,3 +93,72 @@ test test_fold_reads_raw_operands_and_keeps_going_after_an_error { |ctx|
   assert out.read_bytes()? == b"ab \ncde\nf\n"
   assert err.read_bytes()? == b""
 }
+
+test test_fold_backspace_uses_the_previous_character_width { |ctx|
+  let input = test.temp_file(ctx, name: "backspace-widths", contents: b"\xe4\xb8\xad\x08ABC\na\xcc\x80\x08BCD\na\xe4\xb8\xad\x08\x08cd\n")?
+  let columns = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -w3 $input
+  assert columns.status.exited_with(0)
+  assert columns.stderr == b""
+  assert columns.stdout == b"\xe4\xb8\xad\x08ABC\na\xcc\x80\x08BC\nD\na\xe4\xb8\xad\x08\n\x08cd\n"
+}
+
+test test_fold_preserves_backspace_width_after_a_word_wrap { |ctx|
+  let input = test.temp_file(ctx, name: "backspace-word", contents: b"a \xe4\xb8\xad\x08ABCD\n")?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -sw4 $input
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == b"a \n\xe4\xb8\xad\x08ABCD\n"
+}
+
+test test_fold_preserves_backspace_width_across_input_chunks { |ctx|
+  let zeroes = bytes.zero(65533)?
+  let input = test.temp_file(ctx, name: "backspace-chunk", contents: bytes.concat([zeroes, b"\xe4\xb8\xad\x08ABC\n"]))?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -w3 $input
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == bytes.concat([zeroes, b"\xe4\xb8\xad\x08ABC\n"])
+}
+
+test test_fold_preserves_backspace_width_between_inputs { |ctx|
+  let first = test.temp_file(ctx, name: "wide-final", contents: b"\xe4\xb8\xad")?
+  let second = test.temp_file(ctx, name: "tab-backspace", contents: b"\t\x08XYZ\n")?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -w8 $first $second
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == b"\xe4\xb8\xad\t\x08XY\nZ\n"
+}
+
+test test_fold_recounts_the_whole_retained_word_before_wrapping { |ctx|
+  let input = test.temp_file(ctx, name: "backspace-replay", contents: b"ab a\xe4\xb8\xad\x08\x08XYZUVX\n")?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -sw7 $input
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == b"ab \na\xe4\xb8\xad\x08\x08XYZUVX\n"
+}
+
+test test_fold_counts_nonprinting_controls_without_changing_nul_width { |ctx|
+  let wide = b"\xe4\xb8\xad"
+  let input = test.temp_file(ctx, name: "control-width", contents: bytes.concat([
+    wide, b"\x08\x01", wide, b"\n", wide, b"\x08\x7f", wide, b"\n",
+    wide, b"\x08\xc2\x89", wide, b"\n", wide, b"\x08\0", wide, b"\n",
+  ]))?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -w2 $input
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == bytes.concat([
+    wide, b"\x08\x01\n", wide, b"\n", wide, b"\x08\x7f\n", wide, b"\n",
+    wide, b"\x08\xc2\x89\n", wide, b"\n", wide, b"\x08\0", wide, b"\n",
+  ])
+}
+
+test test_fold_recounts_invalid_bytes_in_a_retained_word { |ctx|
+  let input = test.temp_file(ctx, name: "malformed-replay", contents: b"a \x08\xff\x01AB\n")?
+  let output = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -sw2 $input
+  assert output.status.exited_with(0)
+  assert output.stderr == b""
+  assert output.stdout == b"a \n\x08\xff\x01A\nB\n"
+  let byte_locale = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -sw2 $input
+  assert byte_locale.status.exited_with(0)
+  assert byte_locale.stderr == b""
+  assert byte_locale.stdout == b"a \n\x08\xff\x01\nAB\n"
+}

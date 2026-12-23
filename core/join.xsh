@@ -178,12 +178,37 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
   }
 }
 
-pure fold(text: Bytes) -> Bytes {
+# Match the bytewise uppercase order of GNU join -i in C/POSIX and common
+# UTF-8 locales. Ignore locale-specific mappings; never expand high bytes.
+pure fold_valid(text: Str) -> Bytes {
+  bytes.from_text(text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+}
+
+pure fold_chunk(text: Bytes) -> Result[Bytes] {
   if let Ok(plain) = text.utf8() {
-    return bytes.from_text(plain.upper())
+    return Ok(fold_valid(plain))
   }
 
-  text.lower()
+  bytes.from_ints([{
+    let byte = text.byte_at(index) ?? 0
+    if byte >= 97 and byte <= 122 { byte - 32 } else { byte }
+  } for index in range(text.len())])
+}
+
+pure fold(text: Bytes) -> Result[Bytes] {
+  let size = 8192
+  return fold_chunk(text) when text.len() <= size
+  if let Ok(plain) = text.utf8() { return Ok(fold_valid(plain)) }
+
+  # A mostly valid huge key should not need one interpreted Int per byte.
+  # Split bytes, not characters: the fallback preserves any split UTF-8 bytes.
+  let count = 1 + (text.len() - 1) / size
+  let chunks = [{
+    let start = index * size
+    let end = if index + 1 == count { text.len() } else { start + size }
+    fold_chunk(text[start..end])?
+  } for index in range(count)]
+  Ok(bytes.concat(chunks))
 }
 
 # A file name in input-order messages: its text, or its quoted bytes when it is
@@ -572,7 +597,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
         name: shown_name(raw_name),
         texts: texts,
         fields: fields,
-        keys: if opts.ignore_case { [fold(key) for key in keys] } else { keys },
+        keys: if opts.ignore_case { [fold(key)? for key in keys] } else { keys },
       }
     }
   }
@@ -596,7 +621,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
   }
 
   let checking = if opts.check_order { "always" } else if opts.nocheck_order { "never" } else { "default" }
-  let collate_c = collates_in_c()
+  let collate_c = opts.ignore_case or collates_in_c()
   let counts = [inputs[0].texts.len(), inputs[1].texts.len()]
   let ks = [inputs[0].keys, inputs[1].keys]
   let ts = [inputs[0].texts, inputs[1].texts]

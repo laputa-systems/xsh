@@ -175,8 +175,11 @@ impl LocalInference {
 
 impl Checker {
     fn in_nested_entry_script_block(&self) -> bool {
-        self.boundary.block_depth > 0
-            && self.boundary.current_return.is_none()
+        self.boundary.block_depth > 0 && self.in_entry_script()
+    }
+
+    fn in_entry_script(&self) -> bool {
+        self.boundary.current_return.is_none()
             && self.current_namespace.is_none()
             && self.module_depth == 0
             && self.options.interactive_commands.is_none()
@@ -226,6 +229,26 @@ impl Checker {
             .unwrap_or(expression)
     }
 
+    pub(super) fn record_script_empty_list_iteration(
+        &mut self, program: &ArenaProgram, target: BindingTargetId, iterable: ExprId, item: &Type,
+    ) {
+        if !self.in_entry_script()
+            || !matches!(item, Type::List(element) if element.as_ref() == &Type::Unknown)
+            || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
+        { return; }
+        let ArenaExprKind::List(elements) = program.arena.expr_kind(iterable) else { return; };
+        // Every iteration must deliver a physically empty list before the
+        // loop variable can own this one untyped origin. Mixed, spliced,
+        // empty, and large outer iterables prove nothing here.
+        if elements.is_empty() || elements.len() > 64 || !program.arena.list_elements(elements).all(|element| {
+            element.splice_span.is_none()
+                && matches!(program.arena.expr_kind(element.value), ArenaExprKind::List(items) if items.is_empty())
+        }) { return; }
+        if let Some(binding) = self.resolved_bindings.target(target) {
+            self.local_inference.script_empty_lists.insert(binding, program.arena.expr_span(iterable));
+        }
+    }
+
     // Only explain an origin the checker can follow exactly. The shared walk
     // budget charges inspected branches, fields and list items; unsupported or
     // exhausted shapes remain untouched.
@@ -265,6 +288,16 @@ impl Checker {
             ArenaExprKind::Index { base, index, guarded: false } => {
                 let producer = self.empty_list_query_container(program, base);
                 let ArenaExprKind::List(items) = arena.expr_kind(producer) else { return None; };
+                let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
+                    *remaining = remaining.checked_sub(1)?;
+                    let binding = self.resolved_bindings.expressions.get(&index)?;
+                    let declaration = self.resolved_bindings.constant(*binding)?;
+                    let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
+                        arena.stmt_kind(declaration) else { return None; };
+                    value
+                } else {
+                    index
+                };
                 let ArenaExprKind::Int(index) = arena.expr_kind(index) else { return None; };
                 let index = usize::try_from(arena.int_literal(index).value()?).ok()?;
                 if index >= items.len() { return None; }

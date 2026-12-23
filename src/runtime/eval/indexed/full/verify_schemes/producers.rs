@@ -4741,7 +4741,20 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::Glob { .. } => Some(Type::List(Box::new(Type::Path))),
             schema::ExprView::Range { .. } => Some(Type::Stream(Box::new(Type::Int))),
             schema::ExprView::Ok(value) => {
-                let Some(payload) = self.need_context(decoder, value.raw() as usize)? else { return Ok(None) };
+                let value = value.raw() as usize;
+                // Prefer the checked element type of this authored list over
+                // the narrower type inferred from its individual operands.
+                let payload = if self.store.tags[value] == FullTag::ExprList
+                    && let Some(ty) = self.producer_context_type(
+                        decoder, value, ProducerContextRole::LiteralListData,
+                    )?
+                    && matches!(ty.as_ref(), Type::List(item) if item.as_ref() == &Type::Any)
+                {
+                    Some(ty)
+                } else {
+                    self.need_context(decoder, value)?
+                };
+                let Some(payload) = payload else { return Ok(None) };
                 self.budget.charge_clone(&payload)?;
                 Some(Type::Result(Box::new((*payload).clone()), Box::new(Type::Error)))
             }
@@ -8620,26 +8633,73 @@ impl<'a> ProducerProof<'a> {
         Ok(true)
     }
 
+    // The census has matched each visible named slot to its unique defining
+    // driver row. Keep this proof local to that row and its same-program reads.
+    fn immutable_driver_record_initializer(&mut self, decoder: &FullDecoder<'a>, binding: ProducerBinding) -> Result<Option<(Rc<FullDecoder<'a>>, usize)>, IrVerifyError> {
+        let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(None); };
+        self.budget.charge(1)?;
+        let Some(storage) = self.index.owners[&decoder.owner].storage_bindings.get(&binding) else { return Ok(None); };
+        if storage.mutable || storage.identity == IR_NONE || self.index.storage_writers.contains_key(&storage.identity) {
+            return Ok(None);
+        }
+        let identity = *self.store.binding_identities.get(storage.identity as usize)
+            .ok_or_else(|| IrVerifyError::new("record binding identity is invalid"))?;
+        if identity.flags != 0 { return Ok(None); }
+        let Some((program, step, owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten()
+        else { return Ok(None); };
+        let program = self.store.driver_programs.get(program).ok_or_else(|| IrVerifyError::new("record binding program is out of bounds"))?;
+        let steps = program.steps.bounds(self.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("record binding program range is invalid"))?;
+        if program.owner != owner || identity.owner != owner || step >= current || !steps.contains(&step) || !steps.contains(&current) {
+            return Err(IrVerifyError::new("record binding does not have an earlier writer in its driver program"));
+        }
+        let row = self.store.driver_steps[step];
+        if row.tag != super::super::FullDriverTag::Let { return Ok(None); }
+        let source = self.owner(driver_owner(step).map_err(|_| IrVerifyError::new("record initializer owner is invalid"))?)?;
+        let mut payload = super::super::FullCursor::new(self.store.payload(row.data.range())?);
+        let name: Name = super::super::FullCodec::decode(&source, &mut payload)?;
+        let context = super::super::DecodeContext::from_decoder(&source);
+        let runtime_type = Option::<super::super::LoweredType>::borrow(context, &mut payload)?;
+        let validation = Option::<super::super::LoweredTypeCheck>::borrow(context, &mut payload)?;
+        let annotation = Option::<Type>::borrow(context, &mut payload)?;
+        let mutable = bool::borrow(context, &mut payload)?;
+        let value = payload.raw()? as usize;
+        if name.as_str() != self.store.string(identity.name)? || !source.instruction_range.contains(&value) {
+            return Err(IrVerifyError::new("record initializer disagrees with its binding or owner"));
+        }
+        if mutable || runtime_type.is_some() || validation.is_some() || annotation.is_some() { return Ok(None); }
+        Ok(Some((source, value)))
+    }
+
     // An inert, untyped sibling can prevent a whole-record contract even
     // though the final writer of this list field has a closed producer type.
     // Prove that one field from the record's physical writers, not from the
     // consumer's checked type or a guessed type for an unrelated field.
     fn closed_literal_record_list_field_type(&mut self, decoder: &FullDecoder<'a>, receiver: usize, name: Name) -> Result<Option<Arc<Type>>, IrVerifyError> {
         self.budget.charge(1)?;
-        let source = match decoder.expression_view(receiver)? {
-            schema::ExprView::Record(_) => receiver,
+        let writer_owner;
+        let (decoder, source) = match decoder.expression_view(receiver)? {
+            schema::ExprView::Record(_) => (decoder, receiver),
             schema::ExprView::Param(slot) => {
                 let binding = self.binding(decoder.owner, receiver, slot)?;
-                let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding else { return Ok(None) };
-                let owner = &self.index.owners[&decoder.owner];
-                if declared_slot != slot || !owner.statement_positions.contains_key(&declaration)
-                    || owner.storage_bindings.contains_key(&binding)
-                    || !owner.writers.get(&binding).is_some_and(|writers| writers.as_slice() == [declaration])
-                    || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
-                { return Ok(None); }
-                let schema::StmtView::Let { slot: initialized, value, annotation: None } = decoder.statement_view(declaration)? else { return Ok(None) };
-                if initialized != slot { return Ok(None); }
-                value.raw() as usize
+                match binding {
+                    ProducerBinding::ScopedDeclaration(declaration, declared_slot) => {
+                        let owner = &self.index.owners[&decoder.owner];
+                        if declared_slot != slot || !owner.statement_positions.contains_key(&declaration)
+                            || owner.storage_bindings.contains_key(&binding)
+                            || !owner.writers.get(&binding).is_some_and(|writers| writers.as_slice() == [declaration])
+                            || !decoder.is_temporary_slot(slot, &mut |amount| self.budget.charge(amount))?
+                        { return Ok(None); }
+                        let schema::StmtView::Let { slot: initialized, value, annotation: None } = decoder.statement_view(declaration)? else { return Ok(None) };
+                        if initialized != slot { return Ok(None); }
+                        (decoder, value.raw() as usize)
+                    }
+                    ProducerBinding::DriverBinding(_) => {
+                        let Some((writer, value)) = self.immutable_driver_record_initializer(decoder, binding)? else { return Ok(None); };
+                        writer_owner = writer;
+                        (&*writer_owner, value)
+                    }
+                    _ => return Ok(None),
+                }
             }
             _ => return Ok(None),
         };

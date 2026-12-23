@@ -494,7 +494,6 @@ impl State<'_> {
         if full.len() <= self.policy.strip_components {
             return Ok(());
         }
-        entry.require_payload()?;
         let components: Components = full[self.policy.strip_components..].to_vec();
         self.entries += 1;
         match meta.kind {
@@ -666,7 +665,7 @@ impl State<'_> {
         &mut self,
         meta: &EntryMeta,
         components: &Components,
-        body: &mut impl Read,
+        body: &mut Entry<'_>,
         budget: &Arc<Budget>,
     ) -> Result<()> {
         if meta.link_count.is_some_and(|count| count > 1) && meta.size == Some(0) {
@@ -693,17 +692,24 @@ impl State<'_> {
             )
             .map_err(|error| io_error(&error, &meta.name))?;
         let mut buffer = vec![0_u8; 64 * 1024];
-        loop {
-            budget.checkpoint()?;
-            let count = match body.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(count) => count,
-                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
-                Err(error) => return Err(Error::from_read(&error).with_entry(&meta.name)),
-            };
-            file.write_all(&buffer[..count])
-                .map_err(|error| io_error(&error, &meta.name))?;
-            self.bytes += count as u64;
+        if let Some(bytes) = body.write_sparse_to(&mut file, &mut buffer, budget)
+            .map_err(|error| error.with_entry(&meta.name))?
+        {
+            self.bytes = self.bytes.checked_add(bytes)
+                .ok_or_else(|| Error::limit("extracted byte count overflows").with_entry(&meta.name))?;
+        } else {
+            loop {
+                budget.checkpoint()?;
+                let count = match body.read(&mut buffer) {
+                    Ok(0) => break,
+                    Ok(count) => count,
+                    Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(error) => return Err(Error::from_read(&error).with_entry(&meta.name)),
+                };
+                file.write_all(&buffer[..count])
+                    .map_err(|error| io_error(&error, &meta.name))?;
+                self.bytes += count as u64;
+            }
         }
         if self.policy.ownership == Ownership::Apply
             && let (Some(uid), Some(gid)) = (meta.uid, meta.gid)

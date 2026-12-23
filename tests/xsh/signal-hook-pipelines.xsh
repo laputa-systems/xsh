@@ -99,6 +99,107 @@ print $n
   },
 ]
 
+const SELF_SEND_HOOK = r"""on USR1 [io] {
+  print "hook"
+  exit 7
+}
+"""
+
+const SELF_SEND_INPUT = r"""let me = process.current_pid()?
+let sig = args[0]
+let zero = args[1] as Int
+"""
+
+const SELF_ESCALATION = r"""on USR1 [io] {
+  print "hook"
+}
+let me = process.current_pid()?
+let zero = args[0] as Int
+proc escalate(pid: Int) [process, time, error] {
+  process.kill(pid, signal: "TERM")?
+  time.sleep(5s)
+}
+proc interrupted(pid: Int) [process, time, error] {
+  process.kill(pid, signal: "USR1")?
+  time.sleep(5s)
+}
+"""
+
+type EscalatedCleanup = {name: Str, body: Str, failures: List[Str]}
+
+const ESCALATED_CLEANUPS: List[EscalatedCleanup] = [
+  {
+    name: "a statement of a called proc",
+    body: r"""defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "a later operand of the sending expression",
+    body: r"""defer { escalate(me)? }
+let record = {sent: process.kill(me, signal: "USR1") is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+""",
+    failures: [],
+  },
+  {
+    name: "cleanup owned by the interrupted proc",
+    body: r"""proc body(pid: Int) [process, time, error] {
+  defer { escalate(pid)? }
+  interrupted(pid)?
+}
+body(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "two deferred waits after a top-level statement",
+    body: r"""defer { time.sleep(5s) }
+defer { escalate(me)? }
+process.kill(me, signal: "USR1")?
+""",
+    failures: [],
+  },
+  {
+    name: "a descriptor poll",
+    body: r"""defer {
+  process.kill(me, signal: "TERM")?
+  let _ = unix.poll_fds([], 5s)?
+}
+interrupted(me)?
+""",
+    failures: [],
+  },
+  {
+    name: "a deferred exit",
+    body: r"""defer { exit 9 }
+defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: ["script aborted with status 9"],
+  },
+  {
+    name: "a deferred failure",
+    body: r"""defer { print (8 / zero) }
+defer { escalate(me)? }
+interrupted(me)?
+""",
+    failures: ["division by zero"],
+  },
+  {
+    name: "a deferred failure of the interrupted proc",
+    body: r"""proc body(pid: Int, zero: Int) [io, process, time, error] {
+  defer { print (8 / zero) }
+  defer { escalate(pid)? }
+  interrupted(pid)?
+}
+body(me, zero)?
+""",
+    failures: ["division by zero"],
+  },
+]
+
 pure fixture(body: Str) -> Str {
   HOOKED + body + "print \"after\"\n"
 }
@@ -200,5 +301,96 @@ test test_a_deadline_expiring_inside_a_callback_pipeline_reports_timeout {
   match result {
     Ok(_) => assert false, "a pipeline of 100000000 callbacks finished within 20ms"
     Err(failure) => assert "did not finish within 20ms" in failure.message, failure.message
+  }
+}
+
+test test_hooked_self_send_stops_later_operands_in_the_same_expression { |ctx|
+  let bodies = [
+    r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+""",
+    r"""let value = [0] |> any process.kill(me, signal: sig) is Ok(_) and 8 / . > 9
+print $value
+""",
+    r"""let value = [0] |> all process.kill(me, signal: sig) is Ok(_) and 8 / . >= 8
+print $value
+""",
+    r"""let value = [0] |> flat-map [process.kill(me, signal: sig) is Ok(_) and 8 / . > 0] |> collect()
+print f"after {value.len()}"
+""",
+  ]
+  for body in bodies {
+    let source = SELF_SEND_HOOK + SELF_SEND_INPUT + body
+    let hooked = test.expect(ctx, source, status: 7, args: ["USR1", "0"])?
+    assert hooked.stdout == "hook\n", hooked.stdout
+    assert hooked.stderr.is_empty(), hooked.stderr
+  }
+}
+
+test test_self_send_checkpoint_preserves_effect_trace { |ctx|
+  let ordered = SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+"""
+  let traced = test.run_xsht_trace(ctx, ordered, ["--trace", "--raw"], script_args: ["USR1", "0"])?
+  assert traced.status == 7, traced.stderr
+  assert traced.stdout == "hook\n", traced.stdout
+  let signal = traced.stderr.split("kind=signal.received")
+  assert signal.len() == 2, traced.stderr
+  assert "kind=module.result name=\"process.kill\"" in signal[0], traced.stderr
+  assert "division-by-zero" not in traced.stderr, traced.stderr
+}
+
+test test_self_send_checkpoint_preserves_ordinary_failures { |ctx|
+  let earlier_fault = SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let record = {fault: 8 / zero, sent: process.kill(me, signal: sig) is Ok(_)}
+print f"after {record.fault}"
+"""
+  let earlier = test.expect(ctx, earlier_fault, status: 3, stderr: ["division-by-zero"], args: ["USR1", "0"])?
+  assert earlier.stdout.is_empty(), earlier.stdout
+
+  let later_fault = r"""let record = {sent: process.kill(me, signal: sig) is Ok(_), fault: 8 / zero}
+print f"after {record.fault}"
+"""
+  for source in [
+    SELF_SEND_HOOK + SELF_SEND_INPUT + later_fault,
+    SELF_SEND_INPUT + later_fault + SELF_SEND_HOOK,
+  ] {
+    let unarmed = test.expect(ctx, source, status: 3, stderr: ["division-by-zero"], args: ["0", "0"])?
+    assert unarmed.stdout.is_empty(), unarmed.stdout
+  }
+
+  let invalid = test.expect(
+    ctx,
+    SELF_SEND_HOOK + SELF_SEND_INPUT + r"""let invalid = process.kill(me, signal: sig)
+match invalid {
+  Ok(_) => print "unexpected success"
+  Err(failure) => print f"{failure.message}"
+}
+""",
+    status: 0,
+    args: ["not-a-signal", "0"],
+  )?
+  assert invalid.stdout == "unknown signal\n", invalid.stdout
+  assert invalid.stderr.is_empty(), invalid.stderr
+}
+
+test test_an_escalated_shutdown_reports_only_the_failures_of_deferred_actions { |ctx|
+  let xsh = ctx.xsh_bin
+  let status = 128 + process.signal("USR1")?.number
+  for {name, body, failures} in ESCALATED_CLEANUPS {
+    let script = test.temp_file(ctx, name: "escalated.xsh", contents: bytes.from_text(SELF_ESCALATION + body))?
+    let direct = run.capture --text --timeout=20s XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script 0
+    let frames = run.capture --text --timeout=20s XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script 0
+    for output in [direct, frames] {
+      let context = f"{name}: {output.stdout}{output.stderr}"
+      assert output.status.exited_with(status), context
+      assert output.stdout == "hook\n", context
+      let lines = output.stderr.trim_end().split("\n")
+      assert lines[0] == "signal TERM escalated cleanup after USR1", context
+      assert lines.len() == 1 + failures.len(), context
+      for i in range(failures.len()) {
+        assert lines[i + 1].starts_with("cleanup error ["), context
+        assert lines[i + 1].ends_with(failures[i]), context
+      }
+    }
   }
 }
