@@ -41,30 +41,38 @@ pub struct MethodRow {
 
 impl ModuleCallRow {
     /// `ModuleCallRow.applies`, with the platform this binary checks for.
-    fn applies(&self, module: &str, function: &str) -> bool {
+    fn applies(&self, module: &str, function: &str, linux: bool) -> bool {
         self.modules.contains(&module)
             && match self.functions {
                 Functions::Any => true,
                 Functions::Named(names) => names.contains(&function),
             }
-            && (!self.linux_only || cfg!(target_os = "linux"))
+            && (!self.linux_only || linux)
     }
 }
 
-/// The effects a call of `module.function` requires (`moduleCallEffects`).
-pub fn module_call_effects(module: &str, function: &str) -> &'static [Effect] {
-    table::MODULE_CALL_ROWS
-        .iter()
-        .find(|row| row.applies(module, function))
-        .map_or(&[], |row| row.effects)
+/// The effects of a nonpure module overload, if it has a classification.
+pub fn module_call_effects(module: &str, function: &str) -> Option<&'static [Effect]> {
+    module_call_effects_for(module, function, cfg!(target_os = "linux"))
 }
 
-/// The effects a method call on `receiver` requires (`methodEffects`).
-pub fn method_effects(receiver: MethodReceiver, pure: bool) -> &'static [Effect] {
-    table::METHOD_ROWS
+fn module_call_effects_for(module: &str, function: &str, linux: bool) -> Option<&'static [Effect]> {
+    table::MODULE_CALL_ROWS
+        .iter()
+        .find(|row| row.applies(module, function, linux))
+        .map(|row| row.effects)
+}
+
+/// The effects of a registered method, if it has a classification.
+pub fn method_effects(receiver: MethodReceiver, pure: bool) -> Option<&'static [Effect]> {
+    match table::METHOD_ROWS
         .iter()
         .find(|row| row.receivers.contains(&receiver) && (!row.impure_only || !pure))
-        .map_or(&[], |row| row.effects)
+    {
+        Some(row) => Some(row.effects),
+        None if pure => Some(&[]),
+        None => None,
+    }
 }
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
@@ -237,22 +245,61 @@ mod tests {
         assert_eq!(names.iter().collect::<std::collections::BTreeSet<_>>().len(), RECEIVERS.len());
     }
 
+    #[test]
+    fn every_nonpure_registry_overload_has_an_effect_classification() {
+        let registry = xsh_registry::signature::api_spec();
+        for module in &registry.modules {
+            for function in &module.sig.functions {
+                if function.overloads.iter().all(|signature| signature.pure) { continue; }
+                for linux in [true, false] {
+                    assert!(
+                        module_call_effects_for(module.name, function.name, linux).is_some(),
+                        "{}.{} has no effect row (linux={linux})",
+                        module.name,
+                        function.name,
+                    );
+                }
+            }
+        }
+        for receiver in &registry.methods {
+            for method in &receiver.methods {
+                for signature in &method.overloads {
+                    assert!(
+                        method_effects(receiver.receiver, signature.sig.pure).is_some(),
+                        "{:?}.{} has no effect row",
+                        receiver.receiver,
+                        method.name,
+                    );
+                }
+            }
+        }
+    }
+
     /// The facts `ApiClassification.lean` proves, read through the Rust lookup.
     #[test]
     fn lookup_agrees_with_the_lean_theorems() {
-        assert_eq!(module_call_effects("fs", "read_text"), [Effect::Fs]);
-        assert_eq!(module_call_effects("random", "int"), [Effect::Env]);
-        assert_eq!(module_call_effects("net", "validate_root_bundle"), []);
-        assert_eq!(module_call_effects("dns", "lookup"), [Effect::Net]);
-        assert_eq!(module_call_effects("time", "seconds"), []);
-        assert_eq!(module_call_effects("linux", "connect"), [Effect::Process, Effect::Net]);
-        assert_eq!(module_call_effects("process", "command_argv"), []);
-        assert_eq!(module_call_effects("codec", "decode"), []);
+        assert_eq!(module_call_effects("fs", "read_text").unwrap(), [Effect::Fs]);
+        assert_eq!(module_call_effects("random", "int").unwrap(), [Effect::Env]);
+        assert_eq!(module_call_effects("net", "validate_root_bundle"), Some(&[][..]));
+        assert_eq!(module_call_effects("dns", "lookup").unwrap(), [Effect::Net]);
+        assert_eq!(module_call_effects("time", "seconds"), Some(&[][..]));
+        assert_eq!(module_call_effects("linux", "connect").unwrap(), [Effect::Process, Effect::Net]);
+        assert_eq!(module_call_effects("process", "command_argv"), Some(&[][..]));
+        assert_eq!(module_call_effects("codec", "decode"), None); // Registry marks it pure.
+        assert_eq!(module_call_effects("cpu", "count").unwrap(), [Effect::Env]);
+        assert_eq!(module_call_effects("path", "absolute").unwrap(), [Effect::Fs]);
+        assert_eq!(module_call_effects("hash", "sha256").unwrap(), [Effect::Fs]);
+        assert_eq!(module_call_effects("test", "run_script").unwrap(), [Effect::Fs, Effect::Process]);
+        assert_eq!(module_call_effects("test", "calls"), Some(&[][..]));
+        assert_eq!(module_call_effects("test", "temp_path"), Some(&[][..]));
+        assert_eq!(module_call_effects("test", "linux_fake").unwrap(), [Effect::Fs]);
+        assert_eq!(module_call_effects("test", "unix_fake").unwrap(), [Effect::Fs]);
+        assert_eq!(module_call_effects("test", "unclassified"), None);
         let uptime: &[Effect] = if cfg!(target_os = "linux") { &[Effect::Fs] } else { &[Effect::Process] };
-        assert_eq!(module_call_effects("unix", "uptime_seconds"), uptime);
-        assert_eq!(method_effects(MethodReceiver::Path, false), [Effect::Fs]);
-        assert_eq!(method_effects(MethodReceiver::Path, true), []);
-        assert_eq!(method_effects(MethodReceiver::SqliteDb, true), [Effect::Fs]);
-        assert_eq!(method_effects(MethodReceiver::Str, false), []);
+        assert_eq!(module_call_effects("unix", "uptime_seconds"), Some(uptime));
+        assert_eq!(method_effects(MethodReceiver::Path, false).unwrap(), [Effect::Fs]);
+        assert_eq!(method_effects(MethodReceiver::Path, true), Some(&[][..]));
+        assert_eq!(method_effects(MethodReceiver::SqliteDb, true).unwrap(), [Effect::Fs]);
+        assert_eq!(method_effects(MethodReceiver::Str, false), None);
     }
 }

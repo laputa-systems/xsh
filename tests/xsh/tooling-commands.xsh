@@ -23,6 +23,7 @@ test test_top_level_help_is_a_complete_hybrid_reference {
     "highlight",
     "desugar",
     "grammar",
+    "guide",
     "trace",
     "api",
     "test",
@@ -55,6 +56,38 @@ test test_grammar_prints_the_productions {
   let invalid = run.capture --text "xsht" grammar --format yaml
   assert ! invalid.status.exited_with(0), invalid.stderr
   assert "must be ebnf or json" in invalid.stderr, invalid.stderr
+}
+
+test test_guide_prints_the_page_its_topics_and_the_porting_guides {
+  let whole = run.capture --text "xsht" guide
+  assert whole.status.exited_with(0), whole.stderr
+  assert whole.stdout.starts_with("# Writing XSH\n"), whole.stdout
+
+  let listed = run.capture --text "xsht" guide --list
+  assert listed.status.exited_with(0), listed.stderr
+  let names = [line.split(" ")[0] for line in listed.stdout.lines()]
+  assert names == [
+    "values", "results", "external", "functions", "processes", "collections", "cleanup", "filesystem", "example",
+    "python", "typescript",
+  ]
+  for line in listed.stdout.lines() {
+    let name = line.split(" ")[0]
+    let topic = run.capture --text "xsht" guide $name
+    assert topic.status.exited_with(0), topic.stderr
+    let title = line[name.count_chars()..].trim()
+    let porting = name in ["python", "typescript"]
+    assert topic.stdout.starts_with(if porting { f"# {title}\n" } else { f"## {title}\n" }), topic.stdout
+    let in_whole = topic.stdout.trim() in whole.stdout
+    assert in_whole != porting, name
+  }
+
+  let two = run.capture --text "xsht" guide processes values
+  assert two.stdout.starts_with("## Processes\n"), two.stdout
+  assert "\n\n## Values\n" in two.stdout, two.stdout
+
+  let unknown = run.capture --text "xsht" guide nope
+  assert unknown.status.exited_with(2), unknown.stderr
+  assert "no topic `nope`; topics: values, results," in unknown.stderr, unknown.stderr
 }
 
 test test_highlight_prints_runs_that_rebuild_the_source { |ctx|

@@ -69,6 +69,39 @@ test test_slice_list_aliases_keep_value_semantics {
   assert selected == [2, 3, 9]
 }
 
+test test_slice_whole_list_preserves_nested_value_semantics {
+  var data = [[1, 2], [3, 4]]
+  var all = data[-100..100]
+  let short = all[1..]
+  data[0][1] = 20
+  all[1][0] += 30
+  all += [[5, 6]]
+  assert data == [[1, 20], [3, 4]]
+  assert all == [[1, 2], [33, 4], [5, 6]]
+  assert short == [[3, 4]]
+  assert all[..] == all
+  assert all[3..1] == []
+}
+
+test test_slice_whole_list_retains_its_resource_through_return { |ctx|
+  test.expect(
+    ctx,
+    r"""proc select() [fs, error] -> Result[List[FsRoot]] {
+  let root = fs.tempdir()?
+  let items = [root]
+  Ok(items[..1])
+}
+let items = select()?
+let root = items[0]
+assert root.exists(p".")?
+let location = root.host_path()?
+root.close()
+assert ! location.exists()?
+""",
+    status: 0,
+  )?
+}
+
 test test_slice_evaluates_receiver_and_bounds_once_in_order { |ctx|
   let output = test.run_script(
     ctx,

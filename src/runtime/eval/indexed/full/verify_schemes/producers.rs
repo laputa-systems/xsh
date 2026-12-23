@@ -5325,11 +5325,11 @@ impl<'a> ProducerProof<'a> {
                 projection.clone(), &mut stream_summaries, None,
                 Some(CallableSummaryWalk { summaries: &mut summaries, parent: None }))?.complete()?;
             if summaries.pending.is_empty() {
-                // Every cyclic callee must have a concrete target derived from
-                // a physical producer, not just a compatible type on the cycle.
+                // Summaries start empty, so a cycle cannot supply its own
+                // target or contract source.
                 self.budget.charge(summaries.values.len())?;
-                if root.functions.is_empty() || summaries.values.is_empty()
-                    || summaries.values.values().any(|targets| targets.functions.is_empty()) {
+                if std::iter::once(&root).chain(summaries.values.values())
+                    .any(|targets| targets.functions.is_empty() && !targets.opaque) {
                     return Err(IrVerifyError::new("recursive callable result has no concrete producer"));
                 }
                 return Ok(root);

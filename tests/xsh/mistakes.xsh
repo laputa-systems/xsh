@@ -781,6 +781,109 @@ print $ok
       fix: "write `!f()`",
     },
     {
+      name: "not_prefix_comparison",
+      source: r"""let count = 1
+if not count == 2 and count > 0 { print "x" }
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(count == 2)`",
+      fix: "write `!(count == 2)`",
+    },
+    {
+      name: "not_prefix_membership",
+      source: r"""let ok = not 2 in [1]
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(2 in [1])`",
+      fix: "write `!(2 in [1])`",
+    },
+    {
+      name: "not_prefix_grouped_operand",
+      source: r"""let count = 1
+let ok = not (count == 2)
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(count == 2)`",
+      fix: "write `!(count == 2)`",
+    },
+    {
+      name: "not_prefix_pattern_test",
+      source: r"""let found: Int? = 1
+let ok = not found is null
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(found is null)`",
+      fix: "write `!(found is null)`",
+    },
+    {
+      name: "not_prefix_conversion",
+      source: r"""let raw: Any = true
+let ok = not raw as Bool
+print $ok
+""",
+      code: "parse.not-prefix",
+      cause: "negate with `!(raw as Bool)`",
+      fix: "write `!(raw as Bool)`",
+    },
+    {
+      name: "text_repeated_with_star",
+      source: r"""let pad = "0" * 3
+print $pad
+""",
+      code: "check.operator-type",
+      cause: "`text.repeat(count)` repeats text",
+      fix: "",
+    },
+    {
+      name: "text_index",
+      source: r"""let word = "abc"
+print ${word[0]}
+""",
+      code: "check.index-type",
+      cause: "`text[start..end]` slices by character",
+      fix: "",
+    },
+    {
+      name: "bytes_index",
+      source: r"""let data = bytes.from_text("abc")
+let first = data[0]
+print $first
+""",
+      code: "check.index-type",
+      cause: "`data.byte_at(offset)` reads one byte as `Int?`",
+      fix: "",
+    },
+    {
+      name: "text_slice_method",
+      source: r"""let word = "abc"
+print ${word.slice(0, 1)}
+""",
+      code: "check.unknown-method",
+      cause: "`text[start..end]` slices by character",
+      fix: "",
+    },
+    {
+      name: "text_chars_method",
+      source: r"""let word = "abc"
+for letter in word.chars() { print $letter }
+""",
+      code: "check.unknown-method",
+      cause: "`for character in text` visits each character",
+      fix: "",
+    },
+    {
+      name: "text_index_of_method",
+      source: r"""let at = "abc".index_of("b")
+print $at
+""",
+      code: "check.unknown-method",
+      cause: "`text.find(needle)` returns the byte offset as `Int?`",
+      fix: "",
+    },
+    {
       name: "dollar_in_expression",
       source: r"""let count = 1
 let next = $count + 1
@@ -1048,6 +1151,12 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   for extra in [
     {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
     {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
+    {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
+    {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
+    {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},
+    {name: "not_prefix_pattern_test", source: "let found: Int? = 1\nlet ok = not found is null\nprint $ok\n"},
+    {name: "not_prefix_nested", source: "let done = false\nlet ok = not not done\nprint $ok\n"},
+    {name: "not_prefix_nested_comparison", source: "let count = 1\nlet ok = not not count == 2\nprint $ok\n"},
     {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
