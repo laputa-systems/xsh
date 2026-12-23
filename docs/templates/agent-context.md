@@ -67,6 +67,9 @@ field or method of a `Result` unwraps it as `?` would: `let out = cd (dir) { run
 --text ls }` then `out.stdout`. On a value that cannot fail, `v?` is `v`, `v?.f` is `v.f`,
 `v ?? d` is `v`, and `match v { Ok(x) => ..., Err(e) => ... }` takes the `Ok` arm. Optionals: `x ?? d`, `if x != null { ... }` narrows `x`.
 
+If `save()` returns a `Result`, match it directly. In `try { save() }`, a returned
+`Err(e)` becomes `Ok(Err(e))`. Use `try { save()? }` to propagate it to the outer `Err` arm.
+
 Declare failures as a family, `error FetchError = Busy | Gone(url: Str)`; construct
 `FetchError.Busy("message")`, match `Err(FetchError.Busy {..})`, read `.message`. An
 imported family is qualified, as in `Err(stock.StockError.Timeout {..})`. `return` works
@@ -91,6 +94,9 @@ arguments as `args: List[Str]`, or declares them:
 `cli main(dir: Path, keep: Int = 3, dry_run = false) { ... }` parses
 `[--keep N] [--dry-run] DIR` and exits 2 with usage text on bad input. `use stock` imports
 `stock.xsh` from the script's directory; its names are qualified, `stock.lookup(x)`.
+Use `export proc` for a procedure called by another module. A bare `proc` is private.
+Use `##!` for module documentation, `##` immediately before an export, and ordinary
+`#` comments for private helpers.
 
 ## Processes
 
