@@ -1,0 +1,42 @@
+{
+  "id": "pre4-fstab-check",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "configuration-validation",
+    "text-parsing",
+    "reporting"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Check a mount table against required mounts. Read two UTF-8 files, `/work/fstab` and `/work/required`, each with `\\n` line endings and possibly empty. Print findings to standard output, one line each, print nothing to standard error, change no files, and exit with status 0 when there are no findings and status 4 otherwise.\n\nLines of `/work/fstab` are numbered from 1. A line whose text with leading and trailing spaces and tabs removed is empty or starts with `#` is ignored. Every other line is read as fields separated by one or more spaces or tabs. It is malformed when any of these holds: it does not have exactly 6 fields; its second field (the mountpoint) does not start with `/`; or its fourth field (the options) is not a comma-separated list of one or more non-empty option names. A malformed line is not a valid entry and reports `malformed LINE`, where `LINE` is its 1-based line number. A valid entry has fields `device`, `mountpoint`, `fstype`, `options`, `dump`, `pass`, and its option set is the option names in the fourth field.\n\nLines of `/work/required` whose text with leading and trailing spaces and tabs removed is empty or starts with `#` are ignored. Every other line is promised to be well formed: it has at least two fields separated by one or more spaces or tabs, its first field is a mountpoint starting with `/`, and the remaining fields are required option names; no mountpoint appears on two such lines.\n\nReport, in this order:\n\n1. One `malformed LINE` line for each malformed line of `/work/fstab`, in ascending line number order.\n2. One `duplicate MOUNTPOINT` line for each mountpoint that occurs in two or more valid entries of `/work/fstab`, in ascending byte order of the mountpoint.\n3. For each non-ignored line of `/work/required`, in ascending byte order of its mountpoint:\n   - if no valid entry of `/work/fstab` has that mountpoint: `missing MOUNTPOINT`;\n   - otherwise let the entry be the first valid entry with that mountpoint in `/work/fstab` line order. For each required option on the line, in the order the line lists them, if the entry's option set does not contain it: `wrong-option MOUNTPOINT OPTION`.\n\nPrint nothing when there are no findings.",
+  "variants": [
+    "public",
+    "missing",
+    "option",
+    "duplicate",
+    "malformed"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Str.starts_with",
+    "method:Str.fields",
+    "method:Str.split",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
