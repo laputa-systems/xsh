@@ -5,6 +5,7 @@ use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
 use rustc_hash::FxHashMap;
 use rustix::{event as revent, fs as rfs, io as rio, process as rprocess, stdio, termios};
+use std::borrow::Borrow;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -265,15 +266,7 @@ impl TimedChildIdentity {
     }
 
     pub(crate) fn signal_group(&self, group: ProcessGroup, signal: i32) -> bool {
-        let mut authority = child_status_authority();
-        if authority.refresh_status_retention().is_err() {
-            return false;
-        }
-        if !authority.is_valid(self) {
-            return false;
-        }
-        group.signal(signal);
-        true
+        self.signal_for_cancellation(group, signal)
     }
 
     fn is_valid(&self) -> bool {
@@ -324,40 +317,20 @@ impl TimedChildIdentity {
         }
     }
 
-    /// Cancel the original owned group and a leader that has left it.
-    /// The destination group is never signalled. A waitable status prevents
-    /// recycling the child's pid (and original pgid) during delivery.
-    /// Returns whether ownership was authenticated, not whether a signal
-    /// was accepted or the child exited.
     fn signal_for_cancellation(&self, group: ProcessGroup, signal: i32) -> bool {
-        let Some(pid) = rprocess::Pid::from_raw(self.pid as i32) else { return false; };
-        let mut authority = child_status_authority();
-        if authority.refresh_status_retention().is_err() || !authority.is_valid(self) {
-            return false;
-        }
-        let running = match self.observe_waitable(pid, &mut authority) {
-            Ok(ChildIdentityObservation::Running) => true,
-            Ok(ChildIdentityObservation::Exited) => false,
-            Ok(ChildIdentityObservation::Lost) | Err(_) => return false,
-        };
-        let owns_group = !group.pid_only && group.pgid == pid.as_raw_pid();
-        let outside_original_group = || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid != pid);
+        signal_owned_children(std::slice::from_ref(self), group, signal)
+    }
 
-        // Membership and group delivery are not atomic. Require both checks
-        // before sending an ordinary signal directly to avoid duplicates for
-        // stable membership and the observed move back into the group. Always
-        // send SIGKILL directly as well; it is idempotent and closes the race.
-        let outside_before = running && owns_group
-            && signal != libc::SIGKILL && outside_original_group();
-        if owns_group {
-            group.signal(signal);
+    fn poll_exit(&self) -> Result<Option<ChildExit>, RunError> {
+        match self.poll_managed_wait(rprocess::WaitOptions::NOHANG)? {
+            ChildWait::Event(event) if wifexited(event.status) || wifsignaled(event.status) => {
+                Ok(Some((std::process::ExitStatus::from_raw(event.status), Some(event.usage))))
+            }
+            ChildWait::Running | ChildWait::Event(_) => Ok(None),
+            ChildWait::OwnershipLost => {
+                Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)))
+            }
         }
-        if running && (!owns_group || signal == libc::SIGKILL
-            || (outside_before && outside_original_group()))
-        {
-            let _ = signal_process_checked(self.pid, signal);
-        }
-        true
     }
 
     fn poll_wait(
@@ -417,6 +390,60 @@ impl TimedChildIdentity {
             }
         }
     }
+}
+
+type ChildExit = (std::process::ExitStatus, Option<ChildUsage>);
+
+/// Cancel an owned group and each of its direct children that has left it.
+/// A child's destination group is never signalled. The group is signalled only
+/// while its leader is a verified, unreaped member, because that status keeps
+/// the leader's pid, and so the group id, from being recycled during delivery.
+/// Returns whether any child was authenticated, not whether a signal was
+/// accepted or a child exited.
+fn signal_owned_children<M: Borrow<TimedChildIdentity>>(
+    members: &[M],
+    group: ProcessGroup,
+    signal: i32,
+) -> bool {
+    let mut authority = child_status_authority();
+    if authority.refresh_status_retention().is_err() {
+        return false;
+    }
+    let mut verified = Vec::with_capacity(members.len());
+    for identity in members.iter().map(Borrow::borrow) {
+        let Some(pid) = rprocess::Pid::from_raw(identity.pid as i32) else { continue; };
+        if !authority.is_valid(identity) {
+            continue;
+        }
+        match identity.observe_waitable(pid, &mut authority) {
+            Ok(ChildIdentityObservation::Running) => verified.push((pid, true)),
+            Ok(ChildIdentityObservation::Exited) => verified.push((pid, false)),
+            Ok(ChildIdentityObservation::Lost) | Err(_) => {}
+        }
+    }
+    let owns_group = !group.pid_only
+        && verified.iter().any(|(pid, _)| pid.as_raw_pid() == group.pgid);
+
+    // Membership and group delivery are not atomic. Require both checks
+    // before sending an ordinary signal directly to avoid duplicates for
+    // stable membership and the observed move back into the group. Always
+    // send SIGKILL directly as well; it is idempotent and closes the race.
+    let needs_direct = |pid| {
+        !owns_group
+            || signal == libc::SIGKILL
+            || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid.as_raw_pid() != group.pgid)
+    };
+    let authenticated = !verified.is_empty();
+    verified.retain(|&(pid, running)| running && needs_direct(pid));
+    if owns_group {
+        group.signal(signal);
+    }
+    for (pid, _) in verified {
+        if needs_direct(pid) {
+            let _ = signal_process_checked(pid.as_raw_pid() as u32, signal);
+        }
+    }
+    authenticated
 }
 
 pub fn install_interactive_signal_handlers() -> io::Result<SignalHandlerGuard> {
@@ -1294,22 +1321,6 @@ impl InputDelivery {
     fn start(
         child: &mut Child,
         invocation: &ProcessInvocation,
-        group: ProcessGroup,
-    ) -> Result<Option<Self>, RunError> {
-        match Self::start_stream(child, invocation) {
-            Ok(input) => Ok(input),
-            Err(error) => {
-                group.kill();
-                let _ = child.kill();
-                let _ = child.wait();
-                Err(error)
-            }
-        }
-    }
-
-    fn start_stream(
-        child: &mut Child,
-        invocation: &ProcessInvocation,
     ) -> Result<Option<Self>, RunError> {
         let Some(bytes) = invocation.redirections.iter().find_map(|item| match item {
             ProcessRedirection::Input { bytes } => Some(bytes.clone()),
@@ -1565,11 +1576,8 @@ struct StartingPipeline {
 impl Drop for StartingPipeline {
     fn drop(&mut self) {
         if let Some(group) = self.group {
-            group.kill();
-        }
-        for started in &mut self.children {
-            let _ = started.child.kill();
-            let _ = started.child.wait();
+            let segments = self.children.last().map_or(0, |started| started.index + 1);
+            let _ = stop_pipeline(&mut self.children, group, &mut vec![None; segments]);
         }
     }
 }
@@ -1670,8 +1678,14 @@ fn start_pipeline(
                 return Err(error);
             }
         };
-        match command.spawn() {
-            Ok(mut child) => {
+        let mut launch_authority = begin_child_launch().map_err(map_wait_error)?;
+        let spawned = command.spawn().map(|child| {
+            let identity = launch_authority.register(child.id(), false);
+            (child, identity)
+        });
+        drop(launch_authority);
+        match spawned {
+            Ok((child, identity)) => {
                 let group = process_group.unwrap_or_else(|| {
                     let group = ProcessGroup::from_child(&child);
                     process_group = Some(group);
@@ -1679,31 +1693,22 @@ fn start_pipeline(
                     group
                 });
                 assign_child_to_process_group(&child, group);
-                if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
-                    group.kill();
-                    let _ = child.wait();
-                    return Err(map_cgroup_error(error));
-                }
-                let pid = Some(child.id());
-                if last {
-                    last_stdout = child.stdout.take();
-                } else {
-                    previous_stdout = child.stdout.take();
-                }
-                let input = match InputDelivery::start(&mut child, invocation, group) {
-                    Ok(input) => input,
-                    Err(error) => {
-                        group.kill();
-                        return Err(error);
-                    }
-                };
                 starting.children.push(StartedChild {
-                    input,
+                    input: None,
                     index,
                     target: invocation.target.clone(),
-                    pid,
+                    pid: Some(child.id()),
                     child,
+                    identity,
                 });
+                let started = starting.children.last_mut().expect("the stage was just recorded");
+                cgroup.assign_pid(i64::from(started.child.id())).map_err(map_cgroup_error)?;
+                if last {
+                    last_stdout = started.child.stdout.take();
+                } else {
+                    previous_stdout = started.child.stdout.take();
+                }
+                started.input = InputDelivery::start(&mut started.child, invocation)?;
                 if !policy.starts_next_stage() {
                     break;
                 }
@@ -1769,38 +1774,24 @@ pub fn run_pipeline_capture_with_policy(
         let _foreground = ForegroundTerminal::take(group);
         let deadline = pipeline_deadline(invocations);
         loop {
-            let mut remaining = 0;
-            for child in &mut started.children {
-                if started.segment_statuses[child.index].is_some() {
-                    continue;
+            let remaining = match advance_pipeline(
+                &mut started.children, group, &mut started.segment_statuses, true,
+            ) {
+                Ok(remaining) => remaining,
+                Err(error) => {
+                    let cleanup = stop_pipeline(
+                        &mut started.children, group, &mut started.segment_statuses,
+                    );
+                    return Err(with_optional_cleanup(error, cleanup));
                 }
-                if let Err(error) = feed_input(&mut child.input) {
-                    group.kill();
-                    for child in &mut started.children {
-                        let _ = child.child.wait();
-                    }
-                    return Err(error);
-                }
-                match child.child.try_wait().map_err(map_wait_error)? {
-                    Some(status) => {
-                        child.input = None;
-                        started.segment_statuses[child.index] = Some(process_segment_status(
-                            status,
-                            child.index,
-                            &child.target,
-                            child.pid,
-                            child.child.usage(),
-                        ));
-                    }
-                    None => remaining += 1,
-                }
-            }
+            };
             if let Some(fd) = stdout_fd {
                 drain_capture_fd(
                     fd,
                     &mut captured_stdout,
                     &mut capture_limit_hit,
                     group,
+                    &started.children,
                     &mut buf,
                 );
             }
@@ -1810,6 +1801,7 @@ pub fn run_pipeline_capture_with_policy(
                     &mut captured_stderr,
                     &mut capture_limit_hit,
                     group,
+                    &started.children,
                     &mut buf,
                 );
             }
@@ -1817,26 +1809,24 @@ pub fn run_pipeline_capture_with_policy(
                 break;
             }
             if timeout_elapsed(deadline) {
-                group.kill();
-                for child in &mut started.children {
-                    if started.segment_statuses[child.index].is_none() {
-                        let status = child.child.wait().map_err(map_wait_error)?;
-                        started.segment_statuses[child.index] = Some(process_segment_status(
-                            status,
-                            child.index,
-                            &child.target,
-                            child.pid,
-                            child.child.usage(),
-                        ));
-                    }
-                }
-                let status = started.status(invocations);
-                return Err(
-                    RunError::new("timeout", "process pipeline timed out").with_status(status)
+                let error = pipeline_timeout(
+                    &mut started.children, group, &mut started.segment_statuses,
                 );
+                return Err(if error.status.is_some() {
+                    error.with_status(started.status(invocations))
+                } else {
+                    error
+                });
             }
             if !capture_limit_hit {
-                check_cancellation(group, &mut cancellation, policy);
+                check_cancellation(group, &started.children, &mut cancellation, policy);
+            }
+            if let Some(canceled) = cancellation.filter(Cancellation::reap_overdue) {
+                let cleanup = stop_pipeline(
+                    &mut started.children, group, &mut started.segment_statuses,
+                );
+                policy.process_group_finished(group);
+                return Err(with_optional_cleanup(canceled.error(None), cleanup));
             }
             let mut pollfds = Vec::new();
             for fd in [stdout_fd, stderr_fd].into_iter().flatten() {
@@ -1924,24 +1914,26 @@ fn run_capture_stdio(
         1 | if capture_stderr { 0 } else { 4 },
     )?;
     let reservation = invocation.timeout.map(|_| CaptureReaperReservation::acquire()).transpose()?;
-    let mut launch_authority = invocation.timeout
-        .map(|_| begin_waitable_child_launch())
-        .transpose()
-        .map_err(map_wait_error)?;
+    let timed = invocation.timeout.is_some();
+    let mut launch_authority = if timed {
+        begin_waitable_child_launch()
+    } else {
+        begin_child_launch()
+    }
+    .map_err(map_wait_error)?;
     let mut child = command.spawn()
         .map_err(|error| map_exec_error(error, &invocation.target))?;
-    let identity = launch_authority.as_mut().map(|authority| authority.register(child.id(), true));
+    let identity = launch_authority.register(child.id(), timed);
     drop(launch_authority);
     let pid = Some(child.id());
     let group = ProcessGroup::from_child(&child);
     assign_child_to_process_group(&child, group);
+    let abandon = |error| cleanup_stream_spawn_failure(error, group, &identity, &mut None);
     if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
-        group.kill();
-        let _ = child.wait();
-        return Err(map_cgroup_error(error));
+        return Err(abandon(map_cgroup_error(error)));
     }
     let _foreground = ForegroundTerminal::take(group);
-    let mut input = InputDelivery::start(&mut child, invocation, group)?;
+    let mut input = InputDelivery::start(&mut child, invocation).map_err(abandon)?;
     let stdout = child.stdout.take();
     let stderr = if capture_stderr {
         child.stderr.take()
@@ -1964,17 +1956,14 @@ fn run_capture_stdio(
     let mut buf = [0u8; 8192];
 
     let status = loop {
-        if let Err(error) = feed_input(&mut input) {
-            group.kill();
-            let _ = child.wait();
-            return Err(error);
-        }
+        feed_input(&mut input).map_err(abandon)?;
         if let Some(stdout_fd) = stdout_fd {
             drain_capture_fd(
                 stdout_fd,
                 &mut captured_stdout,
                 &mut capture_limit_hit,
                 group,
+                std::slice::from_ref(&identity),
                 &mut buf,
             );
         }
@@ -1984,6 +1973,7 @@ fn run_capture_stdio(
                 &mut captured_stderr,
                 &mut capture_limit_hit,
                 group,
+                std::slice::from_ref(&identity),
                 &mut buf,
             );
         }
@@ -1991,8 +1981,8 @@ fn run_capture_stdio(
         // Keep the group leader unreaped until cancellation has escalated.
         // Otherwise a leader that exits on the first signal can leave a
         // descendant alive, and its group ID is no longer safe to signal.
-        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed))
-            && let Some((status, usage)) = poll_capture_child(&mut child, identity.as_ref())?
+        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed_at.is_some()))
+            && let Some((status, usage)) = identity.poll_exit()?
         {
             if !capture_limit_hit {
                 if let Some(stdout_fd) = stdout_fd {
@@ -2001,6 +1991,7 @@ fn run_capture_stdio(
                         &mut captured_stdout,
                         &mut capture_limit_hit,
                         group,
+                        std::slice::from_ref(&identity),
                         &mut buf,
                     );
                 }
@@ -2010,6 +2001,7 @@ fn run_capture_stdio(
                         &mut captured_stderr,
                         &mut capture_limit_hit,
                         group,
+                        std::slice::from_ref(&identity),
                         &mut buf,
                     );
                 }
@@ -2018,10 +2010,9 @@ fn run_capture_stdio(
         }
 
         if timeout_elapsed(deadline) {
-            let identity = identity.as_ref().expect("timed capture has a child identity");
             let mut error = RunError::new("timeout", "process timed out");
             let mut consumed = false;
-            match terminate_stream_child(group, identity, &mut consumed, false) {
+            match terminate_stream_child(group, &identity, &mut consumed, false) {
                 Ok(Some((status, usage))) => {
                     error = error.with_status(process_status(status, 0, &invocation.target, pid, usage));
                 }
@@ -2029,13 +2020,19 @@ fn run_capture_stdio(
                 Err(cleanup) => error = with_cleanup_error(error, cleanup),
             }
             if !consumed {
-                reservation.as_ref().expect("timed capture reserved reaping").hand_off(identity);
+                reservation.as_ref().expect("timed capture reserved reaping").hand_off(&identity);
             }
             return Err(error);
         }
 
         if !capture_limit_hit {
-            check_cancellation_with_identity(group, identity.as_ref(), &mut cancellation, policy);
+            check_cancellation(
+                group, std::slice::from_ref(&identity), &mut cancellation, policy,
+            );
+        }
+        if let Some(canceled) = cancellation.filter(Cancellation::reap_overdue) {
+            policy.process_group_finished(group);
+            return Err(abandon(canceled.error(None)));
         }
 
         let mut pollfds = Vec::new();
@@ -2089,26 +2086,12 @@ fn run_capture_stdio(
     })
 }
 
-fn poll_capture_child(
-    child: &mut Child,
-    identity: Option<&TimedChildIdentity>,
-) -> Result<Option<(std::process::ExitStatus, Option<ChildUsage>)>, RunError> {
-    let Some(identity) = identity else {
-        return child.try_wait().map(|status| status.map(|status| (status, child.usage()))).map_err(map_wait_error);
-    };
-    match identity.poll_wait(rprocess::WaitOptions::NOHANG)? {
-        ChildWait::Event(event) if wifexited(event.status) || wifsignaled(event.status) =>
-            Ok(Some((std::process::ExitStatus::from_raw(event.status), Some(event.usage)))),
-        ChildWait::Running | ChildWait::Event(_) => Ok(None),
-        ChildWait::OwnershipLost => Err(map_wait_error(io::Error::from_raw_os_error(libc::ECHILD))),
-    }
-}
-
-fn drain_capture_fd(
+fn drain_capture_fd<M: Borrow<TimedChildIdentity>>(
     fd: RawFd,
     captured: &mut Vec<u8>,
     capture_limit_hit: &mut bool,
     group: ProcessGroup,
+    members: &[M],
     buf: &mut [u8],
 ) {
     loop {
@@ -2124,7 +2107,7 @@ fn drain_capture_fd(
         }
         if captured.len() + n > CAPTURE_LIMIT {
             *capture_limit_hit = true;
-            group.kill();
+            signal_owned_children(members, group, libc::SIGKILL);
         } else {
             captured.extend_from_slice(&buf[..n]);
         }
@@ -2406,7 +2389,7 @@ fn spawn_managed_inner(
         );
         return Err(error);
     }
-    let input = match InputDelivery::start_stream(&mut child, invocation) {
+    let input = match InputDelivery::start(&mut child, invocation) {
         Ok(input) => input,
         Err(error) => {
             let error = cleanup_stream_spawn_failure(
@@ -2581,6 +2564,13 @@ pub(crate) fn append_error_cause(mut value: Value, suffix: Value) -> Value {
         });
     }
     rebuilt.expect("a cleanup error has a cause chain")
+}
+
+fn with_optional_cleanup(primary: RunError, cleanup: Option<RunError>) -> RunError {
+    match cleanup {
+        Some(cleanup) => with_cleanup_error(primary, cleanup),
+        None => primary,
+    }
 }
 
 fn stop_timeout_watch(watch: &mut Option<ProcessTimeoutWatch>) -> Option<ProcessTimeoutOutcome> {
@@ -3085,15 +3075,15 @@ enum StreamWaitOutcome {
 fn reap_canceled_stream(
     identity: &TimedChildIdentity,
 ) -> Result<StreamWaitOutcome, RunError> {
+    wait_stream_exit(identity, Some(canceled_reap_deadline()))
+}
+
+fn canceled_reap_deadline() -> Instant {
     #[cfg(test)]
-    let deadline = if EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.replace(false)) {
-        Instant::now()
-    } else {
-        Instant::now() + CANCELLATION_GRACE
-    };
-    #[cfg(not(test))]
-    let deadline = Instant::now() + CANCELLATION_GRACE;
-    wait_stream_exit(identity, Some(deadline))
+    if EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.replace(false)) {
+        return Instant::now();
+    }
+    Instant::now() + CANCELLATION_GRACE
 }
 
 fn wait_stream_exit(
@@ -3252,12 +3242,16 @@ impl ProcessStream {
                 }
                 return Err(self.finish_timed_out_pull());
             }
-            check_cancellation_with_identity(
+            check_cancellation(
                 self.child.process_group(),
-                Some(&self.identity),
+                std::slice::from_ref(&self.identity),
                 &mut self.cancellation,
                 policy,
             );
+            // The stream's owner stops and reaps the child after an error.
+            if let Some(canceled) = self.cancellation.filter(Cancellation::reap_overdue) {
+                return Err(canceled.error(None));
+            }
             let started = wait_ns.as_ref().map(|_| std::time::Instant::now());
             std::thread::sleep(WAIT_POLL);
             if let (Some(total), Some(started)) = (wait_ns.as_deref_mut(), started) {
@@ -3565,8 +3559,8 @@ pub fn wait_managed(
         if timeout_elapsed(child.deadline) {
             return Err(finish_managed_timeout(child));
         }
-        check_cancellation_target(
-            child.process_group(), CancellationTarget::Managed(&child.identity),
+        check_cancellation(
+            child.process_group(), std::slice::from_ref(&child.identity),
             &mut cancellation, policy,
         );
         if child.duplex && child.discard_duplex_output() {
@@ -3984,6 +3978,24 @@ struct StartedChild {
     target: Vec<u8>,
     pid: Option<u32>,
     child: Child,
+    identity: TimedChildIdentity,
+}
+
+impl StartedChild {
+    fn leads(&self, group: ProcessGroup) -> bool {
+        self.child.id() as libc::pid_t == group.pgid
+    }
+
+    fn record_exit(&mut self, (status, usage): ChildExit) -> ProcessSegmentStatus {
+        self.input = None;
+        process_segment_status(status, self.index, &self.target, self.pid, usage)
+    }
+}
+
+impl Borrow<TimedChildIdentity> for StartedChild {
+    fn borrow(&self) -> &TimedChildIdentity {
+        &self.identity
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -4085,24 +4097,20 @@ impl Drop for ForegroundTerminal {
 pub struct Cancellation {
     signal: i32,
     started_at: Instant,
-    killed: bool,
+    killed_at: Option<Instant>,
 }
 
 impl Cancellation {
-    fn new(signal: i32, group: ProcessGroup, target: CancellationTarget<'_>) -> Self {
-        target.signal(group, signal);
+    fn new(signal: i32) -> Self {
         Self {
             signal,
             started_at: Instant::now(),
-            killed: false,
+            killed_at: None,
         }
     }
 
-    fn tick(&mut self, group: ProcessGroup, target: CancellationTarget<'_>) {
-        if !self.killed && self.started_at.elapsed() >= CANCELLATION_GRACE {
-            target.signal(group, libc::SIGKILL);
-            self.killed = true;
-        }
+    fn reap_overdue(&self) -> bool {
+        self.killed_at.is_some_and(|at| at.elapsed() >= GROUP_KILL_LIMIT)
     }
 
     pub fn error(self, status: Option<ProcessStatus>) -> RunError {
@@ -4129,6 +4137,7 @@ struct JobStage {
     target: Vec<u8>,
     pid: Option<u32>,
     child: Option<Child>,
+    identity: Option<TimedChildIdentity>,
     input: Option<InputDelivery>,
     outcome: ChildWaitOutcome,
 }
@@ -4156,11 +4165,7 @@ impl PipelineJob {
             .count();
         if started.children.len() + refused != invocations.len() {
             let status = started.status(invocations);
-            group.kill();
-            for child in &mut started.children {
-                child.input = None;
-                let _ = child.child.wait();
-            }
+            let _ = stop_pipeline(&mut started.children, group, &mut started.segment_statuses);
             return Err(RunError::new(
                 "spawn",
                 "pipeline job segment failed to start",
@@ -4176,6 +4181,7 @@ impl PipelineJob {
                     target: invocation.target.clone(),
                     pid: None,
                     child: None,
+                    identity: None,
                     input: None,
                     outcome: ChildWaitOutcome::Exited(ProcessStatus::from_segments(vec![segment])),
                 });
@@ -4193,6 +4199,7 @@ impl PipelineJob {
                         .expect("a started pipeline stage records its pid"),
                 ),
                 child: Some(started.child),
+                identity: Some(started.identity),
                 input: started.input,
                 outcome: ChildWaitOutcome::StillRunning,
             });
@@ -4307,7 +4314,15 @@ impl PipelineJob {
                 stage.outcome = ChildWaitOutcome::StillRunning;
             }
         }
+        self.kill_group_and_stages();
+    }
+
+    fn kill_group_and_stages(&self) {
         self.group.kill();
+        for identity in self.stages.iter().filter_map(|stage| stage.identity.as_ref()) {
+            let stage = ProcessGroup::from_pgid(identity.pid as libc::pid_t).signaling_pid_only();
+            identity.signal_for_cancellation(stage, libc::SIGKILL);
+        }
     }
 
     fn collect_ready_events(&mut self) -> Result<bool, RunError> {
@@ -4387,6 +4402,7 @@ fn record_job_stage(stage: &mut JobStage, event: &WaitEvent) -> bool {
     if job_stage_terminated(&stage.outcome) {
         stage.input = None;
         stage.child = None;
+        stage.identity = None;
     }
     matches!(stage.outcome, ChildWaitOutcome::Stopped { .. })
 }
@@ -4413,7 +4429,7 @@ impl Drop for PipelineJob {
         {
             return;
         }
-        self.group.kill();
+        self.kill_group_and_stages();
         for stage in &mut self.stages {
             if job_stage_terminated(&stage.outcome) {
                 continue;
@@ -4443,6 +4459,85 @@ fn reap_job_stage(stage: &mut JobStage) -> Result<(), RunError> {
     }
 }
 
+/// Feeds each unfinished stage and, when `collect` is set, records the stages
+/// that exited. Returns how many are unfinished. The group's leader is reaped
+/// last, so the group id stays safe to signal while another stage runs.
+fn advance_pipeline(
+    children: &mut [StartedChild],
+    group: ProcessGroup,
+    segment_statuses: &mut [Option<ProcessSegmentStatus>],
+    collect: bool,
+) -> Result<usize, RunError> {
+    let mut remaining = children
+        .iter()
+        .filter(|started| segment_statuses[started.index].is_none())
+        .count();
+    // The leader is the first started stage.
+    for started in children.iter_mut().rev() {
+        if segment_statuses[started.index].is_some() {
+            continue;
+        }
+        feed_input(&mut started.input)?;
+        if !collect || (remaining > 1 && started.leads(group)) {
+            continue;
+        }
+        if let Some(exit) = started.identity.poll_exit()? {
+            segment_statuses[started.index] = Some(started.record_exit(exit));
+            remaining -= 1;
+        }
+    }
+    Ok(remaining)
+}
+
+/// Kills the unfinished stages and reaps them within one cancellation grace.
+/// The reaper takes a stage that outlasts it, which leaves no segment status.
+fn stop_pipeline(
+    children: &mut [StartedChild],
+    group: ProcessGroup,
+    segment_statuses: &mut [Option<ProcessSegmentStatus>],
+) -> Option<RunError> {
+    signal_owned_children(children, group, libc::SIGKILL);
+    let deadline = canceled_reap_deadline();
+    let mut failure = None;
+    for started in children.iter_mut().rev() {
+        if segment_statuses[started.index].is_some() {
+            continue;
+        }
+        started.input = None;
+        match wait_stream_exit(&started.identity, Some(deadline)) {
+            Ok(StreamWaitOutcome::Reaped(exit)) => {
+                segment_statuses[started.index] = Some(started.record_exit(exit));
+            }
+            Ok(StreamWaitOutcome::HandedToReaper) => {}
+            Ok(StreamWaitOutcome::OwnershipLost) => record_stream_failure(
+                &mut failure, map_wait_error(io::Error::from_raw_os_error(libc::ECHILD)),
+            ),
+            Err(error) => {
+                record_stream_failure(&mut failure, error);
+                if let Err(error) = finish_stream_reap(&started.identity) {
+                    record_stream_failure(&mut failure, error);
+                }
+            }
+        }
+    }
+    failure
+}
+
+fn pipeline_timeout(
+    children: &mut [StartedChild],
+    group: ProcessGroup,
+    segment_statuses: &mut [Option<ProcessSegmentStatus>],
+) -> RunError {
+    let cleanup = stop_pipeline(children, group, segment_statuses);
+    let mut error = RunError::new("timeout", "process pipeline timed out");
+    if children.iter().all(|started| segment_statuses[started.index].is_some()) {
+        error = error.with_status(ProcessStatus::from_segments(
+            segment_statuses.iter().flatten().cloned().collect(),
+        ));
+    }
+    with_optional_cleanup(error, cleanup)
+}
+
 fn wait_children(
     children: &mut [StartedChild],
     group: ProcessGroup,
@@ -4452,57 +4547,27 @@ fn wait_children(
 ) -> Result<Option<Cancellation>, RunError> {
     let mut cancellation = None;
     let mut exit_fds: Option<Vec<Option<OwnedFd>>> = None;
-    let mut remaining = children.len();
-    while remaining > 0 {
+    loop {
         let ending = cancelled_group_is_ending(cancellation.as_ref(), group);
-        for started in children.iter_mut() {
-            if segment_statuses[started.index].is_some() {
-                continue;
+        let remaining = match advance_pipeline(children, group, segment_statuses, !ending) {
+            Ok(remaining) => remaining,
+            Err(error) => {
+                let cleanup = stop_pipeline(children, group, segment_statuses);
+                return Err(with_optional_cleanup(error, cleanup));
             }
-            if let Err(error) = feed_input(&mut started.input) {
-                group.kill();
-                for started in children.iter_mut() {
-                    let _ = started.child.wait();
-                }
-                return Err(error);
-            }
-            if ending {
-                continue;
-            }
-            if let Some(status) = started.child.try_wait().map_err(map_wait_error)? {
-                started.input = None;
-                segment_statuses[started.index] = Some(process_segment_status(
-                    status,
-                    started.index,
-                    &started.target,
-                    started.pid,
-                    started.child.usage(),
-                ));
-                remaining -= 1;
-            }
-        }
+        };
         if remaining == 0 {
             break;
         }
         if timeout_elapsed(deadline) {
-            group.kill();
-            for started in children.iter_mut() {
-                if segment_statuses[started.index].is_none() {
-                    let status = started.child.wait().map_err(map_wait_error)?;
-                    segment_statuses[started.index] = Some(process_segment_status(
-                        status,
-                        started.index,
-                        &started.target,
-                        started.pid,
-                        started.child.usage(),
-                    ));
-                }
-            }
-            let status =
-                ProcessStatus::from_segments(segment_statuses.iter().flatten().cloned().collect());
-            return Err(RunError::new("timeout", "process pipeline timed out").with_status(status));
+            return Err(pipeline_timeout(children, group, segment_statuses));
         }
-        check_cancellation(group, &mut cancellation, policy);
+        check_cancellation(group, children, &mut cancellation, policy);
+        if let Some(canceled) = cancellation.filter(Cancellation::reap_overdue) {
+            let cleanup = stop_pipeline(children, group, segment_statuses);
+            policy.process_group_finished(group);
+            return Err(with_optional_cleanup(canceled.error(None), cleanup));
+        }
         if ending {
             std::thread::sleep(WAIT_POLL);
             continue;
@@ -4524,6 +4589,7 @@ fn wait_children(
                 .iter()
                 .zip(exit_fds.iter())
                 .filter(|(started, _)| segment_statuses[started.index].is_none())
+                .filter(|(started, _)| remaining == 1 || !started.leads(group))
                 .filter_map(|(_, exit_fd)| exit_fd.as_ref()),
             WAIT_POLL,
         );
@@ -4694,51 +4760,17 @@ fn timeout_elapsed(deadline: Option<Instant>) -> bool {
     deadline.is_some_and(|deadline| Instant::now() >= deadline)
 }
 
-fn check_cancellation(
-    group: ProcessGroup,
-    cancellation: &mut Option<Cancellation>,
-    policy: &mut dyn CancellationPolicy,
-) {
-    check_cancellation_with_identity(group, None, cancellation, policy);
-}
-
 /// Whether a signalled group still has members to stop. A caller leaves the
 /// group's leader unreaped meanwhile: a leader that exits on the signal can
 /// leave a descendant that ignores it, and once the leader is reaped the group
 /// id is no longer safe to signal. The grace period bounds the wait.
 fn cancelled_group_is_ending(cancellation: Option<&Cancellation>, group: ProcessGroup) -> bool {
-    cancellation.is_some_and(|state| !state.killed) && group_has_live_member(group.id())
+    cancellation.is_some_and(|state| state.killed_at.is_none()) && group_has_live_member(group.id())
 }
 
-/// Managed waits follow their owned child across a group change. Other
-/// callers still cancel their group, with the existing optional identity.
-#[derive(Clone, Copy)]
-enum CancellationTarget<'a> {
-    Group(Option<&'a TimedChildIdentity>),
-    Managed(&'a TimedChildIdentity),
-}
-
-impl CancellationTarget<'_> {
-    fn signal(self, group: ProcessGroup, signal: i32) {
-        match self {
-            Self::Group(identity) => { signal_process_group_owned(group, signal, identity); }
-            Self::Managed(identity) => { identity.signal_for_cancellation(group, signal); }
-        }
-    }
-}
-
-fn check_cancellation_with_identity(
+fn check_cancellation<M: Borrow<TimedChildIdentity>>(
     group: ProcessGroup,
-    identity: Option<&TimedChildIdentity>,
-    cancellation: &mut Option<Cancellation>,
-    policy: &mut dyn CancellationPolicy,
-) {
-    check_cancellation_target(group, CancellationTarget::Group(identity), cancellation, policy);
-}
-
-fn check_cancellation_target(
-    group: ProcessGroup,
-    target: CancellationTarget<'_>,
+    members: &[M],
     cancellation: &mut Option<Cancellation>,
     policy: &mut dyn CancellationPolicy,
 ) {
@@ -4746,38 +4778,24 @@ fn check_cancellation_target(
         CancellationDecision::Continue => {}
         CancellationDecision::Forward(signal) => {
             if cancellation.is_none() {
-                *cancellation = Some(Cancellation::new(signal, group, target));
+                signal_owned_children(members, group, signal);
+                *cancellation = Some(Cancellation::new(signal));
             }
         }
         CancellationDecision::Escalate(signal) => {
-            target.signal(group, libc::SIGKILL);
-            if cancellation.is_none() {
-                *cancellation = Some(Cancellation {
-                    signal,
-                    started_at: Instant::now(),
-                    killed: true,
-                });
-            } else if let Some(cancellation) = cancellation {
-                cancellation.killed = true;
-            }
+            signal_owned_children(members, group, libc::SIGKILL);
+            cancellation
+                .get_or_insert_with(|| Cancellation::new(signal))
+                .killed_at
+                .get_or_insert_with(Instant::now);
         }
     }
-    if let Some(cancellation) = cancellation {
-        cancellation.tick(group, target);
-    }
-}
-
-fn signal_process_group_owned(
-    group: ProcessGroup,
-    signal: i32,
-    identity: Option<&TimedChildIdentity>,
-) -> bool {
-    match identity {
-        Some(identity) => identity.signal_group(group, signal),
-        None => {
-            group.signal(signal);
-            true
-        }
+    if let Some(cancellation) = cancellation
+        && cancellation.killed_at.is_none()
+        && cancellation.started_at.elapsed() >= CANCELLATION_GRACE
+    {
+        signal_owned_children(members, group, libc::SIGKILL);
+        cancellation.killed_at = Some(Instant::now());
     }
 }
 
@@ -5801,6 +5819,47 @@ mod tests {
         assert!(error.status.is_none());
         assert!(child.consumed);
         wait_until_reaped(pid);
+    }
+
+    #[test]
+    fn stopped_pipeline_hands_off_stages_that_outlast_the_deadline() {
+        let _serial = STREAM_REAPER_TEST_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        let invocations = [sleep_invocation(), sleep_invocation()];
+        let mut started = start_pipeline(
+            &invocations, false, None, StageFailure::Halt, &mut DefaultCancellationPolicy,
+        ).unwrap();
+        let pids = started.children.iter()
+            .map(|child| rprocess::Pid::from_raw(child.child.id() as i32).unwrap())
+            .collect::<Vec<_>>();
+        EXPIRE_STREAM_CANCEL_DEADLINE.with(|hook| hook.set(true));
+        let error = pipeline_timeout(
+            &mut started.children, started.group.unwrap(), &mut started.segment_statuses,
+        );
+        assert_eq!(error.kind, "timeout");
+        assert!(error.status.is_none(), "handoff cannot report an unobserved status");
+        assert!(error.contexts.is_empty(), "handoff is not a cleanup failure: {error:?}");
+        for pid in pids {
+            wait_until_reaped(pid);
+        }
+    }
+
+    #[test]
+    fn dropped_pipeline_job_stops_a_stage_that_left_its_group() {
+        let mut regrouping = sleep_invocation();
+        regrouping.target = b"/bin/sh".to_vec();
+        regrouping.argv0 = regrouping.target.clone();
+        regrouping.argv = vec![b"-c".to_vec(), b"exec setsid sleep 5".to_vec()];
+        let job = PipelineJob::spawn(&[sleep_invocation(), regrouping]).unwrap();
+        let stage = rprocess::Pid::from_raw(job.pids()[1] as i32).unwrap();
+        let limit = Instant::now() + Duration::from_secs(3);
+        while rprocess::getpgid(Some(stage)).unwrap() != stage {
+            assert!(Instant::now() < limit, "the stage did not leave its group");
+            std::thread::sleep(WAIT_POLL);
+        }
+        let started = Instant::now();
+        drop(job);
+        assert!(started.elapsed() < Duration::from_secs(2), "drop waited for the stage to finish");
+        wait_until_reaped(stage);
     }
 
     #[test]

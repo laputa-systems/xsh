@@ -611,7 +611,6 @@ pub(crate) struct Child {
     pub(crate) stdout: Option<ChildStdout>,
     pub(crate) stderr: Option<ChildStderr>,
     status: Option<ExitStatus>,
-    usage: Option<ChildUsage>,
 }
 
 impl Child {
@@ -623,7 +622,6 @@ impl Child {
             stdout: child.stdout.take(),
             stderr: child.stderr.take(),
             status: None,
-            usage: None,
         }
     }
 
@@ -644,7 +642,6 @@ impl Child {
                 Ok(Some(event)) => {
                     let status = ExitStatus::from_raw(event.status);
                     self.status = Some(status);
-                    self.usage = Some(event.usage);
                     return Ok(Some(status));
                 }
                 Err(rustix::io::Errno::INTR) => {}
@@ -653,24 +650,12 @@ impl Child {
         }
     }
 
-    /// What the kernel charged to the child, once it has been reaped here.
-    pub(crate) fn usage(&self) -> Option<ChildUsage> {
-        self.usage
-    }
-
     pub(crate) fn wait(&mut self) -> io::Result<ExitStatus> {
         drop(self.stdin.take());
         if let Some(status) = self.status {
             return Ok(status);
         }
         Ok(self.reap(WaitOptions::empty())?.expect("a blocking wait returns a status"))
-    }
-
-    pub(crate) fn try_wait(&mut self) -> io::Result<Option<ExitStatus>> {
-        if let Some(status) = self.status {
-            return Ok(Some(status));
-        }
-        self.reap(WaitOptions::NOHANG)
     }
 
     pub(crate) fn kill(&mut self) -> io::Result<()> {
@@ -1325,7 +1310,6 @@ mod direct {
             stdout: stdout.map(ChildStdout::from),
             stderr: stderr.map(ChildStderr::from),
             status: None,
-            usage: None,
         })
     }
 
@@ -1570,7 +1554,6 @@ mod direct {
             stdout: stdout.map(ChildStdout::from),
             stderr: stderr.map(ChildStderr::from),
             status: None,
-            usage: None,
         })
     }
 }

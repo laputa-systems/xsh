@@ -391,15 +391,6 @@ if true {
 - **Fix with:** lifecycle-concurrency
 - **Effort:** M
 
-### XSH-522 · P2 · Cancelling a pipeline, a stream or a timed capture can miss a regrouped child
-
-- **Area:** Runtime, process cancellation
-- **Where:** `src/runtime/process.rs`, the cancellation targets of pipelines, streams and timed captures
-- **Problem:** Managed and foreground single commands now follow a verified direct child that leaves its process group ([#1186](https://github.com/laputa-systems/xsh/pull/1186)). Pipelines, streams and timed captures still signal only the group, so a regrouped child can stay alive and delay cleanup.
-- **Recommendation:** Give the three forms the same verified direct-child target and a bounded synchronous cleanup, with a live test for each.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-524 · P2 · Reaper backlog has no capacity or admission policy
 
 - **Area:** Runtime, process cancellation
