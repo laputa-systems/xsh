@@ -9,6 +9,7 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::records::standard_record_type;
 use crate::sema::wrapper_operation::{WrapperErrorContribution, WrapperRequirementKind};
 use crate::symbol::{Name, Symbol};
+use crate::syntax::grouping;
 use crate::syntax::node::BinaryOp;
 use crate::syntax::arena::{
     ArenaExprKind, ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, BlockId, ContextScopeKind, ExprId,
@@ -621,6 +622,9 @@ impl Checker {
             };
             let unvalidated = Self::validated_mismatch_note(expected, actual);
             let unwrap_help = match actual {
+                Type::Result(ok, _) if !expected.is_result() && matches!(**ok, Type::Unknown) => Some(format!(
+                    "`fail` and `Err(...)` give a Result; a function that can fail this way returns `Result[{expected}]`"
+                )),
                 Type::Result(ok, _) if !expected.is_result() && ok.matches_expected(expected) => {
                     Some(Self::result_unwrap_help(None, ok))
                 }
@@ -634,6 +638,8 @@ impl Checker {
             );
             let general_error =
                 matches!((expected, actual), (Type::ErrorFamily(_), Type::Error));
+            let unscaled_duration =
+                matches!((expected, actual), (Type::Duration, Type::Int | Type::Str));
             let (expected, actual) = self.mismatch_labels(expected, actual);
             let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
@@ -675,6 +681,11 @@ impl Checker {
             if general_error {
                 diagnostic = diagnostic.with_note(
                     "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take it as `Error` and end the match on it with an `else` arm",
+                );
+            }
+            if unscaled_duration {
+                diagnostic = diagnostic.with_note(
+                    "a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`",
                 );
             }
             if unhandled_items {
@@ -1176,13 +1187,13 @@ impl Checker {
             );
             return Type::Invalid;
         }
+        if let Some(body) = self.type_defs.get(&name).cloned() {
+            return self.type_from_body(name, body, span);
+        }
         if let Some(builtin) = Type::builtin_from_name(&name.as_str()) {
             return builtin;
         }
         if let Some(record) = standard_record_type(&name.as_str()) {
-            if let Some(body) = self.type_defs.get(&name).cloned() {
-                return self.type_from_body(name, body, span);
-            }
             return record;
         }
         if self.error_families.contains_key(&name) {
@@ -1191,11 +1202,8 @@ impl Checker {
         if self.error_facets.contains(&name) {
             return Type::ErrorFacet(name);
         }
-        let Some(body) = self.type_defs.get(&name).cloned() else {
-            self.report_unknown_type(name, span);
-            return Type::Invalid;
-        };
-        self.type_from_body(name, body, span)
+        self.report_unknown_type(name, span);
+        Type::Invalid
     }
 
     /// Reports a name qualified by `module`, and says so when nothing in this
@@ -1699,6 +1707,61 @@ impl Checker {
         self.diagnostics.push(diagnostic);
     }
 
+    /// `check.ambiguous-grouping`: `a < b ?? c` recovers the Bool of
+    /// `a < b`, which never fails. Where `b` can be absent or failed and
+    /// `b` holds no Bool, the fallback was meant for `b`. `reported` counts the
+    /// diagnostics from before `left` was checked.
+    pub(super) fn reject_ungrouped_compared_fallback(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        left: ExprId,
+        right: ExprId,
+        reported: usize,
+    ) -> Option<Type> {
+        let ArenaExprKind::Binary { op, right: fallible, .. } = arena.arena.expr_kind(left) else {
+            return None;
+        };
+        let comparison = arena.arena.expr_span(left);
+        let (fallible, right_span) = (arena.arena.expr_span(fallible), arena.arena.expr_span(right));
+        let ungrouped = source.get(fallible.end()..right_span.start()).is_some_and(|between| between.trim() == "??");
+        let separate = matches!(
+            arena.arena.expr_kind(right),
+            ArenaExprKind::Null | ArenaExprKind::ValueBlock(_) | ArenaExprKind::Binary { op: BinaryOp::And | BinaryOp::Or, .. }
+        );
+        if !grouping::is_comparison(op) || !ungrouped || separate {
+            return None;
+        }
+        let operand = self.expr_types.get(&fallible)?;
+        let value = operand.result_ok().or_else(|| operand.optional_inner())?.clone();
+        if value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(&value) {
+            return None;
+        }
+        // The grouping mistake explains what the comparison said about its
+        // unrecovered operand.
+        let earlier = self.diagnostics.split_off(reported);
+        self.diagnostics.extend(earlier.into_iter().filter(|diagnostic| {
+            diagnostic.labels.first().is_none_or(|label| label.span != comparison && label.span != fallible)
+        }));
+        let found = self.check_expr_arena(arena, source, right, Some(&value));
+        self.expect_type(&value, &found, right_span);
+        self.report_ungrouped_fallback(source, &value, Span::new(fallible.source_id, fallible.start(), right_span.end()));
+        Some(Type::Bool)
+    }
+
+    fn report_ungrouped_fallback(&mut self, source: &str, value: &Type, grouped: Span) {
+        let mut diagnostic = Diagnostic::error("group a `??` that a comparison applies to")
+            .with_code(DiagnosticCode::CheckAmbiguousGrouping)
+            .with_label(Label::primary(grouped, "add parentheses around this operand"))
+            .with_note(format!(
+                "the rule: `??` binds looser than a comparison, so without parentheses the fallback for this {value} is the comparison's Bool"
+            ));
+        if let Some(text) = source.get(grouped.range()) {
+            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")));
+        }
+        self.diagnostics.push(diagnostic);
+    }
+
     /// `check.ambiguous-grouping`: `a ?? b != c` falls back to the Bool of
     /// `b != c`, because `??` binds loosest. Where `a` holds no Bool, the
     /// comparison was meant to apply to the whole `a ?? b`.
@@ -1713,14 +1776,10 @@ impl Checker {
         let ArenaExprKind::Binary { op, left: fallback, right: compared } = arena.arena.expr_kind(right) else {
             return None;
         };
-        let compares = matches!(
-            op,
-            BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::In | BinaryOp::NotIn
-        );
         let right = arena.arena.expr_span(right);
         // A parenthesis after `??` groups the comparison on purpose.
         let ungrouped = source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
-        if !compares || !ungrouped || value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(value) {
+        if !grouping::is_comparison(op) || !ungrouped || value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(value) {
             return None;
         }
         let fallback_span = arena.arena.expr_span(fallback);
@@ -1729,16 +1788,7 @@ impl Checker {
         let compared_with = (!matches!(op, BinaryOp::In | BinaryOp::NotIn)).then_some(value);
         self.check_expr_arena(arena, source, compared, compared_with);
         let grouped = Span::new(left.source_id, left.start(), fallback_span.end());
-        let mut diagnostic = Diagnostic::error("group a `??` that a comparison applies to")
-            .with_code(DiagnosticCode::CheckAmbiguousGrouping)
-            .with_label(Label::primary(grouped, "add parentheses around this operand"))
-            .with_note(format!(
-                "the rule: `??` binds looser than a comparison, so without parentheses the fallback for this {value} is the comparison's Bool"
-            ));
-        if let Some(text) = source.get(grouped.range()) {
-            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")));
-        }
-        self.diagnostics.push(diagnostic);
+        self.report_ungrouped_fallback(source, value, grouped);
         Some(Type::Bool)
     }
 

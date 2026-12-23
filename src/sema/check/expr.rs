@@ -3530,7 +3530,11 @@ impl Checker {
         let right_span = arena.arena.expr_span(right);
         match op {
             BinaryOp::ResultFallback => {
+                let reported = self.diagnostics.len();
                 let left_ty = self.check_expr_arena(arena, source, left, None);
+                if let Some(result) = self.reject_ungrouped_compared_fallback(arena, source, left, right, reported) {
+                    return result;
+                }
                 if matches!(left_ty, Type::Inference(_))
                     && !matches!(arena.arena.expr_kind(right), ArenaExprKind::ValueBlock(_))
                     && self.is_proven_nonnull_subject_arena(arena, left)

@@ -1864,9 +1864,9 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
         ))
 }
 
-/// The `n ?? 0` of `ready and n ?? 0 > 2 and open`, whole when it ends a longer
-/// chain of fallbacks. A literal beside `??` that is not a `Bool` is the
-/// fallback value, since the comparison it begins would give a `Bool`.
+/// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
+/// whole when it ends a longer chain of fallbacks. A literal beside `??` that
+/// is not a `Bool` is the fallback value, since a comparison gives a `Bool`.
 fn compared_fallback(
     arena: &AstArena,
     source_id: SourceId,
@@ -1894,6 +1894,13 @@ fn compared_fallback(
     {
         start = right;
     }
+    let tested = match arena.expr(start).kind {
+        ArenaExprKind::Binary { op, right, .. } if is_comparison(op) && !grouped.contains_key(&start) => {
+            start = right;
+            true
+        }
+        _ => false,
+    };
     let mut end = fallback;
     while let ArenaExprKind::Binary {
         op: BinaryOp::ResultFallback,
@@ -1904,13 +1911,18 @@ fn compared_fallback(
     {
         end = right;
     }
-    let mut compared = false;
+    let mut innermost = None;
     while let ArenaExprKind::Binary { op, left, .. } = arena.expr(end).kind
         && !grouped.contains_key(&end)
     {
-        compared = is_comparison(op);
+        innermost = Some(op);
         end = left;
     }
+    let compared = match innermost {
+        Some(op) if is_comparison(op) => !tested,
+        Some(op) if !is_logical(op) => false,
+        _ => tested,
+    };
     let value = match arena.expr(end).kind {
         ArenaExprKind::Unary {
             op: UnaryOp::Neg,

@@ -519,9 +519,15 @@ impl Checker {
         let mut diagnostic = Diagnostic::error(format!("value of type `{ty}` {failure}"))
             .with_code(code)
             .with_label(Label::primary(span, format!("this value is `{ty}`")));
-        if *ty == Type::Unit {
-            diagnostic = diagnostic
-                .with_note("this expression produces no value; run it as its own statement");
+        match ty {
+            Type::Unit => {
+                diagnostic = diagnostic
+                    .with_note("this expression produces no value; run it as its own statement");
+            }
+            Type::Digest => {
+                diagnostic = diagnostic.with_note("`.hex()` gives the text of a digest");
+            }
+            _ => {}
         }
         self.diagnostics.push(diagnostic);
     }

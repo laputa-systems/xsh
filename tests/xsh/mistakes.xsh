@@ -1029,6 +1029,48 @@ print $count
       fix: "",
     },
     {
+      name: "builtin_record_type_redeclared",
+      source: r"""type User = {name: Str, shell: Str}
+pure describe(user: User) -> Str { user.name + user.shell }
+print ${describe({name: "a", shell: "b"})}
+""",
+      code: "check.duplicate-name",
+      cause: "`User` names a built-in type in every file; choose another name for this one",
+      fix: "",
+    },
+    {
+      name: "builtin_type_redeclared",
+      source: r"""type Command = {argv: List[Str]}
+let first: Command = {argv: ["ls"]}
+print ${first.argv.len()}
+""",
+      code: "check.duplicate-name",
+      cause: "`Command` names a built-in type in every file; choose another name for this one",
+      fix: "",
+    },
+    {
+      name: "failed_conversion_used_later",
+      source: r"""let size = [1] as Int
+let next = size + 1
+print $next
+""",
+      code: "check.conversion",
+      cause: "no conversion from List[Int] to Int",
+      fix: "",
+    },
+    {
+      name: "fail_in_a_function_returning_a_plain_value",
+      source: r"""proc size(text: Str) -> Int {
+  if text == "" { fail "empty" }
+  text.byte_len()
+}
+print ${size("a")}
+""",
+      code: "check.type-mismatch",
+      cause: "found Result",
+      fix: "a function that can fail this way returns `Result[Int]`",
+    },
+    {
       name: "status_compared_to_int",
       source: r"""let status = run.status ls
 if status == 0 { print ok }
@@ -1256,6 +1298,18 @@ print $known
       becomes: "let known = (ports.get(\"web\") ?? 0) in [80, 443]",
     },
     {
+      name: "comparison_before_result_fallback",
+      source: r"""let ports = {web: 80}
+if 3 < ports.get("web") ?? 0 { print low }
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "the rule: `??` binds looser than a comparison",
+      fix: "add parentheses",
+      becomes: "if 3 < (ports.get(\"web\") ?? 0) { print low }",
+    },
+    {
       name: "enum_qualified_variant",
       source: r"""enum Shape { Dot, Line(Int) }
 let shape = Shape.Dot
@@ -1353,6 +1407,13 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "compared_fallback_chain_after_or", source: "let n: Int? = 1\nlet m: Int? = 1\nlet ready = true\nlet ok = ready or n ?? m ?? 0 > 2 or ready\nprint $ok\n"},
     {name: "compared_fallback_negative", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? -1 > 2 and ready\nprint $ok\n"},
     {name: "compared_fallback_path", source: "let n: Path? = null\nlet ready = true\nlet ok = n ?? p\"/a\" == p\"/a\" and ready\nprint $ok\n"},
+    {name: "comparison_before_fallback", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n < ports.get(\"web\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_and", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n < ports.get(\"web\") ?? 0 and n > 1\nprint $ok\n"},
+    {name: "comparison_before_fallback_after_and", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n > 1 and n == ports.get(\"web\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_or", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n > 1 or n == ports.get(\"web\") ?? -1 or n > 2\nprint $ok\n"},
+    {name: "comparison_before_fallback_chain", source: "let ports: Map[Int] = {web: 80}\nlet n = 3\nlet ok = n == ports.get(\"web\") ?? ports.get(\"dns\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_name", source: "let ports = {web: 80}\nlet n = 3\nlet other = 2\nlet ok = n == ports.get(\"web\") ?? other\nprint $ok\n"},
+    {name: "membership_before_fallback", source: "let groups = {web: [80]}\nlet n = 80\nlet ok = n in groups.get(\"web\") ?? []\nprint $ok\n"},
     {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
     {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
@@ -1394,6 +1455,7 @@ test test_no_edit_where_it_would_not_check { |ctx|
     {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
     {name: "foreign_guard_on_an_else_arm", source: "match 1 {\n  else when true => print 1\n}\n", code: "parse.match-else-arm", help: null},
     {name: "dollar_before_reserved_word", source: "let kinds = [$type]\nprint $kinds\n", code: "parse.dollar-name", help: null},
+    {name: "comparison_before_bool_fallback", source: "let flags = {web: true}\nlet on = true\nlet ok = on == flags.get(\"web\") ?? false\nprint $ok\n", code: "check.type-mismatch", help: null},
     {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
   ]
   for mistake in unedited {
@@ -1607,6 +1669,24 @@ print $quoted
       source: "let n = match 1 < 2 {\n  true => 1\n  false => 2\n  else => 3\n}\nprint $n\n",
       code: "check.unreachable-match-arm",
       note: "the arms before it cover every value; delete this arm",
+    },
+    {
+      name: "digest_in_text",
+      source: "let sum = hash.sha256(bytes.from_text(\"a\"))\nprint \${sum}\n",
+      code: "check.display-conversion",
+      note: "`.hex()` gives the text of a digest",
+    },
+    {
+      name: "int_for_a_duration",
+      source: "let limit: Duration = 250\nprint \${limit}\n",
+      code: "check.type-mismatch",
+      note: "an Int of milliseconds becomes one as `1ms * count`",
+    },
+    {
+      name: "text_for_a_duration",
+      source: "let limit: Duration = \"30s\"\nprint \${limit}\n",
+      code: "check.type-mismatch",
+      note: "a Duration is written `30s` or `250ms`",
     },
     {
       name: "arm_after_its_values_are_covered",
