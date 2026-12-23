@@ -1,7 +1,11 @@
 //! What of the script's messages has reached the socket, read from the frames
 //! themselves. A window the peer lowered can keep queued frames back while the
 //! connection is idle, and the engine neither reports that nor what it discards
-//! when the connection ends. This goes once the engine can answer.
+//! when the connection ends.
+//!
+//! Temporary: the first `laputa-h2-futures-lite` after 0.4.20-beta.2 answers
+//! this with `SendStream::is_end_flushed` (laputa-systems/smolith#94), and this
+//! file goes with that update.
 
 use std::collections::BTreeMap;
 
