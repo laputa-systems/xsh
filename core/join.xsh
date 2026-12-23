@@ -180,15 +180,35 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
 
 # Match the bytewise uppercase order of GNU join -i in C/POSIX and common
 # UTF-8 locales. Ignore locale-specific mappings; never expand high bytes.
-pure fold(text: Bytes) -> Result[Bytes] {
+pure fold_valid(text: Str) -> Bytes {
+  bytes.from_text(text.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ"))
+}
+
+pure fold_chunk(text: Bytes) -> Result[Bytes] {
   if let Ok(plain) = text.utf8() {
-    return Ok(bytes.from_text(plain.translate("abcdefghijklmnopqrstuvwxyz", "ABCDEFGHIJKLMNOPQRSTUVWXYZ")))
+    return Ok(fold_valid(plain))
   }
 
   bytes.from_ints([{
     let byte = text.byte_at(index) ?? 0
     if byte >= 97 and byte <= 122 { byte - 32 } else { byte }
   } for index in range(text.len())])
+}
+
+pure fold(text: Bytes) -> Result[Bytes] {
+  let size = 8192
+  return fold_chunk(text) when text.len() <= size
+  if let Ok(plain) = text.utf8() { return Ok(fold_valid(plain)) }
+
+  # A mostly valid huge key should not need one interpreted Int per byte.
+  # Split bytes, not characters: the fallback preserves any split UTF-8 bytes.
+  let count = 1 + (text.len() - 1) / size
+  let chunks = [{
+    let start = index * size
+    let end = if index + 1 == count { text.len() } else { start + size }
+    fold_chunk(text[start..end])?
+  } for index in range(count)]
+  Ok(bytes.concat(chunks))
 }
 
 # A file name in input-order messages: its text, or its quoted bytes when it is

@@ -364,3 +364,23 @@ test test_join_ignore_case_ignores_locale_collation_for_order { |ctx|
   assert joined.status == 0 and joined.stderr == "", joined.stderr
   assert joined.stdout == b"z letter-left letter-right\n[ bracket-left bracket-right\n"
 }
+
+test test_join_ignore_case_keeps_bytes_at_raw_chunk_boundaries { |ctx|
+  let root = test.temp_dir(ctx, name: "join-case-chunks")?
+  var lower = b"a"
+  var upper = b"A"
+  for _ in range(13) {
+    lower = bytes.concat([lower, lower])
+    upper = bytes.concat([upper, upper])
+  }
+
+  # At offset 8191 a valid two-byte character straddles the chunk boundary.
+  # The next whole chunk is valid UTF-8; the final chunk has a malformed byte.
+  let left_key = bytes.concat([lower[..8191], b"\xc3\xa4", lower, lower, b"\xff"])
+  let right_key = bytes.concat([upper[..8191], b"\xc3\xa4", upper, upper, b"\xff"])
+  fp"{root}/left".write(bytes.concat([left_key, b":one\n"]))
+  fp"{root}/right".write(bytes.concat([right_key, b":two\n"]))
+  let joined = join_run(ctx, root, ["-i", "-t:", "--check-order", "left", "right"])?
+  assert joined.status == 0 and joined.stderr == "", joined.stderr
+  assert joined.stdout == bytes.concat([left_key, b":one:two\n"])
+}
