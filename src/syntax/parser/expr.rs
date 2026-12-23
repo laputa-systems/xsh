@@ -1334,20 +1334,38 @@ impl<'a> Parser<'a> {
     ) -> Option<ArenaOnlyExpr> {
         let start = self.current_start();
         let keyword = self.bump();
-        let expr = self.parse_precedence_arena_only(grammar::PREFIX_OPERAND, arena)?;
+        let comparison = grammar::binary_precedence(BinaryOp::And) + 1;
+        let expr = self.parse_precedence_arena_only(comparison, arena)?;
         let span = self.span(start, expr.span.end());
         let operand = self.source[expr.span.range()].trim();
-        self.diagnostics.push(
-            Diagnostic::error(format!(
-                "`not` is not a prefix operator; negate with `!{operand}`"
-            ))
-            .with_code(DiagnosticCode::ParseNotPrefix)
-            .with_label(Label::primary(
-                keyword,
-                "XSH negates with `!`; `not` only appears in `not in`",
-            ))
-            .with_fix_hint(FixHint::new(format!("write `!{operand}`"))),
+        let grouped = expr.span.start() < arena.expr_span(expr.id).start();
+        let loose = matches!(
+            arena.expr_kind(expr.id),
+            ArenaExprKind::Binary { .. }
+                | ArenaExprKind::PatternTest { .. }
+                | ArenaExprKind::Convert { .. }
         );
+        let negated = if loose && !grouped {
+            format!("!({operand})")
+        } else {
+            format!("!{operand}")
+        };
+        let mut diagnostic = Diagnostic::error(format!(
+            "`not` is not a prefix operator; negate with `{negated}`"
+        ))
+        .with_code(DiagnosticCode::ParseNotPrefix)
+        .with_label(Label::primary(
+            keyword,
+            "XSH negates with `!`; `not` only appears in `not in`",
+        ));
+        let help = format!("write `{negated}`");
+        let gap = self.span(keyword.end(), expr.span.start());
+        diagnostic = if self.source[gap.range()].trim().is_empty() {
+            diagnostic.with_edit(self.source, FixHint::replacement(span, help, negated))
+        } else {
+            diagnostic.with_fix_hint(FixHint::new(help))
+        };
+        self.diagnostics.push(diagnostic);
         let id = arena.push_unary_expr(UnaryOp::Not, expr.id, span);
         Some(ArenaOnlyExpr {
             id,

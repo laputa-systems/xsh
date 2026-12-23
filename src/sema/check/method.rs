@@ -1105,6 +1105,22 @@ impl Checker {
             diagnostic = diagnostic.with_note("lists are values: append to a `var` with `items += [value]`, or build a new list with `.push(value)`");
             candidates.clear();
         }
+        if receiver == MethodReceiver::Str {
+            let note = match name {
+                "slice" | "substring" | "substr" | "char_at" => {
+                    Some("`text[start..end]` slices by character")
+                }
+                "chars" => Some("`for character in text` visits each character"),
+                "index_of" | "index" => Some(
+                    "`text.find(needle)` returns the byte offset as `Int?`; cut at byte offsets with `text.byte_slice(offset, length)`",
+                ),
+                _ => None,
+            };
+            if let Some(note) = note {
+                diagnostic = diagnostic.with_note(note);
+                candidates.clear();
+            }
+        }
         // A method that only a validated form of the receiver has: say how
         // the value gets that type.
         for validation in crate::sema::validated::Validation::ALL {
