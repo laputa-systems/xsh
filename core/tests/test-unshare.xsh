@@ -49,8 +49,8 @@ test test_unshare_user_namespace_without_a_map_has_the_overflow_uid { |ctx|
 
 test test_unshare_creates_the_namespace_each_flag_names { |ctx|
   guard require_user_namespaces(ctx) else { return }
-  # -p and -T change the namespaces of children, which the kernel shows as
-  # the *_for_children links; every other flag changes the process itself.
+  # -p changes the namespace of children, which the kernel shows as
+  # pid_for_children; every other flag here changes the process itself.
   let cases = [
     {flag: "-m", link: "mnt"},
     {flag: "-u", link: "uts"},
@@ -58,21 +58,80 @@ test test_unshare_creates_the_namespace_each_flag_names { |ctx|
     {flag: "-n", link: "net"},
     {flag: "-C", link: "cgroup"},
     {flag: "-p -f", link: "pid_for_children"},
-    {flag: "-T", link: "time_for_children"},
   ]
   for entry in cases {
     let here = fp"/proc/self/ns/{entry.link}".readlink()?
     let probe = program(ctx, f"link-{entry.link}.xsh", f"print fp\"/proc/self/ns/{entry.link}\".readlink()?.display()\nprint fp\"/proc/self/ns/user\".readlink()?.display()\n")
     let ran = invoke(ctx, ["-r", @entry.flag.split(" "), ctx.xsh_bin.display(), probe.display()])?
-    # A kernel without time namespaces refuses -T; that is not a failure here.
-    if ran.status != 0 and entry.flag == "-T" and ran.stderr.find("unshare failed") != null {
-      continue
-    }
     assert ran.status == 0, f"{entry.flag}: {ran.stderr}"
     let lines = ran.stdout.lines()
     assert lines[0] != here.display(), f"{entry.flag} left {entry.link} unchanged"
     assert lines[1] != p"/proc/self/ns/user".readlink()?.display(), "-r creates a user namespace"
   }
+}
+
+pure time_namespace_refused(outcome: Result[Status, Error]) -> Bool {
+  if let Err(failure) = outcome {
+    return failure is ProcessError.Spawn and failure.message == "unshare failed: Invalid argument"
+  }
+  false
+}
+
+# The namespace API retains the failing step in its typed spawn diagnostic.
+# Use exactly the mapped user+time tuple before interpreting any child result.
+proc probe_time_namespace() [process, error] -> Result[Status, Error] {
+  let plan = process.command_argv("true", ["true"])
+  linux.run_in_namespaces(plan, unshare: ["user", "time"], map_root_user: true, propagation: "unchanged")
+}
+
+test test_unshare_creates_the_time_namespace { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let capability = probe_time_namespace()
+  if time_namespace_refused(capability) {
+    test.skip("the kernel refuses the mapped time namespace")
+    return
+  }
+  assert capability?.exited_with(0)
+  let here = p"/proc/self/ns/time_for_children".readlink()?
+  let probe = program(ctx, "time-link.xsh", "print p\"/proc/self/ns/time_for_children\".readlink()?.display()\nprint p\"/proc/self/ns/user\".readlink()?.display()\n")
+  let ran = invoke(ctx, ["-r", "-T", ctx.xsh_bin.display(), probe.display()])?
+  assert ran.status == 0, ran.stderr
+  let lines = ran.stdout.lines()
+  assert lines.len() == 2, ran.stdout
+  assert lines[0] != here.display(), "-T left the time namespace unchanged"
+  assert lines[1] != p"/proc/self/ns/user".readlink()?.display(), "-r creates a user namespace"
+}
+
+test test_unshare_time_skip_requires_typed_setup_refusal { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let actual = probe_time_namespace()
+  match actual {
+    Err(failure) => assert time_namespace_refused(actual), failure.message
+    Ok(status) => {
+      assert status.exited_with(0)
+      assert ! time_namespace_refused(actual)
+    }
+  }
+
+  let root = test.temp_dir(ctx, name: "time-namespace-child")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let command = process.command_argv("sh", ["sh", "-c", "printf 'unshare failed: Invalid argument\\n' >&2; exit 1"], root, {LC_ALL: "C"}, b"", out, err, timeout: 5s)
+  # On a capable host the child runs in the exact same tuple. If the time
+  # setup is unavailable, use the mapped user namespace already proven above.
+  let namespaces = if time_namespace_refused(actual) { ["user"] } else { ["user", "time"] }
+  let child = linux.run_in_namespaces(command, unshare: namespaces, map_root_user: true, propagation: "unchanged")
+  assert child?.exited_with(1)
+  assert err.read_text()? == "unshare failed: Invalid argument\n"
+  assert ! time_namespace_refused(child)
+
+  let invalid = linux.run_in_namespaces(process.command_argv("true", ["true"]), unshare: ["bogus"])
+  test.error_kind(invalid, "invalid-argument")
+  assert ! time_namespace_refused(invalid)
+  let unrelated: Result[Status, Error] = Err(ProcessError.Spawn("unshare failed: Invalid argument: unrelated", null))
+  assert ! time_namespace_refused(unrelated)
+  let other_kind: Result[Status, Error] = Err(error.failure("unshare failed: Invalid argument"))
+  assert ! time_namespace_refused(other_kind)
 }
 
 test test_unshare_leaves_other_namespaces_alone { |ctx|
