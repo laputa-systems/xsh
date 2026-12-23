@@ -2588,19 +2588,29 @@ export pure value(x: Int) -> Int {
   other.total(other.Item(via_tools(other, other.Item(x)))) + other.total(other.Empty)
 }
 "#);
-    let escaped_cache = fixture.cache("escaped-tag-operand");
-    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
-        ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
-        ("cold", Some(&escaped_cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
-        ("warm", Some(&escaped_cache), "hit", "none", &[("hit", 1), ("none", 1)]),
-    ];
-    for (label, setting, lookup, store, modules) in cases {
-        let (output, line) = xsh_with_receipt(&loader, &["escaped"], setting, &receipt_path);
-        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
-        assert_eq!(output.stdout, b"5\n", "{label}");
-        assert!(output.stderr.is_empty(), "{label}: {output:?}");
-        let policy = if setting.is_some() { "directory" } else { "off" };
-        assert_eq!(line, receipt(policy, lookup, store, modules), "{label}: the namespace must not link");
+    fixture.script("shorthand.xsh", r#"##! Plugin.
+use common as other
+
+## A list shorthand operand still names the namespace itself as a value.
+export pure value(x: Int) -> Int {
+  other.total(other.Item([{other}].len() + x - 1)) + other.total(other.Empty)
+}
+"#);
+    for escaped in ["escaped", "shorthand"] {
+        let escaped_cache = fixture.cache(escaped);
+        let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
+            ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
+            ("cold", Some(&escaped_cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
+            ("warm", Some(&escaped_cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+        ];
+        for (label, setting, lookup, store, modules) in cases {
+            let (output, line) = xsh_with_receipt(&loader, &[escaped], setting, &receipt_path);
+            assert!(output.status.success(), "{escaped} {label}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, b"5\n", "{escaped} {label}");
+            assert!(output.stderr.is_empty(), "{escaped} {label}: {output:?}");
+            let policy = if setting.is_some() { "directory" } else { "off" };
+            assert_eq!(line, receipt(policy, lookup, store, modules), "{escaped} {label}: the namespace must not link");
+        }
     }
 }
 
