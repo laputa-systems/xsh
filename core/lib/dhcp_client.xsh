@@ -209,7 +209,7 @@ export pure link_events(state: machine.State, before: network.Observation, after
   return [.OnLinkDown, .OnLinkUp(true)] when after.ifindex != before.ifindex and after.carrier
   return [.OnLinkDown] when after.ifindex != before.ifindex
   return [.OnLinkDown] when ! after.carrier
-  return [.OnLinkUp(false)] when state == .NoLink
+  return [.OnLinkUp(false)] when state == .NoLink or state == .AdminDown
   []
 }
 

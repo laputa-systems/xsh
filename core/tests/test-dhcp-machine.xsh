@@ -544,6 +544,21 @@ test test_admin_down_releases_and_up_restarts {
   assert state_of(ses) == "selecting" and only_actions(ses.effects) == ["send:discover"]
 }
 
+test test_admin_down_records_carrier_without_acting_until_up {
+  let down = feed(begin(fast()), .OnAdminDown, T0 + 10)
+  let lost = feed(down, .OnLinkDown, T0 + 20)
+  assert state_of(lost) == "admin_down" and ! lost.machine.carrier and lost.effects.is_empty()
+  let up_without_carrier = feed(lost, .OnAdminUp, T0 + 30)
+  assert state_of(up_without_carrier) == "no_link" and only_actions(up_without_carrier.effects).is_empty()
+
+  for recreated in [false, true] {
+    let returned = feed(lost, .OnLinkUp(recreated), T0 + 30)
+    assert state_of(returned) == "admin_down" and returned.machine.carrier and returned.effects.is_empty()
+    let up_with_carrier = feed(returned, .OnAdminUp, T0 + 40)
+    assert state_of(up_with_carrier) == "selecting" and only_actions(up_with_carrier.effects) == ["send:discover"]
+  }
+}
+
 test test_shutdown_keeps_the_lease_unless_asked_to_release {
   let ses = bound_ses(fast())?
   let kept = feed(ses, .OnShutdown(false), ses.now + 1)
