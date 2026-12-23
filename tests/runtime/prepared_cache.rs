@@ -2531,6 +2531,80 @@ fn prepared_cache_receipt_counts_units_shared_between_loads() {
 }
 
 #[test]
+fn prepared_cache_shares_units_for_qualified_enum_constructors() {
+    let fixture = Fixture::new();
+    fixture.script("common.xsh", r#"##! Common nominal values.
+
+## A value with an optional payload.
+export enum Column { Empty, Item(Int) }
+
+## Return the payload or zero.
+export pure total(col: Column) -> Int {
+  match col {
+    Empty => 0
+    Item(value) => value
+  }
+}
+"#);
+    for (file, alias, offset) in [("first.xsh", "common", 0), ("second.xsh", "other", 3)] {
+        fixture.script(file, &format!(r#"##! Plugin.
+use common as {alias}
+
+## Construct both variants and pass them to the same shared unit.
+export pure value(x: Int) -> Int {{
+  {alias}.total({alias}.Item(x + {offset})) + {alias}.total({alias}.Empty)
+}}
+"#));
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Int) -> Int\n}}\nfor name in args {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(5))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("qualified-tag-units");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1)]),
+    ];
+    for (label, setting, lookup, store, modules, units) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &["first", "second"], setting, &receipt_path);
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"5\n8\n", "{label}");
+        assert!(output.stderr.is_empty(), "{label}: {output:?}");
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt_with_units(policy, lookup, store, modules, units), "{label}");
+    }
+
+    fixture.script("escaped.xsh", r#"##! Plugin.
+use common as other
+
+type Tools = module { export pure total(col: other.Column) -> Int }
+
+pure via_tools(tools: Tools, col: other.Column) -> Int { tools.total(col) }
+
+## Pass the whole namespace as a constructor operand's argument.
+export pure value(x: Int) -> Int {
+  other.total(other.Item(via_tools(other, other.Item(x)))) + other.total(other.Empty)
+}
+"#);
+    let escaped_cache = fixture.cache("escaped-tag-operand");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
+        ("cold", Some(&escaped_cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
+        ("warm", Some(&escaped_cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+    ];
+    for (label, setting, lookup, store, modules) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &["escaped"], setting, &receipt_path);
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"5\n", "{label}");
+        assert!(output.stderr.is_empty(), "{label}: {output:?}");
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt(policy, lookup, store, modules), "{label}: the namespace must not link");
+    }
+}
+
+#[test]
 fn prepared_cache_receipt_changes_neither_the_run_nor_the_cache() {
     let fixture = Fixture::new();
     std::fs::write(fixture.root.path().join("recipe.xsh"), RECIPE).expect("write recipe module");
