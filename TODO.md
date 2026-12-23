@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 590
+Next: 591
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -240,15 +240,6 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-571 · P2 · `xsht test --cov` keeps a full trace event for every library call
-
-- **Area:** Dev tooling, coverage
-- **Where:** `crates/xsht/src/xsht/test.rs` (`CoverageTraceRenderer::render_events`); `src/runner.rs` (`render_coverage_trace_jsonl`)
-- **Problem:** Coverage needs which sites ran, but the run keeps and renders one event per call, so memory and time grow with calls and not with source. A loop of `bytes.unpack_be(data.slice(...))` peaks at 27 MB without `--cov` at any length. With it, 100,000 iterations peak at 367 MB and 400,000 at 1.37 GB, and the test takes 3.8 s instead of 0.33 s (macOS arm64, master ef855dfc3). A loop without library calls costs nothing extra.
-- **Recommendation:** Record hits as counts per site while running and drop the events. Keep the `--cov-json` output byte for byte.
-- **Fix with:** make-it-fast
-- **Effort:** S
-
 ### XSH-572 · P2 · `xsht check` lowers and verifies a shared module again for every file that imports it
 
 - **Area:** Dev tooling, performance
@@ -281,9 +272,18 @@ if true {
 - **Area:** Effects
 - **Where:** `module_call_effects` in `src/syntax/effects.rs`, which answers an empty list for a call without a row
 - **Problem:** Tests declared with an empty effect list pass `xsht check` while they read the CPU count (`cpu.count()`), the working directory (`path.absolute()`; only `path.resolve` has a row) or start a process (`test.run_script`). A top-level `let x = time.now()` that a test reads is not counted either. A test without an effect list is not limited at all, by design, but it reads like one without effects: of 478 such tests in Stuff, 169 fail once `[error]` is declared.
-- **Recommendation:** Fail closed: every host operation in the registry names its effects or is listed as having none, checked by a test over the registry. Add the missing rows and count effects of top-level bindings a body reads.
+- **Recommendation:** Fail closed: every host operation in the registry names its effects or is listed as having none, checked by a test over the registry. Add the missing rows and count effects of top-level bindings a body reads. Branch `fix/effect-rows` has the test and the rows, but keeps them beside the table: they belong in `formal/Xsh/Effects/ApiClassification.lean`, which generates it. The rows also make callers of `cpu.count()` and `path.absolute()` that list their effects fail `xsht check` (Laputa's `planner_jobs` is `pure`), so fix the consumers first; an older XSH accepts the extra effect.
 - **Fix with:** root-cause
 - **Effort:** M
+
+### XSH-590 · P3 · The tar reader rejects GNU sparse files
+
+- **Area:** Archives
+- **Where:** the `archive` module's tar reader
+- **Problem:** Both `ctrs-guest-aarch64` release archives, which store a disk image as a GNU sparse entry, are reported as corrupt. GNU tar lists and extracts them. Found on 2026-12-23 by Stuff's release-notices check.
+- **Recommendation:** Read the old GNU and PAX 1.0 sparse formats, or refuse them with an error that names the format instead of calling the archive corrupt.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-567 · P3 · The same loop costs nine times as much when the parameter type is inferred
 
