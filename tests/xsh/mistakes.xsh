@@ -1134,7 +1134,7 @@ pure describe(user: User) -> Str { user.name + user.shell }
 print ${describe({name: "a", shell: "b"})}
 """,
       code: "check.duplicate-name",
-      cause: "`User` names a built-in type in every file; choose another name for this one",
+      cause: "XSH already defines a type `User` in every file; choose another name for this one",
       fix: "",
     },
     {
@@ -1144,7 +1144,7 @@ let first: Command = {argv: ["ls"]}
 print ${first.argv.len()}
 """,
       code: "check.duplicate-name",
-      cause: "`Command` names a built-in type in every file; choose another name for this one",
+      cause: "XSH already defines a type `Command` in every file; choose another name for this one",
       fix: "",
     },
     {
@@ -1732,6 +1732,30 @@ print $quoted
       note: null,
     },
     {
+      name: "command_ending_a_pure_function",
+      source: "pure shout() -> Unit {\n  print hi\n}\nshout()\n",
+      code: "check.pure-command",
+      note: "declare the function with `proc` to run commands in it",
+    },
+    {
+      name: "type_qualified_by_a_builtin_type",
+      source: "let count: Int.Small = 1\nprint $count\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_qualified_by_a_standard_record",
+      source: "proc show(user: User.Name) { print a }\nshow(1)\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "field_of_an_unknown_name",
+      source: "let total = missing.count + 1\nprint $total\n",
+      code: "check.unresolved-name",
+      note: "nothing in this file is named `missing`; if it is a module, add `use missing`",
+    },
+    {
       name: "tripled_regex_ending_in_a_backslash",
       source: "let q = rx\"\"\"a\\\"\"\"\nprint $q\n",
       code: "check.regex-literal",
@@ -1879,7 +1903,7 @@ print $quoted
       name: "text_for_a_duration",
       source: "let limit: Duration = \"30s\"\nprint \${limit}\n",
       code: "check.type-mismatch",
-      note: "a Duration is written `30s` or `250ms`",
+      note: "a Duration is written `30s` or `250ms`, without quotes",
     },
     {
       name: "arm_after_its_values_are_covered",

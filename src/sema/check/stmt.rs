@@ -7649,10 +7649,11 @@ impl Checker {
             ArenaStmtKind::Command(command_id) => {
                 let command_stmt = arena.arena.command_stmt(command_id);
                 if self.boundary.in_pure {
-                    self.error(
+                    self.error_with_note(
                         stmt.span,
                         "commands are not allowed in pure functions",
                         DiagnosticCode::CheckPureCommand,
+                        super::command::PURE_COMMAND_NOTE,
                     );
                 }
                 let ty = self.check_command_arena(arena, source, &command_stmt.command, stmt.span);

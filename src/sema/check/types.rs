@@ -638,8 +638,13 @@ impl Checker {
             );
             let general_error =
                 matches!((expected, actual), (Type::ErrorFamily(_), Type::Error));
-            let unscaled_duration =
-                matches!((expected, actual), (Type::Duration, Type::Int | Type::Str));
+            let duration_note = match (expected, actual) {
+                (Type::Duration, Type::Int) => {
+                    Some("a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`")
+                }
+                (Type::Duration, Type::Str) => Some("a Duration is written `30s` or `250ms`, without quotes"),
+                _ => None,
+            };
             let (expected, actual) = self.mismatch_labels(expected, actual);
             let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
@@ -678,10 +683,8 @@ impl Checker {
             if let Some(help) = unwrap_help {
                 diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
             }
-            if unscaled_duration {
-                diagnostic = diagnostic.with_note(
-                    "a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`",
-                );
+            if let Some(note) = duration_note {
+                diagnostic = diagnostic.with_note(note);
             }
             if unhandled_items {
                 diagnostic = diagnostic.with_note(
@@ -1207,11 +1210,12 @@ impl Checker {
     }
 
     /// Whether `name` before a dot is an imported or standard module, or a type
-    /// this file declares.
+    /// that is built in or that this file declares.
     fn is_known_qualifier(&self, name: Name) -> bool {
         self.type_namespaces.contains_key(&name)
             || self.type_defs.contains_key(&name)
             || self.error_families.contains_key(&name)
+            || super::decl::is_builtin_or_standard_record_type_name(name.as_str())
             || api_spec().is_standard_module(&name.as_str())
     }
 

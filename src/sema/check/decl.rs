@@ -1582,7 +1582,7 @@ impl Checker {
             span,
             message,
             DiagnosticCode::CheckDuplicateName,
-            format!("`{name}` names a built-in type in every file; choose another name for this one"),
+            format!("XSH already defines a type `{name}` in every file; choose another name for this one"),
         );
     }
 

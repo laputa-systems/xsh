@@ -57,7 +57,7 @@ fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
             .is_some_and(|member| member.starts_with(|first: char| first.is_ascii_alphabetic()));
         if qualifies && noted.insert((span.source_id, namespace)) {
             diagnostic.notes.push(format!(
-                "`{namespace}` is not an imported module; to use the module `{namespace}.xsh`, add `use {namespace}`"
+                "nothing in this file is named `{namespace}`; if it is a module, add `use {namespace}`"
             ));
         }
     }

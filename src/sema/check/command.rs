@@ -14,7 +14,7 @@ use crate::syntax::arena::{
 };
 use crate::syntax::node::{CommandWordRefSegment, parse_command_word_reference};
 
-const PURE_COMMAND_NOTE: &str = "declare the function with `proc` to run commands in it, or return the failure as a `Result` and print it in the caller";
+pub(super) const PURE_COMMAND_NOTE: &str = "declare the function with `proc` to run commands in it, or return the failure as a `Result` and print it in the caller";
 
 pub(super) fn command_ty_auto_propagates(ty: &Type) -> bool {
     ty.is_result_unit()
