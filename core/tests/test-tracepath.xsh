@@ -1,3 +1,6 @@
+use core.lib.icmp
+use core.lib.tracepath as pathlib
+
 # tracepath over loopback: the destination answers with ICMP port unreachable
 # from the first hop. The layouts are the ones iputils prints; round-trip
 # times vary and are compared by shape.
@@ -65,6 +68,31 @@ test test_tracepath_only_skips_for_an_unavailable_udp_family_or_loopback_address
     assert ! udp_family_unavailable(errno)
     assert ! loopback_address_unavailable(errno)
   }
+}
+
+test test_tracepath_clock_does_not_receive_its_own_probes {
+  need_loopback("inet")
+
+  let original = icmp.open_clock()?
+  assert original.fd >= 0
+  let port = linux.getsockname(original.fd)?.port
+  let safe_base = if port > 64 { 1 } else { port + 1 }
+  let same = pathlib.clock_outside_probe_ports(original, safe_base)?
+  assert same == original
+
+  let replacement = pathlib.clock_outside_probe_ports(same, port)?
+  defer { if replacement.fd >= 0 { unix.close_fd(replacement.fd) } }
+  if replacement.fd >= 0 {
+    let replacement_port = linux.getsockname(replacement.fd)?.port
+    assert replacement_port < port or replacement_port >= port + 64
+    assert icmp.clock_ns(replacement)? > 0
+  }
+  if replacement.fd != original.fd {
+    assert linux.getsockname(original.fd) is Err(_)
+  }
+
+  let coarse = icmp.Clock(-1, b"")
+  assert pathlib.clock_outside_probe_ports(coarse, 65535)? == coarse
 }
 
 test test_tracepath_reaches_the_loopback_destination_in_one_hop { |ctx|

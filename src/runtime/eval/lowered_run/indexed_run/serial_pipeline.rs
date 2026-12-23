@@ -2288,6 +2288,7 @@ impl IndexedMaterializedStage {
             let fold = self.fold.as_mut().expect("fold state remains active");
             if let Some(scalar) = &fold.scalar {
                 if fold.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
+                    evaluator.stage_checkpoint(self.span)?;
                     fold.scalar_burst = SCALAR_BURST;
                 }
                 if fold.scalar_burst > 0
@@ -2295,7 +2296,7 @@ impl IndexedMaterializedStage {
                     && let LoweredValue::Int(item) = &item
                 {
                     fold.scalar_burst -= 1;
-                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item])?.into_value());
+                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item], evaluator.coverage.as_ref())?.into_value());
                     continue;
                 }
             }
@@ -3348,7 +3349,7 @@ impl IndexedSerialPipeline {
                     self.scalar_burst = SCALAR_BURST;
                 }
                 if self.scalar_burst > 0 && let LoweredValue::Int(item) = &value {
-                    let result = match scalar.eval(&[*item]) {
+                    let result = match scalar.eval(&[*item], evaluator.coverage.as_ref()) {
                         Ok(result) => result,
                         Err(error) => {
                             if stage.tag == FullStageTag::Map {

@@ -56,9 +56,12 @@ import Xsh.Values.OrderedSet
 import Xsh.Sets.Algebra
 import Xsh.Values.MapPresence
 import Xsh.Results.ContextualConstruction
+import Xsh.Results.AuthoredTail
 import Xsh.Results.Diagnostics
+import Xsh.Results.GuardedPostfix
 import Xsh.Results.Fallback
 import Xsh.Results.OrdinaryJoins
+import Xsh.Results.ReturnDomain
 import Xsh.Results.Propagation
 import Xsh.Control.OptionalAccess
 import Xsh.Json.Path
@@ -80,7 +83,9 @@ import Xsh.Values.Regex
 import Xsh.Values.Digests
 import Xsh.Calls.ApplicationProvenance
 import Xsh.Calls.ArgumentOrder
+import Xsh.Calls.DefaultParameters
 import Xsh.Calls.OrdinaryInvocation
+import Xsh.Calls.AuthoredCallable
 import Xsh.Calls.QuantifiedRows
 import Xsh.Calls.VariadicLayout
 import Xsh.Collect.Block

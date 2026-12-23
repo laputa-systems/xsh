@@ -391,6 +391,7 @@ the pinned test image, the util-linux ones inside private namespaces.
   (XSH-406). `net.listen` and `net.udp_bind` are IP sockets: they replace a
   Python TCP or UDP peer, not a Unix socket that carries descriptors.
   `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
+  `tls_connect` starts TLS on a connection that a protocol opened in the clear.
   Probe a TLS peer with `net.request` and `ca_certificate:`, not with a second
   Python process.
 - **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH

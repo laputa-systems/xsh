@@ -21,6 +21,14 @@ effect handlers, generational references and a query-based compiler. Approved, i
    A top-level initializer runs at load time, so a body that reads the binding is not charged.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
+4. **Trailing blocks on paper first.** Done 2026-12-23 and rejected. Three real programs were written
+   three ways: as they are, in the best XSH available today, and with a block passed to a library
+   function. Against today's best, blocks changed Buildlib's `tool_install.xsh` by +13 lines, Laputa's
+   `backup_quiesce.xsh` by 0 and the Boxes engine with its receipts by +17. Cleanup, transactions and
+   polling are only 3 to 4% of each program. A `return Ok(x)` inside a transaction block would roll
+   back silently. A library can already close the forgotten-cleanup case: keep `acquire` private and
+   export one function that takes a named callback and a context value. `defer` and `with` cover the
+   rest. Reopen only for a program where that form fails.
 
 The same work found XSH-569 to XSH-571, all fixed since, and a mock table that did not reach workers.
 Released XSH-571 qualification compared checksum-verified aa98a06d and 57ee69f9 optimized Linux x86 products: ten old/new and stale-coverage capability combinations passed, including repeated procedure hits and expanded public traces. At 400,000 calls, four matched runs per release had median peak RSS 1,597,864 to 34,452 KiB; CPU medians 19.961 to 1.491 s on the shared guest are descriptive rather than a single-change timing claim. The ticket is retired.
@@ -611,6 +619,26 @@ an entry point to its new implementation. Until independent parity and
 integration evidence pass, leave default behavior and the allocator work
 alone. No new release gate. Expand next into the biggest remaining Rust
 policy or black-box test family, based on what the first integration shows.
+
+## Campaign: Git from XSH
+
+**Goal (owner, 2026-12-23).** One typed Git library for XSH programs, run on the
+git executable, in place of the wrappers that Stuff and usr each keep.
+
+**G0, approved.** `stdlib/git.xsh`, shipped in the binary and imported with
+`use stdlib.git`. It uses plumbing commands and stable machine formats only and
+holds only operations with a caller that moved to it. Done when an XSH release
+contains it, Stuff and usr have moved their pins, and their wrappers are deleted.
+usr's reads of untrusted repositories (`host_git.xsh`) wait for XSH-619.
+
+**G1, an experiment.** Read-only objects and refs in XSH itself. It starts only
+after G0's consumers have moved. It continues only if it removes a measured cost
+or a subprocess a program must avoid, and it needs a differential test against
+the fleet's own Git build.
+
+**G2 to G6 are not approved work.** Index parsing, transport, commit creation,
+porcelain commands, a `gh` replacement and a Git engine in Rust are all out of
+scope until the owner says otherwise.
 
 ## Campaign: Python to XSH
 

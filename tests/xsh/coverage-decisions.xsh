@@ -244,6 +244,50 @@ test test_extract {
   assert reports[0] == reports[1]
 }
 
+test test_coverage_keeps_stream_pattern_reports_equal_across_batches { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/tests".mkdir()
+  let fixture = r"""
+proc scan(path: Path) [fs, error] -> Result[Str] {
+  var selected = ""
+  for line in path.lines()? {
+    if let [_, captured] = rx"^(a+)$".captures(line) {
+      selected += captured
+    }
+  }
+  Ok(selected)
+}
+
+test test_extract { |ctx|
+  let path = test.temp_file(ctx, name: "input", contents: bytes.from_text(["b\n" for _ in range(1100)].join("") + "aa\nno\naaa\n" + ["miss\n" for _ in range(1200)].join("") + "tail"))?
+  assert scan(path)? == "aaaaa"
+}
+"""
+  let path = "tests/scan.xsh"
+  fp"{root}/{path}".write(fixture)
+  let reports = collect {
+    for forced in [false, true] {
+      let options = if forced {
+        ["--force-frames", "--cov-json", "report.json"]
+      } else {
+        ["--cov-json", "report.json"]
+      }
+      let report_path = run_coverage_suite(ctx, root, options)?
+      let report = json.read(report_path)?.require(Report)?
+      let file = source_coverage(report.source_coverage, path)?
+      let loop_arms = arms_at(file, fixture, "loop", "for line in")?
+      assert loop_arms["true"] == 2304 and loop_arms["false"] == 1
+      let choice = arms_at(file, fixture, "if", "if let")?
+      assert choice["arm:0"] == 2 and choice["else"] == 2302
+      let match_arms = arms_at(file, fixture, "match", "if let", advance: 3)?
+      assert match_arms["arm:0"] == 2 and match_arms["arm:1"] == 2302
+      assert file.fused_branch_points == 0
+      yield json.encode(file)?
+    }
+  }
+  assert reports[0] == reports[1]
+}
+
 type ApiCoverageHit = {events: Int, tests: Int}
 type CountedCoverageReport = {api_hits: Map[Str, ApiCoverageHit], source_coverage: List[Coverage]}
 

@@ -97,6 +97,7 @@ pure lease_with(servers: List[Int], domain: Str?) -> machine.Lease {
     broadcast: 3232236031,
     routers: [3232235777],
     classless: [],
+    mtu: null,
     dns: servers,
     domain:,
     server: 3232235777,

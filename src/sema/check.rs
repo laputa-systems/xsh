@@ -420,11 +420,15 @@ mod guard_control_tests;
 #[cfg(test)]
 mod ordinary_invocation_tests;
 #[cfg(test)]
+mod default_parameter_tests;
+#[cfg(test)]
 mod producer_callback_tests;
 #[cfg(test)]
 mod ordinary_iteration_tests;
 #[cfg(test)]
 mod result_control_tests;
+#[cfg(test)]
+mod return_domain_tests;
 pub use resource::{ResourceTransferFacts, ResourceTransferSite};
 #[path = "check/set.rs"]
 mod set;

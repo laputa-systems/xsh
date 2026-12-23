@@ -5,8 +5,10 @@ state=$3
 log=$4
 err=$5
 client=$6
-mode=$7
-shift 7
+probe=$7
+receipt=$8
+mode=$9
+shift 9
 
 scratch="$state/devices"
 mkdir -p "$scratch"
@@ -20,6 +22,10 @@ for node in null zero full random urandom tty; do
     : > "/dev/$node"
     mount --bind "$scratch/$node" "/dev/$node"
 done
+
+# Probe socket creation in this same private namespace. set -e preserves
+# its reserved refusal status, without treating later readiness as a skip.
+"$xsh" "$probe" >"$receipt"
 
 "$xsh" "$service" --state "$state" >>"$log" 2>>"$err" &
 service_pid=$!

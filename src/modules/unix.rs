@@ -3,7 +3,7 @@
 use crate::modules::process::{list_processes, signal_info};
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::process::{
-    ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
+    CancellationPolicy, ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, RedirectionStream, apply_redirections, resolve_executable, validate_input_sources,
     retain_child_status, set_sigchld_action, wait_any_child_nohang,
 };
@@ -492,13 +492,14 @@ pub(crate) fn shutdown_process_groups_native(
 pub(crate) fn exec(
     invocation: &ProcessInvocation,
     cwd: Option<&Path>,
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     let mut command = match command_from_invocation_cwd(invocation, cwd, span) {
         Ok(command) => command,
         Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
     };
-    if let Err(error) = exec_redirections(&mut command, invocation, span) {
+    if let Err(error) = exec_redirections(&mut command, invocation, policy, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
@@ -511,6 +512,7 @@ pub(crate) fn exec_env(
     cwd: Option<&Path>,
     argv0: Option<&str>,
     block_signals: &[i32],
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     if invocation.env.keys().any(|key| key.is_empty() || key.contains(&0) || key.contains(&b'='))
@@ -526,7 +528,7 @@ pub(crate) fn exec_env(
         Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
     };
     if let Some(argv0) = argv0 { command.arg0(argv0); }
-    if let Err(error) = exec_redirections(&mut command, invocation, span) {
+    if let Err(error) = exec_redirections(&mut command, invocation, policy, span) {
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
@@ -578,6 +580,7 @@ fn keep_script_sigpipe_disposition(command: &mut Command) {
 fn exec_redirections(
     command: &mut Command,
     invocation: &ProcessInvocation,
+    policy: &mut dyn CancellationPolicy,
     span: Span,
 ) -> Result<(), RuntimeError> {
     let map_error = |error: crate::runtime::value::RunError| {
@@ -605,7 +608,7 @@ fn exec_redirections(
     }
     let mut setup = crate::runtime::spawn::Command::new("");
     crate::runtime::process::inherit_standard_streams(&mut setup, 7, &redirections);
-    apply_redirections(&mut setup, &redirections).map_err(map_error)?;
+    apply_redirections(&mut setup, &redirections, policy).map_err(map_error)?;
     setup.transfer_setup_to(command);
     drop(input);
     Ok(())

@@ -524,6 +524,33 @@ mod tests {
     }
 
     #[test]
+    fn a_failing_call_that_ends_a_proc_branch_adds_the_error_effect() {
+        for body in [
+            "if flag { step(true) } else { step(false) }",
+            "if flag { step(true) } else { print \"skipped\" }",
+            "if flag { if flag { step(true) } else { step(false) } } else { step(false) }",
+            "match flag { true => step(true)\n else => { step(false) } }",
+            "if let Ok(_) = step(flag) { step(true) } else { step(false) }",
+        ] {
+            for (clause, refused) in [("", false), (" [io, error]", false), (" [io]", true)] {
+                let source = format!("error Step = Bad(message: Str)\nproc step(fail: Bool) {{ if fail {{ return Err(Step.Bad(\"stopped\")) }} }}\nproc work(flag: Bool){clause} {{ {body} }}\n");
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{source}\n{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let checked = Checker::check_arena_with_options(&parsed.arena, &source, CheckOptions::for_execution());
+                    let violated = checked.diagnostics.iter().any(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckEffectViolation));
+                    assert_eq!(violated, refused, "{source}\n{:?}", checked.diagnostics);
+                    if refused { return; }
+                    let declaration = checked.checked_declarations.functions.values().find(|declaration| declaration.name == "work").unwrap();
+                    let effects = declaration.scheme.as_ref().unwrap().effects().contract().clone();
+                    let crate::sema::effects::EffectContract::Known(effects) = effects else { panic!("{source}") };
+                    assert!(effects.direct().contains(crate::syntax::node::Effect::Error), "{source}");
+                });
+            }
+        }
+    }
+
+    #[test]
     fn partial_proc_tail_if_preserves_value_and_return_rejections() {
         for (source, code) in [
             ("pure invalid(flag: Bool) { if flag { 7 } }", DiagnosticCode::CheckIfValueElse),
