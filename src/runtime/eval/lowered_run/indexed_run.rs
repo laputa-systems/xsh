@@ -503,7 +503,12 @@ pub(super) fn finish_checked_value(
             Ok(CheckedValueOutcome::Value(value.materialize_validated_list(ty)))
         }
         ValueCheckView::Materialization(id) => {
-            let (value, ty) = execution.program().materialize_checked_value(*id, instruction, invocation, value).map_err(|error| indexed_error(error, span))?;
+            let program = execution.program();
+            let static_owner = program.has_static_module_materialization(*id).then(|| {
+                execution.program_owner().dispatch_arc(evaluator.indexed_program.as_ref())
+            }).flatten();
+            let (value, ty) = program.materialize_checked_value(*id, instruction, invocation, value, static_owner.as_ref())
+                .map_err(|error| indexed_error(error, span))?;
             super::checked_storage_value(evaluator, &value, &ty, &ty.to_string(), span)?;
             Ok(CheckedValueOutcome::Value(value.materialize_validated_list(&ty)))
         }

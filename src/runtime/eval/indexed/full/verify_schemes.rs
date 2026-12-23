@@ -3972,7 +3972,7 @@ fn verify_call_instantiations(
             }
         }
     }
-    materializations::verify(store, scopes, &decoders, &mut type_argument_coverage, &mut row_argument_coverage, &mut row_field_coverage)?;
+    materializations::verify(store, scopes, &decoders, producer_proof, &mut type_argument_coverage, &mut row_argument_coverage, &mut row_field_coverage)?;
     if instantiation_coverage.iter().any(|covered| !covered)
         || type_argument_coverage.iter().any(|covered| !covered)
         || row_argument_coverage.iter().any(|covered| !covered)

@@ -81,7 +81,7 @@ impl Checker {
         self.scheme_callables.lock().expect("checked scheme callable table is poisoned").relationship(id)
     }
 
-    fn intern_scheme_callable_relationship(&mut self, prepared: SchemeCallableRelationship) -> Result<SchemeCallableId, SchemeCallableError> {
+    pub(super) fn intern_scheme_callable_relationship(&mut self, prepared: SchemeCallableRelationship) -> Result<SchemeCallableId, SchemeCallableError> {
         let prepared = Arc::new(prepared);
         let mut callables = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
         let (id, actual) = callables.intern_prepared(Arc::clone(&prepared))?;
