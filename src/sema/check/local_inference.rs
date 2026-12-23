@@ -188,16 +188,24 @@ impl Checker {
         declaration: Span,
     ) {
         let ArenaExprOrRun::Expr(expression) = initializer else { return; };
-        if !matches!(program.arena.expr_kind(expression), ArenaExprKind::List(items) if items.is_empty())
-            || !self.in_nested_entry_script_block()
+        if !self.in_nested_entry_script_block()
             || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
             || !matches!(self.local_inference.checked_bindings.get(&declaration),
                 Some(Type::List(item)) if item.as_ref() == &Type::Unknown)
         {
             return;
         }
-        if let Some(binding) = self.resolved_bindings.target(target) {
-            self.local_inference.script_empty_lists.insert(binding, program.arena.expr_span(expression));
+        // Preserve the original empty initializer through an unannotated
+        // lexical alias. Resolved binding identities keep shadowed names and
+        // unrelated inferred lists independent.
+        let origin = match program.arena.expr_kind(expression) {
+            ArenaExprKind::List(items) if items.is_empty() => Some(program.arena.expr_span(expression)),
+            ArenaExprKind::Ident(_) => self.resolved_bindings.expressions.get(&expression)
+                .and_then(|binding| self.local_inference.script_empty_lists.get(binding).copied()),
+            _ => None,
+        };
+        if let (Some(binding), Some(origin)) = (self.resolved_bindings.target(target), origin) {
+            self.local_inference.script_empty_lists.insert(binding, origin);
         }
     }
 
