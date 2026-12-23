@@ -136,3 +136,69 @@ fn production_matches_lean_result_context_provenance() {
         }
     }
 }
+
+#[cfg(feature = "native-tests")]
+#[test]
+fn production_matches_lean_assertion_reports() {
+    use super::{Evaluator, TestCancellation};
+    use crate::runtime::value::{ResultValue, Value};
+    use std::fmt::Write;
+    use std::sync::Arc;
+
+    let file = "assertion-diagnostics.xsh";
+    for (header, source) in cases() {
+        let Some(header) = header.strip_prefix("assertion\t") else {
+            continue;
+        };
+        let (name, expected) = header.split_once('\t').unwrap();
+        let entry = crate::loader::entry_source_from_text(file, format!("{source}\n"));
+        let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(file, entry, Vec::new());
+        assert!(parsed.diagnostics.is_empty(), "{name}: {:?}", parsed.diagnostics);
+        let source_id = parsed.arena.source_text_source_id().unwrap();
+        let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
+        assert!(checked.diagnostics.is_empty(), "{name}: {:?}", checked.diagnostics);
+        let prepared = Evaluator::new_with_sources(Vec::new(), sources)
+            .prepare_test_program(Arc::new(parsed.arena), source_id, checked)
+            .expect("assertion fixture should prepare");
+        for force_frames in [false, true] {
+            let result = prepared.eval_test(
+                "observed",
+                Value::Unit,
+                false,
+                force_frames,
+                Vec::new(),
+                TestCancellation::default(),
+            );
+            assert_eq!(result.output.status, 0, "{name}: {:?}", result.output.diagnostics);
+            let Some(Value::Result(result)) = result.result else {
+                panic!("{name}: expected the returned Result");
+            };
+            match result {
+                ResultValue::Ok(value) => {
+                    assert_eq!(expected, "ok", "{name}, force_frames={force_frames}");
+                    assert_eq!(*value, Value::Unit, "{name}");
+                }
+                ResultValue::Err(value) => {
+                    let expected = expected.strip_prefix("err\t").expect("expected success");
+                    let Value::Error(error) = value.as_ref() else {
+                        panic!("{name}: expected a nominal assertion failure");
+                    };
+                    assert_eq!(
+                        (&*error.family, &*error.variant, &*error.kind),
+                        ("AssertionError", "Failed", "AssertionError.Failed"),
+                        "{name}"
+                    );
+                    let mut actual = String::new();
+                    for byte in error.message.as_bytes() {
+                        write!(&mut actual, "{byte:02x}").unwrap();
+                    }
+                    assert_eq!(actual, expected, "{name}, force_frames={force_frames}: {}", error.message);
+                    assert!(
+                        matches!(error.payload.get("message"), Some(Value::Str(text)) if text.as_ref() == &*error.message),
+                        "{name}: expected the reported message in the payload"
+                    );
+                }
+            }
+        }
+    }
+}
