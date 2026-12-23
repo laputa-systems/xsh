@@ -228,6 +228,11 @@ test test_a_fallback_that_may_be_a_bool_keeps_its_comparison { |ctx|
   assert [shown.code for shown in found] == []
 }
 
+test test_a_comparison_of_two_optionals_may_take_a_fallback { |ctx|
+  let found = check_json(ctx, "compared_optionals.xsh", b"let a: Int? = 1\nlet b: Int? = 2\nlet same = a == b ?? true\nprint $same\n")?
+  assert [shown.code for shown in found] == []
+}
+
 test test_a_value_named_like_an_enum_is_still_a_value { |ctx|
   let found = check_json(ctx, "enum_shadow", b"enum Shape { Dot, Line(Int) }\ntype Row = {Dot: Int}\nproc show(Shape: Row) { print ${Shape.Dot} }\nshow({Dot: 4})\nlet Shape: Row = {Dot: 5}\nprint ${Shape.Dot}\n")?
   assert [shown.code for shown in found] == []

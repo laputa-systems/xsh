@@ -1738,11 +1738,19 @@ impl Checker {
             return None;
         }
         // The grouping mistake explains what the comparison said about its
-        // unrecovered operand.
-        let earlier = self.diagnostics.split_off(reported);
-        self.diagnostics.extend(earlier.into_iter().filter(|diagnostic| {
-            diagnostic.labels.first().is_none_or(|label| label.span != comparison && label.span != fallible)
-        }));
+        // unrecovered operand. A comparison that said nothing is one two
+        // Optionals allow, and its Bool may take a fallback.
+        let (unrecovered, earlier): (Vec<_>, Vec<_>) = self
+            .diagnostics
+            .split_off(reported)
+            .into_iter()
+            .partition(|diagnostic| {
+                diagnostic.labels.first().is_some_and(|label| label.span == comparison || label.span == fallible)
+            });
+        self.diagnostics.extend(earlier);
+        if unrecovered.is_empty() {
+            return None;
+        }
         let found = self.check_expr_arena(arena, source, right, Some(&value));
         self.expect_type(&value, &found, right_span);
         self.report_ungrouped_fallback(source, &value, Span::new(fallible.source_id, fallible.start(), right_span.end()));
