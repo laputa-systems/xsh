@@ -404,11 +404,11 @@ any revision, because the question is often how a new checker and a new guide wo
 records its digests with those of the guides, tasks, images and harness files. The same command resumes a run,
 and refuses to when any input changed. The held split is refused.
 
-`--repair` gives a rejected program the repairs `EXACT_REPAIRS` names in `harness_xsh/config.xsh`
-(`xsht lint --fix --only ...`) and checks it once more before the author sees any feedback. The repaired
-program is what the trial judges, records as `code-N.repaired.xsh` and shows in the next prompt; `code-N.xsh`
-keeps the submission and `attempt-N/submitted-check.json` its rejection. A toolchain that lacks one of the
-repairs is refused before any call, and a repair that fails to run ends the trial as an infrastructure error.
+`--repair` gives a rejected program the toolchain's own exact repairs (`xsht lint --fix --only exact`) and checks
+it once more before the author sees any feedback. The repaired program is what the trial judges, records as
+`code-N.repaired.xsh` and shows in the next prompt; `code-N.xsh` keeps the submission and
+`attempt-N/submitted-check.json` its rejection. A toolchain without the `exact` profile is refused before any
+call, and a repair that fails to run ends the trial as an infrastructure error.
 
 ## Sessions
 

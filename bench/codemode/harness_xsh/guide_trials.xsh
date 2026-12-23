@@ -3,6 +3,7 @@
 
 use boundary
 use config
+use evaluate
 use luna
 use model
 use plan
@@ -12,7 +13,7 @@ use trial
 
 const MUSE = "muse"
 const BACKOFF_BUDGET_S = 7200
-const PROBE_TIMEOUT = 60s
+const CLEAN_PROGRAM = "print \"ok\"\n"
 const GUIDE_SUFFIX = ".md"
 
 ## What a guide comparison asks for. `guides` holds one NAME.md per guide.
@@ -23,22 +24,15 @@ export type Guide = {name: Str, sha256: Str}
 
 type Inputs = {
   model: Str, reasoning: Str, muse: Str, isolation: List[Str], split: tasks.Split, tasks: Map[Str], samples: Int,
-  guides: List[Guide], toolchain: config.ToolchainPins, images: plan.Images, repairs: List[Str], harness: Map[Str],
+  guides: List[Guide], toolchain: config.ToolchainPins, images: plan.Images, repair: Bool, harness: Map[Str],
 }
 
-type Rule = {code: Str}
 type GuideText = {guide: Guide, text: Bytes}
 
 ## What one guide's trials came to.
 export type Score = {guide: Str, trials: Int, first: Int, final: Int, programs: Int, repaired: Int, tokens: Int}
 
 type Finished = {guide: Str, record: luna.TrialRecord}
-
-## The exact repairs that `xsht lint --list --format jsonl` output does not name.
-export pure missing_repairs(listing: Str) -> Result[List[Str], Error] {
-  let known = [json.decode(line)?.require(Rule)?.code for line in listing.lines()]
-  Ok([code for code in config.EXACT_REPAIRS if code not in known])
-}
 
 ## The guides in the order one task's sample runs them: every other task and every other sample reverses it.
 export pure guide_order(guides: List[Guide], task: Int, sample: Int) -> List[Guide] {
@@ -75,15 +69,15 @@ proc read_guides(source: Path) [fs, error] -> Result[List[GuideText], Error] {
   })
 }
 
-proc require_repairs(toolchain: boundary.Toolchain) [fs, process, time, error] {
-  let listed = boundary.run_xsht(["lint", "--list", "--format", "jsonl"], toolchain, PROBE_TIMEOUT)?
-  guard listed.exit == 0 else {
-    fail f"xsht lint --list exited {listed.exit ?? -1}: {listed.stderr.trim()}"
-  }
-  let missing = missing_repairs(listed.stdout)?
-  guard missing.is_empty() else {
-    fail f"the toolchain cannot repair {missing.join(", ")}; use a newer one or drop --repair"
-  }
+## Fail unless `repair` accepts a program that needs none, so a toolchain without the exact profile costs no author call.
+export proc require_repair(repair: evaluate.Repair, toolchain: boundary.Toolchain) [fs, process, time, error] {
+  tempdir program {
+    fp"{program}/main.xsh".write(CLEAN_PROGRAM)
+    let probe = repair(program, toolchain)?
+    guard probe.exit == 0 else {
+      fail f"the toolchain cannot apply the exact repairs: {probe.stderr.trim()}; use a newer one or drop --repair"
+    }
+  }?
 }
 
 ## Record a run's inputs in an empty `out`, or fail unless `out` already holds the same ones.
@@ -108,7 +102,7 @@ export proc pin_inputs(out: Path, inputs: Str) [fs, error] {
 export proc run_guides(paths: config.Paths, request: Request, muse_config: Path) [env, fs, io, process, time, error] {
   let judge = trial.judge_for(paths)
   if request.repair {
-    require_repairs(judge.toolchain)
+    require_repair(boundary.repair_xsh, judge.toolchain)
   }
   let selected = tasks.load(fp"{paths.bench}/tasks", request.split, request.only)?
   guard !selected.is_empty() else {
@@ -122,7 +116,7 @@ export proc run_guides(paths: config.Paths, request: Request, muse_config: Path)
     model: config.MUSE_MODEL, reasoning: config.MUSE_REASONING, muse: version, isolation: config.MUSE_ISOLATION,
     split: request.split, tasks: {[found.task.id]: found.digest for found in ready}, samples: request.samples, guides:,
     toolchain: config.ToolchainPins(xsh: hash.sha256(judge.toolchain.xsh)?.hex(), xsht: hash.sha256(judge.toolchain.xsht)?.hex()),
-    images: plan.image_pins(config.native_arch()?)?, repairs: if request.repair { config.EXACT_REPAIRS } else { [] },
+    images: plan.image_pins(config.native_arch()?)?, repair: request.repair,
     harness: {[name]: hash.sha256(fp"{paths.bench}/{name}")?.hex() for name in plan.HARNESS_FILES},
   )
   pin_inputs(request.out, json.encode(inputs, pretty: true)? + "\n")

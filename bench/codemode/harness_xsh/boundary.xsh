@@ -136,12 +136,12 @@ export proc check_xsh(program: Path, toolchain: Toolchain) [fs, process, time, e
   execute(command, name, CHECK_TIMEOUT, null)
 }
 
-## xsht lint --fix of /task/main.xsh in place, limited to config.EXACT_REPAIRS.
+## xsht lint --fix of /task/main.xsh in place, limited to the toolchain's own exact repairs.
 export proc repair_xsh(program: Path, toolchain: Toolchain) [fs, process, time, error] -> Result[Execution, Error] {
   let name = container_name("repair")?
   let command = [
     @base_flags(name, "none")?, @xsh_mounts(toolchain), "-v", f"{program}:/task", "-w", "/task", XSH_IMAGE,
-    "xsht", "lint", "--fix", "--only", config.EXACT_REPAIRS.join(","), "/task/main.xsh",
+    "xsht", "lint", "--fix", "--only", "exact", "/task/main.xsh",
   ]
   execute(command, name, CHECK_TIMEOUT, null)
 }

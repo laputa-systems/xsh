@@ -1,4 +1,4 @@
-use bench.codemode.harness_xsh.config
+use bench.codemode.harness_xsh.boundary
 use bench.codemode.harness_xsh.guide_trials
 use bench.codemode.harness_xsh.luna
 
@@ -18,11 +18,28 @@ pure record(attempts: List[luna.Attempt]) -> luna.TrialRecord {
   )
 }
 
-test a_toolchain_that_lacks_an_exact_repair_is_named {
-  let listing = [f"{json.encode({code: code, summary: "what it does"})?}\n" for code in config.EXACT_REPAIRS].join("")
-  assert guide_trials.missing_repairs(listing)? == []
-  assert guide_trials.missing_repairs(listing.replace("parse.not-prefix\"", with: "parse.not-prefixed\""))? == ["parse.not-prefix"]
-  assert guide_trials.missing_repairs("")? == config.EXACT_REPAIRS
+const TOOLCHAIN = boundary.Toolchain(xsh: p"/unused/xsh", xsht: p"/unused/xsht")
+
+pure ended(exit: Int?, stderr: Str) -> boundary.Execution {
+  boundary.Execution(command: ["xsht"], exit:, stdout: "", stderr:, seconds: 0.1, timed_out: exit == null)
+}
+
+proc accepts(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  assert fp"{program}/main.xsh".exists()?
+  Ok(ended(0, ""))
+}
+
+proc lacks_profile(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  Ok(ended(2, "xsht: unknown lint rule 'exact'\n"))
+}
+
+test a_toolchain_without_the_exact_profile_is_refused {
+  guide_trials.require_repair(accepts, TOOLCHAIN)?
+  let refused = guide_trials.require_repair(lacks_profile, TOOLCHAIN)
+  match refused {
+    Ok(_) => fail "a toolchain without the exact profile was accepted"
+    Err(e) => assert "unknown lint rule 'exact'" in e.message
+  }
 }
 
 test a_run_directory_keeps_to_the_inputs_it_started_with {
