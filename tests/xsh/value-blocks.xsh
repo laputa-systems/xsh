@@ -555,7 +555,7 @@ test test_value_branch_identifier_subtraction_is_a_value {
 }
 
 test test_value_blocks_run_inside_loops {
-  var picked: List[Int] = []
+  var picked = [-1]
   var total = 0
   for i in range(6) {
     let word = if i < 2 {
@@ -569,14 +569,14 @@ test test_value_blocks_run_inside_loops {
     picked += [if word > 20 { word - total } else { word }]
   }
 
-  assert picked == [0, 1, 20, -21, -51, -102]
+  assert picked == [-1, 0, 1, 20, -21, -51, -102]
   let given: List[Str?] = ["  a ", null, "b"]
   let names = collect {
     for name in given {
-      yield if name == null { "none" } else { name.trim() }
+      yield if name == null { "none" } else { f"<{name.trim()}>" }
     }
   }
-  assert names == ["a", "none", "b"]
+  assert names == ["<a>", "none", "<b>"]
 }
 
 proc value_block_quotient(values: List[Int], divisor: Int) -> Result[Int] {
