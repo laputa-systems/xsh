@@ -912,6 +912,68 @@ if status == 0 { print ok }
       cause: "expected Status, found Int",
       fix: "",
     },
+    {
+      name: "status_form_captured_with_try",
+      source: r"""let status = try run.status ls
+print done
+""",
+      code: "check.try-result",
+      cause: "note: remove `try` and test the status",
+      fix: "",
+    },
+    {
+      name: "status_displayed",
+      source: r"""let status = run.status ls
+print $status
+""",
+      code: "check.display-conversion",
+      cause: "note: show `.ok`, or the code a shell reports",
+      fix: "",
+    },
+    {
+      name: "digest_displayed",
+      source: r"""let digest = hash.sha256(b"a")
+print f"{digest}"
+""",
+      code: "check.display-conversion",
+      cause: "note: write the digest as text with `.hex()`",
+      fix: "",
+    },
+    {
+      name: "error_arms_name_variants_only",
+      source: r"""error StockError = Empty | Gone(url: Str)
+proc fetch() -> Result[Int] { return Err(StockError.Empty("none")) }
+let label = match fetch() {
+  Ok(count) => "found"
+  Err(StockError.Empty {..}) => "empty"
+  Err(StockError.Gone {..}) => "gone"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Err(_) => ...` after them",
+      fix: "",
+    },
+    {
+      name: "result_match_without_an_error_arm",
+      source: r"""let label = match "4".parse_int() {
+  Ok(count) => "found"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "missing variant(s) `Err`",
+      fix: "",
+    },
+    {
+      name: "type_named_after_a_builtin",
+      source: r"""type Command = {name: Str}
+print done
+""",
+      code: "check.duplicate-name",
+      cause: "note: rename it",
+      fix: "",
+    },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }

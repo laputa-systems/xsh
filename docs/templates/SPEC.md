@@ -1325,11 +1325,13 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 ### 4.11 Runtime-owned values
 
 - `Status` is a completed process state, obtained only from process forms.
-  It has `ok` and `success: Bool`, `kind` (`"exit"` or `"signal"`), and the
-  methods `exited()`, `signaled()`, `exited_with(code)`,
-  `exit_code() -> Result[Int]`, `signal_number() -> Result[Int]`, and
-  `shell_code() -> Result[Int]`, the code a shell reports: the exit code, or
-  128 plus the signal. `!status` is `!status.ok`.
+  It has `ok` and `success: Bool`, `kind` (`"exit"`, `"signal"`, or `"exec"`
+  for a program that could not start), and the methods `exited()`,
+  `signaled()`, `exited_with(code)`, `exit_code() -> Result[Int]`,
+  `signal_number() -> Result[Int]`, and `shell_code() -> Result[Int]`, the code
+  a shell reports: the exit code, or 128 plus the signal. An `"exec"` status is
+  neither exited nor signaled, and those three fail with the reason the program
+  did not start. `!status` is `!status.ok`.
 - `ProcessHandle` is a live child started by `spawn` (see 11.7).
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
@@ -4466,7 +4468,7 @@ call and never searches `PATH`.
 | Form | Value position | Statement position |
 |---|---|---|
 | `run cmd ...` | `Status` | asserts success; propagates `ProcessError` |
-| `run.status cmd ...` | `Status`, never fails on exit status | status discarded |
+| `run.status cmd ...` | `Status`, never fails on exit status or on a program that cannot start | status discarded |
 | `run.text cmd ...` | `Str` (stdout); propagates `ProcessError` | output discarded |
 | `run.bytes cmd ...` | `Bytes` (stdout); propagates `ProcessError` | output discarded |
 | `run.capture --text cmd ...` | `{status, stdout: Str, stderr: Str}`; propagates `ProcessError` | output discarded |

@@ -154,12 +154,12 @@ The `run` family chooses what you get back:
 | Form | Result |
 |---|---|
 | `run cmd ...` | statement: fails the script on nonzero exit; value: `Status` |
-| `run.status cmd ...` | `Status`, never fails on exit code |
+| `run.status cmd ...` | `Status`, never fails; `.kind` is `"exec"` if the program cannot start |
 | `run.text cmd ...` | `Str`: captured stdout; fails on nonzero exit |
 | `run.bytes cmd ...` | `Bytes`; fails on nonzero exit |
 | `run.capture --text cmd ...` | `{status, stdout, stderr}`; fails only if the command cannot run |
 | `run.stream --text cmd ...` | `Stream[Str]`: lines as they arrive |
-| `try run.text cmd ...` | `Result[Str]`: the failure as a value, for any form above |
+| `try run.text cmd ...` | `Result[Str]`: the failure as a value, for any form above that can fail |
 
 Byte pipelines and redirections look the way you expect:
 `run tar -cf - $dir | run zstd -q > $archive`. Environment and working

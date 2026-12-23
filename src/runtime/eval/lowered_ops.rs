@@ -17,7 +17,7 @@ use super::{
 use super::lowered_run::lowered_held_value;
 use super::type_view::ValueView;
 use crate::map_key::{MapKey, MapKeyRef};
-use crate::runtime::process::{ProcessStatus, ProcessStatusKind};
+use crate::runtime::process::{ProcessStatus, ProcessStatusKind, failed_segment};
 use crate::runtime::value::{
     ErrorContext, PathValue, RecordMap, RecordShapeData, RegexValue, ResultValue, RuntimeError, Value,
     error_constructor,
@@ -2928,6 +2928,21 @@ pub(super) fn lowered_regex_method_value(
     }
 }
 
+/// The failure of a `Status` method that needs an exit or a signal. A program
+/// that never started has neither, so its start failure is the reason.
+fn status_kind_err(status: &ProcessStatus, otherwise: &str) -> LoweredValue {
+    let message = match status.kind {
+        ProcessStatusKind::Exec => failed_segment(status)
+            .and_then(|segment| segment.error_message.as_deref())
+            .map_or_else(
+                || "the program did not start".to_string(),
+                |reason| format!("the program did not start: {reason}"),
+            ),
+        ProcessStatusKind::Exit | ProcessStatusKind::Signal => otherwise.to_string(),
+    };
+    lowered_result_err("status-kind", message)
+}
+
 pub(super) fn lowered_status_method_value(
     status: ProcessStatus,
     name: &str,
@@ -2957,7 +2972,7 @@ pub(super) fn lowered_status_method_value(
                     status.code.unwrap_or_default() as i64,
                 ))))
             } else {
-                Ok(lowered_result_err("status-kind", "status was not an exit"))
+                Ok(status_kind_err(&status, "status was not an exit"))
             }
         }
         "signal_number" if args.is_empty() => {
@@ -2966,7 +2981,7 @@ pub(super) fn lowered_status_method_value(
                     status.code.unwrap_or_default() as i64,
                 ))))
             } else {
-                Ok(lowered_result_err("status-kind", "status was not a signal"))
+                Ok(status_kind_err(&status, "status was not a signal"))
             }
         }
         "usage" if args.is_empty() => Ok(match status.usage() {
@@ -2984,10 +2999,9 @@ pub(super) fn lowered_status_method_value(
             ProcessStatusKind::Signal => Ok(LoweredValue::ResultOk(Box::new(LoweredValue::Int(
                 128 + status.code.unwrap_or_default() as i64,
             )))),
-            ProcessStatusKind::Exec => Ok(lowered_result_err(
-                "status-kind",
-                "status was neither an exit nor a signal",
-            )),
+            ProcessStatusKind::Exec => {
+                Ok(status_kind_err(&status, "status was neither an exit nor a signal"))
+            }
         },
         _ => Err(
             RuntimeError::new("unsupported-call", "unsupported lowered Status method")

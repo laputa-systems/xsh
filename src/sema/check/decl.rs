@@ -1594,10 +1594,11 @@ impl Checker {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.error_with_note(
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
+                            Some("rename it: every use of this name means the built-in type"),
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1816,10 +1817,11 @@ impl Checker {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.error_with_note(
                             span,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
                             DiagnosticCode::CheckDuplicateName,
+                            Some("rename it: every use of this name means the built-in type"),
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
