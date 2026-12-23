@@ -577,6 +577,37 @@ test test_check_summary_groups_directory_failures_by_code { |ctx|
   }
 }
 
+test test_check_directory_reports_diagnostics_from_skipped_roots { |ctx|
+  let lowering_error = r"""##! Lowering error module.
+type Low = {min: Int}
+var r: Int? = 3
+var low = Low(min: 9)
+if r != null {
+  low = Low(min: if r < low.min { { defer { r = null }; r } } else { low.min })
+}
+print $low.min
+"""
+  let root = project(
+    ctx,
+    {
+      "entry.xsh": "use type_error\nuse missing_doc\nuse lowering_error\nprint \"clean\"\n",
+      "type_error.xsh": "##! Module with a type error in an unused private function.\npure unused() -> Int { \"wrong\" }\n",
+      "missing_doc.xsh": "##! Module missing an export doc.\nexport pure value() -> Int { 1 }\n",
+      "lowering_error.xsh": lowering_error,
+    },
+  )?
+  cd (root) {
+    let checked = run.capture --text "xsht" check .
+    assert checked.status.exited_with(2), checked.stderr
+    assert "check.type-mismatch" in checked.stderr, checked.stderr
+    assert "type_error.xsh" in checked.stderr, checked.stderr
+    assert "check.missing-public-doc" in checked.stderr, checked.stderr
+    assert "missing_doc.xsh" in checked.stderr, checked.stderr
+    assert "compact.indexed-build" in checked.stderr, checked.stderr
+    assert "lowering_error.xsh" in checked.stderr, checked.stderr
+  }
+}
+
 test test_check_directory_accepts_indexed_result_match_handlers { |ctx|
   expect_clean_check(ctx, {"project/ok.xsh": "let value = 1\n", "project/bad.xsh": result_match_handler}, "project")
 }
