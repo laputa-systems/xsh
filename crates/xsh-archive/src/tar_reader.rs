@@ -1,27 +1,28 @@
 use crate::budget::Budget;
 use crate::cursor::{
-    BodyState, Counted, Cursor, Entry, Finish, SequentialBody, UnsupportedPayload, discard, read_exact_or_truncated,
+    BodyState, Counted, Cursor, Entry, Finish, SequentialBody, discard, read_exact_or_truncated,
     read_up_to,
 };
 use crate::entry::{EntryKind, EntryMeta};
 use crate::error::{Error, Result};
+use crate::sparse::{MAX_SPARSE_HEADER, SparseBody, SparseExtents};
 use std::io::{self, Read};
 use std::sync::Arc;
 use tar::{EntryType, GnuExtSparseHeader, GnuSparseHeader, Header, PaxExtensions};
 
 const BLOCK: usize = 512;
-const MAX_EXTENSION: u64 = 1 << 20;
+const MAX_EXTENSION: u64 = MAX_SPARSE_HEADER;
 
 struct TarMember {
     meta: EntryMeta,
     stored: u64,
-    unsupported: Option<UnsupportedPayload>,
+    extents: Option<SparseExtents>,
 }
 
 struct SparseInfo {
     logical: u64,
     stored: u64,
-    unsupported_payload: &'static str,
+    extents: Option<SparseExtents>,
 }
 
 pub(crate) struct TarCursor {
@@ -145,9 +146,9 @@ impl TarCursor {
                 .map_err(|error| error.with_offset(header_offset))?;
             let logical = sparse.as_ref().map(|info| info.logical);
             let stored = sparse.as_ref().map_or(stored, |info| info.stored);
-            let unsupported = sparse.map(|info| UnsupportedPayload { message: info.unsupported_payload, offset: header_offset });
+            let extents = sparse.and_then(|info| info.extents);
             let meta = meta_from(&header, stored, long_name, long_link, pax, logical, header_offset)?;
-            return Ok(Some(TarMember { meta, stored, unsupported }));
+            return Ok(Some(TarMember { meta, stored, extents }));
         }
     }
 
@@ -160,12 +161,7 @@ impl TarCursor {
             if !metadata_only {
                 self.budget.declare_entry_size(stored)?;
             }
-            let logical = self.read_old_gnu_sparse(header, stored)?;
-            return Ok(Some(SparseInfo {
-                logical,
-                stored,
-                unsupported_payload: "reading old GNU sparse tar payloads is not supported",
-            }));
+            return self.read_old_gnu_sparse(header, stored, metadata_only).map(Some);
         }
         let Some(sparse) = pax.sparse.as_mut() else { return Ok(None); };
         if !sparse.major_one || !sparse.minor_zero {
@@ -184,20 +180,18 @@ impl TarCursor {
             // applied when a PAX sparse member was skipped by the extractor.
             self.budget.declare_entry_size(stored)?;
         }
-        let body = self.read_pax_sparse_map(stored, logical)?;
+        let info = self.read_pax_sparse_map(stored, logical, metadata_only)?;
         pax.path = Some(name);
-        Ok(Some(SparseInfo {
-            logical,
-            stored: body,
-            unsupported_payload: "reading GNU sparse PAX 1.0 tar payloads is not supported",
-        }))
+        Ok(Some(info))
     }
 
-    fn read_old_gnu_sparse(&mut self, header: &Header, stored: u64) -> Result<u64> {
+    fn read_old_gnu_sparse(
+        &mut self, header: &Header, stored: u64, metadata_only: bool,
+    ) -> Result<SparseInfo> {
         let gnu = header.as_gnu()
             .ok_or_else(|| Error::corrupt("old GNU sparse member is missing its GNU header"))?;
         let logical = gnu.real_size().map_err(|error| Error::corrupt(error.to_string()))?;
-        let mut map = SparseMap::new(logical);
+        let mut map = SparseMap::new(logical, (!metadata_only).then(|| SparseExtents::new(&self.budget)));
         map.add_old_gnu(&gnu.sparse)?;
         let mut extended = gnu.is_extended();
         let mut map_bytes = 0;
@@ -210,12 +204,13 @@ impl TarCursor {
             map.add_old_gnu(&header.sparse)?;
             extended = header.is_extended();
         }
-        map.check_stored(stored)?;
-        Ok(logical)
+        map.finish(stored)
     }
 
-    fn read_pax_sparse_map(&mut self, stored: u64, logical: u64) -> Result<u64> {
-        let mut map = SparseMap::new(logical);
+    fn read_pax_sparse_map(
+        &mut self, stored: u64, logical: u64, metadata_only: bool,
+    ) -> Result<SparseInfo> {
+        let mut map = SparseMap::new(logical, (!metadata_only).then(|| SparseExtents::new(&self.budget)));
         let mut map_bytes = 0;
         let mut extents_remaining = None;
         let mut offset = None;
@@ -259,9 +254,7 @@ impl TarCursor {
                 }
             }
             if extents_remaining == Some(0) {
-                let data = stored - map_bytes;
-                map.check_stored(data)?;
-                return Ok(data);
+                return map.finish(stored - map_bytes);
             }
         }
     }
@@ -284,7 +277,7 @@ impl TarCursor {
         };
         self.budget.count_entry()?;
         self.budget.charge_index(member.meta.index_bytes())?;
-        if metadata_only || member.unsupported.is_none() {
+        if metadata_only || member.extents.is_none() {
             self.budget.declare_entry_size(member.meta.size.unwrap_or(0))?;
         }
         self.state.remaining = member.stored;
@@ -295,21 +288,19 @@ impl TarCursor {
 
 impl Cursor for TarCursor {
     fn next_entry(&mut self) -> Result<Option<Entry<'_>>> {
-        let Some(TarMember { meta, unsupported, .. }) = self.advance(false)? else { return Ok(None); };
-        if let Some(reason) = unsupported {
-            // The advertised logical body is unavailable; the cursor still
-            // owns the stored bytes so advancing can skip them safely.
-            return Ok(Some(Entry::unsupported(meta, reason)));
+        let Some(TarMember { meta, extents, .. }) = self.advance(false)? else { return Ok(None); };
+        let body = SequentialBody {
+            reader: &mut self.reader,
+            state: &mut self.state,
+            budget: &self.budget,
+            delivered: 0,
+        };
+        if let Some(extents) = extents {
+            let logical = meta.size.unwrap_or(0);
+            Ok(Some(Entry::sparse(meta, SparseBody::new(body, extents, logical))))
+        } else {
+            Ok(Some(Entry::new(meta, body)))
         }
-        Ok(Some(Entry::new(
-            meta,
-            SequentialBody {
-                reader: &mut self.reader,
-                state: &mut self.state,
-                budget: &self.budget,
-                delivered: 0,
-            },
-        )))
     }
 
     fn next_meta(&mut self) -> Result<Option<EntryMeta>> {
@@ -358,11 +349,12 @@ struct SparseMap {
     logical: u64,
     end: u64,
     data: u64,
+    extents: Option<SparseExtents>,
 }
 
 impl SparseMap {
-    const fn new(logical: u64) -> Self {
-        Self { logical, end: 0, data: 0 }
+    const fn new(logical: u64, extents: Option<SparseExtents>) -> Self {
+        Self { logical, end: 0, data: 0, extents }
     }
 
     fn add(&mut self, offset: u64, length: u64) -> Result<()> {
@@ -373,6 +365,9 @@ impl SparseMap {
             .ok_or_else(|| Error::corrupt("GNU sparse tar extent exceeds the logical size"))?;
         self.data = self.data.checked_add(length)
             .ok_or_else(|| Error::corrupt("GNU sparse tar extent sizes overflow"))?;
+        if length != 0 && let Some(extents) = &mut self.extents {
+            extents.push(offset..self.end)?;
+        }
         Ok(())
     }
 
@@ -388,11 +383,11 @@ impl SparseMap {
         Ok(())
     }
 
-    fn check_stored(&self, stored: u64) -> Result<()> {
+    fn finish(self, stored: u64) -> Result<SparseInfo> {
         if self.data != stored {
             return Err(Error::corrupt("GNU sparse tar extents do not match the stored member size"));
         }
-        Ok(())
+        Ok(SparseInfo { logical: self.logical, stored, extents: self.extents })
     }
 }
 
