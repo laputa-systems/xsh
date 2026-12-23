@@ -654,14 +654,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Field { base, name } => Some((base, name, false)),
             // An explicit Result hop must propagate the receiver failure before
             // preparing any named arguments. Optional hops are already guarded
-            // by their enclosing match; retain the existing resource, module,
-            // callable and aggregate receiver paths.
+            // by their enclosing match.
             ArenaExprKind::NullSafeField { base, name }
                 if !slots.postfix_receivers.contains_key(&base)
-                    && self.bodies.api_calls.get(&id).is_some_and(|plan| plan.receiver.is_some())
+                    // The value of a callable record field is bound below.
                     && matches!(self.checked_expr_type(base), Some(Type::Result(ok, _))
-                        if matches!(*ok, Type::Str | Type::Bytes | Type::Path | Type::Int
-                            | Type::Float | Type::Regex | Type::Digest)) =>
+                        if !matches!(*ok, Type::Record(_)) || !self.bodies.typed_callable_calls.contains_key(&id)) =>
             {
                 Some((base, name, true))
             }
