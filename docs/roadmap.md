@@ -1733,8 +1733,8 @@ while they are cheap.
 6. **Expand deployment:** complex resources, dynamic modules, standalone
    binaries and runtime trimming.
 
-A lexer for XSH, written in XSH, is a candidate for the step 3 slice (owner,
-2026-12-22). It is small, does scalar byte work and direct calls, and needs one
+A lexer for XSH, written in XSH, is the preferred workload for the step 4
+qualification and a candidate for the step 3 slice (owner, 2026-12-22). It is small, does scalar byte work and direct calls, and needs one
 host operation to read a file. The Rust lexer and the corpus that already
 compares it with `formal/Xsh/Syntax/Grammar/Lexer.lean` check its output. It is a test program
 for the backend and does not replace the Rust lexer; see

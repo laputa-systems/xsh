@@ -39,7 +39,7 @@ type TeeOptions = {
 }
 
 # GNU `argmatch`: an exact name wins, otherwise a unique prefix.
-proc resolve_mode(text: Str) [process, env] -> Str {
+proc resolve_mode(text: Str, raw: Bytes) [process, env] -> Str {
   return text when text in MODES
 
   let found = [mode for mode in MODES if mode.starts_with(text)]
@@ -47,7 +47,7 @@ proc resolve_mode(text: Str) [process, env] -> Str {
   return found[0] when found.len() == 1
 
   let kind = if found.is_empty() { "invalid" } else { "ambiguous" }
-  gnu.error(f"{kind} argument {gnu.quote_value(text)} for '--output-error'")
+  gnu.error(f"{kind} argument {gnu.quote_value_bytes(raw)} for '--output-error'")
   eprint "Valid arguments are:"
 
   for mode in MODES {
@@ -61,7 +61,7 @@ proc resolve_mode(text: Str) [process, env] -> Str {
 # Each output keeps one open descriptor for the entire copy. Rebinding
 # stdout lets the checked byte flush preserve short writes, append offsets,
 # FIFO readers and device behavior without reopening an operand per chunk.
-type Output = {name: Str, fd: Int, active: Bool, pollable: Bool}
+type Output = {name: Bytes, fd: Int, active: Bool, pollable: Bool}
 
 # Only pipes and sockets use hangup/error readiness for broken readers.
 # Device errors are reported by the actual write, even in nopipe modes.
@@ -76,9 +76,18 @@ proc write_output(output: Output, data: Bytes) [process, error, io] {
   io.flush_stdout()
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc file_error(name: Bytes, failure: Error) {
+  if let Ok(text) = name.utf8() {
+    gnu.name_error(text, failure)
+  } else {
+    gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
+  }
+}
+
+proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(argv)
   let opts: TeeOptions = cli.applet(
-    argv,
+    prepared.text,
     {
       gnu: {
         status: 1,
@@ -137,19 +146,21 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   } else if opts.output_error == "" {
     ""
   } else {
-    resolve_mode(opts.output_error)
+    resolve_mode(opts.output_error, gnu.argument_bytes(opts.output_error, prepared.raw))
   }
 
   let original = unix.open_fd(p"/dev/null")?
   unix.dup_fd(1, original)
-  var outputs: List[Output] = [{name: "standard output", fd: original, active: true, pollable: output_pollable(original)?}]
+  var outputs: List[Output] = [{name: b"standard output", fd: original, active: true, pollable: output_pollable(original)?}]
   var failed = false
 
-  for name in opts.files {
+  for operand in opts.files {
+    let name = gnu.argument_bytes(operand, prepared.raw)
+    let path = name as Path
     let descriptor = unix.open_fd(p"/dev/null")?
-    if let Err(failure) = unix.redirect_fd(descriptor, fp"{name}", write: true, append: opts.append) {
+    if let Err(failure) = unix.redirect_fd(descriptor, path, write: true, append: opts.append) {
       unix.close_fd(descriptor)
-      gnu.name_error(name, failure)
+      file_error(name, failure)
       failed = true
       if mode.starts_with("exit") { exit 1 }
     } else {
@@ -164,7 +175,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         continue when ! output.active or ! output.pollable
         let events = unix.poll_fd(output.fd, [])?
         if "invalid" in events {
-          gnu.error(f"{gnu.quote(output.name)}: Bad file descriptor")
+          gnu.error(f"{gnu.quote_bytes(output.name)}: Bad file descriptor")
           failed = true
           outputs[index] = {...output, active: false}
         } else if "error" in events or "hangup" in events {
@@ -194,7 +205,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         if pipe and mode == "" { exit 141 }
         let ignored = pipe and mode.ends_with("nopipe")
         if ! ignored {
-          if index == 0 { gnu.error(f"'standard output': {gnu.strerror(failure)}") } else { gnu.name_error(output.name, failure) }
+          if index == 0 { gnu.error(f"'standard output': {gnu.strerror(failure)}") } else { file_error(output.name, failure) }
           failed = true
         }
         outputs[index] = {...output, active: false}
