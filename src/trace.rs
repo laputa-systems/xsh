@@ -144,6 +144,7 @@ code_enum! {
     /// stream stages and parallel jobs, retry attempts, signal receipt, hooks,
     /// forwarding and escalation, result propagation, runtime errors and
     /// coverage counts.
+    #[derive(Hash)]
     pub enum TraceKind {
         ScriptEnter => "script.enter",
         ScriptExit => "script.exit",

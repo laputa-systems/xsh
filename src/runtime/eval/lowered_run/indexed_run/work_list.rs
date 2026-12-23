@@ -109,6 +109,7 @@ struct WorkListJob {
     item: LoweredValue,
     call_stack: Vec<TracebackFrame>,
     tracing: bool,
+    coverage_tracing: bool,
     trace_limit: Option<usize>,
     profiling: bool,
 }
@@ -292,6 +293,7 @@ impl WorkList {
                 item,
                 call_stack: evaluator.call_stack.clone(),
                 tracing: evaluator.trace_enabled,
+                coverage_tracing: evaluator.coverage_trace.is_some(),
                 trace_limit: evaluator.trace_limit,
                 profiling: self.profile_path.is_some(),
             };
@@ -375,12 +377,13 @@ impl WorkList {
 
 impl WorkListTask {
     fn perform(&self, job: WorkListJob) -> WorkListCompletion {
-        let WorkListJob { item_index, shared, mut slots, item, call_stack, tracing, trace_limit, profiling } = job;
+        let WorkListJob { item_index, shared, mut slots, item, call_stack, tracing, coverage_tracing, trace_limit, profiling } = job;
         let _allocation_stage = profiling.then(crate::mem_track::begin_worker_stage);
         let mut worker = Evaluator::new_lowered_worker(&shared);
         worker.obey_stage_abandonment(Arc::clone(&self.abandoned));
         worker.call_stack = call_stack;
         worker.trace_enabled = tracing;
+        worker.coverage_trace = coverage_tracing.then(Box::default);
         worker.trace_limit = trace_limit;
         if profiling { worker.profile = Some(Box::default()); }
         if tracing {
@@ -413,7 +416,7 @@ impl WorkListTask {
             item_index,
             outcome: ParMapItemOutcome { result, flow, traceback, interrupted },
             output: WorkerOutput::take(&mut worker),
-            trace: (std::mem::take(&mut worker.trace_events), worker.trace_dropped_events),
+            trace: (worker.take_observation_events(), worker.trace_dropped_events),
             profile: worker.profile.take(),
             ownership: ParMapWorkerOwnership::capture(&worker),
         }

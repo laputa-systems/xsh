@@ -8900,6 +8900,7 @@ impl Evaluator {
         child.trace_enabled = self.trace_enabled;
         child.trace_limit = self.trace_limit;
         child.trace_events = std::mem::take(&mut self.trace_events);
+        child.coverage_trace = self.coverage_trace.take();
         child.trace_dropped_events = std::mem::take(&mut self.trace_dropped_events);
         child.event_stack = std::mem::take(&mut self.event_stack);
         child.coverage = self.coverage.clone();
@@ -8907,6 +8908,7 @@ impl Evaluator {
         let child_output = child.run_prepared_module_top_level(exported_let_names, span);
         self.profile = child.profile.take();
         self.trace_events = std::mem::take(&mut child.trace_events);
+        self.coverage_trace = child.coverage_trace.take();
         self.trace_dropped_events = child.trace_dropped_events;
         self.event_stack = std::mem::take(&mut child.event_stack);
         self.include_sources(&child.sources);
