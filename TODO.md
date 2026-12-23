@@ -801,20 +801,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-612 · P3 · Four calls through a stored function or a module contract are refused at load
+### XSH-612 · P3 · Three calls through a stored function are refused at load
 
 - **Area:** Verifier, checker
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
-- **Problem:** In the first program, `wg.xsh` holds `export pure wrap(x) { x }`. The last form is limited to `main`, whose arguments a splice may supply.
-
-  Refused with `ground producer value disagrees with its checked contract`:
-
-  ```xsh
-  use wg
-  type C = module { export pure wrap(x: Int) -> Int }
-  pure need(m: C) -> Int { m.wrap(1) }
-  print ${need(wg)}
-  ```
+- **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
 
   Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
 
@@ -847,7 +838,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   start(@names)
   ```
 
-- **Recommendation:** Materialize a generic export for a module contract passed as an argument, as an annotated `let` does. Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
 
