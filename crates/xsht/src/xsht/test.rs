@@ -502,7 +502,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     if let Some(root) = config.test_roots.iter().find(|root| !Path::new(root.as_str()).exists()) {
         return test_input_error(format!("`test_roots` entry does not exist: {root}"));
     }
-    let test_roots: Vec<PathBuf> = if config.test_roots.is_empty() {
+    let test_roots: Vec<PathBuf> = if let Some(file) = options.worker_directory.as_deref().and_then(file_isolation::worker_file) {
+        vec![file]
+    } else if config.test_roots.is_empty() {
         vec![PathBuf::from("tests")]
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()

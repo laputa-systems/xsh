@@ -22,7 +22,7 @@ use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::ExitStatusExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus};
 use std::time::{Duration, Instant};
 use tempfile::TempDir;
@@ -35,6 +35,8 @@ const STARTUP: Duration = Duration::from_secs(30);
 const GRACE: Duration = Duration::from_secs(2);
 const RECORD_CAP: usize = 1024 * 1024;
 const IDS: &str = "ids.json";
+/// The worker's test file, so that it need not search the test roots again.
+const FILE: &str = "file";
 /// The evaluator's raw wait status, written once its descendants are gone.
 const EVALUATOR_STATUS: &str = "evaluator.status";
 /// The running test's own limit in milliseconds, when `test.timeout` set one.
@@ -116,6 +118,12 @@ pub(super) fn write_outcome(directory: &Path, outcome: &TestOutcome) -> Result<(
         }
     }
     Ok(())
+}
+
+/// The worker's test file. A file whose name is not UTF-8 has a test ID that
+/// does not name it, and the worker finds it by its ID like the runner did.
+pub(super) fn worker_file(directory: &Path) -> Option<PathBuf> {
+    fs::read_to_string(directory.join(FILE)).ok().map(PathBuf::from).filter(|file| file.is_file())
 }
 
 pub(super) fn write_limit(directory: &Path, limit: Duration) {
@@ -406,7 +414,9 @@ impl FileWorker {
         let FilePlan { file, ids, selection } = plan;
         let directory = tempfile::Builder::new().prefix("xsht-file-").tempdir()
             .map_err(|error| format!("cannot create private file worker directory: {error}"))?;
-        fs::write(directory.path().join(IDS), selection).map_err(|error| error.to_string())?;
+        fs::write(directory.path().join(IDS), selection)
+            .and_then(|()| fs::write(directory.path().join(FILE), &file))
+            .map_err(|error| format!("cannot write the file worker selection: {error}"))?;
         let (stream, socket) = UnixStream::pair().map_err(|error| format!("cannot create file worker socket: {error}"))?;
         stream.set_nonblocking(true).map_err(|error| error.to_string())?;
         let mut command = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);

@@ -1628,7 +1628,7 @@ mod isolated_files {
     use super::{native_event_field, native_event_text, reconciled_native_events};
     use std::fs;
     use std::path::Path;
-    use std::process::{Command, Output};
+    use std::process::{Command, Output, Stdio};
     use std::thread;
     use std::time::{Duration, Instant};
     use tempfile::TempDir;
@@ -1819,6 +1819,43 @@ test fails { assert classify.classify(0) == "positive" }
         }
         assert_eq!(isolated.0, shared.0);
         assert_eq!(json::encode(&isolated.1).unwrap(), json::encode(&shared.1).unwrap());
+    }
+
+    #[test]
+    fn an_interrupt_runs_the_active_tests_defer_and_stops_its_children() {
+        use std::os::unix::process::CommandExt;
+
+        let root = fixture(&[("tests/long.xsh", r#"test a_active {
+  defer p"deferred".write("ran")?
+  run sh -c r"echo $$ > child.pid; exec sleep 60"
+}
+test b_pending { assert true }
+"#)]);
+        let events = root.path().join("events.jsonl");
+        let mut child = Command::new(test_bin!("xsht")).current_dir(root.path()).env("TMPDIR", root.path().join("tmp"))
+            .args(["test", "--isolate-files", "--events-jsonl"]).arg(&events)
+            .process_group(0).stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let sleeper = loop {
+            let pid = fs::read_to_string(root.path().join("child.pid")).unwrap_or_default();
+            if pid.ends_with('\n') { break rustix::process::Pid::from_raw(pid.trim().parse().unwrap()).unwrap(); }
+            if Instant::now() >= deadline {
+                child.kill().unwrap();
+                panic!("the test did not start: {:?}", child.wait());
+            }
+            thread::sleep(Duration::from_millis(10));
+        };
+        rustix::process::kill_process_group(rustix::process::Pid::from_child(&child), rustix::process::Signal::INT).unwrap();
+        assert_eq!(child.wait().unwrap().code(), Some(130));
+        let (outcomes, _) = reconciled_native_events(&events, 130);
+        assert_eq!(outcomes["tests/long.xsh::a_active"], "cancelled");
+        assert_eq!(outcomes["tests/long.xsh::b_pending"], "not_executed");
+        assert_eq!(fs::read_to_string(root.path().join("deferred")).unwrap(), "ran");
+        assert_no_leftovers(root.path());
+        while rustix::process::test_kill_process(sleeper).is_ok() {
+            assert!(Instant::now() < deadline, "the interrupted test's child is alive");
+            thread::sleep(Duration::from_millis(10));
+        }
     }
 
     #[test]
