@@ -4076,7 +4076,14 @@ impl Checker {
                 family
             }
             ArenaExprKind::Field { base: module, name } => match arena.arena.expr_kind(module) {
-                ArenaExprKind::Ident(namespace) => Name::dotted(namespace, name),
+                ArenaExprKind::Ident(namespace)
+                    if self
+                        .lookup_value_binding_for_expr(arena, module)
+                        .binding()
+                        .is_none_or(|binding| matches!(binding.ty, Type::Module(_))) =>
+                {
+                    Name::dotted(namespace, name)
+                }
                 _ => return None,
             },
             _ => return None,
