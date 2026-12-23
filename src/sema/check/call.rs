@@ -1519,10 +1519,19 @@ impl Checker {
             if self.call_instantiations.contains_key(&site) {
                 continue;
             }
-            match self
-                .type_constraints
-                .resolve_instantiation_evidence(&evidence)
-            {
+            // A function used as a value takes its type from the context; a
+            // call takes it from the arguments.
+            let calls = self.selected_function_calls.contains_key(&site.source)
+                && !self.selected_function_value_references.contains(&site.source);
+            let resolved = match &evidence {
+                crate::sema::value_materialization::InstantiationEvidence::Invocation((callable, _))
+                    if calls && callable.has_undecidable_type_parameter() =>
+                {
+                    Err(crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::UnresolvedType))
+                }
+                evidence => self.type_constraints.resolve_instantiation_evidence(evidence),
+            };
+            match resolved {
                 Ok(instantiation) => {
                     let previous = self.call_instantiations.insert(site, instantiation);
                     assert!(previous.is_none(), "a call instantiation is published once");
@@ -3680,6 +3689,26 @@ mod generic_alias_call_tests {
             diagnostic.message,
             "generic call instantiation failed: type argument remains unresolved"
         );
+    }
+
+    #[test]
+    fn a_call_context_does_not_decide_a_return_type_the_function_leaves_open() {
+        for source in [
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nagain(1)\n",
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nif 1 != 2 { again(1) }\n",
+            "proc again(n: Int) [process, error] {\n run true\n again(n)\n}\nlet result: Result[Int] = again(1)\n",
+            "pure again(n: Int) { again(n) }\nlet result: Int = again(1)\n",
+            "pure again(kept, n: Int) { again(kept, n) }\nlet result: Int = again(\"a\", 1)\n",
+        ] {
+            let output = checked(source);
+            let errors = output.diagnostics.iter().filter(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error).collect::<Vec<_>>();
+            assert!(!errors.is_empty(), "{source}");
+            assert!(errors.iter().all(|diagnostic| diagnostic.message == "generic call instantiation failed: type argument remains unresolved"), "{source}: {errors:?}");
+        }
+        let annotated = checked("proc again(n: Int) [process, error] -> Result[Unit] {\n run true\n again(n)\n}\nagain(1)\n");
+        assert!(annotated.diagnostics.is_empty(), "{:?}", annotated.diagnostics);
+        let selected = checked("type Counter = pure(n: Int) -> Int\npure again(n: Int) { again(n) }\nlet counter: Counter = again\n");
+        assert!(selected.diagnostics.is_empty(), "{:?}", selected.diagnostics);
     }
 }
 

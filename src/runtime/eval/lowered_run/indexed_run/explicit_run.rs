@@ -1279,8 +1279,17 @@ struct ModuleArgumentsState {
         position: ModuleArgumentPosition,
         values: Vec<Option<LoweredValue>>,
         span: Span,
-        next: Box<FrameContinuation>,
+        next: FrameContinuation,
     }
+
+/// What a module call's arguments still need before the call runs.
+enum ModuleArgumentStep {
+    /// This argument needs frames of its own.
+    Evaluate(u32),
+    /// A `?` in an argument has already left the function.
+    Escaped,
+    Ready,
+}
 
 struct MethodReceiverState {
         instruction: u32,
@@ -4490,11 +4499,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.calls[index].execution.inline_expr(instruction).calls_leaf() {
             return Ok(InlineOperand::Pending);
         }
-        self.eval_leaf_operand(index, instruction, span)
+        self.eval_leaf_operand::<false>(index, instruction, span)
     }
 
+    /// `NESTED` for a call inside a tree that has begun to run: what could
+    /// send it to frames was ruled out before the tree's first operand.
     #[inline(never)]
-    fn eval_leaf_operand(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
+    fn eval_leaf_operand<const NESTED: bool>(&mut self, index: usize, instruction: u32, span: Span) -> Result<InlineOperand, RuntimeError> {
         let execution = self.calls[index].execution.thread_local();
         let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
         let (call, call_span, propagation) = if tag == FullTag::ExprTry {
@@ -4514,8 +4525,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             kind: site.kind,
             index: target,
         };
-        let Some(row) = self.leaf_row(index, &resolved) else { return Ok(InlineOperand::Pending) };
-        if !self.expr_wrappers(index, call, call_span)?.is_empty()
+        let row = if NESTED { resolved.program.program().leaf_row(target) } else { self.leaf_row(index, &resolved) };
+        let Some(row) = row else { return Ok(InlineOperand::Pending) };
+        if NESTED {
+            debug_assert!(self.leaf.is_none());
+        } else if !self.expr_wrappers(index, call, call_span)?.is_empty()
             || propagation.is_some() && !self.expr_wrappers(index, instruction, span)?.is_empty()
         {
             return Ok(InlineOperand::Pending);
@@ -4523,7 +4537,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         // Trace and profile see each method an argument calls, so frames must
         // not evaluate again what ran here: decide before the first argument.
         for argument in &site.arguments {
-            if let StaticArgument::Expression { instruction, .. } = argument
+            if !NESTED && let StaticArgument::Expression { instruction, .. } = argument
                 && !self.expr_wrappers(index, *instruction, site.span)?.is_empty()
             {
                 return Ok(InlineOperand::Pending);
@@ -4698,6 +4712,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if call.execution.is_in_place(instruction) && !self.inline_tree_evaluates_in_place(index, tag) {
             return self.eval_inline_in_place(index, instruction, span);
         }
+        if (tag == FullTag::ExprTry || tag.is_static_call()) && self.calls[index].execution.inline_expr(instruction).calls_leaf() {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
+        }
         self.eval_inline_tree(index, instruction, span)
     }
 
@@ -4842,11 +4859,61 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
+            FullTag::ExprModuleCall => {
+                let ExprView::ModuleCall { op, call_plan, args, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("module call tag has a typed call view")
+                };
+                let mut values = Vec::with_capacity(args.len());
+                for arg in args {
+                    let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else {
+                        values.push(None);
+                        continue;
+                    };
+                    match self.eval_inline_child(index, arg.raw(), value_span)? {
+                        InlineOperand::Value(value) => values.push(Some(value)),
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline module argument"),
+                    }
+                }
+                let values = super::super::NativeArgumentValues::new(values);
+                match self.evaluator.eval_indexed_module_call_values(op, values, value_span, call_plan.map(|plan| &**plan))? {
+                    ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
+                    ControlFlow::Break(value) => {
+                        self.complete_expression_escape(index, value)?;
+                        Ok(InlineOperand::Escaped)
+                    }
+                }
+            }
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
                 let value = Self::try_eval_scalar_call_direct(self.evaluator, &self.calls[index].slots, &execution, plan)
                     .expect("verified inline scalar arguments");
                 Ok(InlineOperand::Value(value))
+            }
+            FullTag::ExprTry => {
+                let ExprView::Try { value, span: propagation } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("try tag has a try view")
+                };
+                self.eval_inline_try(index, value.raw(), span, propagation)
+            }
+            FullTag::ExprField => {
+                let ExprView::Field { base, name, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("field tag has a field view")
+                };
+                match self.eval_inline_child(index, base.raw(), value_span)? {
+                    InlineOperand::Value(base) => self.evaluator.indexed_field_value(&execution, base, name, value_span).map(InlineOperand::Value),
+                    InlineOperand::Escaped => Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline field base"),
+                }
             }
             FullTag::ExprStrByteLen => {
                 let ExprView::StrByteLen { receiver, span: value_span } =
@@ -5039,6 +5106,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         Ok(ExprWrappers { stream_contract, scheme_callable })
     }
 
+    /// The collection a parameter read may move out of its slot because
+    /// nothing reads the slot again, so whoever changes it next finds no
+    /// second holder.
+    #[inline]
+    fn take_handed_over(&mut self, index: usize, instruction: u32, span: Span) -> Option<LoweredValue> {
+        let call = &self.calls[index];
+        if !call.execution.hands_over(instruction) {
+            return None;
+        }
+        let slot = indexed_slot_read(&call.execution, instruction, span).ok()??;
+        if !matches!(call.slots.get(slot)?, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::Map(_)
+                | LoweredValue::Set(_) | LoweredValue::Record(_) | LoweredValue::RecordVec(_))
+            || call.execution.program().has_scheme_callable_values()
+            || self.evaluator.indexed_root_binds(&call.slots, slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
+            return None;
+        }
+        Some(std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit))
+    }
+
     /// Evaluates an operand that needs no frame work in place, under the
     /// routing and continuation wrappers `eval_expr` applies to it.
     fn eval_inline_operand(
@@ -5065,6 +5153,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.evaluator.sync_indexed_root_slots(&mut call.slots, span)?;
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
+                if !publication_pending && let Some(taken) = self.take_handed_over(index, instruction, span) {
+                    return Ok(InlineOperand::Value(taken));
+                }
+                let call = &mut self.calls[index];
                 match call.slots.get_mut(slot) {
                     Some(LoweredValue::Int(value)) => {
                         return Ok(InlineOperand::Value(LoweredValue::Int(*value)));
@@ -5081,6 +5173,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             }
         }
+        let call = &mut self.calls[index];
         if in_place {
             return match self.evaluator.eval_indexed_expr(
                 &call.execution,
@@ -6213,7 +6306,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 InlineOperand::Pending => {}
             }
         }
-        if !(op == AssignOp::Set && vtag == FullTag::ExprMethod) {
+        // A method may consume the slot this overwrites, which only the frame
+        // route's assignment lets it do.
+        let method = match vtag {
+            FullTag::ExprTry => {
+                let (tag, payload) = indexed_value(execution.instruction_id(value_raw), value_span)?;
+                matches!(ExprView::decode(execution, tag, payload).map_err(|error| indexed_error(error, value_span))?,
+                    ExprView::Try { value, .. } if execution.instruction_id(value.raw()).is_ok_and(|(tag, _)| tag == FullTag::ExprMethod))
+            }
+            tag => tag == FullTag::ExprMethod,
+        };
+        if !(op == AssignOp::Set && method) {
             let (value_raw, singleton) = if matches!(vtag, FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) {
                 (value_raw, false)
             } else {
@@ -6447,8 +6550,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             match statement {
                 ImmediateRow::Let { slot, value } => {
-                    let Some(evaluated) = self.eval_immediate_operand(index, value, call_span)? else {
-                        return Ok(BlockRun::Left);
+                    // Only an atom names an instruction that may be a slot read.
+                    let atom = value.mode == OperandMode::Atom;
+                    let evaluated = match atom.then(|| self.take_handed_over(index, value.instruction, call_span)).flatten() {
+                        Some(taken) => taken,
+                        None => match self.eval_immediate_operand(index, value, call_span)? {
+                            Some(evaluated) => evaluated,
+                            None => return Ok(BlockRun::Left),
+                        },
                     };
                     self.calls[index].slots[slot as usize] = evaluated;
                     self.declare_slot(index, slot as usize);
@@ -8050,8 +8159,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if !self.can_eval_inline_expr(index, value.raw(), depth - 1) {
             return Ok(InlineOperand::Pending);
         }
+        self.eval_inline_try(index, value.raw(), span, propagation)
+    }
+
+    /// `?` on an operand that is known to run inline.
+    fn eval_inline_try(&mut self, index: usize, operand: u32, span: Span, propagation: Span) -> Result<InlineOperand, RuntimeError> {
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, value.raw(), span)? {
+        let operand = match self.eval_inline_child(index, operand, span)? {
             InlineOperand::Value(value) => value,
             InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
             InlineOperand::Pending => unreachable!("checked inline try operand"),
@@ -8129,7 +8243,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             return self.eval_inline_in_place(index, instruction, span);
         }
-        if !execution.inline_expr(instruction).fits(depth, &self.evaluator.script_arguments) {
+        let proof = execution.inline_expr(instruction);
+        // A tree around a call runs only when nothing can turn the call away
+        // once its other operands have been evaluated.
+        if !proof.fits(depth, &self.evaluator.script_arguments)
+            && !(proof.fits_around_leaf(depth, &self.evaluator.script_arguments)
+                && self.leaf.is_none() && self.evaluator.coverage.is_none() && !self.evaluator.force_frames
+                && self.evaluator.route_witness_sink.is_none() && self.evaluator.pending_value_block_flow.is_none()
+                && self.scalar_fast_path_ready())
+        {
             return Ok(InlineOperand::Pending);
         }
         self.eval_inline_child(index, instruction, span)
@@ -9216,17 +9338,22 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 let capacity = args.len();
                 args.preflight()
                     .map_err(|error| indexed_error(error, value_span))?;
-                let position = args.position();
-                self.step_module_arguments(
-                    index,
-                    instruction,
-                    position,
+                let mut state = ModuleArgumentsState {
                     op,
-                    call_plan.cloned(),
-                    Vec::with_capacity(capacity),
-                    value_span,
+                    call_plan: call_plan.cloned(),
+                    instruction,
+                    position: args.position(),
+                    values: Vec::with_capacity(capacity),
+                    span: value_span,
                     next,
-                )?;
+                };
+                match self.next_module_argument(index, &mut state)? {
+                    ModuleArgumentStep::Evaluate(argument) => {
+                        self.push_expr(index, argument, value_span, FrameContinuation::ModuleArguments(Box::new(state)));
+                    }
+                    ModuleArgumentStep::Escaped => {}
+                    ModuleArgumentStep::Ready => self.finish_module_arguments(index, state)?,
+                }
             }
             ExprViewKind::Call | ExprViewKind::SelfCall | ExprViewKind::DirectPureCall | ExprViewKind::ExternalCall => {
                 unreachable!("static calls start from their prepared site")
@@ -9676,30 +9803,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
             } },
-            FrameContinuation::ModuleArguments(state) => { let ModuleArgumentsState {
-                op,
-                call_plan,
-                instruction,
-                position,
-                mut values,
-                span,
-                next,
-            } = *state; match value {
+            FrameContinuation::ModuleArguments(mut state) => match value {
                 FrameValue::Value(value) => {
-                    values.push(Some(value));
-                    self.step_module_arguments(
-                        index,
-                        instruction,
-                        position,
-                        op,
-                        call_plan,
-                        values,
-                        span,
-                        *next,
-                    )?;
+                    state.values.push(Some(value));
+                    match self.next_module_argument(index, &mut state)? {
+                        ModuleArgumentStep::Evaluate(argument) => {
+                            self.push_expr(index, argument, state.span, FrameContinuation::ModuleArguments(state));
+                        }
+                        ModuleArgumentStep::Escaped => {}
+                        ModuleArgumentStep::Ready => self.finish_module_arguments(index, *state)?,
+                    }
                 }
-                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), *next),
-            } },
+                FrameValue::Break(value) => self.push_value(index, FrameValue::Break(value), state.next),
+            },
             FrameContinuation::UtilsCacheResult(state) => { let UtilsCacheResultState { key, span, next } = *state; {
                 let value = match value {
                     FrameValue::Value(value) => {
@@ -12249,57 +12365,42 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     // Argument holes preserve omitted native defaults; present operands run once
     // in source order without retaining recursive evaluator frames across calls.
-    fn step_module_arguments(
+    fn next_module_argument(
         &mut self,
         index: usize,
-        instruction: u32,
-        mut position: ModuleArgumentPosition,
-        op: super::RuntimeOp,
-        call_plan: Option<Arc<crate::runtime::eval::call_plan::ModuleCallPlan>>,
-        mut values: Vec<Option<LoweredValue>>,
-        span: Span,
-        next: FrameContinuation,
-    ) -> Result<(), RuntimeError> {
+        state: &mut ModuleArgumentsState,
+    ) -> Result<ModuleArgumentStep, RuntimeError> {
         while let Some((argument, next_position)) = module_argument_at(
             &self.calls[index].execution,
-            instruction,
-            position,
-            span,
+            state.instruction,
+            state.position,
+            state.span,
         )? {
-            if let Some(argument) = argument {
-                self.push_expr(
-                    index,
-                    argument,
-                    span,
-                    FrameContinuation::ModuleArguments(Box::new(ModuleArgumentsState {
-                        op,
-                        call_plan,
-                        instruction,
-                        position: next_position,
-                        values,
-                        span,
-                        next: Box::new(next),
-                    })),
-                );
-                return Ok(());
+            state.position = next_position;
+            let Some(argument) = argument else {
+                state.values.push(None);
+                continue;
+            };
+            match self.eval_inline_expr(index, argument, state.span, 4)? {
+                InlineOperand::Value(value) => state.values.push(Some(value)),
+                InlineOperand::Escaped => return Ok(ModuleArgumentStep::Escaped),
+                InlineOperand::Pending => return Ok(ModuleArgumentStep::Evaluate(argument)),
             }
-            values.push(None);
-            position = next_position;
         }
+        Ok(ModuleArgumentStep::Ready)
+    }
+
+    fn finish_module_arguments(
+        &mut self,
+        index: usize,
+        state: ModuleArgumentsState,
+    ) -> Result<(), RuntimeError> {
+        let ModuleArgumentsState { op, call_plan, values, span, next, .. } = state;
+        let values = super::super::NativeArgumentValues::new(values);
         if op == super::RuntimeOp::UtilsCache {
-            return self.step_utils_cache(
-                index,
-                super::super::NativeArgumentValues::new(values),
-                span,
-                next,
-            );
+            return self.step_utils_cache(index, values, span, next);
         }
-        let flow = self.evaluator.eval_indexed_module_call_values(
-            op,
-            super::super::NativeArgumentValues::new(values),
-            span,
-            call_plan.as_deref(),
-        )?;
+        let flow = self.evaluator.eval_indexed_module_call_values(op, values, span, call_plan.as_deref())?;
         self.push_value(
             index,
             match flow {
@@ -14566,13 +14667,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         {
             let key = crate::runtime::eval::lowered_ops::lowered_map_key_ref(&key, span)?;
             crate::runtime::eval::lowered_ops::require_lowered_map_key_domain(map, key, span)?;
-            let map = Arc::make_mut(map);
-            match key.get_mut(map) {
-                Some(entry) => *entry = value,
-                None => {
-                    map.insert(key.to_owned(), value);
-                }
-            }
+            super::super::store_map_entry(map, key, value);
             return self.publish_slot_assignment(index, slot, span);
         }
         let step = resolve_assign_index(key, span)?;

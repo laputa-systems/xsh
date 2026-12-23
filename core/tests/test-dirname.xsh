@@ -49,3 +49,28 @@ test test_dirname_invalid_utf8_paths { |ctx|
   assert second.exit_code()? == 0
   assert stdout.read_bytes()? == b"/test_\xff\xfe\n"
 }
+
+test test_dirname_distinguishes_raw_options_and_operands { |ctx|
+  let root = test.temp_dir(ctx, name: "dirname-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/dirname.xsh", "--"]
+  let short_arguments: List[Union[Str, Path]] = [b"-x\xff" as Path]
+  let short = process.command_argv(ctx.xsh_bin, prefix.extend(short_arguments), root, {LC_ALL: "C"}, b"", out, err)
+  let short_status = process.run(short)?
+  assert short_status.exited_with(1)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"dirname: invalid option -- 'x'\nTry 'dirname --help' for more information.\n"
+  let long_arguments: List[Union[Str, Path]] = [b"--unknown=\xff" as Path]
+  let long = process.command_argv(ctx.xsh_bin, prefix.extend(long_arguments), root, {LC_ALL: "C"}, b"", out, err)
+  let long_status = process.run(long)?
+  assert long_status.exited_with(1)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"dirname: unrecognized option '--unknown=\xff'\nTry 'dirname --help' for more information.\n"
+  let positional_arguments: List[Union[Str, Path]] = ["-z", "--", b"-x\xff/a" as Path]
+  let positional = process.command_argv(ctx.xsh_bin, prefix.extend(positional_arguments), root, {LC_ALL: "C"}, b"", out, err)
+  let positional_status = process.run(positional)?
+  assert positional_status.exited_with(0)
+  assert out.read_bytes()? == b"-x\xff\0"
+  assert err.read_bytes()? == b""
+}

@@ -964,6 +964,7 @@ proc observe() [time] -> Int { let _ = time.now(); 1 }\n";
             ("two.xsh", vec![common.clone(), first]),
             ("three.xsh", vec![common, second]),
         ].into_iter().map(|(name, module_roots)| loader::ArenaEntryInput {
+            path: None,
             file: root.path().join(name).to_str().unwrap().into(),
             bytes: b"use shared\n".to_vec(), module_roots,
         }).collect();

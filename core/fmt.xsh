@@ -266,7 +266,12 @@ proc main(...argv: List[Bytes]) {
       if boundary and ! lines.is_empty() {
         paragraph(lines, width, goal, opts.quick, first, later, opts.uniform); lines = []
       }
-      if blank or skipped or ! matches { gnu.write_bytes(bytes.concat([raw, b"\n"])); continue }
+      if blank or skipped or ! matches {
+        # Trim horizontal indentation from unprefixed paragraph separators.
+        let content = if opts.prefix == "" and ! skipped and margin == line.len() { b"" } else { raw }
+        gnu.write_bytes(bytes.concat([content, b"\n"]))
+        continue
+      }
       if lines.is_empty() { first = current; later = current } else if lines.len() == 1 and (opts.crown or opts.tagged) { later = current }
       lines += [line[current.byte_len()..]]
     }

@@ -609,3 +609,193 @@ fn a_driver_match_statement_binding_reaches_a_generic_call_only_through_its_patt
     forged.store.patterns[*pattern] = FullPatternTag::ResultErr;
     assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "generic call argument does not match its checked parameter slot");
 }
+
+const DRIVER_MATCH: &str = "error Fetch = Busy
+pure fetch(n: Int) -> Result[Str, Error] {
+  if n < 1 { Err(Fetch.Busy(\"busy\")) } else { Ok(\"ready\") }
+}
+if true {
+  match fetch(0) {
+    Ok(v) => print f\"{v}\"
+    Err(e) => print $e.message
+  }
+}
+";
+
+fn only(program: &FullProgram, tag: FullTag) -> usize {
+    let sites = (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == tag).collect::<Vec<_>>();
+    let [site] = sites.as_slice() else { panic!("one {tag:?}: {sites:?}") };
+    *site
+}
+
+fn first_word(program: &FullProgram, instruction: usize) -> usize {
+    program.store.data[instruction].range().start as usize
+}
+
+fn refusal(forged: &FullProgram) -> String {
+    FullVerifier::verify(forged).expect_err("the forged program is refused").message.clone()
+}
+
+#[test]
+fn a_driver_match_binding_has_the_type_its_pattern_projects() {
+    let program = checked_program("driver-match-binding.xsh", DRIVER_MATCH);
+    FullVerifier::verify(&program).unwrap();
+    for (from, to) in [(FullPatternTag::ResultErr, FullPatternTag::ResultOk), (FullPatternTag::ResultOk, FullPatternTag::ResultErr)] {
+        let pattern = program.store.patterns.iter().position(|tag| *tag == from).unwrap();
+        let mut forged = program.clone();
+        forged.store.patterns[pattern] = to;
+        assert_eq!(refusal(&forged), "driver pattern binding disagrees with the type of its slot");
+    }
+}
+
+#[test]
+fn driver_reads_accept_only_the_slot_types_they_consume() {
+    let program = checked_program("driver-slot-consumers.xsh", "error Fetch = Busy
+pure fetch(n: Int) -> Result[Str, Error] {
+  if n < 1 { Err(Fetch.Busy(\"busy\")) } else { Ok(\"ready\") }
+}
+let count = 3
+let held = [1, 2]
+if true {
+  match fetch(0) {
+    Ok(v) => print f\"{v} {count}\"
+    Err(e) => print f\"{e.message} {held.len()}\"
+  }
+}
+");
+    FullVerifier::verify(&program).unwrap();
+    let step = program.store.driver_steps.iter().find(|step| step.tag == FullDriverTag::Stmt).unwrap();
+    let step_params = (step.instruction_start as usize..program.store.tags.len())
+        .filter(|&site| program.store.tags[site] == FullTag::ExprParam).collect::<Vec<_>>();
+    let slot = |param: usize| program.store.extra[first_word(&program, param)];
+    let caught = program.store.extra[first_word(&program, only(&program, FullTag::ExprField))] as usize;
+    let held = program.store.extra[first_word(&program, only(&program, FullTag::ExprMethod))] as usize;
+    let declared = |param: usize| program.store.driver_slots[step.slots.bounds(program.store.driver_slots.len()).unwrap()].iter()
+        .find(|row| row.slot == slot(param)).map(|row| program.store.semantic.to_type(row.type_id).unwrap());
+    let shown = |ty: Type| *step_params.iter().find(|&&param| declared(param) == Some(ty.clone())).unwrap();
+    let (value, count) = (shown(Type::Str), shown(Type::Int));
+    let outside = "driver pattern binding is read outside the arms that bind it";
+    let no_field = "driver field read is absent from its slot type";
+    let no_text = "driver interpolation or print reads a slot whose type has no text";
+    for (read, from, expected) in [
+        (caught, value, outside), (caught, count, no_field), (caught, held, no_field),
+        (value, caught, outside), (value, held, no_text), (count, held, no_text), (count, caught, outside),
+    ] {
+        let mut forged = program.clone();
+        forged.store.extra[first_word(&program, read)] = slot(from);
+        assert_eq!(refusal(&forged), expected, "read {read} of the slot of {from}");
+    }
+}
+
+#[test]
+fn a_payload_is_read_from_its_own_program_under_any_execution() {
+    let held = checked_program("payload-store.xsh", "let greeting = \"held\"\n");
+    let other = checked_program("payload-store.xsh", "let farewell = \"other\"\n");
+    let literal = only(&held, FullTag::ExprStr) as u32;
+    let (step, foreign_step) = (held.driver_step_view(0).unwrap(), other.driver_step_view(0).unwrap());
+    let (execution, foreign) = (step.execution().unwrap(), foreign_step.execution().unwrap());
+
+    let (tag, payload) = execution.instruction_id(literal).unwrap();
+    let schema::ExprView::Str(text) = schema::ExprView::decode(&foreign, tag, payload).unwrap() else { panic!("string literal") };
+    assert_eq!(text, "held");
+    let schema::DriverPayloadView::Let { target, .. } = step.decode_payload(&foreign, step.payload().unwrap()).unwrap() else { panic!("let step") };
+    assert_eq!(target.as_str(), "greeting");
+
+    let unproved = FullPayload { store: &held.store, cursor: FullCursor::new(&[u32::MAX]) };
+    assert!(schema::ExprView::decode(&execution, FullTag::ExprStr, unproved).is_err(), "a payload no proof covers stays checked");
+}
+
+const NARROWED_PROC_FIELD: &str = "type Watcher = proc(since: Str) [error] -> Result[Int, Error]\n\
+type Registry = {watch: Watcher?, offered: Map[Any]}\n\
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }\n\
+pure offers(registry: Registry) -> Int { registry.offered.len() }\n\
+var shared = Registry(watch: tick, offered: {})\n\
+proc wipe() { shared = Registry(watch: null, offered: {}) }\n";
+
+fn narrowed_proc_field_program(name: &str, body: &str) -> FullProgram {
+    let program = checked_program(name, &format!("{NARROWED_PROC_FIELD}{body}"));
+    FullVerifier::verify(&program).unwrap();
+    program
+}
+
+fn body_statement_words(program: &FullProgram, owner: usize) -> Vec<usize> {
+    let body = IrBlockId::from_raw(program.store.functions[owner].body).unwrap();
+    let words = program.store.blocks[body.index()].instructions.bounds(program.store.extra.len()).unwrap();
+    (words.start + 1..words.end).collect()
+}
+
+fn swap_body_statements(program: &FullProgram, owner: usize, first: usize, second: usize) -> String {
+    let words = body_statement_words(program, owner);
+    let mut forged = program.clone();
+    forged.store.extra.swap(words[first], words[second]);
+    FullVerifier::verify(&forged).unwrap_err().message.clone()
+}
+
+const NARROWED_READ_REFUSED: &str = "checked expression fact disagrees with its structural producer";
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_the_record_unchanged_in_between() {
+    let program = narrowed_proc_field_program("early-exit-writer.xsh", "proc go(first: Registry) [error] -> Result[Int, Error] {\n\
+  var registry = first\n\
+  if registry.watch == null { return Ok(9) }\n\
+  let offered = offers(registry)\n\
+  registry = first\n\
+  Ok(offered)\n\
+}\nassert go(shared)? == 0\n");
+    let owner = function_index(&program, "go");
+    assert_eq!(swap_body_statements(&program, owner, 2, 3), NARROWED_READ_REFUSED);
+    assert_eq!(swap_body_statements(&program, owner, 1, 2), NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_no_call_that_could_rewrite_the_record() {
+    let program = narrowed_proc_field_program("early-exit-call.xsh", "proc go() [error] -> Result[Int, Error] {\n\
+  if shared.watch == null { return Ok(9) }\n\
+  let offered = offers(shared)\n\
+  wipe()\n\
+  Ok(offered)\n\
+}\nassert go()? == 0\n");
+    let owner = function_index(&program, "go");
+    assert_eq!(swap_body_statements(&program, owner, 1, 2), NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_after_an_early_exit_needs_an_arm_that_cannot_complete() {
+    let program = narrowed_proc_field_program("early-exit-arm.xsh", "proc go(registry: Registry, stop: Bool) [error] -> Result[Int, Error] {\n\
+  if stop { let unused = 1 }\n\
+  if registry.watch == null { return Ok(9) }\n\
+  Ok(offers(registry))\n\
+}\nassert go(shared, false)? == 0\n");
+    let owner = function_index(&program, "go");
+    let word_of = |statement: usize| program.store.blocks.iter().find_map(|block| {
+        if block.flags & BLOCK_STATEMENTS == 0 { return None; }
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (words.start + 1..words.end).find(|&word| program.store.extra[word] as usize == statement)
+    }).expect("the statement sits in a block");
+    let exit = word_of(instruction_with_tag(&program, owner, FullTag::StmtReturn, 0));
+    let unused = program.store.function_instruction_range(owner).unwrap()
+        .find(|&instruction| matches!(program.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt))
+        .expect("the other arm declares a local");
+    let mut forged = program.clone();
+    forged.store.extra.swap(exit, word_of(unused));
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+}
+
+#[test]
+fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_unchanged() {
+    let program = narrowed_proc_field_program("pipeline-stage-writer.xsh", "proc go(registry: Registry, second: Registry) -> Int {\n\
+  var other = second\n\
+  if registry.watch != null {\n\
+    [1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }\n\
+  }\n\
+  offers(other)\n\
+}\nassert go(shared, shared) == 0\n");
+    let owner = function_index(&program, "go");
+    let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
+    let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
+    let registry = 0;
+    assert_ne!(program.store.extra[slot], registry);
+    let mut forged = program.clone();
+    forged.store.extra[slot] = registry;
+    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+}

@@ -795,6 +795,13 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
     *slot = LoweredValue::SharedList(Arc::new(items));
 }
 
+/// A value about to become part of a record, list or map. Reading it back out
+/// then shares a long list instead of copying it.
+pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    value
+}
+
 fn lowered_reduce_fields_owned(
     output: LoweredValue,
     key_field: &str,
@@ -1544,13 +1551,13 @@ fn prepare_dynamic_module(
     reads: &crate::loader::ModuleSourceReads,
     cache: Option<&crate::prepared_cache::PreparedCache>,
 ) -> Result<PreparedDynamicModule, RuntimeError> {
-    use crate::loader::entry_source_from_bytes;
+    use crate::loader::entry_source_from_path;
 
     let key = operand.resolved_path().to_string_lossy();
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
-    let entry_source = entry_source_from_bytes(display_path, bytes.clone());
+    let entry_source = entry_source_from_path(operand.path, bytes.clone());
     if !entry_source.diagnostics.is_empty() {
         return Err(module_load_failure(
             "failed to load",
@@ -1593,9 +1600,12 @@ fn prepare_dynamic_module(
             }
         }
     });
-    let module_sources = loaded.sources;
+    let mut module_sources = loaded.sources;
     let parsed = loaded.parsed;
     let module_source_id = loaded.entry_id;
+    if let Some(origin) = entry_source.sources.get(entry_source.source_id).and_then(SourceFile::origin) {
+        module_sources.record_origin(module_source_id, origin.to_owned());
+    }
     let records = loaded.records;
     let import_resolutions = loaded.import_resolutions;
     if !parsed.diagnostics.is_empty() {
@@ -1693,11 +1703,11 @@ fn prepare_dynamic_module(
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                receipt::module(Lookup::HitChecked, Store::Unattempted);
                 let (checked, contracts) = check(profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    receipt::module(Lookup::HitChecked, Store::Unattempted);
                     Some((decoded, interface))
                 } else {
                     refused_check = Some((checked, contracts));
@@ -4817,6 +4827,41 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
     });
 }
 
+/// Gives up what the container at `address` was accepted as, so that a write
+/// can change it where it stands.
+fn release_accepted(address: usize) -> Option<Type> {
+    ACCEPTED.with_borrow_mut(|accepted| {
+        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
+        slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
+    })
+}
+
+/// Stores one entry. A map that matched its type before still does when the
+/// entry fits, so a loop that stores into a checked map does not have the
+/// whole map read again each time.
+pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+        matches!(ty, Type::Map(expected, item)
+            if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
+    });
+    let entries = Arc::make_mut(map);
+    match key.get_mut(entries) {
+        Some(entry) => *entry = value,
+        None => { entries.insert(key.to_owned(), value); }
+    }
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// `store_map_entry` for an item that `items` already has.
+pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
+        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
+    super::replace_shared_list_item(items, index, value);
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
+}
+
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
@@ -7333,6 +7378,12 @@ impl Evaluator {
                 )?
             }
             callable; RuntimeOp::ModuleLoad if values.len() == 1 => return self.eval_lowered_module_load_values(values, span),
+            callable; RuntimeOp::ModulePath if values.is_empty() => {
+                self.sources.get(span.source_id).and_then(SourceFile::origin).map_or(
+                    LoweredValue::Null,
+                    |path| LoweredValue::Path(PathValue { bytes: path.as_os_str().as_bytes().to_vec() }),
+                )
+            }
             callable; RuntimeOp::NetValidateRootBundle if values.len() == 1 => {
                 let pem = lowered_bytes_arg(&values[0], "net.validate_root_bundle", span)?;
                 lowered_runtime_result(net_module::validate_root_bundle(pem, span).map(|()| Value::Unit), span)?
@@ -10862,7 +10913,10 @@ export let tuned = tune
                 std::fs::write(&plugin, honest).unwrap();
                 reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
                 let mut profile = Some(Box::new(ProfileState::default()));
-                let prepared = prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile);
+                let (prepared, receipts) = receipt::capture_module_receipts(|| {
+                    prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile)
+                });
+                assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "{label}: a refused image is not a checked hit");
                 forget_prepared(&directory, &roots);
                 let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
                 assert_eq!(checks, 1, "{label}: the refused hit checked the module again");

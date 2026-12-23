@@ -3,6 +3,7 @@ use crate::runtime::eval::indexed::full::decode::ValueCheckView;
 pub(in crate::runtime::eval) mod decode;
 pub(in crate::runtime::eval) mod in_place;
 mod fast_expr_sites;
+mod hand_over;
 pub(in crate::runtime::eval) mod schema;
 mod verify_schemes;
 mod verify_effects;
@@ -507,6 +508,12 @@ pub(in crate::runtime::eval) enum PipelineStageSlotRole {
     ReducedItem { value: usize, flatten: bool },
 }
 
+/// An enclosing driver condition evaluated before the loop binder is available.
+enum DriverModuleForGuard {
+    Expr(u32),
+    Bool(u32),
+}
+
 /// The writers of one statement-local callable slot of a driver step.
 #[derive(Default)]
 struct TemporarySlotWriters {
@@ -519,6 +526,9 @@ struct TemporarySlotWriters {
     /// names the slot, proven or not. It only rules out a second writer of a
     /// structurally initialized slot; it never counts as a writer's proof.
     other: usize,
+    /// The physical `StmtFor` writer, usable only when it is the sole
+    /// counted writer of a statement-local module slot.
+    for_writer: Option<usize>,
     /// The `MatchExpr` or match statement of each `other` write that is an
     /// arm pattern capture, one entry per counted write.
     pattern_matches: Vec<usize>,
@@ -965,6 +975,7 @@ struct InstructionMarks {
     immediate: ImmediateRows,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
+    hand_overs: Box<[std::sync::atomic::AtomicU8]>,
     field_spellings: Arc<PreparedFieldSpellings>,
 }
 
@@ -988,8 +999,9 @@ impl InstructionMarks {
     fn new(in_place: Vec<bool>, immediate: ImmediateRows, field_spellings: Arc<PreparedFieldSpellings>) -> Self {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
-        let inline_exprs = (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        Self { in_place, immediate, plain_factories, inline_exprs, field_spellings }
+        let unknown = || (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
+        let (inline_exprs, hand_overs) = (unknown(), unknown());
+        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, field_spellings }
     }
 
     #[inline]
@@ -1011,7 +1023,7 @@ impl InstructionMarks {
         self.in_place.capacity() * size_of::<bool>()
             + self.immediate.retained_bytes()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
-            + self.inline_exprs.len() * size_of::<std::sync::atomic::AtomicU8>()
+            + (self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
             + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
     }
 }
@@ -2533,15 +2545,15 @@ impl FullProgram {
         })
     }
 
-    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+    /// The checked declaration contract of a function this program owns,
+    /// built from the verified signature and schema expectations of its
+    /// ground function.
+    pub(in crate::runtime::eval) fn owned_schema_contract(
         &self, target: usize, invocation: &PreparedInvocationBindings,
-        expected: &crate::sema::types::TypedCallable,
-        requirement: &crate::sema::check::CheckedCallableContract,
-    ) -> Result<bool, IrVerifyError> {
+    ) -> Result<Option<crate::sema::check::CheckedCallableContract>, IrVerifyError> {
         self.symbols.with_current(|| {
             use crate::sema::constants::{SchemaComponent, SchemaExpectation};
             let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
-            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
             let parameters = verify_schemes::invocation_parameter_schemas(&self.store, target, &invocation.substitution)?;
             if parameters.len() != signature.ty.sig.params.len() { return Err(IrVerifyError::new("owned callable parameter schema count differs")); }
             let mut context = SchemaExpectation::default();
@@ -2551,9 +2563,21 @@ impl FullProgram {
             if let Some(schema) = verify_schemes::invocation_return_schema(&self.store, target, &invocation.substitution)? {
                 context.insert_child(SchemaComponent::CallableReturn, schema);
             }
-            let Some(actual) = crate::sema::check::CheckedCallableContract::module_requirement(
+            Ok(crate::sema::check::CheckedCallableContract::module_requirement(
                 &signature.ty, &context, Arc::new(self.store.schema_identities.clone()), self.symbols.clone(),
-            ) else { return Ok(false); };
+            ))
+        })
+    }
+
+    pub(in crate::runtime::eval) fn schema_owned_invocation_matches(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+        expected: &crate::sema::types::TypedCallable,
+        requirement: &crate::sema::check::CheckedCallableContract,
+    ) -> Result<bool, IrVerifyError> {
+        self.symbols.with_current(|| {
+            let signature = verify_schemes::invocation_callable_signature(&self.store, target, &invocation.substitution)?;
+            if expected.export_mismatch(signature.ty.kind, &signature.ty.sig).is_some() { return Ok(false); }
+            let Some(actual) = self.owned_schema_contract(target, invocation)? else { return Ok(false); };
             Ok(requirement.module_generalized_by(&actual).unwrap_or(false))
         })
     }
@@ -4578,6 +4602,7 @@ impl FullProgram {
             decoder.verify_checked_expression_facts()?;
             decoder.verify_callable_slot_initializers()?;
             decoder.verify_temporary_driver_slot_types()?;
+            decoder.verify_driver_pattern_bindings()?;
         }
         decoder.copy_in_place_marks_into(in_place_marks)?;
         Ok(registered_import)
@@ -8450,7 +8475,7 @@ impl<'p> FullExecution<'p> {
         for argument in encoded_arguments {
             arguments.push(verify_schemes::instantiate_bound_type(self.store(), *argument, &invocation.substitution, &mut budget, 0)?);
         }
-        match crate::modules::api_spec().select_method_requirement(method.kind, &receiver, slots, &arguments) {
+        match crate::sema::constraints::select_method_family(method.kind, &receiver, slots, &arguments) {
             crate::modules::signature::MethodFamilySelection::Selected(method) => Ok(Some(method)),
             crate::modules::signature::MethodFamilySelection::Unsupported => Err(IrVerifyError::new("verified method family has no canonical runtime member")),
             crate::modules::signature::MethodFamilySelection::Ambiguous => Err(IrVerifyError::new("verified method family has ambiguous runtime members")),
@@ -9733,8 +9758,8 @@ impl<'a> FullDecoder<'a> {
     }
 
     /// The row the immediate driver runs for a statement it may admit, with
-    /// the `Call` row it runs instead when its operand, a method call or a
-    /// call of a callable value, proves not immediate. The statement is
+    /// the `Call` row it runs instead when its operand, which may hold a call,
+    /// proves not immediate. The statement is
     /// admitted only if every operand beneath it is in place and wrapper-free,
     /// which the instruction proof decides as the walk finishes.
     fn immediate_row(
@@ -9747,15 +9772,8 @@ impl<'a> FullDecoder<'a> {
     > {
         use in_place::{CallStore, ImmediateArm, ImmediateBranch, ImmediateRow};
         let slot = |slot: usize| u32::try_from(slot).map_err(|_| IrVerifyError::new("immediate statement slot is out of bounds"));
-        let method = |value: u32, try_value: bool| {
-            let value = match self.store.tags.get(value as usize) {
-                Some(FullTag::ExprTry) if try_value => match self.expression_view(value as usize) {
-                    Ok(schema::ExprView::Try { value, .. }) => value.raw(),
-                    _ => return false,
-                },
-                _ => value,
-            };
-            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall))
+        let may_call = |value: u32| {
+            matches!(self.store.tags.get(value as usize), Some(FullTag::ExprMethod | FullTag::ExprCall | FullTag::ExprBinary | FullTag::ExprField))
         };
         let call = |store: CallStore, target: usize, op: AssignOp, value: u32, span: Option<Span>| -> Result<ImmediateRow, IrVerifyError> {
             Ok(ImmediateRow::Call { store, slot: slot(target)?, op, value, span })
@@ -9771,32 +9789,32 @@ impl<'a> FullDecoder<'a> {
                     if !self.slot_holds_plain_data(target)? {
                         return Ok(None);
                     }
-                    if self.calls_in_statement(value.raw(), true) {
+                    if self.calls_in_statement(value.raw()) {
                         call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                     } else {
-                        if method(value.raw(), true) {
+                        if may_call(value.raw()) {
                             fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                         }
                         ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                     }
                 }
-                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw(), true) => {
+                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw()) => {
                     call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                 }
                 schema::StmtView::LetInt { slot: target, value } => {
-                    if method(value.raw(), true) {
+                    if may_call(value.raw()) {
                         fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                 }
                 schema::StmtView::AssignInt { slot: target, op, value, span }
-                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                    if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::AssignInt, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
                 schema::StmtView::AssignInt { slot: target, op, value, span } => {
-                    if method(value.raw(), false) {
+                    if may_call(value.raw()) {
                         fallback = Some(call(CallStore::AssignInt, target, op, value.raw(), Some(span))?);
                     }
                     ImmediateRow::Assign { slot: slot(target)?, op, value: self.immediate_operand(value.raw())?, singleton: false, span: Some(span) }
@@ -9806,13 +9824,13 @@ impl<'a> FullDecoder<'a> {
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
                 schema::StmtView::Assign { slot: target, op, value, check: None, span }
-                    if self.calls_in_statement(value.raw(), false) || self.tries_call(value.raw())? =>
+                    if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::Assign, target, op, value.raw(), Some(span))?
                 }
                 schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
                     let value = value.raw();
-                    if method(value, false) {
+                    if may_call(value) {
                         fallback = Some(call(CallStore::Assign, target, op, value, Some(span))?);
                     }
                     match (op, self.store.tags.get(value as usize).copied()) {
@@ -9881,24 +9899,11 @@ impl<'a> FullDecoder<'a> {
         Ok(Some((row, branches, arms, fallback)))
     }
 
-    /// Whether a `let` (`try_value`) or assignment stores a call, which a
-    /// `Call` row first tries in place as the frame route does.
-    fn calls_in_statement(&self, value: u32, try_value: bool) -> bool {
-        match self.store.tags.get(value as usize) {
-            Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall) => true,
-            Some(FullTag::ExprTry) => try_value,
-            _ => false,
-        }
-    }
-
-    /// Whether `value` is `?` on a call of a function or a callable value.
-    fn tries_call(&self, value: u32) -> Result<bool, IrVerifyError> {
-        if self.store.tags.get(value as usize) != Some(&FullTag::ExprTry) {
-            return Ok(false);
-        }
-        let schema::ExprView::Try { value, .. } = self.expression_view(value as usize)? else { unreachable!("try tag has a try view") };
-        Ok(self.store.tags.get(value.raw() as usize)
-            .is_some_and(|tag| tag.is_static_call() || matches!(tag, FullTag::ExprTypedCall | FullTag::ExprDynamicCall)))
+    /// Whether a `let` or assignment stores a call or a `?`, which a `Call`
+    /// row first tries in place as the frame route does.
+    fn calls_in_statement(&self, value: u32) -> bool {
+        matches!(self.store.tags.get(value as usize),
+            Some(FullTag::ExprDirectPureCall | FullTag::ExprTypedCall | FullTag::ExprDynamicCall | FullTag::ExprTry))
     }
 
     /// The bounds of a `for` over `range(start, end)`, which the driver may
@@ -9960,6 +9965,9 @@ impl<'a> FullDecoder<'a> {
             && let schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = self.expression_view(instruction as usize)?
             && let Some(proof) = &self.instruction_proof
         {
+            if !proof.borrow_mut().visit_operand() {
+                return Err(IrVerifyError::new("immediate operand is visited more often than its owner's instructions allow"));
+            }
             let row = in_place::ImmediateLazy {
                 and: op == BinaryOp::And,
                 left: self.immediate_operand_within(left.raw(), height - 1)?,
@@ -9996,6 +10004,9 @@ impl<'a> FullDecoder<'a> {
     fn decoded_operand(&self, instruction: u32, kind: NodeKind, right_of: Option<Span>, height: u16) -> Option<u32> {
         use in_place::ImmediateNode;
         let height = height.checked_sub(1)?;
+        if !self.instruction_proof.as_ref()?.borrow_mut().visit_operand() {
+            return None;
+        }
         let index = instruction as usize;
         let tag = *self.store.tags.get(index)?;
         let payload = || -> Option<FullPayload<'a>> {
@@ -12111,6 +12122,7 @@ impl<'a> FullDecoder<'a> {
         }
         let writers = self.temporary_slot_writers(&temporaries)?;
         let mut pattern_bound = BTreeMap::new();
+        let mut module_for_scope = None;
         for slot in self.store.driver_slots[slots]
             .iter()
             .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0)
@@ -12158,6 +12170,17 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer) {
+                        if module_for_scope.is_none() {
+                            module_for_scope = Some(self.driver_module_for_scope(owner)?);
+                        }
+                        if let Some((loop_root, guards)) = module_for_scope.as_ref().and_then(Option::as_ref)
+                            && *loop_root == writer
+                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, guards)?
+                        {
+                            continue;
+                        }
+                    }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
                     })?
@@ -12226,6 +12249,118 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok(())
+    }
+
+    /// Find the sole loop below the root statement and any one-statement
+    /// conditional wrappers. The checked block ownership leaves only the
+    /// enclosing conditions and iterable outside the loop binder's scope.
+    fn driver_module_for_scope(
+        &self,
+        owner: usize,
+    ) -> Result<Option<(usize, Vec<DriverModuleForGuard>)>, IrVerifyError> {
+        let step = self.store.driver_steps[owner];
+        if step.tag != FullDriverTag::Stmt {
+            return Ok(None);
+        }
+        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+        let mut statement = payload.raw()? as usize;
+        payload.finish()?;
+        let mut guards = Vec::new();
+        loop {
+            use schema::StmtView;
+            let (guard, mut body) = match self.statement_view(statement)? {
+                StmtView::For { .. } => return Ok(Some((statement, guards))),
+                StmtView::If { mut branches, else_body: None } if branches.len() == 1 => {
+                    let (condition, body) = branches.next().expect("single branch")?;
+                    (DriverModuleForGuard::Expr(condition.raw()), body)
+                }
+                StmtView::IfBool { mut branches, else_body: None } if branches.len() == 1 => {
+                    let (condition, body) = branches.next().expect("single branch")?;
+                    (DriverModuleForGuard::Bool(condition.raw()), body)
+                }
+                _ => return Ok(None),
+            };
+            if body.len() != 1 {
+                return Ok(None);
+            }
+            guards.push(guard);
+            statement = body.next().expect("single statement")?.raw() as usize;
+        }
+    }
+
+    fn verify_driver_module_for_writer(
+        &self,
+        owner: usize,
+        writer: usize,
+        slot: usize,
+        expected: &Type,
+        guards: &[DriverModuleForGuard],
+    ) -> Result<bool, IrVerifyError> {
+        let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
+            return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
+        };
+        if bound != slot {
+            return Err(IrVerifyError::new("temporary module loop writer binds another slot"));
+        }
+        let iter = iter.raw();
+        // Direct module contracts are not the typed-callable storage class.
+        // Prove the exact list item from its physical source instead of a
+        // typed-callable writer marker or a contextual expression fact.
+        let iterable = match self.expression_view(iter as usize)? {
+            schema::ExprView::Param(source) => self.checked_slot_type(source)?
+                .map(|id| self.semantic_type(id)).transpose()?,
+            schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            schema::ExprView::ListBuild(values) => {
+                let mut merged = None;
+                for entry in values {
+                    // The last field is only the source span, not a contract.
+                    let (splice, value, _span) = entry?;
+                    let actual = self.derive_checked_expression_type(value.raw() as usize)?;
+                    let item = match (splice, actual) {
+                        (false, Some(actual @ Type::Module(_))) => actual,
+                        (true, Some(Type::List(item))) if matches!(item.as_ref(), Type::Module(_)) => *item,
+                        _ => return Ok(false),
+                    };
+                    merged = match merged {
+                        None => Some(item),
+                        Some(previous) => merge_list_literal_item_ty(&previous, &item),
+                    };
+                    if merged.is_none() {
+                        return Ok(false);
+                    }
+                }
+                merged.map(|item| Type::List(Box::new(item)))
+            }
+            _ => return Ok(false),
+        };
+        if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
+            return Ok(false);
+        }
+        // Reverify every out-of-scope input with the binder unavailable. Only
+        // the exact loop body may read it; the enclosing conditions and the
+        // iterable execute before any item is assigned.
+        let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
+        input.unavailable_slot = Some(slot);
+        input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
+        for guard in guards {
+            let (condition, boolean) = match *guard {
+                DriverModuleForGuard::Expr(condition) => (condition, false),
+                DriverModuleForGuard::Bool(condition) => (condition, true),
+            };
+            let words = [condition];
+            let mut cursor = FullCursor::new(&words);
+            if boolean {
+                BuildBoolId::verify(&input, &mut cursor)?;
+            } else {
+                BuildExprId::verify(&input, &mut cursor)?;
+            }
+            cursor.finish()?;
+        }
+        let words = [iter];
+        let mut cursor = FullCursor::new(&words);
+        BuildExprId::verify(&input, &mut cursor)?;
+        cursor.finish()?;
+        Ok(true)
     }
 
     fn module_pattern_subject(&self, instruction: usize) -> Result<usize, IrVerifyError> {
@@ -12454,7 +12589,11 @@ impl<'a> FullDecoder<'a> {
             for slot in written.drain(..) {
                 charge(1)?;
                 if temporaries.contains(&slot) {
-                    writers.entry(slot).or_default().other += 1;
+                    let entry = writers.entry(slot).or_default();
+                    entry.other += 1;
+                    if tag == FullTag::StmtFor {
+                        entry.for_writer = Some(instruction);
+                    }
                 }
             }
             for slot in pattern_written.drain(..) {
@@ -17773,7 +17912,10 @@ impl<'a> FullDecoder<'a> {
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
         self.checked_declared_type_matches_narrowed_fact_with_optional_proof(binding, declared, checked,
-            &mut |binding, payload, charge| self.checked_binding_path_is_narrowed(instruction, binding, payload, charge), charge)
+            &mut |binding, payload, charge| match &self.producer_prefix {
+                Some(prefix) => prefix.optional_path_is_narrowed(self, instruction, binding, payload, charge),
+                None => self.checked_binding_path_is_narrowed(instruction, binding, payload, charge),
+            }, charge)
     }
 
     fn checked_declared_type_matches_narrowed_fact_with_optional_proof(
@@ -18201,7 +18343,8 @@ impl<'a> FullDecoder<'a> {
         match &mut view {
             schema::ExprView::ListPipeline { input, .. } => {
                 operand!(*input);
-                return Err(IrVerifyError::new("checked guard path crosses an unproved pipeline stage prefix"));
+                // Stages interleave per item, so a write in any stage can run before the read in this one.
+                return self.checked_expression_preserves_binding_path(parent, target, charge);
             }
             schema::ExprView::IfExpr { branches, .. } => {
                 for branch in branches {
@@ -23251,6 +23394,7 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
+        producer_index.verify_driver_pattern_bindings(store, &tables)?;
         let immediate = immediate_rows(store, &mut in_place_marks)?;
         let mut proof = Some((in_place_marks.in_place, immediate));
         let marks = store.in_place.get_or_init(|| {
@@ -41696,6 +41840,63 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
                 let outcomes = run_both_routes(&program, "rows", CallableKind::Proc, &[Value::Int(n)]);
                 assert_eq!(outcomes[0], outcomes[1]);
             }
+        });
+    }
+
+    #[test]
+    fn operand_decode_of_a_shared_operand_graph_is_bounded_by_its_owner() {
+        run_with_large_stack(|| {
+            let nested = |first: &str, operator: &str| format!("{first} {operator} {}{first}{}", format!("({first} {operator} ").repeat(39), ")".repeat(39));
+            let share_children = |program: &FullProgram, tag: FullTag, op: BinaryOp| {
+                let mut binaries = function_instruction_indices(program, "nested", tag);
+                let view = unverified_return_analysis_decoder(program, "nested");
+                binaries.retain(|&binary| tag == FullTag::IntBinary
+                    || matches!(view.expression_view(binary).unwrap(), schema::ExprView::Binary { op: found, .. } if found == op));
+                drop(view);
+                assert_eq!(binaries.len(), 40);
+                let mut forged = program.clone();
+                for &binary in &binaries {
+                    let words = forged.store.data[binary].range().start as usize;
+                    let right = forged.store.extra[words + 2];
+                    forged.store.extra[words + 1] = right;
+                }
+                forged.store.in_place.take();
+                let child = |binary: usize| forged.store.extra[forged.store.data[binary].range().start as usize + 2] as usize;
+                let mut sixteen = binaries.iter().copied().find(|&binary| !binaries.contains(&child(binary))).unwrap();
+                for _ in 1..16 {
+                    sixteen = binaries.iter().copied().find(|&binary| child(binary) == sixteen).unwrap();
+                }
+                (forged, sixteen as u32)
+            };
+
+            let sums = fixture("shared-sums.xsh", &format!(
+                "proc nested(n: Int) -> Int {{\n  var x = 0\n  for i in range(n) {{\n    x = {}\n  }}\n  x\n}}\n", nested("i", "+")));
+            FullVerifier::verify(&sums).unwrap();
+            assert!(sums.store.in_place.get().unwrap().immediate.nodes.len() >= 81, "a tree of distinct instructions is decoded whole");
+            let (forged, root) = share_children(&sums, FullTag::IntBinary, BinaryOp::Add);
+            let decoder = unverified_return_analysis_decoder(&forged, "nested");
+            decoder.immediate_operand(root).unwrap();
+            let nodes = decoder.instruction_proof.as_ref().unwrap().borrow().node_count();
+            assert!(nodes <= 2 * decoder.instruction_range.len(), "{nodes} nodes decoded from {} instructions", decoder.instruction_range.len());
+            drop(decoder);
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("owned by multiple parents"), "{}", error.message);
+            assert!(forged.store.in_place.get().is_none());
+
+            let conditions = fixture("shared-conditions.xsh", &format!(
+                "proc nested(n: Int, a: Str, b: Str) -> Int {{\n  var x = 0\n  for i in range(n) {{\n    if {} {{ x += 1 }}\n  }}\n  x\n}}\n", nested("a == b", "and")));
+            FullVerifier::verify(&conditions).unwrap();
+            assert_eq!(conditions.store.in_place.get().unwrap().immediate.lazies.len(), 40);
+            let (forged, root) = share_children(&conditions, FullTag::ExprBinary, BinaryOp::And);
+            let decoder = unverified_return_analysis_decoder(&forged, "nested");
+            if let Ok(operand) = decoder.immediate_operand(root) {
+                assert!(operand.instruction as usize <= 2 * decoder.instruction_range.len(),
+                    "{} lazy rows recorded from {} instructions", operand.instruction, decoder.instruction_range.len());
+            }
+            drop(decoder);
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("visited more often than its owner's instructions allow"), "{}", error.message);
+            assert!(forged.store.in_place.get().is_none());
         });
     }
 

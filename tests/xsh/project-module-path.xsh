@@ -308,3 +308,26 @@ test answers_resolve_through_the_nearest_config {
     assert tree.status.exited_with(0), tree.stderr
   }
 }
+
+test test_symlinked_entry_resolves_imports_beside_target { |ctx|
+  let root = test.temp_dir(ctx, name: "symlinked-entry-imports")?
+  fp"{root}/target/lib".mkdir()
+  fp"{root}/bin/lib".mkdir()
+  fp"{root}/target/applet".write("use lib.probe\nprint probe.value()\n")
+  fp"{root}/target/lib/probe.xsh".write("##! Target module.\n## Return the target value.\nexport pure value() -> Str { \"target\" }\n")
+  fp"{root}/bin/lib/probe.xsh".write("##! Link module.\n## Return the link value.\nexport pure value() -> Str { \"link\" }\n")
+  let link = fp"{root}/bin/applet"
+  link.symlink(to: p"../target/applet")
+
+  # Do not let the harness's module path mask the two relative candidates.
+  let route = {
+    ["XSH_INTERNAL_TEST_FORCE_FRAMES"]: item.value
+    for item in env.entries()? if item.name == b"XSH_INTERNAL_TEST_FORCE_FRAMES"
+  }
+  let stdout = fp"{root}/stdout"
+  let stderr = fp"{root}/stderr"
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, link], cwd: root, env: route, env_clear: true, stdout:, stderr:)
+  let status = process.run(command)?
+  assert status.exited_with(0), stderr.read_text()?
+  assert stdout.read_bytes()? == b"target\n"
+}

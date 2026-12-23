@@ -78,6 +78,37 @@ test test_paste_accepts_non_utf8_paths_and_delimiters { |ctx|
   assert output.read_bytes()? == b"1\xada\n"
 }
 
+type PasteOptionCase = {arguments: List[Union[Str, Path]], expected: Bytes}
+
+test test_paste_keeps_raw_delimiters_in_option_prefixes { |ctx|
+  let root = test.temp_dir(ctx, name: "paste-raw-delimiter-prefix")?
+  fp"{root}/left".write(b"a\nz\n")
+  fp"{root}/right".write(b"b\nz\n")
+  fp"{root}/left-zero".write(b"a\0z\0")
+  fp"{root}/right-zero".write(b"b\0z\0")
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/paste.xsh", "--"]
+  let raw = b"\xff" as Path
+  let full = b"--delimiters=\xff" as Path
+  let abbreviated = b"--delim=\xff" as Path
+  let bundled = b"-sd\xff" as Path
+  let cases: List[PasteOptionCase] = [
+    {arguments: ["--delimiters", raw, "left", "right"], expected: b"a\xffb\nz\xffz\n"},
+    {arguments: [full, "left", "right"], expected: b"a\xffb\nz\xffz\n"},
+    {arguments: [abbreviated, "left", "right"], expected: b"a\xffb\nz\xffz\n"},
+    {arguments: [bundled, "left", "right"], expected: b"a\xffz\nb\xffz\n"},
+    {arguments: ["-z", abbreviated, "left-zero", "right-zero"], expected: b"a\xffb\0z\xffz\0"},
+  ]
+  for row in cases {
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(row.arguments), root, {LC_ALL: "C"}, b"", out, err)
+    let status = process.run(plan)?
+    assert status.exited_with(0), err.read_text()?
+    assert err.read_bytes()? == b""
+    assert out.read_bytes()? == row.expected
+  }
+}
+
 test test_paste_non_utf8_delimiter_in_a_gb18030_locale { |ctx|
   let root = test.temp_dir(ctx, name: "paste-non-utf8-delimiter")?
   let left = fp"{root}/f1"

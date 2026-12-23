@@ -51,8 +51,9 @@ proc fold_chunk(data: Bytes, opts: Options, width: Int, eof: Bool, byte_columns:
   {held: data[start..], column: column, at: at - start, pending: pending, blank: if blank >= start { blank - start } else { -1 }}
 }
 
-proc main(...argv: List[Str]) {
-  let opts: Options = cli.applet(text.numeric_options(argv, "-w"), {
+proc main(...argv: List[Bytes]) {
+  let prepared = gnu.prepare_arguments(argv)
+  let opts: Options = cli.applet(text.numeric_options(prepared.text, "-w"), {
     gnu: {status: 1},
     width: {form: "-w --width WIDTH", default: "80"},
     bytes: {form: "-b --bytes", default: false, conflicts: ["characters"]},
@@ -65,17 +66,18 @@ proc main(...argv: List[Str]) {
   if opts.help { gnu.help("Usage: fold [OPTION]... [FILE]...\nWrap each input line to fit in specified width.\n  -w, --width=WIDTH\n  -b, --bytes\n  -s, --spaces"); return }
   if opts.version { gnu.version("fold"); return }
   let width = opts.width.parse_int() ?? 0
-  if width <= 0 { gnu.error(f"invalid number of columns: {gnu.quote_value(opts.width)}{if rx"^[0-9]+$".matches(opts.width) { ": Numerical result out of range" } else { "" }}"); exit 1 }
+  if width <= 0 { gnu.error(f"invalid number of columns: {gnu.quote_value_bytes(gnu.argument_bytes(opts.width, prepared.raw))}{if rx"^[0-9]+$".matches(opts.width) { ": Numerical result out of range" } else { "" }}"); exit 1 }
   let byte_columns = opts.bytes or text.byte_columns()
   var failed = false
-  for name in if opts.paths.is_empty() { ["-"] } else { opts.paths } {
-    guard let source = text.open_source(name) else { |failure| gnu.name_error(name, failure); failed = true; continue }
+  let paths = if opts.paths.is_empty() { [b"-"] } else { [gnu.argument_bytes(path, prepared.raw) for path in opts.paths] }
+  for name in paths {
+    guard let source = text.open_source_bytes(name) else { |failure| text.name_error_bytes(name, failure); failed = true; continue }
     defer text.close_source(source)
     var state: FoldState = FoldState(held: b"", column: 0, at: 0, blank: -1, pending: 0)
     loop {
       guard let chunk = text.read_source(source) else { |failure|
         let _ = fold_chunk(state.held, opts, width, true, byte_columns, state)
-        gnu.name_error(name, failure); failed = true; break
+        text.name_error_bytes(name, failure); failed = true; break
       }
       let eof = chunk.is_empty()
       state = fold_chunk(bytes.concat([state.held, chunk]), opts, width, eof, byte_columns, state)

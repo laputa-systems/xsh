@@ -180,8 +180,9 @@ pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
   if parts[-1].is_empty() { parts[..parts.len() - 1] } else { parts }
 }
 
-pure is_blank(value: Int) -> Bool {
-  value == 32 or value == 9
+# GNU uniq treats embedded LF as a field separator in NUL-delimited records.
+pure is_field_separator(value: Int) -> Bool {
+  value == 32 or value == 9 or value == 10
 }
 
 # The part of a line GNU uniq compares: skip FIELDS blank-then-nonblank runs,
@@ -195,11 +196,11 @@ proc key_of(line: Bytes, key: Key) [error] -> Bytes {
     var left = key.fields
 
     while left > 0 and at < total {
-      while at < total and is_blank(line.byte_at(at) ?? 0) {
+      while at < total and is_field_separator(line.byte_at(at) ?? 0) {
         at += 1
       }
 
-      while at < total and ! is_blank(line.byte_at(at) ?? 0) {
+      while at < total and ! is_field_separator(line.byte_at(at) ?? 0) {
         at += 1
       }
 

@@ -346,6 +346,35 @@ run sh -c r"trap '' USR1; (sleep 2; printf leaked > $1) & kill -USR1 $PPID; wait
   assert ! leaked.exists()?
 }
 
+# A shell without job control starts a background command that ignores INT and
+# QUIT, so the forwarded signal ends the shell and leaves its child. The child
+# keeps the captured output open, so a survivor also delays this test.
+test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
+  let root = test.temp_dir(ctx, name: "interrupted-command")?
+  let pid_file = fp"{root}/pid"
+  let command = r"""run sh -c r"sleep 5 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let cases = [
+    {signal: "INT", hooked: false},
+    {signal: "INT", hooked: true},
+    {signal: "QUIT", hooked: true},
+  ]
+  for form in [command, f"{command} | run cat"] {
+    for item in cases {
+      for round in range(3) {
+        let label = f"{item.signal} hooked={item.hooked} round {round}: {form}"
+        let hook = if item.hooked { f"on {item.signal} [process] {{\n  exit 9\n}}\n" } else { "" }
+        let values = f"let pid_file = \"{pid_file}\"\nlet signal = \"{item.signal}\"\n"
+        let ran = test.run_xsh(ctx, source: f"{values}{hook}{form}\n")?
+        assert ran.status != 0, label
+        let child = pid_file.read_text()?.trim() as Int
+        let survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+        if survived { let _ = process.kill(child, signal: "KILL") }
+        assert ! survived, label
+      }
+    }
+  }
+}
+
 test test_signal_recorded_while_its_hook_is_armed_takes_the_unhooked_path { |ctx|
   let root = test.temp_dir(ctx, name: "hook-arming")?
   let hook_marker = fp"{root}/hook"

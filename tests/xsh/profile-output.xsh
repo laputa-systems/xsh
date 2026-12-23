@@ -112,3 +112,129 @@ test test_profile_output_interrupted_run_is_incomplete { |ctx|
   let observed = report(path)?
   assert ! observed.complete and observed.completeness.dropped > 0
 }
+
+type AccountingSite = {
+  name: Str,
+  calls: UInt,
+  inclusive_ns: UInt,
+  exclusive_ns: UInt,
+  blocked_ns: UInt,
+  alloc_count: UInt,
+  alloc_bytes: UInt,
+}
+type AccountingEdge = {caller: Int, callee: Int, calls: UInt}
+
+type OpaqueRegion = {kind: Str, overlapping: Bool, wall_ns: UInt}
+type AccountingCompleteness = {
+  dropped: UInt,
+  omitted_path_calls: UInt,
+  overhead_ns_per_hook: UInt,
+  blocked_time_rule: Str,
+  opaque_regions: List[OpaqueRegion],
+}
+type AccountingReport = {
+  format: Str,
+  execution_status: Int,
+  critical_path_kind: Str,
+  complete: Bool,
+  completeness: AccountingCompleteness,
+  sites: List[AccountingSite],
+  edges: List[AccountingEdge],
+}
+
+proc accounting_profile(ctx: TestContext, name: Str) -> Result[AccountingReport] {
+  let root = test.temp_dir(ctx)?
+  let fixture = fp"crates/xsht/tests/fixtures/profile/{name}.xsh".resolve()?
+  let json_path = fp"{root}/profile.json"
+  let folded = fp"{root}/profile.folded"
+  let actual = profile(ctx, root, ["--json", json_path, "--folded", folded, fixture])?
+  assert actual.status.success, actual.stderr
+  assert ! folded.read_text()?.is_empty()
+  let observed = json.decode(json_path.read_text()?)?.require(AccountingReport)?
+  assert observed.format == "xsht-profile/1"
+  assert observed.execution_status == 0
+  assert observed.critical_path_kind == "dominant-aggregate-stack"
+  assert "profile: dominant aggregate stack" in actual.stdout.decode_lossy()
+  assert observed.complete
+  assert observed.completeness.dropped == 0
+  assert observed.completeness.omitted_path_calls == 0
+  assert observed.completeness.overhead_ns_per_hook > 0
+  assert "overlapping" in observed.completeness.blocked_time_rule
+  Ok(observed)
+}
+
+pure accounting_site(sites: List[AccountingSite], name: Str) -> AccountingSite? {
+  for site in sites {
+    return site when site.name == name
+  }
+  null
+}
+
+test test_profile_stream_lifetime_does_not_hide_consumer_work { |ctx|
+  let observed = accounting_profile(ctx, "stream")?
+  guard let consumer = accounting_site(observed.sites, "consumer") else {
+    fail "missing consumer profile site"
+  }
+  # Equivalent to exclusive_ns * 2 > inclusive_ns without an overflow.
+  assert consumer.exclusive_ns > consumer.inclusive_ns / 2
+  assert observed.completeness.opaque_regions |> any {
+    .kind == "external-stream" and .overlapping and .wall_ns > 0
+  }
+}
+
+test test_profile_synchronous_external_wait_is_blocked { |ctx|
+  let observed = accounting_profile(ctx, "external")?
+  guard let call = accounting_site(observed.sites, "external_wait") else {
+    fail "missing external_wait profile site"
+  }
+  # ceil(80% of inclusive_ns), with no intermediate multiplication.
+  assert call.blocked_ns >= call.inclusive_ns - call.inclusive_ns / 5
+  assert observed.completeness.opaque_regions |> any {
+    .kind == "external-command" and ! .overlapping and .wall_ns > 0
+  }
+}
+
+pure accounting_site_index(sites: List[AccountingSite], name: Str) -> Int? {
+  for index in range(sites.len()) {
+    return index when sites[index].name == name
+  }
+  null
+}
+
+test test_profile_nested_calls_reconcile { |ctx|
+  let observed = accounting_profile(ctx, "nested")?
+  guard let outer = accounting_site_index(observed.sites, "outer") else { fail "missing outer profile site" }
+  guard let middle = accounting_site_index(observed.sites, "middle") else { fail "missing middle profile site" }
+  guard let leaf = accounting_site_index(observed.sites, "leaf") else { fail "missing leaf profile site" }
+
+  for wanted in [{caller: outer, callee: middle, calls: 3}, {caller: middle, callee: leaf, calls: 12}] {
+    assert observed.edges |> any {
+      .caller == wanted.caller and .callee == wanted.callee and .calls == wanted.calls
+    }, f"missing edge {wanted.caller} to {wanted.callee} with {wanted.calls} calls"
+  }
+  let leaf_site = observed.sites[leaf]
+  assert leaf_site.alloc_count > 0 and leaf_site.alloc_bytes > 0
+
+  # These live fixture counters fit in Int; Rust keeps the full-u64 check.
+  let tolerance = observed.completeness.overhead_ns_per_hook * 1000 + 2000000
+  for wanted in [{index: outer, calls: 1}, {index: middle, calls: 3}, {index: leaf, calls: 12}] {
+    let site = observed.sites[wanted.index]
+    assert site.calls == wanted.calls
+    assert site.inclusive_ns >= site.exclusive_ns
+    var children = 0
+    for edge in observed.edges {
+      if edge.caller == wanted.index {
+        assert edge.calls > 0
+        assert edge.callee >= 0 and edge.callee < observed.sites.len()
+        children += observed.sites[edge.callee].inclusive_ns
+      }
+    }
+    let accounted = site.exclusive_ns + children + site.blocked_ns
+    let remainder = if site.inclusive_ns >= accounted {
+      site.inclusive_ns - accounted
+    } else {
+      accounted - site.inclusive_ns
+    }
+    assert remainder <= tolerance, f"{site.name}: remainder {remainder}"
+  }
+}

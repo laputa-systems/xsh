@@ -15,6 +15,7 @@ mod wrappers;
 mod references;
 mod materializations;
 mod commands;
+mod driver_bindings;
 pub(super) use effects::ScopedEffectProof;
 pub(super) use producers::ProducerContexts;
 pub(super) use producers::{GroundProducerIndex, ProducerPrefixContext};
@@ -3643,6 +3644,10 @@ fn verify_body_expression(
                 for (slot, actual) in arguments.iter().enumerate() {
                     let Some(actual @ SchemeType::Parameter(_)) = actual else { continue; };
                     let Some(parameter) = plan.signature.params.get(slot) else { continue; };
+                    if let Some(argument) = operations::cache_callback_registry_argument(store, scheme_scope, op, slot, actual, budget)? {
+                        verified_arguments[slot] = Some(argument);
+                        continue;
+                    }
                     if !matches!(parameter.ty, Type::Optional(_)) || parameter.ty.has_unsigned_constraint()
                         || parameter.ty.contains_any() || parameter.ty.contains_recovery()
                         || parameter.ty.contains_inference() || parameter.ty.contains_builtin_parameter() || parameter.ty.contains_scheme_callable()
@@ -5181,26 +5186,26 @@ fn verify_instantiated_call_arguments(
         let expected = expected
             .or_else(|| expected_ground_type.cloned())
             .ok_or_else(|| IrVerifyError::new("generic call argument type is invalid"))?;
-        let pipeline_item = if is_splice { None } else { producer_proof.pipeline_item_argument_type(decoder.owner, value.raw() as usize)? };
-        let literal_context = if pipeline_item.is_some() { None } else { producer_proof.literal_argument_type(decoder.owner, instruction, value.raw() as usize)? };
+        let mut producer_argument = if is_splice { None } else { producer_proof.pipeline_item_argument_type(decoder.owner, value.raw() as usize)? };
+        let literal_context = if producer_argument.is_some() { None } else { producer_proof.literal_argument_type(decoder.owner, instruction, value.raw() as usize)? };
         let has_literal_context = literal_context.is_some();
         let actual = if producer_proof.contextual_relative_path_argument(decoder.owner, value.raw() as usize, &expected)? {
             materialization.charge_clone(&expected)?;
             Some(CheckedArgumentType::Known(expected.clone()))
         } else if let Some(actual) = literal_context { Some(actual) }
-        else if pipeline_item.is_some() { None } else { checked_argument_type(
-            store,
-            &decoder,
-            instruction,
-            value.raw() as usize,
-            materialization,
-            0,
-        )? };
+        else {
+            if producer_argument.is_none() && !is_splice {
+                producer_argument = producer_proof.driver_scoped_argument_type(decoder.owner, value.raw() as usize)?;
+            }
+            if producer_argument.is_some() { None } else {
+                checked_argument_type(store, &decoder, instruction, value.raw() as usize, materialization, 0)?
+            }
+        };
         let mut producer_contract = None;
         let mut actual = match actual {
             Some(actual) => actual,
             None if !is_splice => {
-                let derived = match pipeline_item {
+                let derived = match producer_argument {
                     Some(actual) => Some(actual),
                     None => producer_proof.derived_argument_type(decoder.owner, value.raw() as usize)?,
                 };
