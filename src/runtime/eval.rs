@@ -3395,6 +3395,31 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
+/// Replace one item of a shared list, keeping what is known of the others.
+fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let facts = known_shared_list_facts(items);
+    let inert = facts.inert && value.is_inert();
+    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
+    Arc::make_mut(items)[index] = value;
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn a_replaced_item_keeps_only_the_facts_it_shares() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_inert(&items));
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(2));
+    assert!(known_shared_list_facts(&items).inert);
+    replace_shared_list_item(&mut items, 0, lowered_str_view_value(Arc::from(" row "), 1, 4));
+    let facts = known_shared_list_facts(&items);
+    assert!(facts.context_plain && !facts.inert);
+    replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
+    assert!(!known_shared_list_facts(&items).inert);
+}
+
 #[cfg(test)]
 #[test]
 fn scoped_plain_list_facts_do_not_imply_inertness_or_survive_other_writes() {
@@ -8485,6 +8510,16 @@ impl Evaluator {
         true
     }
 
+    /// Whether a value could carry a live resource out to `target`. Ownership
+    /// only moves from a scope to one of its ancestors, so without an owner
+    /// below `target` a value need not be searched, however large it is. With
+    /// many owners, asking each one could cost more than the search.
+    fn may_own_below(&self, target: u64) -> bool {
+        const ASKED: usize = 8;
+        self.owned_scope_counts.len() > ASKED
+            || self.owned_scope_counts.keys().any(|scope| *scope != target && self.scope_descends_from(*scope, target))
+    }
+
     fn push_host_capability(&mut self, value: HostCapability) -> i64 {
         let owner_scope = self.current_scope_id();
         self.register_owned_resource(owner_scope, ResourceKind::Capability);
@@ -8927,7 +8962,7 @@ impl Evaluator {
         value: &LoweredValue,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8948,7 +8983,7 @@ impl Evaluator {
 
     #[cfg(test)]
     fn transfer_owned_host_resources_in_stream(&mut self, stream: &StreamValue, target_scope: u64) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();
@@ -8972,7 +9007,7 @@ impl Evaluator {
         values: impl Iterator<Item = &'a Value>,
         target_scope: u64,
     ) {
-        if self.owned_scope_counts.is_empty() {
+        if !self.may_own_below(target_scope) {
             return;
         }
         let mut worklist = ResourceTransferWorklist::default();

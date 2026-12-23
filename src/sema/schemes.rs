@@ -579,6 +579,22 @@ impl TypeScheme {
 }
 
 impl CallableScheme {
+    /// Whether some type parameter is one that no argument can decide, like
+    /// the return type of a function whose only completion is a call to
+    /// itself. The context of a call must not decide it instead: nothing in
+    /// the function agrees to that type.
+    pub(crate) fn has_undecidable_type_parameter(&self) -> bool {
+        let params = self.params();
+        if !params.iter().any(|parameter| parameter.ty.contains_parameter()) {
+            return !self.type_parameters.is_empty();
+        }
+        // A requirement may derive one parameter from another.
+        let CallableRequirements { iteration_parameters, applications, operations, methods, wrappers, guards, guard_calls, .. } = &self.requirements;
+        iteration_parameters.is_empty() && applications.is_empty() && operations.is_empty() && methods.is_empty()
+            && wrappers.is_empty() && guards.is_empty() && guard_calls.is_empty()
+            && self.type_parameters.iter().any(|&id| !params.iter().any(|parameter| parameter.ty.mentions(id)))
+    }
+
     pub(crate) fn new(
         type_parameters: Vec<SchemeTypeParameterId>,
         row_parameters: Vec<SchemeRowParameter>,
@@ -1986,6 +2002,19 @@ impl SchemeType {
             }
         }
         false
+    }
+
+    fn mentions(&self, id: SchemeTypeParameterId) -> bool {
+        match self {
+            Self::Parameter(parameter) => *parameter == id,
+            Self::Callable { monotype, .. } => monotype.params().iter().any(|parameter| parameter.ty.mentions(id))
+                || monotype.return_type().mentions(id),
+            Self::List(inner) | Self::Stream(inner) | Self::Set(inner) | Self::Optional(inner) | Self::Validated(_, inner) => inner.mentions(id),
+            Self::Map(key, value) | Self::Result(key, value) => key.mentions(id) || value.mentions(id),
+            Self::Record { fields, .. } => fields.values().any(|field| field.mentions(id)),
+            Self::Union(members) => members.iter().any(|member| member.mentions(id)),
+            Self::Ground(_) | Self::SchemeCallable(_) => false,
+        }
     }
 
     pub(crate) fn contains_parameter(&self) -> bool {
