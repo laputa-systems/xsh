@@ -7565,6 +7565,7 @@ impl Evaluator {
                 invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
+            callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
                 if self.linux_fake_active() =>
             {

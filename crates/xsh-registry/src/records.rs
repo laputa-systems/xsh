@@ -1234,6 +1234,14 @@ pub fn spawn_record_type() -> Type {
     ]))
 }
 
+pub fn process_capture_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("status".to_string(), Type::Status),
+        ("stdout".to_string(), Type::Bytes),
+        ("stderr".to_string(), Type::Bytes),
+    ]))
+}
+
 pub fn process_wait_any_type() -> Type {
     Type::Record(name_type_map(vec![
         ("index".to_string(), Type::Int),

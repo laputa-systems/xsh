@@ -823,4 +823,5 @@ pub enum RuntimeOp {
     FloatAcos,
     FloatAtan,
     ModulePath,
+    ProcessCapture,
 }
