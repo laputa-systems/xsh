@@ -3155,9 +3155,14 @@ impl Checker {
     }
 
     /// Whether this check already rejects the program, so a type left invalid
-    /// by an earlier error needs no second one.
+    /// by an earlier error needs no second one. `xsht lint` reports a removed
+    /// `record.require` as a warning it can fix, so that error alone does not
+    /// speak for the uses of its result.
     pub(super) fn has_errors(&self) -> bool {
-        self.diagnostics.iter().any(|diagnostic| diagnostic.severity == Severity::Error)
+        self.diagnostics.iter().any(|diagnostic| {
+            diagnostic.severity == Severity::Error
+                && diagnostic.code != Some(DiagnosticCode::CheckRemovedRecordRequire)
+        })
     }
 
     pub(crate) fn error(&mut self, span: Span, message: &str, code: DiagnosticCode) {
