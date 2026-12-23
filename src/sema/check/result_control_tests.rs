@@ -34,6 +34,7 @@ fn production_matches_lean_result_control_typing() {
             let start = source.rfind(*expression).expect("missing observed expression");
             let span = Span::new(source_id, start, start + expression.len());
             if matches!(*expected_type, "condition-propagates" | "condition-data") {
+                assert!(checked.expr_types.get(&span).is_some(), "{label}: observed operand was not checked: {expression}");
                 assert_eq!(
                     checked.propagating_conditions.contains(&span),
                     *expected_type == "condition-propagates",
