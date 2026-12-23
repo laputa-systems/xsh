@@ -60,3 +60,39 @@ test test_driver_module_loop_neighboring_contracts { |ctx|
   test.expect(ctx, DRIVER_MODULES + invalid, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
   Ok()
 }
+
+test test_driver_proves_module_loop_in_a_single_conditional_body { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let taken_body = "let modules = [first_bound, second]\nif args.len() == 0 {\n  if args.len() != 1 {\n    for donor in modules { print level(donor) }\n  }\n}\nprint \"after\"\n"
+  assert test.expect(ctx, DRIVER_MODULES + taken_body, status: 0, env:)?.stdout == "1\n2\nafter\n"
+  let skipped_body = "let modules = [first_bound, second]\nif args.len() == 1 {\n  for donor in modules { print level(donor) }\n}\nprint \"after\"\n"
+  assert test.expect(ctx, DRIVER_MODULES + skipped_body, status: 0, env:)?.stdout == "after\n"
+  Ok()
+}
+
+test test_driver_proves_module_loop_from_checked_list_splices { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let inputs = [
+    {prefix: "[first_bound]", expected: "1\n2\n"},
+    {prefix: "[]", expected: "2\n"},
+  ]
+  for fixture in inputs {
+    let body = f"let prefix: List[C] = {fixture.prefix}\nfor donor in [@prefix, second] {{ print level(donor) }}\n"
+    let result = test.expect(ctx, DRIVER_MODULES + body, status: 0, env:)?
+    assert result.stdout == fixture.expected, result.stdout
+    assert result.stderr == "", result.stderr
+  }
+  Ok()
+}
+
+test test_driver_rejects_incompatible_and_non_list_module_splices { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let wrong_schema = "use wrong\nlet prefix = [wrong]\nfor donor in [@prefix, first_bound] { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + wrong_schema, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
+  let not_a_list = "use wrong\nlet prefix = wrong\nfor donor in [@prefix, first_bound] { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + not_a_list, status: 2, stderr: ["check.list-splice-type"], env:)?
+  Ok()
+}

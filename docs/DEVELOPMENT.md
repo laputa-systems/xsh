@@ -162,15 +162,16 @@ Measured on 2026-12-12 with the fork's release `release-aaf861b4` (Forge
   need root, namespaces, network or missing tools), with one exception:
   `test_gnu_dd_bytes_log` runs `dd` under `ulimit -s 256`. It needed 368 KB of
   stack with Forge at first, 288 KB after the fork's stack slot sharing fix,
-  and 240 KB after the rebase onto upstream Forge; LLVM needs 256 KB.
+  and 240 KB after the rebase onto upstream Forge; LLVM needs 256 KB. The
+  checker used that stack, and it now runs on its own thread under a low limit.
 - Platforms: CI builds strictly with Forge on Linux arm64 musl. A strict
   `x86_64-unknown-linux-musl` build of `xsh` ran in an Alpine chroot. macOS
   arm64 is in the release but has not built XSH yet. There is no x86_64 macOS
   release and no glibc host release; a backend built against a glibc rustc
   works, so glibc support needs only more release archives in the fork.
 
-Before `dist` and the Release workflow move to Forge: measure run time and the
-dd stack on quiet native hardware (arm64 and x86_64), build and test XSH with
+Before `dist` and the Release workflow move to Forge: measure run time on quiet
+native hardware (arm64 and x86_64), build and test XSH with
 Forge on macOS arm64, and check that a Forge release build is reproducible
 across hosts. Each toolchain move needs a fork release built for the new
 nightly.

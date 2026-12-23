@@ -269,6 +269,7 @@ test test_dd_sparse_copy_writes_data_after_a_hole_at_the_right_offset { |ctx|
   let result = invoke(ctx, ["status=none", "bs=32K", f"if={input}", f"of={output}", "conv=sparse"])?
   assert result.status == 0, result.stderr
   assert output.read_bytes()? == data
+  if system.uname()?.sysname == "Darwin" { test.skip("APFS may allocate a range that dd seeks over"); return }
   let meta = output.metadata()?
   let probe = fp"{root}/sparse-probe"
   probe.write(b"head")
