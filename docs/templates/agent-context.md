@@ -101,6 +101,7 @@ Inside a command word `$name` interpolates even within quotes.
 | Form | Result |
 |---|---|
 | `run cmd ...` | statement; fails on a nonzero exit |
+| `run.status cmd ...` | `Status` for any exit; `.kind` is `"exec"` if it cannot start |
 | `run.text cmd ...` | stdout as `Str`; fails on a nonzero exit |
 | `run.capture --text cmd ...` | `{status, stdout, stderr}`; fails only if it cannot start |
 | `try run.capture --text cmd ...` | the same as a `Result` |

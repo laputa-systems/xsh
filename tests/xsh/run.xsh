@@ -502,6 +502,26 @@ test test_pipeline_status_preserves_exec_failure_and_broken_pipe_segments { |ctx
 """
 }
 
+test test_status_of_a_program_that_cannot_start_is_exec_data {
+  for {target, reason} in [
+    {target: p"/missing/tool", reason: "executable not found"},
+    {target: p"/etc/hosts", reason: "path is not an executable file"},
+  ] {
+    let status = run.status $target
+    assert status.kind == "exec"
+    assert ! status.ok and ! status.exited() and ! status.signaled()
+    for outcome in [status.exit_code(), status.signal_number(), status.shell_code()] {
+      match outcome {
+        Err(failure) => {
+          assert failure.message.starts_with("the program did not start: "), failure.message
+          assert reason in failure.message, failure.message
+        }
+        Ok(code) => assert false, f"unexpected code {code}"
+      }
+    }
+  }
+}
+
 test test_signaled_status_exposes_total_signal_helpers {
   let status = run sh -c "kill -TERM $$"
   assert status.signaled()

@@ -2403,6 +2403,8 @@ pub(super) struct VariantCoverage {
     /// Enum variants and `Ok`/`Err`, by unqualified name, matched whatever
     /// their payload is.
     pub(super) constructors: FxHashSet<Name>,
+    /// The same names, where the payload pattern leaves some payload unmatched.
+    pub(super) partial_constructors: FxHashSet<Name>,
     /// Error variants matched whatever their payload is.
     pub(super) error_variants: FxHashSet<Name>,
     /// Facets tested for, by unqualified name.
@@ -2496,6 +2498,9 @@ pub(super) fn collect_variant_coverage(
         {
             coverage.constructors.insert(unqualified_name(name));
         }
+        ArenaPatternKind::Constructor { name, .. } => {
+            coverage.partial_constructors.insert(unqualified_name(name));
+        }
         ArenaPatternKind::ErrorVariant {
             family,
             variant,
@@ -2543,8 +2548,7 @@ pub(super) fn collect_variant_coverage(
                 coverage.booleans[usize::from(value)] = true;
             }
         }
-        ArenaPatternKind::Constructor { .. }
-        | ArenaPatternKind::Record { .. }
+        ArenaPatternKind::Record { .. }
         | ArenaPatternKind::List { .. }
         | ArenaPatternKind::Tuple(_)
         | ArenaPatternKind::Text(_)

@@ -3177,6 +3177,16 @@ impl Checker {
     }
 
     pub(crate) fn error(&mut self, span: Span, message: &str, code: DiagnosticCode) {
+        self.error_with_note(span, message, code, None);
+    }
+
+    pub(crate) fn error_with_note(
+        &mut self,
+        span: Span,
+        message: &str,
+        code: DiagnosticCode,
+        note: Option<&str>,
+    ) {
         if self.diagnostics.iter().any(|reported| {
             reported.code == Some(code)
                 && reported.message == message
@@ -3184,11 +3194,11 @@ impl Checker {
         }) {
             return;
         }
-        self.diagnostics.push(
-            Diagnostic::error(message)
-                .with_code(code)
-                .with_label(Label::primary(span, message)),
-        );
+        let mut diagnostic = Diagnostic::error(message)
+            .with_code(code)
+            .with_label(Label::primary(span, message));
+        diagnostic.notes.extend(note.map(str::to_string));
+        self.diagnostics.push(diagnostic);
     }
 
     /// `error` with a note that says what to write instead.

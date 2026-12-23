@@ -3078,10 +3078,11 @@ impl Checker {
         let ty = self.check_run_arena(arena, source, run_id);
         let captured = arena.arena.run_form(run_id).captured;
         if captured && !ty.is_result() && !matches!(ty, Type::Unknown | Type::Invalid) {
-            self.error(
+            self.error_with_note(
                 run_span,
                 &format!("`try` captures a run form that can fail, and this one yields `{ty}`"),
                 DiagnosticCode::CheckTryResult,
+                Some("remove `try` and test the status: `.ok` is false after a nonzero exit, a signal, or a failed start, whose `.kind` is `\"exec\"`"),
             );
         }
         ty

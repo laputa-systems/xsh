@@ -1398,10 +1398,36 @@ impl Checker {
         arm_patterns: &[(PatternId, Span)],
         span: Span,
     ) {
+        let mut note = None;
         let message = if let Some(missing) =
             self.missing_union_members_arena(arena, value_ty, arm_patterns)
         {
             format!("value-producing match must be exhaustive: missing member(s) `{missing}`")
+        } else if value_ty.is_result() {
+            let mut coverage = super::stmt::VariantCoverage::default();
+            for (pattern, _) in arm_patterns {
+                super::stmt::collect_variant_coverage(
+                    arena,
+                    *pattern,
+                    &self.exhaustiveness_facts(),
+                    &mut coverage,
+                );
+            }
+            let missing: Vec<&str> = ["Ok", "Err"]
+                .into_iter()
+                .filter(|name| !coverage.constructors.contains(&Name::intern(name)))
+                .collect();
+            if missing.iter().any(|name| coverage.partial_constructors.contains(&Name::intern(name))) {
+                let arms: Vec<String> = missing.iter().map(|name| format!("`{name}(_) => ...`")).collect();
+                note = Some(format!(
+                    "a pattern inside `Ok(...)` or `Err(...)` does not count as covering it; add {} after these arms",
+                    arms.join(" and ")
+                ));
+            }
+            format!(
+                "value-producing match must be exhaustive: missing variant(s) `{}`",
+                missing.join(", ")
+            )
         } else {
             match self
                 .missing_tag_variants_arena(arena, value_ty, arm_patterns)
@@ -1427,7 +1453,12 @@ impl Checker {
                 }
             }
         };
-        self.error(span, &message, DiagnosticCode::CheckMatchValueExhaustive);
+        self.error_with_note(
+            span,
+            &message,
+            DiagnosticCode::CheckMatchValueExhaustive,
+            note.as_deref(),
+        );
     }
 }
 
