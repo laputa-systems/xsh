@@ -7,7 +7,7 @@
 //! parse or breaks a grouping rule.
 
 use crate::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
-use crate::source::Span;
+use crate::source::{SourceId, Span};
 use crate::syntax::arena::{
     ArenaExprKind, ArenaFmtPart, ArenaProgram, ArenaRange, ArenaRecordFieldKind,
     ArenaSpawnTarget, ArenaStmtKind, AstArena, ExprId,
@@ -17,7 +17,7 @@ use crate::syntax::grammar::{
     binary_right_operand_precedence,
 };
 use crate::syntax::lexer::{lex_spellings, tokens_stay_separate};
-use crate::syntax::node::BinaryOp;
+use crate::syntax::node::{BinaryOp, UnaryOp};
 use crate::syntax::token::{Keyword, TokenTag};
 use rustc_hash::FxHashMap;
 
@@ -1491,9 +1491,12 @@ pub fn grouping_diagnostics_in_range(
                 && [left, right].iter().any(|operand| {
                     !grouped.contains_key(operand) && mixes_logical(op, &arena.expr(*operand).kind)
                 })
-                && let Some(value) = compared_fallback(arena, left, right, &grouped)
+                && let Some(value) = compared_fallback(arena, source_id, parent, &grouped)
             {
-                diagnostics.push(mixed_logical(value, source));
+                let diagnostic = mixed_logical(value, source);
+                if !diagnostics.contains(&diagnostic) {
+                    diagnostics.push(diagnostic);
+                }
                 continue;
             }
             for operand in [left, right] {
@@ -1861,22 +1864,46 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
         ))
 }
 
-/// The `n ?? 0` of `ready and n ?? 0 > 2 and open`. A literal that begins a
-/// comparison is the fallback value: comparing it alone would be constant.
+/// The `n ?? 0` of `ready and n ?? 0 > 2 and open`, whole when it ends a longer
+/// chain of fallbacks. A literal beside `??` that is not a `Bool` is the
+/// fallback value, since the comparison it begins would give a `Bool`.
 fn compared_fallback(
     arena: &AstArena,
-    left: ExprId,
-    right: ExprId,
+    source_id: SourceId,
+    fallback: ExprId,
     grouped: &FxHashMap<ExprId, Vec<Span>>,
 ) -> Option<Span> {
-    let mut start = left;
+    let rows = arena.source_rows();
+    let mut start = fallback;
+    while !grouped.contains_key(&start)
+        && let Some(outer) = rows.expr_ids(source_id).find(|outer| {
+            matches!(
+                arena.expr(*outer).kind,
+                ArenaExprKind::Binary { op: BinaryOp::ResultFallback, right, .. } if right == start
+            )
+        })
+    {
+        start = outer;
+    }
+    if let ArenaExprKind::Binary { left, .. } = arena.expr(start).kind {
+        start = left;
+    }
     while let ArenaExprKind::Binary { op, right, .. } = arena.expr(start).kind
         && is_logical(op)
         && !grouped.contains_key(&start)
     {
         start = right;
     }
-    let mut end = right;
+    let mut end = fallback;
+    while let ArenaExprKind::Binary {
+        op: BinaryOp::ResultFallback,
+        right,
+        ..
+    } = arena.expr(end).kind
+        && (end == fallback || !grouped.contains_key(&end))
+    {
+        end = right;
+    }
     let mut compared = false;
     while let ArenaExprKind::Binary { op, left, .. } = arena.expr(end).kind
         && !grouped.contains_key(&end)
@@ -1884,13 +1911,24 @@ fn compared_fallback(
         compared = is_comparison(op);
         end = left;
     }
-    let literal = !grouped.contains_key(&end)
+    let value = match arena.expr(end).kind {
+        ArenaExprKind::Unary {
+            op: UnaryOp::Neg,
+            expr,
+        } if !grouped.contains_key(&end) => expr,
+        _ => end,
+    };
+    let literal = !grouped.contains_key(&value)
         && matches!(
-            arena.expr(end).kind,
+            arena.expr(value).kind,
             ArenaExprKind::Int(_)
                 | ArenaExprKind::Float(_)
                 | ArenaExprKind::Duration(_)
                 | ArenaExprKind::Str(_)
+                | ArenaExprKind::FmtString(_)
+                | ArenaExprKind::PathStr(_)
+                | ArenaExprKind::PathFmtString(_)
+                | ArenaExprKind::Bytes(_)
         );
     let start = grouped
         .get(&start)

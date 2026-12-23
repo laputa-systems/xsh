@@ -239,6 +239,20 @@ test test_a_chain_of_fallbacks_is_grouped_before_its_comparison { |ctx|
   assert "if (a ?? b ?? \"\") != \"x\" { print yes }" in script.read_text()?
 }
 
+test test_a_compared_fallback_is_grouped_whole { |ctx|
+  let source = "let n: Int? = null\nlet m: Int? = 3\nlet ready = true\nlet chain = n ?? m ?? 0 > 2 and ready\nlet negative = n ?? -1 > -2 and ready\n"
+  let script = test.temp_file(ctx, name: "fallbacks.xsh", contents: bytes.from_text(source))?
+  let _ = run.capture --text "xsht" lint --fix --only check.mixed-logical $script
+  let fixed = script.read_text()?
+  assert "let chain = (n ?? m ?? 0) > 2 and ready\n" in fixed, fixed
+  assert "let negative = (n ?? -1) > -2 and ready\n" in fixed, fixed
+}
+
+test test_a_dollar_name_assignment_reports_only_the_name { |ctx|
+  let found = check_json(ctx, "dollar_assignment", b"var count = 1\n$count = 2\nprint $count\n")?
+  assert [shown.code for shown in found] == ["parse.dollar-name"]
+}
+
 test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
   let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
   let rejected = run.capture --text "xsht" check $wrapped
@@ -1335,6 +1349,11 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "compared_fallback_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? 0 > 2 and ready\nprint $ok\n"},
     {name: "compared_fallback_after_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = ready and n ?? 0 > 2 and !ready\nprint $ok\n"},
     {name: "compared_fallback_membership", source: "let n: Str? = null\nlet ready = true\nlet ok = n ?? \"a\" in [\"a\"] or ready\nprint $ok\n"},
+    {name: "compared_fallback_chain", source: "let n: Int? = 1\nlet m: Int? = 1\nlet ready = true\nlet ok = n ?? m ?? 0 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_chain_after_or", source: "let n: Int? = 1\nlet m: Int? = 1\nlet ready = true\nlet ok = ready or n ?? m ?? 0 > 2 or ready\nprint $ok\n"},
+    {name: "compared_fallback_negative", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? -1 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_path", source: "let n: Path? = null\nlet ready = true\nlet ok = n ?? p\"/a\" == p\"/a\" and ready\nprint $ok\n"},
+    {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
     {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
@@ -1373,6 +1392,7 @@ test test_no_edit_where_it_would_not_check { |ctx|
     {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
     {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
     {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
+    {name: "dollar_before_reserved_word", source: "let kinds = [$type]\nprint $kinds\n", code: "parse.dollar-name", help: null},
     {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
   ]
   for mistake in unedited {

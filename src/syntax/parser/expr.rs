@@ -1929,21 +1929,26 @@ impl<'a> Parser<'a> {
                 let name = self
                     .current_name()
                     .expect("dollar identifier token has name payload");
+                let assigned = self.lookahead_is_assignment();
                 let span = self.bump();
-                self.diagnostics.push(
-                    Diagnostic::error(
-                        "`$name` is command-word syntax; in expression context, use `name` directly",
-                    )
-                    .with_code(DiagnosticCode::ParseDollarName)
-                    .with_label(Label::primary(
-                        span,
-                        format!("use `{name}` here, not `${name}`"),
-                    ))
-                    .with_edit(
+                let mut diagnostic = Diagnostic::error(
+                    "`$name` is command-word syntax; in expression context, use `name` directly",
+                )
+                .with_code(DiagnosticCode::ParseDollarName)
+                .with_label(Label::primary(
+                    span,
+                    format!("use `{name}` here, not `${name}`"),
+                ));
+                if Keyword::from_ident(name.as_str().as_str()).is_none() {
+                    diagnostic = diagnostic.with_edit(
                         self.source,
                         FixHint::replacement(span, format!("write `{name}`"), name.to_string()),
-                    ),
-                );
+                    );
+                }
+                self.diagnostics.push(diagnostic);
+                if assigned {
+                    return None;
+                }
                 Some(ArenaOnlyExpr {
                     id: arena.push_ident_expr(name, span),
                     span,
