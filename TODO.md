@@ -256,30 +256,21 @@ if true {
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-572 · P2 · `xsht check` lowers and verifies a shared module again for every file that imports it
+### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
 
 - **Area:** Dev tooling, performance
 - **Where:** `crates/xsht/src/cli/check.rs` (each root lowers through `CompactRootScope::from_view` in `src/lower.rs`, which links none of its imports)
-- **Problem:** A check of Stuff's 501 files lowers 7,868 imported modules where 253 are distinct: 94.3 MB of source for 5.06 MB. Lowering and its IR verification take 79% of the time with one worker, checking 15%. Checked modules are already shared across the run. The 253 imported modules are also roots, so each is parsed, checked and lowered once more. Measured at ef855dfc3 on macOS arm64, 18 cores, profile build.
-- **Recommendation:** First, don't take as a root a file that another root already imports. Passing only the 248 such files measured 18.8 to 12.3 s with one worker, 6.9 to 3.8 s with eight, 9.3 to 3.5 s with eighteen. A module checked as an entry (`main`, `cli`) can report what an import does not, so prove equal diagnostics on a tree with errors. Then link imports as shared units, as `module.load` does (`lowered_run/units.rs`); unit building is quadratic on long import chains, which has to be settled first. No query engine: the sharing it would add exists for checking and is only skipped for lowering.
+- **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
+- **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-### XSH-573 · P2 · `xsht check` keeps every file's checked record until it exits
-
-- **Area:** Dev tooling, performance
-- **Where:** `src/sema/check/module_record.rs`; `ResolvedBindings::merge_visible` in `scopecheck.rs`
-- **Problem:** Checking Stuff peaks at 2.7 to 2.9 GB with one worker and 4.0 to 4.2 GB with eighteen; on a 32-thread Linux host it was killed at a 4 GB limit. Of 1,448 MB live near the end, about 900 MB belongs to records of root files, which nothing reads again (0 of 501 reused), and 803 MB is one operation that clones all dependency bindings into every record.
-- **Recommendation:** Drop a root's record once its diagnostics are out, as the dynamic-load path in the same file does. Then share dependency bindings instead of cloning them. Accept by live heap and peak memory on the Stuff tree, on Linux as well.
-- **Fix with:** make-it-fast
-- **Effort:** S
 
 ### XSH-574 · P3 · `xsht check` gets slower beyond about eight workers
 
 - **Area:** Dev tooling, performance
 - **Where:** the worker count of `xsht check`, which is the machine's core count and has no flag
 - **Problem:** On an 18-core Mac the Stuff tree takes 9.3 s with eighteen workers and 6.9 s with eight, and each extra worker costs 70 to 80 MB. User CPU grows from 17.8 s with one worker to 44 s. About 5% of the samples wait on the lock in `checked_entry_domain`; the rest is not separated into slower cores and allocator contention.
-- **Recommendation:** Measure again after XSH-572 and XSH-573, on Linux too, before choosing a limit. Find the contention rather than hide it if it remains.
+- **Recommendation:** Measure again now that imported files are not roots and root records are released, on Linux too, before choosing a limit. Find the contention rather than hide it if it remains.
 - **Fix with:** make-it-fast
 - **Effort:** S
 

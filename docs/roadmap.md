@@ -9,11 +9,13 @@ effect handlers, generational references and a query-based compiler. Approved, i
 
 1. **Exhaustive model checking as a library.** Done for the first consumer:
    [iac #28](https://github.com/joshuarli/iac/pull/28) gives its three cloud models one shared search in
-   plain XSH (`tests/support/explore.xsh`). Buildlib's BLIB-23 is the second. Move it to a shared
-   place only when both use it.
+   plain XSH (`tests/support/explore.xsh`). Move it to a shared place only when a second project
+   uses it.
 2. **Profile the checker before designing anything.** Done. Lowering shared modules again for every
-   root takes 79% of a whole-tree check, and records nobody reads again hold the memory: XSH-572,
-   XSH-573, XSH-574. A query engine is not justified. Reusing the results of tests without host
+   root took 79% of a whole-tree check, and records nobody read again held the memory. Not checking
+   imported files as roots and releasing those records cut a check of Stuff from 43.6 to 17.6 s of
+   user CPU and from 4.32 to 2.53 GB. XSH-572 and XSH-574 hold the rest. A query engine is not
+   justified. Reusing the results of tests without host
    effects is dropped: in Stuff, 574 such tests take 24.5 of 3,646 seconds of test time (0.7%). The
    profile found host operations that the effect table does not know: XSH-575.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
