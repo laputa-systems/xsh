@@ -79,6 +79,42 @@ pub(super) struct SlotScope {
     scheme_in_place: SchemeOperands,
 }
 
+#[cfg(test)]
+thread_local! {
+    static BIND_EVERY_SCHEME_OPERAND: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// While it lives, this thread lowers every generalized operand to a
+/// temporary, as lowering does beside a sibling that runs statements. Tests
+/// that forge IR use it to have a declaration to forge for each operand.
+#[cfg(test)]
+pub(in crate::runtime::eval) struct BoundSchemeOperands(());
+
+#[cfg(test)]
+impl BoundSchemeOperands {
+    pub(in crate::runtime::eval) fn new() -> Self {
+        BIND_EVERY_SCHEME_OPERAND.set(true);
+        Self(())
+    }
+}
+
+#[cfg(test)]
+impl Drop for BoundSchemeOperands {
+    fn drop(&mut self) {
+        BIND_EVERY_SCHEME_OPERAND.set(false);
+    }
+}
+
+#[cfg(test)]
+fn binds_every_scheme_operand() -> bool {
+    BIND_EVERY_SCHEME_OPERAND.get()
+}
+
+#[cfg(not(test))]
+const fn binds_every_scheme_operand() -> bool {
+    false
+}
+
 /// What an operand of a generalized expression may leave in its consumer
 /// instead of binding it to a temporary first.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
@@ -4675,6 +4711,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     /// Returns the value of the temporary `read` reads when `body` ends by
     /// binding it, without the binding: nothing runs between the two.
     fn take_last_scheme_temporary(&self, read: BuildExprId, slots: &mut SlotScope, body: &mut Vec<BuildStmtId>) -> BuildExprId {
+        if binds_every_scheme_operand() { return read; }
         let Some(&declaration) = body.last() else { return read };
         let mut scratch = self.scratch.borrow_mut();
         let BuildExprRow::Param(slot) = scratch.expressions[read.index()] else { return read };
@@ -5355,6 +5392,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     /// What the operands of `expression` may leave in their consumers.
     fn scheme_operands(&self, expression: ExprId, facts: &SchemeBodyFacts) -> SchemeOperands {
+        if binds_every_scheme_operand() { return SchemeOperands::Bound; }
         use crate::syntax::arena::{ArenaCallArgKind, ArenaFmtPart};
         let arena = &self.program.arena;
         let mut found = SchemeOperands::Trees;

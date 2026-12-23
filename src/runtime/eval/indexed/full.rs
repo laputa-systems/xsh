@@ -46169,6 +46169,7 @@ assert open_bool.extra == 9
     #[test]
     fn generic_named_record_constructors_reject_forged_nominal_and_actual_field_evidence() {
         run_with_large_stack(|| {
+            let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
             let program = fixture("generic-named-record-constructor-proof.xsh", r#"
 nominal type Left = {value: Int}
 nominal type Right = {value: Int}
