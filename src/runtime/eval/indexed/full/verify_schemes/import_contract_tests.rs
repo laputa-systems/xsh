@@ -319,6 +319,61 @@ fn static_module_materialization_rejects_forged_evidence() {
 }
 
 #[test]
+fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text(m: C) -> Int { m.value(\"note\", 41) }\npure shown(m: C) -> Int { m.value(\"note\", 41) }\npure count(m: D) -> Int { m.value(7, 42) }\npure inner() -> Int { count(other) }\ntype Held = pure(m: C) -> Int\ntype Counted = pure(m: D) -> Int\npure held(call: Held) -> Int { call(plugin) }\npure counted(call: Counted) -> Int { call(plugin) }\nassert shown(plugin) == 41\nassert inner() == 42\nassert held(text) == 41\nassert counted(count) == 42\n",
+        &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 4);
+    let forge = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).unwrap_err().message.clone()
+    };
+    let evidence = "value materialization has incomplete or inconsistent owned evidence";
+    assert_eq!(forge(&|forged| {
+        let [first, second, ..] = forged.store.materialization_leaves.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.relationship, &mut second.relationship);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let plan = &mut forged.store.value_materializations[0];
+        std::mem::swap(&mut plan.source, &mut plan.destination);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let [first, second, ..] = forged.store.value_materializations.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.destination, &mut second.destination);
+    }), evidence);
+    let position = |name: &str| program.store.functions.iter()
+        .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+    assert_eq!(forge(&|forged| {
+        forged.store.functions[position("shown")].contract = program.store.functions[position("count")].contract;
+    }), evidence);
+    let signature = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        let call = owner.into_iter().find(|&instruction| program.store.tags[instruction] == FullTag::ExprTypedCall).unwrap();
+        program.store.data[call].range().bounds(program.store.extra.len()).unwrap().start + 2
+    };
+    assert_eq!(forge(&|forged| {
+        forged.store.extra[signature("held")] = program.store.extra[signature("counted")];
+    }), "typed call signature differs from its callee slot's callable type");
+    let plan = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        program.store.value_materializations.iter().position(|plan| owner.contains(&(plan.instruction as usize))).unwrap()
+    };
+    assert_eq!(forge(&|forged| {
+        let (held, counted) = (plan("held"), plan("counted"));
+        let plans = &mut forged.store.value_materializations;
+        plans.swap(held, counted);
+        let instruction = plans[held].instruction;
+        plans[held].instruction = plans[counted].instruction;
+        plans[counted].instruction = instruction;
+    }), evidence);
+}
+
+#[test]
 fn a_named_argument_call_through_a_record_field_authenticates_the_stored_generic() {
     let mut program = module_graph_fixture(
         "pure first(a, b) { a }\npure second(a, b) { b }\nlet r = {pick: first}\nlet spare = second\nassert r.pick(5, b: 2) == 5\nassert r.pick(\"x\", b: 2) == \"x\"\n",
