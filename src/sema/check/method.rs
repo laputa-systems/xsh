@@ -339,7 +339,7 @@ impl Checker {
                     }
                 })
             {
-                self.note_script_empty_list_method(arena, base, span);
+                self.note_script_empty_list_method(arena, base, span, name == "join");
             }
             return result;
         }
