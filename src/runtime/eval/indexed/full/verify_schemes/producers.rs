@@ -4604,6 +4604,33 @@ impl<'a> ProducerProof<'a> {
         Ok(true)
     }
 
+    fn can_defer_empty_for_list_item(
+        &mut self, decoder: &FullDecoder<'a>, source: usize, value: usize, direct_iterator_checked: bool,
+    ) -> Result<bool, IrVerifyError> {
+        if self.store.tags[value] != FullTag::ExprList || !decoder.is_empty_list_literal_expression(value)? {
+            return Ok(false);
+        }
+        if direct_iterator_checked { return Ok(true); }
+        self.budget.charge(1)?;
+        let Some(parent) = decoder.instruction_parent_of(source)? else { return Ok(false); };
+        if self.store.tags[parent] != FullTag::StmtFor { return Ok(false); }
+        Ok(matches!(decoder.statement_view(parent)?, schema::StmtView::For { iter, .. } if iter.raw() as usize == source))
+    }
+
+    fn derive_literal_list_type(&mut self, items: &[Type], deferred_empty_item: bool) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        let Some(ty) = merge_list_item_types(items, &mut self.budget)? else { return Ok(None); };
+        // A physical, zero-operand list can take its element type from
+        // independently typed siblings. Restrict this case to plain scalar
+        // lists; empty literals establish no dynamic or validated contract.
+        if deferred_empty_item
+            && !matches!(&ty, Type::List(item) if matches!(item.as_ref(), Type::List(element)
+                if matches!(element.as_ref(), Type::Bool | Type::Int | Type::Str)))
+        {
+            return Ok(None);
+        }
+        Ok(Some(Arc::new(ty)))
+    }
+
     fn derive_unannotated_type(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
         let view = decoder.expression_view_ref(instruction)?;
         let intrinsic = match &*view {
@@ -4819,12 +4846,17 @@ impl<'a> ProducerProof<'a> {
             }
             schema::ExprView::ListBuild(mut values) => {
                 let mut items = Vec::new();
+                let mut deferred_empty_item = false;
                 for value in &mut values {
                     self.budget.charge(1)?;
                     let (splice, value, _) = value?;
                     let value = value.raw() as usize;
                     let Some(actual) = self.need_context(decoder, value)? else {
                         if splice && decoder.is_empty_list_literal_expression(value)? { continue; }
+                        if !splice && self.can_defer_empty_for_list_item(decoder, instruction, value, deferred_empty_item)? {
+                            deferred_empty_item = true;
+                            continue;
+                        }
                         return Ok(None);
                     };
                     let item = if splice {
@@ -4834,15 +4866,23 @@ impl<'a> ProducerProof<'a> {
                     self.budget.charge_clone(item)?;
                     items.push(item.clone());
                 }
-                return merge_list_item_types(&items, &mut self.budget).map(|ty| ty.map(Arc::new));
+                return self.derive_literal_list_type(&items, deferred_empty_item);
             }
             schema::ExprView::List(mut values) => {
                 let mut items = Vec::new();
+                let mut deferred_empty_item = false;
                 for value in &mut values {
-                    let Some(item) = self.need_context(decoder, value?.raw() as usize)? else { return Ok(None) };
+                    let value = value?.raw() as usize;
+                    let Some(item) = self.need_context(decoder, value)? else {
+                        if self.can_defer_empty_for_list_item(decoder, instruction, value, deferred_empty_item)? {
+                            deferred_empty_item = true;
+                            continue;
+                        }
+                        return Ok(None);
+                    };
                     items.push((*item).clone());
                 }
-                return merge_list_item_types(&items, &mut self.budget).map(|ty| ty.map(Arc::new));
+                return self.derive_literal_list_type(&items, deferred_empty_item);
             }
             schema::ExprView::CodecSchema { check, .. } | schema::ExprView::Require { check, .. } => Some(Type::Result(Box::new(check.ty.materialize()?), Box::new(Type::Error))),
             schema::ExprView::CheckedValue { check: ValueCheckView::Materialization(id), .. } => {
