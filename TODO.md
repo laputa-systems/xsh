@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 619
+Next: 622
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -906,6 +906,61 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-619 · P2 · `xsht check` panics on two unannotated functions that call each other's result
+
+- **Area:** Checker
+- **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
+- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
+
+  ```xsh
+  export pure text(entry, key)  {
+    let value = entry.get(key)?.require(Str)?
+    guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
+    value
+  }
+  export pure optional_text(entry, key)  {
+    return Ok(text(entry, key)?) when key in entry
+    null
+  }
+  ```
+
+- **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-620 · P3 · Six forms in an unannotated body are refused at load
+
+- **Area:** Lowering
+- **Where:** `lower_scheme_*` in `src/runtime/eval/lower.rs`
+- **Problem:** The checker accepts these bodies and the loader refuses them. The same bodies load when the parameters are annotated.
+
+  ```xsh
+  proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+  ```
+
+  ```xsh
+  enum Choice { Text(Str), Count(Int) }
+  pure make(value) { let _ = value; Text("a") }
+  ```
+
+  ```xsh
+  proc inspect(tag, closed) -> Result[Unit] { closed }
+  ```
+
+  The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
+- **Recommendation:** Lower each form as the annotated body does. Refuse one in the checker, with the missing annotation named, only where that is not possible.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-621 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
+
+- **Area:** Checker, verifier
+- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`, `materializations.rs` in `src/runtime/eval/indexed/full/verify_schemes`
+- **Problem:** With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts each of these and the loader refuses it with `ground producer value disagrees with its checked contract` or `value materialization has incomplete or inconsistent owned evidence`: `let r: List[C] = [wg]`, `var m: C = wg`, `pure get() -> C { wg }`, a default `m: C = wg`, a branch of `let m: C = if ready { wg } else { wg }`, a `C?` parameter, named arguments out of order (`need(k: 5, m: wg)`), and an argument inside an unannotated function. A contract whose entry names a type with a default or a refinement, such as `kinds.Port` with `port: Int = 80`, is refused in every position.
+- **Recommendation:** Decide which positions convert a module for its contract, and refuse the rest in the checker with a message that names the generic export. Take the expected contract in the verifier from the declaration that receives the value, as for an argument.
+- **Fix with:** architect
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
