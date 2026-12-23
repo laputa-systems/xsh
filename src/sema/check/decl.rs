@@ -2831,6 +2831,15 @@ impl Checker {
                     ),
                 ));
             }
+            if let [root, name] = path_names.as_slice()
+                && *root == "stdlib"
+                && api_spec().module(&name.as_str()).is_some()
+            {
+                diagnostic.labels.push(Label::secondary(
+                    span,
+                    format!("`{name}` is a standard module: write `{name}.…` without `use`"),
+                ));
+            }
             self.diagnostics.push(diagnostic);
             return;
         }
