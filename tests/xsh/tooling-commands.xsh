@@ -65,6 +65,11 @@ test test_guide_prints_the_page_its_topics_and_the_porting_guides {
 
   let listed = run.capture --text "xsht" guide --list
   assert listed.status.exited_with(0), listed.stderr
+  let names = [line.split(" ")[0] for line in listed.stdout.lines()]
+  assert names == [
+    "values", "results", "external", "functions", "processes", "collections", "cleanup", "filesystem", "example",
+    "python", "typescript",
+  ]
   for line in listed.stdout.lines() {
     let name = line.split(" ")[0]
     let topic = run.capture --text "xsht" guide $name
