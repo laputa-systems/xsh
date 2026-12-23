@@ -66,6 +66,7 @@ export type Message = {
   renewal_secs: Int?,
   rebinding_secs: Int?,
   subnet_mask: Int?,
+  interface_mtu: Int?,
   routers: List[Int],
   classless_routes: List[ClasslessRoute],
   dns: List[Int],
@@ -123,6 +124,8 @@ export const MAX_LIST_ITEMS = 8
 export const MAX_CLASSLESS_ROUTES = 32
 ## The most option instances one message may carry across its option areas.
 export const MAX_OPTION_INSTANCES = 256
+## The smallest interface MTU option 26 may carry (RFC 2132).
+export const MIN_INTERFACE_MTU = 68
 ## The BOOTP minimum size encoded messages are padded to.
 export const REQUEST_PAD_LENGTH = 300
 
@@ -131,6 +134,7 @@ const OPTION_MASK = 1
 const OPTION_ROUTERS = 3
 const OPTION_DNS = 6
 const OPTION_DOMAIN = 15
+const OPTION_MTU = 26
 const OPTION_BROADCAST = 28
 const OPTION_CLASSLESS = 121
 const OPTION_REQUESTED_IP = 50
@@ -159,6 +163,7 @@ const OPTION_RULES: List[OptionRule] = [
   {code: OPTION_ROUTERS, concatenates: true, requested: true},
   {code: OPTION_DNS, concatenates: true, requested: true},
   {code: OPTION_DOMAIN, concatenates: true, requested: true},
+  {code: OPTION_MTU, concatenates: false, requested: true},
   {code: OPTION_BROADCAST, concatenates: false, requested: true},
   {code: OPTION_REQUESTED_IP, concatenates: false, requested: false},
   {code: OPTION_LEASE, concatenates: false, requested: true},
@@ -567,6 +572,12 @@ pure subnet_mask(options: List[RawOption]) -> Result[Int?, WireReject] {
   Ok(mask)
 }
 
+pure interface_mtu(options: List[RawOption]) -> Result[Int?, WireReject] {
+  guard let mtu = single_short(options, OPTION_MTU)? else { return Ok(null) }
+  fail .BadOptionValue(OPTION_MTU) when mtu < MIN_INTERFACE_MTU
+  Ok(mtu)
+}
+
 pure message_kind(options: List[RawOption]) -> Result[Int, WireReject] {
   guard let kind = single_byte(options, OPTION_TYPE)? else { fail .MissingMessageType() }
   fail .BadMessageType(kind) when kind < DISCOVER or kind > INFORM
@@ -653,6 +664,7 @@ export pure decode(data: Bytes) -> Result[Message, WireReject] {
     renewal_secs: single_word(options, OPTION_RENEWAL)?,
     rebinding_secs: single_word(options, OPTION_REBINDING)?,
     subnet_mask: subnet_mask(options)?,
+    interface_mtu: interface_mtu(options)?,
     routers: address_list(options, OPTION_ROUTERS, "router")?,
     classless_routes: classless_routes(options)?,
     dns: address_list(options, OPTION_DNS, "dns")?,
