@@ -129,6 +129,7 @@ impl ModuleRecords {
         view: &CheckBundleView<'_>,
         args_domain: ArgsDomain,
         shared: &Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>,
+        reuse_entry: bool,
         trace: Option<&CacheTrace>,
         #[cfg(test)] preparations: &Mutex<FxHashMap<ModuleRecordKey, usize>>,
     ) -> Self {
@@ -209,69 +210,74 @@ impl ModuleRecords {
             args_domain,
         };
         root_key.trace_event(trace, "requested");
-        let root = {
+        let prepare_root = || {
+            let mut dependency_facts = PreparedModuleFacts::default();
+            let dependencies = view.modules.iter().map(|module| {
+                prepared
+                    .get(module.key.as_str())
+                    .expect("reachable module was prepared before entry facts")
+                    .as_ref()
+            }).collect::<Vec<_>>();
+            dependency_facts.merge_dependencies(&dependencies);
+            let root_view = CheckBundleView::for_module(
+                program,
+                view.root_statements,
+                view.sources,
+                Some(root_source_id),
+            );
+            let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
+                &root_view,
+                &dependency_facts,
+                shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
+                !view.modules.iter().any(|dependency| root_view.contains_source(dependency.source_id)),
+            );
+            let owner_facts = Arc::new(owner_facts);
+            let mut wire_diagnostics = owner_facts.wire_diagnostics.clone();
+            wire_diagnostics.extend(dependency_facts.wire_diagnostics.iter().cloned());
+            let mut visible_facts = dependency_facts;
+            visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
+            visible_facts.wire_diagnostics = wire_diagnostics;
+            // The legacy collector visited entry constants before module constants.
+            // Reassemble owner-local instances in that order for stable publication.
+            let mut ordered_instances = owner_facts.record_constructors.detached();
+            for module in view.modules.iter().copied() {
+                let record = prepared
+                    .get(module.key.as_str())
+                    .expect("reachable module was prepared before entry instances");
+                ordered_instances.merge_instance_facts(
+                    &record.owner_facts.record_constructors,
+                );
+            }
+            visible_facts
+                .record_constructors
+                .replace_instance_facts(&ordered_instances);
+            #[cfg(test)]
+            record_test_preparation(preparations, root_key.clone());
+            Arc::new(ModuleRecord {
+                key: root_key.clone(),
+                dependency_keys: FxHashSet::default(),
+                statements: view.statement_ids().collect::<Vec<_>>().into(),
+                owner_facts,
+                prepared_facts: Arc::new(visible_facts),
+                checked: OnceLock::new(),
+            })
+        };
+        let (root, created) = if reuse_entry {
             let mut cache = shared.lock().expect("module record cache poisoned");
-            let (record, created) = match cache.entry(root_key.clone()) {
+            match cache.entry(root_key.clone()) {
                 Entry::Occupied(entry) => (entry.get().clone(), false),
                 Entry::Vacant(entry) => {
-                    let mut dependency_facts = PreparedModuleFacts::default();
-                    let dependencies = view.modules.iter().map(|module| {
-                        prepared
-                            .get(module.key.as_str())
-                            .expect("reachable module was prepared before entry facts")
-                            .as_ref()
-                    }).collect::<Vec<_>>();
-                    dependency_facts.merge_dependencies(&dependencies);
-                    let root_view = CheckBundleView::for_module(
-                        program,
-                        view.root_statements,
-                        view.sources,
-                        Some(root_source_id),
-                    );
-                    let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
-                        &root_view,
-                        &dependency_facts,
-                        shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
-                        !view.modules.iter().any(|dependency| root_view.contains_source(dependency.source_id)),
-                    );
-                    let owner_facts = Arc::new(owner_facts);
-                    let mut wire_diagnostics = owner_facts.wire_diagnostics.clone();
-                    wire_diagnostics.extend(dependency_facts.wire_diagnostics.iter().cloned());
-                    let mut visible_facts = dependency_facts;
-                    visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
-                    visible_facts.wire_diagnostics = wire_diagnostics;
-                    // The legacy collector visited entry constants before module constants.
-                    // Reassemble owner-local instances in that order for stable publication.
-                    let mut ordered_instances = owner_facts.record_constructors.detached();
-                    for module in view.modules.iter().copied() {
-                        let record = prepared
-                            .get(module.key.as_str())
-                            .expect("reachable module was prepared before entry instances");
-                        ordered_instances.merge_instance_facts(
-                            &record.owner_facts.record_constructors,
-                        );
-                    }
-                    visible_facts
-                        .record_constructors
-                        .replace_instance_facts(&ordered_instances);
-                    #[cfg(test)]
-                    record_test_preparation(preparations, root_key.clone());
-                    let record = Arc::new(ModuleRecord {
-                        key: root_key.clone(),
-                        dependency_keys: FxHashSet::default(),
-                        statements: view.statement_ids().collect::<Vec<_>>().into(),
-                        owner_facts,
-                        prepared_facts: Arc::new(visible_facts),
-                        checked: OnceLock::new(),
-                    });
-                    entry.insert(record.clone());
+                    let record = prepare_root();
+                    entry.insert(Arc::clone(&record));
                     (record, true)
                 }
-            };
-            drop(cache);
-            root_key.trace_event(trace, if created { "prepared" } else { "reuse" });
-            record
+            }
+        } else {
+            // The root remains local through publication. Imports above still
+            // use the shared map, but this root neither reads nor writes it.
+            (prepare_root(), true)
         };
+        root_key.trace_event(trace, if created { "prepared" } else { "reuse" });
         Self {
             root,
             modules: prepared,
@@ -499,6 +505,7 @@ impl SharedModuleRecords {
 
 pub(super) struct ModuleRecordCache {
     shared: Arc<Mutex<FxHashMap<ModuleRecordKey, Arc<ModuleRecord>>>>,
+    reuse_entry: bool,
     trace: Option<CacheTrace>,
     #[cfg(test)]
     preparations: Mutex<FxHashMap<ModuleRecordKey, usize>>,
@@ -508,6 +515,7 @@ impl Default for ModuleRecordCache {
     fn default() -> Self {
         Self {
             shared: Arc::new(Mutex::new(FxHashMap::default())),
+            reuse_entry: true,
             trace: CacheTrace::private(),
             #[cfg(test)]
             preparations: Mutex::new(FxHashMap::default()),
@@ -522,10 +530,16 @@ impl ModuleRecordCache {
     ) -> Self {
         Self {
             shared,
+            reuse_entry: true,
             trace,
             #[cfg(test)]
             preparations: Mutex::new(FxHashMap::default()),
         }
+    }
+
+    pub(super) fn with_one_shot_entry(mut self) -> Self {
+        self.reuse_entry = false;
+        self
     }
 
     /// Reuse a selected domain only after that entry has a checked record.
@@ -533,6 +547,9 @@ impl ModuleRecordCache {
         &self,
         view: &CheckBundleView<'_>,
     ) -> Option<ArgsDomain> {
+        if !self.reuse_entry {
+            return None;
+        }
         let key = |args_domain| ModuleRecordKey {
             module_key: Arc::from("<entry>"),
             source_id: view.root_source_id().unwrap_or_else(|| SourceId::new(0)),
@@ -558,6 +575,7 @@ impl ModuleRecordCache {
             view,
             args_domain,
             &self.shared,
+            self.reuse_entry,
             self.trace.as_ref(),
             #[cfg(test)]
             &self.preparations,

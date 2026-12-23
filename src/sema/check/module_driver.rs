@@ -90,6 +90,20 @@ impl CheckSession {
 
     /// Check an entry-root view borrowed from this session without resolving its imports again.
     pub fn check_view(&self, view: &CheckBundleView<'_>, options: CheckOptions) -> CheckOutput {
+        self.check_view_with_entry_reuse(view, options, true)
+    }
+
+    /// Check a root once, sharing imported module records but not caching the root.
+    pub fn check_view_once(&self, view: &CheckBundleView<'_>, options: CheckOptions) -> CheckOutput {
+        self.check_view_with_entry_reuse(view, options, false)
+    }
+
+    fn check_view_with_entry_reuse(
+        &self,
+        view: &CheckBundleView<'_>,
+        options: CheckOptions,
+        reuse_entry: bool,
+    ) -> CheckOutput {
         assert!(view
             .entry_context
             .as_ref()
@@ -107,11 +121,12 @@ impl CheckSession {
             .get(entry_source_id)
             .expect("entry source id belongs to the session source map")
             .text();
-        let mut records = if options.interactive_commands.is_some() {
+        let records = if options.interactive_commands.is_some() {
             ModuleRecordCache::default()
         } else {
             ModuleRecordCache::with_shared(self.records.clone(), self.cache_trace.clone())
         };
+        let mut records = if reuse_entry { records } else { records.with_one_shot_entry() };
         Checker::check_bundle_in_session(
             view,
             source,
@@ -1561,6 +1576,64 @@ export pure check(payload) -> Result[Int, Failure] {
                 && allowed_net.statically_resolved_call_spans.contains(&valid_sibling),
             "statically named calls with a valid effect contract remain published"
         );
+    }
+
+    #[test]
+    fn one_shot_entry_checks_keep_only_imports_without_losing_published_facts() {
+        let workspace = typing_workspace_with_module(&[
+            "use shared\nreveal_type(shared.bump(1))\n",
+            "use shared\nlet _ = shared.bump(\"bad\")\n",
+            "use shared\nproc main(...argv: List[Bytes]) {}\n",
+        ], "##! Shared dependency.\n## Increment a number.\nexport pure bump(n: Int) -> Int { n + 1 }\n");
+        let _symbols = workspace.program.symbol_owner().enter();
+        let options = CheckOptions::for_check_cli();
+        let legacy = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+        let session = CheckSession::new(Arc::clone(&workspace.program), Arc::clone(&workspace.sources));
+        let expected = workspace.roots.iter().map(|&(root, source)| legacy.check(root, source, options))
+            .collect::<Vec<_>>();
+        assert!(expected[0].diagnostics.is_empty(), "{:?}", expected[0].diagnostics);
+        assert!(!expected[0].reveal_types.is_empty(), "the valid control includes a reveal");
+        assert!(!expected[1].diagnostics.is_empty(), "the invalid control includes a diagnostic");
+        assert!(expected[2].diagnostics.is_empty(), "{:?}", expected[2].diagnostics);
+        ENTRY_CHECKS.with(|checks| checks.set(0));
+        USER_MODULE_CHECKS.with(|checks| checks.set(0));
+
+        for (index, (&(root, source), expected)) in workspace.roots.iter().zip(&expected).enumerate() {
+            let view = session.view_for_root(root, source);
+            let actual = session.check_view_once(&view, options);
+            assert_same_facts(&actual, expected);
+            assert!(actual.resolved_bindings.same_facts(&expected.resolved_bindings));
+            {
+                let records = session.records.lock().unwrap();
+                assert_eq!(records.len(), if index < 2 { 1 } else { 2 });
+                assert!(records.values().all(|record| record.source_id() == workspace.module_source));
+            }
+            if index == 0 {
+                let lowering = crate::runtime::eval::Evaluator::compact_lowerability_diagnostics_with_view(
+                    &view,
+                    source,
+                    Arc::clone(&workspace.sources),
+                    Checker::compact_declarations(view.program(), actual),
+                    Vec::new(),
+                    "one-shot-root".into(),
+                );
+                assert!(lowering.is_empty(), "{lowering:?}");
+            }
+        }
+        assert_eq!(ENTRY_CHECKS.with(std::cell::Cell::get), 3);
+        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), 2);
+
+        let (root, source) = workspace.roots[0];
+        let view = session.view_for_root(root, source);
+        assert_same_facts(&session.check_view(&view, options), &expected[0]);
+        let persistent = || session.records.lock().unwrap().values()
+            .find(|record| record.source_id() == source).map(Arc::clone).unwrap();
+        let saved = persistent();
+        assert_same_facts(&session.check_view_once(&view, options), &expected[0]);
+        assert!(Arc::ptr_eq(&saved, &persistent()));
+        assert_same_facts(&session.check_view(&view, options), &expected[0]);
+        assert_eq!(ENTRY_CHECKS.with(std::cell::Cell::get), 5, "persistent checks still reuse the root");
+        assert_eq!(USER_MODULE_CHECKS.with(std::cell::Cell::get), 2, "both argument domains still reuse imports");
     }
 
     #[test]
