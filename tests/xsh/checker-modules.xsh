@@ -109,6 +109,20 @@ proc main() [io, error] {
   assert checked.status.ok, checked.stderr
 }
 
+test test_a_parameter_named_like_a_module_hides_its_error_families { |ctx|
+  let people = "##! People.\n## Failures.\nexport error Lookup = Missing\n"
+  let field = r"""use people
+type Inner = {Missing: Int}
+type Bag = {Lookup: Inner}
+pure pick(people: Bag) -> Int { people.Lookup.Missing }
+print ${pick({Lookup: {Missing: 3}})}
+"""
+  let checked = check_with_module(ctx, field, "people.xsh", people)?
+  assert checked.status.ok, checked.stderr
+  let uncalled = "use people\nlet failure = people.Lookup.Missing\n"
+  expect_codes(check_with_module(ctx, uncalled, "people.xsh", people)?, ["check.error-constructor"])
+}
+
 test test_an_imported_module_may_not_name_an_error_like_a_builtin_type { |ctx|
   let checked = check_with_modules(ctx, {
     "fails.xsh": "##! Fails.\n## Failures.\nexport error Command = Gone | Lost\n",
