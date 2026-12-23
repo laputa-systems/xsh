@@ -5403,6 +5403,17 @@ impl Evaluator {
             && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
     }
 
+    /// Record an ordinary failure at the same cleanup checkpoint as success.
+    /// A signal already recorded before this decision still owns cancellation.
+    fn decide_failure_cleanup(&mut self) {
+        if !self.signal_state.shutdown_complete
+            && self.signal_state.shutdown_status.is_none()
+            && signal_snapshot().primary.is_none()
+        {
+            self.signal_state.outcome_decided = true;
+        }
+    }
+
     /// Whether waits go on despite a recorded primary signal: inside a hook,
     /// and in cleanup that runs after the signal was handled or after the
     /// run's outcome was decided. Only an escalation ends those waits.
@@ -7369,6 +7380,8 @@ impl Evaluator {
         self.signal_state.run_outcome_call = None;
         if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
             self.signal_state.outcome_decided = true;
+        } else if traceback.is_some() && abort.is_none() {
+            self.decide_failure_cleanup();
         }
         let cleanup_result = if abort.is_some_and(|signal: AbortSignal| signal.force)
             || self.signal_state.shutdown_force

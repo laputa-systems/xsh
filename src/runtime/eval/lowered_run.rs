@@ -1789,20 +1789,21 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
-                    });
+                    let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
+                    let (root_units, reached) = units.root_units(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope,
+                    );
                     let (linking, unlinked) = match reached {
                         Some(reached) if root_units.is_empty() => (None, Some(reached)),
                         Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program)
+                        None => ((!root_units.is_empty()).then(|| root_scope.clone()
                             .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                             .flatten(), None),
                     };
                     let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
+                        None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -4869,6 +4870,17 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::Int(_), Type::Int)
+        | (LoweredValue::Bool(_), Type::Bool)
+        | (LoweredValue::Float(_), Type::Float)
+        | (LoweredValue::Str(_), Type::Str) => true,
+        (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
+        // A record with the type's own fields holds them in the type's order.
+        (LoweredValue::RecordVec(items), Type::Record(fields))
+            if items.len() == fields.len() && items.iter().zip(fields.keys()).all(|((held, _), name)| held == name) =>
+        {
+            items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
+        }
         (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
             let view = ValueView::Lowered(value);
             fields.iter().all(|(name, ty)| match view.field(*name) {

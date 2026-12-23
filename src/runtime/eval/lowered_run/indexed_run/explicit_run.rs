@@ -4733,7 +4733,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 unreachable!("checked inline record field");
                             };
                             match self.eval_inline_child(index, value.raw(), span)? {
-                                InlineOperand::Value(value) => fields.push((name, value)),
+                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_value(value))),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
                             }
@@ -4885,6 +4885,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     InlineOperand::Value(base) => self.evaluator.indexed_field_value(&execution, base, name, value_span).map(InlineOperand::Value),
                     InlineOperand::Escaped => Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline field base"),
+                }
+            }
+            FullTag::ExprCheckedValue => {
+                let ExprView::CheckedValue { value, check, span: value_span } =
+                    ExprView::decode(&execution, tag, payload)
+                        .map_err(|error| indexed_error(error, span))?
+                else {
+                    unreachable!("checked-value tag has a checked-value view")
+                };
+                let value = match self.eval_inline_child(index, value.raw(), value_span)? {
+                    InlineOperand::Value(value) => value,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline value"),
+                };
+                match super::finish_checked_value(self.evaluator, &execution, &self.calls[index].applications, instruction, &check, value, value_span)? {
+                    super::CheckedValueOutcome::Value(value) => Ok(InlineOperand::Value(value)),
+                    super::CheckedValueOutcome::Propagate(_) => unreachable!("a ground check returns its value or raises"),
                 }
             }
             FullTag::ExprStrByteLen => {
@@ -12635,11 +12652,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_deferred_call(&mut self, index: usize, flow: StmtFlow) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = self.checked_flow_leaves_with_error(index, &flow)?;
-        if index == 0 && !leaves_with_error
+        if index == 0
             && let FrameOwner::Function(key, _) = self.calls[index].owner
             && self.evaluator.signal_state.run_outcome_call == Some(key)
         {
-            self.evaluator.signal_state.outcome_decided = true;
+            if leaves_with_error {
+                self.evaluator.decide_failure_cleanup();
+            } else {
+                self.evaluator.signal_state.outcome_decided = true;
+            }
         }
         let released = match &flow {
             StmtFlow::Propagate(value) => {
@@ -12669,6 +12690,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn finish_error_deferred_call(&mut self, index: usize) -> Result<(), RuntimeError> {
         let defers = std::mem::take(&mut self.calls[index].defers);
         let leaves_with_error = !self.unwinding_successful_exit();
+        if index == 0
+            && leaves_with_error
+            && self.pending_error.as_ref().is_some_and(|error| error.abort.is_none())
+            && let FrameOwner::Function(key, _) = self.calls[index].owner
+            && self.evaluator.signal_state.run_outcome_call == Some(key)
+        {
+            self.evaluator.decide_failure_cleanup();
+        }
         if let Some(error) = self.pending_error.as_ref()
             && error.abort.is_none()
             && error.propagated

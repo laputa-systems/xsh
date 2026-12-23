@@ -141,3 +141,25 @@ defer { return }
 
 return-stays-in-callable	-	-	-	-
 proc fine() [] { return }
+
+guard-script-explicit-exit	-	-	-	17
+guard false else { exit 17 }
+19
+
+guard-script-skip-explicit-exit	-	-	-	19
+guard true else { exit 17 }
+19
+
+guard-script-fallthrough	check.guard-fallthrough	-	-	-
+guard false else { let _ = 17 }
+19
+
+guard-let-script-explicit-exit	-	-	-	23
+let value: Int? = null
+guard let found = value else { exit 23 }
+found + 0
+
+guard-let-script-skip-explicit-exit	-	-	-	7
+let value: Int? = 7
+guard let found = value else { exit 23 }
+found + 0

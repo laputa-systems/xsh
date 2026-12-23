@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 594
+Next: 595
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -26,6 +26,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `core/mkdir.xsh`, `core/rmdir.xsh`
 - **Problem:** On aa98a06d, `mkdir -pv` and `rmdir -pv` refuse non-UTF-8 parent and leaf operands. GNU creates/removes exact byte paths and quotes ancestors correctly. Reproduced in [#1176](https://github.com/laputa-systems/xsh/issues/1176).
 - **Recommendation:** Preserve raw argv and byte-safe lexical parent/slash handling, without changing permissions, modes or symlink safety. Qualify exact diagnostics and directory state against GNU in both routes.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-594 · P3 · dhcpc misses a carrier that returns while the interface is admin-down
+
+- **Area:** DHCP client · operator commands
+- **Where:** `core/lib/dhcp_machine.xsh` (`on_link_down`, `on_link_up`, `on_admin_up`), `core/lib/dhcp_client.xsh` (`link_events`)
+- **Problem:** `on_admin_up` trusts `Machine.carrier`, but no event updates it while the state is `AdminDown`. A client that starts admin-down without a carrier, sees the carrier come up, and is then asked `up` goes to `no_link` and stays there until the next link event. Reproduced with the scripted world in `core/tests/test-dhcp-client.xsh`: carrier down at the start, `admin_down: true`, `carrier up` at 2000 ms, `ask up` at 3000 ms; at 9000 ms the state is still `no_link`. Not seen in a VM.
+- **Recommendation:** Record carrier changes in the machine while it is admin-down, without leaving that state, and keep the scenario as a regression test. Check the opposite case too, where the carrier is lost while admin-down.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -114,8 +123,8 @@ if true {
 
 - **Area:** Runtime · calls
 - **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `close_call`, result delivery; `run_leaf` for bodies that need no scheduler); `FullProgram::leaf_row` in `src/runtime/eval/indexed/full.rs`; prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
-- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,284; `pure f(m: Map[Any])` 7,634 to 4,880; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,647; the same proc through a local binding 15,271 to 11,854, by name with the result kept 16,909 to 14,366, through a record field 22,227 to 19,688. A leaf call inside a larger expression (`total += f(x)?.len()`, `f(x) + 1`, `f(x).field`) now runs in place too when it is the expression's only call: `greet(call)?.len()` 14,462 to 9,311. Unchanged: a three-field record 6,502, five fields 8,678, five with two defaults 14,008. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
-- **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, look at the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
+- **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,309; `pure f(m: Map[Any])` 7,634 to 4,973; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,758; the same proc through a local binding 15,271 to 12,164, by name with the result kept 16,909 to 9,326, through a record field 22,227 to 19,860 (measured at #1197). A leaf call inside a larger expression (`total += f(x)?.len()`, `f(x) + 1`, `f(x).field`) now runs in place too when it is the expression's only call: `greet(call)?.len()` 14,462 to 9,311. A record constructor is now one in-place value, and its check answers a record that holds its type's own fields without searching them: five fields with two defaults 13,376 to 7,617, five fields 8,606 to 8,196, a three-field record 6,462 to 6,238. The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
+- **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -496,15 +505,6 @@ if true {
 - **Recommendation:** Add checkpoints inside the parser and checker per nested statement or expression list, at the per-item loops of the whole-module passes and in the image decoder; for one huge function, check once per lowered or verified block. Fix the quadratic work first; it is most of the remaining module gap.
 - **Fix with:** XSH-320
 - **Effort:** M
-
-### XSH-360 · P3 · Cleanup after a failure cancels its waits on the first signal; cleanup after a decided success does not
-
-- **Area:** signals, cleanup
-- **Where:** src/runtime/eval.rs waits_outlive_primary, service_pending_signal; SPEC 12.1
-- **Problem:** Review program c3: an ordinary error starts cleanup, an errdefer runs `run sleep 1003`, a first INT kills the sleep and the errdefer fails (exit 3). After a decided success, or after a handled signal, the same wait runs to completion and only a second signal ends it. The wait rule covers a decided success and a handled signal but not a decided failure, because outcome_decided is recorded only for success and shutdown_complete is still false when the signal arrives in failure cleanup, so the first signal is handled as an ordinary cancellation of the running wait. Left as is in lane 93: the SPEC sentence covers cleanup after a handled signal or a decided outcome, a failure's outcome is already failure so status does not change (3 either way), and extending the rule needs a failure decision recorded at the same checkpoint, which the ruling did not ask for.
-- **Recommendation:** Decide whether the wait rule covers all cleanup: if yes, record the outcome decision for failure as well at the scope's cleanup checkpoint and let waits_outlive_primary read it; state it in 12.1 and test with c3 for INT and TERM.
-- **Fix with:** XSH-254
-- **Effort:** S
 
 ### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
 

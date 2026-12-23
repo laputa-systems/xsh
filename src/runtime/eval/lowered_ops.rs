@@ -489,11 +489,47 @@ pub(super) fn lowered_assertion_value_detail(value: &LoweredValue) -> String {
                 _ => render(&lowered_map_key_value(key), depth + 1),
             }
         }
+        fn call(name: String, arguments: &[String], more: bool) -> String {
+            if arguments.is_empty() {
+                return name;
+            }
+            format!("{name}({}{})", arguments.join(", "), if more { ", …" } else { "" })
+        }
+        // An error reads as the constructor call that builds it.
+        fn error(value: &Value, depth: usize) -> String {
+            let Value::Error(error) = value else {
+                return "Error".to_string();
+            };
+            let name = format!("{}.{}", error.family, error.variant);
+            // An error built without a message carries its own name as one.
+            let mut arguments = error
+                .payload
+                .iter()
+                .filter(|(_, value)| !matches!(value, Value::Str(text) if **text == *name))
+                .take(8)
+                .filter_map(|(key, value)| {
+                    let value = lowered_value_from_runtime_any(value)?;
+                    Some(format!("{key}: {}", render(&value, depth + 1)))
+                })
+                .collect::<Vec<_>>();
+            if arguments.is_empty() && !error.message.is_empty() && error.message != name {
+                arguments.push(format!("message: {:?}", error.message.chars().take(256).collect::<String>()));
+            }
+            call(name, &arguments, error.payload.len() > 8)
+        }
         match value {
+            LoweredValue::ResultOk(value) => format!("Ok({})", render(value, depth + 1)),
+            LoweredValue::ResultErr(value) => format!("Err({})", error(value, depth + 1)),
+            LoweredValue::Error(value) => error(value, depth),
+            LoweredValue::Tag(tag) => {
+                let fields = tag.fields.iter().take(8).map(|value| render(value, depth + 1)).collect::<Vec<_>>();
+                call(tag.name.to_string(), &fields, tag.fields.len() > 8)
+            }
             LoweredValue::Int(value) => value.to_string(),
             LoweredValue::Float(value) => value.format(),
             LoweredValue::Bool(value) => value.to_string(),
             LoweredValue::Null => "null".to_string(),
+            LoweredValue::Unit => "()".to_string(),
             LoweredValue::Path(path) => format!(
                 "p{:?}",
                 path.display().chars().take(256).collect::<String>()

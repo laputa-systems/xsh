@@ -179,3 +179,60 @@ test test_uniq_records_keep_undecodable_bytes_and_an_unterminated_tail { |ctx|
   assert uniq_run(ctx, root, ["-c", "lines"])?.stdout == b"      2 p\xff\n      1 q\n      1 \n      1 q\n"
   assert uniq_run(ctx, root, ["lines"])?.stdout == b"p\xff\nq\n\nq\n"
 }
+
+test test_uniq_raw_operand_names { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq-raw")?
+  let input = bytes.concat([root.bytes(), b"/-input\xff"]) as Path
+  let output = bytes.concat([root.bytes(), b"/output\xfe"]) as Path
+  if let Err(failure) = input.write(b"a\na\nb\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/uniq.xsh", "--"]
+  let paths: List[Union[Str, Path]] = ["--", b"-input\xff" as Path, b"output\xfe" as Path]
+  let plan = process.command_argv(ctx.xsh_bin, prefix.extend(paths), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+  assert process.run(plan)?.exited_with(0)
+  assert output.read_bytes()? == b"a\nb\n"
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b""
+  let counted: List[Union[Str, Path]] = ["-c", "--", b"-input\xff" as Path]
+  let count_plan = process.command_argv(ctx.xsh_bin, prefix.extend(counted), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+  assert process.run(count_plan)?.exited_with(0)
+  assert out.read_bytes()? == b"      2 a\n      1 b\n"
+  assert err.read_bytes()? == b""
+  let missing: List[Union[Str, Path]] = [b"missing\xff" as Path]
+  let missing_plan = process.command_argv(ctx.xsh_bin, prefix.extend(missing), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+  assert process.run(missing_plan)?.exited_with(1)
+  assert out.read_bytes()? == b""
+  assert err.read_bytes()? == b"uniq: 'missing'$'\\377': No such file or directory\n"
+  let extra: List[Union[Str, Path]] = ["-", "-", b"extra\xfe" as Path]
+  let extra_plan = process.command_argv(ctx.xsh_bin, prefix.extend(extra), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+  assert process.run(extra_plan)?.exited_with(1)
+  assert err.read_bytes()? == b"uniq: extra operand 'extra\\376'\nTry 'uniq --help' for more information.\n"
+}
+
+type RawOptionCase = {args: List[Union[Str, Path]], stderr: Bytes}
+
+test test_uniq_raw_option_diagnostics_restore_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "uniq-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/uniq.xsh", "--"]
+  let cases: List[RawOptionCase] = [
+    {args: ["-f", b"\xff" as Path], stderr: b"uniq: \xff: invalid number of fields to skip\n"},
+    {args: [b"-s2\xff" as Path], stderr: b"uniq: 2\xff: invalid number of bytes to skip\n"},
+    {args: [b"--check-chars=\xff" as Path], stderr: b"uniq: \xff: invalid number of bytes to compare\n"},
+    {args: [b"--group=pr\xff" as Path], stderr: b"uniq: invalid argument 'pr\\377' for '--group'\nValid arguments are:\n  - 'prepend'\n  - 'append'\n  - 'separate'\n  - 'both'\nTry 'uniq --help' for more information.\n"},
+    {args: [b"--all-repeated=\xff" as Path], stderr: b"uniq: invalid argument '\\377' for '--all-repeated'\nValid arguments are:\n  - 'none'\n  - 'prepend'\n  - 'separate'\nTry 'uniq --help' for more information.\n"},
+    {args: [b"-2\xff" as Path], stderr: b"uniq: invalid option -- '\xff'\nTry 'uniq --help' for more information.\n"},
+  ]
+  for item in cases {
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(item.args), root, {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""}, b"", out, err)
+    assert process.run(plan)?.exited_with(1)
+    assert out.read_bytes()? == b""
+    assert err.read_bytes()? == item.stderr
+  }
+}
