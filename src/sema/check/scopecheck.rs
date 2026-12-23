@@ -407,7 +407,7 @@ impl ScopeChecker<'_> {
         }
     }
 
-    fn checkpoint_block_statement(&self, index: usize) {
+    fn checkpoint_group(&self, index: usize) {
         if index != 0 && index & 255 == 0 {
             (self.block_checkpoint)();
         }
@@ -490,11 +490,11 @@ impl ScopeChecker<'_> {
         let statements: Vec<_> = self.program.arena.stmt_ids(body.statements).collect();
         // Complete local declaration discovery before resolving any statement's reads.
         for (index, statement) in statements.iter().copied().enumerate() {
-            self.checkpoint_block_statement(index);
+            self.checkpoint_group(index);
             self.predeclare_statement(statement, false);
         }
         for (index, statement) in statements.into_iter().enumerate() {
-            self.checkpoint_block_statement(index);
+            self.checkpoint_group(index);
             self.stmt(statement);
         }
         self.scopes.pop();
@@ -810,6 +810,12 @@ impl ScopeChecker<'_> {
                 }
                 self.expr(else_value);
             }
+            ArenaExprKind::List(items) => {
+                for (index, item) in self.program.arena.list_element_exprs(items).enumerate() {
+                    self.checkpoint_group(index);
+                    self.expr(item);
+                }
+            }
             ArenaExprKind::Record(fields) => {
                 for field in self.program.arena.record_fields(fields) {
                     if let ArenaRecordFieldKind::Shorthand { name, span } = field.kind
@@ -827,7 +833,6 @@ impl ScopeChecker<'_> {
             | ArenaExprKind::PathStr(_) | ArenaExprKind::GlobStr(_)
             | ArenaExprKind::FmtString(_) | ArenaExprKind::PathFmtString(_)
             | ArenaExprKind::Bytes(_) | ArenaExprKind::Regex(_)
-            | ArenaExprKind::List(_)
             | ArenaExprKind::Unary { .. }
             | ArenaExprKind::Binary { .. }
             | ArenaExprKind::Call { .. } | ArenaExprKind::ValuePipelineCall { .. }
@@ -987,6 +992,51 @@ mod tests {
                     assert!(plain.expressions.values().any(|&id| id == seed), "the earlier initializer resolves the later constant");
                     assert!(plain.same_facts(&polled));
                     assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_list_elements() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for unresolved in [false, true] {
+                let repeated = "value, ".repeat(length - 2);
+                let last = if unresolved { "bad_name" } else { "value" };
+                let items = format!("@seed, {repeated}{last}");
+                let source = format!(
+                    "pure sample(value: Int) -> List[Int] {{\nlet seed = [value]\nlet outer = [{items}]\nlet inner = {{\nlet value = 2\n[{items}]\n}}\nouter + inner\n}}\n"
+                );
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                    let expected_reads = length - 1 - usize::from(unresolved);
+                    let reads = |name: &str, parameter: bool| {
+                        let id = polled.declarations.iter().find_map(|(&id, declaration)| {
+                            (declaration.name == name
+                                && matches!(id.0, BindingOrigin::Parameter(..)) == parameter)
+                                .then_some(id)
+                        }).expect("the fixture declares this binding");
+                        polled.expressions.values().filter(|&&read| read == id).count()
+                    };
+                    assert_eq!(reads("value", true), expected_reads + 1);
+                    assert_eq!(reads("value", false), expected_reads);
+                    assert_eq!(reads("seed", false), 2);
                 });
             }
         }
