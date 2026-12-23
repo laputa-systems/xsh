@@ -615,15 +615,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-589 · P3 · Port initially closed descriptor startup tests to native XSH
-
-- **Area:** Test migration · process descriptor startup
-- **Where:** `tests/core_compat_extra/startup.rs` (five portable GNU and descriptor reopen/exec tests)
-- **Problem:** The existing Rust tests cover real initially absent stdio, including reopening and exec inheritance, not yet fully covered by native suites. Coordination in [#1184](https://github.com/laputa-systems/xsh/issues/1184).
-- **Recommendation:** Use existing fixed test-only POSIX exec redirections to establish actual kernel descriptor absence; keep assertions, cases and byte oracles native XSH. Preserve exact status, GNU vectors, reopening and exec behavior. Keep Linux RLIMIT_NPROC/drop-root in Rust; retire other originals only with matched Linux and Darwin receipts.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
