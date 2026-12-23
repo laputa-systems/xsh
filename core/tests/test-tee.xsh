@@ -23,8 +23,22 @@ test test_tee_copies_stdin_to_stdout_and_every_file { |ctx|
   assert fp"{root}/-".read_bytes()? == b"hello\0\xff\n", "- is a file name for tee"
 }
 
+proc raw_output_names_supported(scene: uu.Scene) -> Result[Bool] {
+  let probe = uu.at_bytes(scene, b"raw-probe\xff")?
+  if let Err(failure) = probe.write(b"") {
+    # EILSEQ and ENOTSUP for the respective kernels.
+    let unsupported = if system.uname()?.sysname == "Darwin" { [92, 45] } else { [84, 95] }
+    assert (failure.errno ?? 0) in unsupported, failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return Ok(false)
+  }
+  probe.remove()
+  Ok(true)
+}
+
 test test_tee_preserves_raw_output_operands { |ctx|
   let scene = uu.scene(ctx)?
+  return unless raw_output_names_supported(scene)
   let left = b"a\xff"
   let right = b"a\xfe"
   let dash = b"-file\xff"
@@ -47,6 +61,7 @@ test test_tee_preserves_raw_output_operands { |ctx|
 
 test test_tee_reports_raw_path_errors_and_copies_to_remaining_outputs { |ctx|
   let scene = uu.scene(ctx)?
+  return unless raw_output_names_supported(scene)
   let directory = b"dir\xff"
   let kept = b"kept\xfe"
   let late = b"late\xfe"
