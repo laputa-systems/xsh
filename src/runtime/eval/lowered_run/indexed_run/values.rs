@@ -411,6 +411,22 @@ impl Evaluator {
         Ok(result)
     }
 
+    /// Observe the real captures call made by the fast pattern path without
+    /// materializing the intermediate list just to dispatch it again.
+    pub(super) fn observe_fast_regex_captures<T>(&mut self, span: Span, captures: impl FnOnce() -> T) -> T {
+        if self.trace_enabled {
+            self.trace_enter(TraceKind::MethodCall, Some(span), Some("Regex.captures"), TracePayload::None);
+            let result = captures();
+            self.trace_exit(TraceKind::MethodResult, Some(span), Some("Regex.captures"), TracePayload::None);
+            result
+        } else {
+            self.profile_enter(crate::runtime::eval::SiteKind::named_method("captures"), None, Some(span));
+            let result = captures();
+            self.profile_exit();
+            result
+        }
+    }
+
     /// Dispatches a method call, tracing it when a tool asked for events.
     pub(super) fn eval_indexed_method_dispatch(
         &mut self,

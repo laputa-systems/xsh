@@ -2402,6 +2402,7 @@ pub(in crate::runtime::eval) struct FastPatternIf {
     pub(in crate::runtime::eval) regex: FastRegexSource,
     pub(in crate::runtime::eval) text_slot: usize,
     pub(in crate::runtime::eval) pattern_slots: Box<[Option<usize>]>,
+    pub(in crate::runtime::eval) method_span: Span,
 }
 
 #[derive(Debug, Default)]
@@ -2500,7 +2501,7 @@ impl FastPatternIf {
         if stag != FullTag::ExprMethod {
             return None;
         }
-        let ExprView::Method { receiver, name, mut args, .. } =
+        let ExprView::Method { receiver, name, mut args, span: method_span } =
             ExprView::decode(execution, stag, spayload).ok()?
         else {
             return None;
@@ -2533,6 +2534,7 @@ impl FastPatternIf {
             regex,
             text_slot,
             pattern_slots: pattern_slots.into_boxed_slice(),
+            method_span,
         })
     }
 }
