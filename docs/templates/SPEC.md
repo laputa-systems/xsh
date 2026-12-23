@@ -462,6 +462,11 @@ For dynamic schemas or other advanced policies, use `cli.parse`,
 at the top level prints usage and exits `2` (or `0` for help) without a
 traceback.
 
+A schema is a record, so its positional fields bind arguments in field-name
+order. A literal schema that writes them in another order is rejected
+(`check.cli-descriptor`). Parameters of a `cli main` entry bind in the order
+they are declared.
+
 **GNU mode.** A schema for `cli.applet`, `cli.parse`, or `cli.parse_full` that
 contains a `gnu` record selects GNU `getopt_long` behavior; without it nothing
 changes. The `gnu` field is configuration, not an option, and does not appear

@@ -2853,6 +2853,7 @@ impl Checker {
         op: xsh_registry::RuntimeOp,
     ) -> Option<Type> {
         let schema = crate::modules::cli::descriptor_argument(args)?;
+        self.check_cli_positional_order(arena, schema);
         let applet = op == xsh_registry::RuntimeOp::CliApplet;
         match self
             .prepared_constants
@@ -2864,6 +2865,31 @@ impl Checker {
                 self.error(span, &error.message, DiagnosticCode::CheckCliDescriptor);
                 None
             }
+        }
+    }
+
+    fn check_cli_positional_order(
+        &mut self,
+        arena: &ArenaProgram,
+        schema: crate::syntax::arena::ExprId,
+    ) {
+        let Some([(written_first, first_span), (bound_first, bound_span)]) = self
+            .prepared_constants
+            .cli_misordered_positionals(&arena.arena, schema)
+        else {
+            return;
+        };
+        let diagnostic =
+            Diagnostic::error(format!(
+                "positional field `{written_first}` is written before `{bound_first}`, but `{bound_first}` takes the earlier argument"
+            ))
+            .with_code(DiagnosticCode::CheckCliDescriptor)
+            .with_label(Label::primary(bound_span, format!("`{bound_first}` binds first")))
+            .with_label(Label::secondary(first_span, format!("`{written_first}` binds after it")))
+            .with_note("a schema binds its positional fields in field-name order, not in written order")
+            .with_note("to choose the order, declare the parameters of a `cli main(...)` entry; to keep this order, write the fields in name order");
+        if !self.diagnostics.contains(&diagnostic) {
+            self.diagnostics.push(diagnostic);
         }
     }
 

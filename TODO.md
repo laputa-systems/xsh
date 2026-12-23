@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 608
+Next: 618
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -127,15 +127,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-603 · P2 · An unannotated export passed to a callable parameter that never calls it fails to load
-
-- **Area:** Runtime, verifier
-- **Where:** `src/runtime/eval/indexed/full.rs`, the `materialized callable field has no producer proof` error in the full IR verifier
-- **Problem:** With `lib1.xsh` holding `export pure same(n) { n }`, a script that declares `proc wait_for(step: pure(n: Int) -> Int) [error] { print "waited" }` and runs `wait_for(lib1.same)` type-checks, then fails with `err[compact.indexed-build] ... materialized callable field has no producer proof`. It loads when `wait_for` calls `step`, and when the export has annotations. The failure is present on `release-99c70c4b0594de876fd8328d6a60e30b0c34028e`. Pull request #1322 fixes the annotated case only.
-- **Recommendation:** Publish the producer proof for an instantiated export that no call demands, or drop the materialized field when nothing reads it. Add this script as a regression test beside `tests/xsh/typing-imported-pure.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-604 · P2 · `try { f() }` around a failing call that returns a Result is never `Err`
 
@@ -608,6 +599,343 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Where:** `bool_statement_assert_fix` in `src/sema/check/stmt.rs`
 - **Problem:** A statement such as `visit(root, dry_run)?`, whose proc returns `Bool`, gets the exact repair `assert visit(root, dry_run)?`. `xsht lint --fix` applies it, and the program then fails whenever the call returns `false`. Agents meet this when they ignore a returned flag: three programs in the lab's mistake corpus do.
 - **Recommendation:** Keep the `assert` edit for comparisons and pure predicates. For a call to a `proc`, offer no automatic edit and show both `let _ = CALL` and `assert CALL` as help.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-608 · P3 · Three unannotated function bodies pass the checker and cannot be compiled
+
+- **Area:** Lowering, inference
+- **Where:** `lower_scheme_expression` and the tail lowering in `src/runtime/eval/lower.rs`
+- **Problem:** The checker finds no type error, then the loader refuses the program even when nothing calls the function. Annotating the parameters makes each load. A rewrite sweep on 2026-12-23 hit the first form in 13 programs, the second in 10.
+
+  Refused with `generic tail value could not be lowered`:
+
+  ```xsh
+  pure pick(result) -> Int { if let Ok(n) = result { return n } else { return 0 } }
+  print "x"
+  ```
+
+  Refused with `generic expression is outside the supported parameter projection path`:
+
+  ```xsh
+  proc probe(unused) [env, error] { let _ = env.PATH.pop() }
+  print "x"
+  ```
+
+  Refused with `generic positional splice must target the final rest parameter`:
+
+  ```xsh
+  pure accepts(value) { let _ = value; 0 }
+  pure forward(value) { accepts(@[value]) }
+  print "x"
+  ```
+
+- **Recommendation:** Lower each form as the annotated function is lowered, or refuse it in the checker with a message that names the missing annotation.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
+
+- **Area:** Verifier, inference
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes.rs` and `verify_schemes/`
+- **Problem:** Each program below loads once its parameters, and in the last program also its return type, are annotated.
+
+  Refused with `guard local substitution has no independently checked input evidence`:
+
+  ```xsh
+  pure left(name, other) {
+    if let found = name { if let o = other { f"left {found} {o}" } else { f"left {found}" } } else { "left none" }
+  }
+  print left("a", "b")
+  print left("a", null)
+  ```
+
+  Refused with `wrapper handler error or fallback disagrees with its relationship`:
+
+  ```xsh
+  pure choose(outcome) {
+    let selected = outcome ?? { |_| return 7 }
+    selected
+  }
+  print "x"
+  ```
+
+  Refused with `generic comprehension value disagrees with its item domain`:
+
+  ```xsh
+  pure targets(users) {
+    let targets: List[Str?] = if users.is_empty() { [null] } else { [name for name in users] }
+    targets
+  }
+  print "x"
+  ```
+
+  Refused with `union member type cannot be a member of a union`:
+
+  ```xsh
+  proc count(location) {
+    var count = 0
+    for _ in archive.list(location, .Tar, compression: .Auto)? { count += 1 }
+    Ok(count)
+  }
+  print "x"
+  ```
+
+  Refused with `generic body reads an uninitialized slot`:
+
+  ```xsh
+  pure selected(outcome) { var value = 0; while let Ok(found) = outcome { value += found; break }; value }
+  print "x"
+  ```
+
+  Refused with `generic pattern fallback value disagrees with its result`:
+
+  ```xsh
+  pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
+  print "x"
+  ```
+
+- **Recommendation:** Fix one message at a time; they are separate causes. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Fix with:** root-cause
+- **Effort:** L
+
+### XSH-610 · P3 · Three argument types are refused when an unannotated function is called
+
+- **Area:** Verifier, inference
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, generic call arguments
+- **Problem:** The call is accepted and the loader refuses it. The annotated function loads.
+
+  Refused with `generic call argument has no closed checked type`:
+
+  ```xsh
+  pure count(items) { items.len() }
+  print ${count([].push(3))}
+  ```
+
+  Refused with `generic call argument does not match its checked parameter slot`:
+
+  ```xsh
+  type Port = Int range 1..=65535
+  pure widen(port) { port }
+  let number = 8080
+  if number is Port { print ${widen(number)} }
+  ```
+
+  Refused with `generic type binder disagrees with the checked argument`:
+
+  ```xsh
+  proc label(row) { if row.node == null { print "none" } else { print "some" } }
+  if true {
+    let missing: Str? = null
+    let present: Str? = "sda"
+    label({node: missing})
+    label({node: present})
+  }
+  ```
+
+- **Recommendation:** Give a built list, a narrowed refined value and an optional record field the contract the checker recorded for the argument. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-611 · P3 · Six programs load at the top level and not in a top-level `if`
+
+- **Area:** Verifier, lowering
+- **Where:** Driver-step bindings in `src/runtime/eval/lower.rs` and `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** A `let` inside a block of the entry file takes another path than a global or a proc local. The first four also load as the body of a proc. In a proc the fifth asks for an annotation and the sixth is refused the same way.
+
+  Refused with `temporary module slot has no unique local initializer`:
+
+  ```xsh
+  type C = module { export pure item() -> Int }
+  if true {
+    let modules: List[C] = []
+    for item in modules { print "unreachable" }
+  }
+  ```
+
+  Refused with `ground direct scheme argument has no instantiated producer obligation`:
+
+  ```xsh
+  stream values(value, count) { for _ in range(count) { yield value } }
+  if true {
+    let producer = values("row", 2)
+    for item in producer { print $item }
+  }
+  ```
+
+  Refused with `generic argument temporary is not bound on a unique path to its use`:
+
+  ```xsh
+  pure identity(value) { value }
+  if true {
+    let {text} = {text: "ready"}
+    print ${identity(text)}
+  }
+  ```
+
+  Refused with `checked optional field receiver has no non-null branch proof`:
+
+  ```xsh
+  pure accept(s: Str) -> Bool { s != "" }
+  if true {
+    let x: Str? = "ready"
+    let missing = x == null
+    print ${missing or accept(x)}
+  }
+  ```
+
+  Refused with `ground field producer has no receiver contract`:
+
+  ```xsh
+  if true {
+    let row = {inert: [], typed: [1]}
+    if true { let row = {inert: [], typed: ["a"]}; print ${row.typed.len()} }
+    var changed = {inert: [], typed: [1]}
+    changed = {inert: [], typed: [1, 2]}
+    print ${changed.typed.len()}
+  }
+  ```
+
+  Refused with `ground method has no receiver contract`:
+
+  ```xsh
+  if true {
+    let input: Any = 1
+    let opaque: List[Any] = [].push(input)
+    print ${opaque.len()}
+  }
+  ```
+
+- **Recommendation:** Resolve a block-local driver binding to its initializer as a proc local is resolved. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-612 · P3 · Four calls through a stored function or a module contract are refused at load
+
+- **Area:** Verifier, checker
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
+- **Problem:** In the first program, `wg.xsh` holds `export pure wrap(x) { x }`. The last form is limited to `main`, whose arguments a splice may supply.
+
+  Refused with `ground producer value disagrees with its checked contract`:
+
+  ```xsh
+  use wg
+  type C = module { export pure wrap(x: Int) -> Int }
+  pure need(m: C) -> Int { m.wrap(1) }
+  print ${need(wg)}
+  ```
+
+  Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
+
+  ```xsh
+  pure twice(value: Int) -> Int { value * 2 }
+  pure keep(f, value) { let _ = f(value); f }
+  let alias = keep
+  let doubled = alias(twice, 1)
+  print ${doubled(...{value: 7})}
+  ```
+
+  Refused with `materialized callable has no immutable function reference source`:
+
+  ```xsh
+  type Wide = proc(n: Int) [fs, error] -> Int
+  type Narrow = proc(n: Int) [error] -> Int
+  proc same(n: Int) [error] -> Int { n }
+  type Box = {step: Narrow}
+  let box: Box = {step: same}
+  let wide: Wide = box.step
+  print ${wide(1)}
+  ```
+
+  Refused with `typed call splice has no rest parameter`:
+
+  ```xsh
+  proc main(name: Str) { print $name }
+  let start = main
+  let names = ["a"]
+  start(@names)
+  ```
+
+- **Recommendation:** Materialize a generic export for a module contract passed as an argument, as an annotated `let` does. Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-613 · P3 · A proc that ends in `if`/`else` calls that can fail gets no inferred `error` effect
+
+- **Area:** Checker, effects
+- **Where:** effect inference in `src/sema/check/infer_effects.rs`
+- **Problem:** The loader refuses `work` with `executable operation requires effect error outside its owner contract`. It loads with `[error]` written on `work`, or with only one of the two calls.
+
+  ```xsh
+  error Step = Bad(message: Str)
+  proc step(fail: Bool) { if fail { return Err(Step.Bad("stopped")) } }
+  proc work(flag: Bool) { if flag { step(true) } else { step(false) } }
+  print "x"
+  ```
+
+- **Recommendation:** Give an `if` in tail position the effects of both branch calls. Keep the test that a proc with a declared bound that lacks `error` is refused.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-614 · P3 · A method on a top-level list with no known item type is refused at load
+
+- **Area:** Checker, inference
+- **Where:** empty list bindings in `src/sema/check/local_inference.rs`
+- **Problem:** A top-level `var seen = []` keeps an unknown item type, while the same line in a proc infers `List[Str]`. The loader then refuses the call with `ground method has no registered parameter contract`.
+
+  ```xsh
+  var seen = []
+  seen += ["a"]
+  print ${seen.join(",")}
+  ```
+
+- **Recommendation:** Infer the item type of a top-level binding from its later writes, as a proc does, or ask for an annotation.
+- **Fix with:** design
+- **Effort:** M
+
+### XSH-615 · P3 · `json.write_lines` of a typed list as the last line of a `tempdir` block is refused at load
+
+- **Area:** Verifier
+- **Where:** native calls in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** The loader reports `ground native operation arguments have no matching contract`. `core/tests/data/findutils/regen.xsh` does not load for this reason. The call loads outside the block.
+
+  ```xsh
+  type Row = {name: Str}
+  proc go() {
+    tempdir work {
+      let records: List[Row] = []
+      json.write_lines(p"/dev/null", records)?
+    }
+  }
+  go()
+  ```
+
+- **Recommendation:** Check the arguments of a block's tail call as those of a call statement. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-616 · P4 · `reveal_type` inside a block or a proc is refused as an internal error
+
+- **Area:** Checker, tooling
+- **Where:** `reveal_type` in `src/sema/check` and `src/runtime/eval/lower.rs`
+- **Problem:** `if true { reveal_type(1) }` fails with ``indexed IR could not encode `top_level_boundary_blocker` ``, and `proc go() { reveal_type(1) }` with ``this function cannot be compiled yet: call `reveal_type` ``. The type is still reported.
+- **Recommendation:** Do not lower a program that calls `reveal_type`, or say in the message that the call is for `xsht check` only.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-617 · P4 · An unannotated function with another parameter name is refused without a reason
+
+- **Area:** Diagnostics
+- **Where:** `fit_named_callable` and `name_typed_callable` in `src/sema/check/typed_callable.rs`
+- **Problem:** This program reports `inferred types disagree`. With `pure same(v: Int) -> Int` the message names the cause, that parameter 1 is named `v` and not `n`.
+
+  ```xsh
+  pure both(f: pure(n: Int) -> Int) -> Int { f(1) }
+  pure same(v) { v }
+  print ${both(same)}
+  ```
+
+- **Recommendation:** Report the callable mismatch reason for an unannotated function too.
 - **Fix with:** direct
 - **Effort:** S
 
