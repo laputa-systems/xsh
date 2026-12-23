@@ -5591,7 +5591,6 @@ pub(in crate::runtime::eval) struct FullBuilder {
     source_scheme_callables: Option<Arc<crate::sema::scheme_callable::SchemeCallableTable>>,
     scheme_callable_ids: BTreeMap<crate::sema::types::SchemeCallableId, u32>,
     pending_scheme_callable_values: Vec<Arc<crate::sema::scheme_callable::SchemeCallableRelationship>>,
-    source_function_bodies: Vec<Span>,
     lowered_function_bodies: Vec<Span>,
     strings: FxHashMap<String, IrStringId>,
     bytes: FxHashMap<Vec<u8>, super::IrBytesId>,
@@ -5818,15 +5817,16 @@ impl FullBuilder {
                 return Err(error);
             }
         }
-        builder.finish(sources, crate::symbol::SymbolOwner::new())
+        builder.finish(sources, crate::symbol::SymbolOwner::new(), None)
     }
 
     fn finish(
         mut self,
         sources: Arc<SourceMap>,
         symbols: crate::symbol::SymbolOwner,
+        source_program: Option<&ArenaProgram>,
     ) -> Result<FullProgram, IrBuildError> {
-        self.finish_scheme_callable_values()?;
+        self.finish_scheme_callable_values(source_program)?;
         self.store.shrink_to_fit();
         let mut statement_spans = self.statement_spans;
         statement_spans.resize(self.store.tags.len(), None);
@@ -6013,7 +6013,6 @@ impl FullBuilder {
     ) -> Result<FullProgram, IrBuildError> {
         let mut builder = Self::new(source_id);
         builder.source_scheme_callables = Some(Arc::clone(&declarations.scheme_callables));
-        builder.source_function_bodies = program.arena.function_defs.iter().map(|definition| program.arena.span(program.arena.block(definition.body).span)).collect();
         let selection = super::super::lower::compact_function_selection(program, declarations, scope);
         builder.producer_demand = selection.producer_demand;
         builder.reserve_function_keys(selection.keys)?;
@@ -6140,7 +6139,7 @@ impl FullBuilder {
                 return Err(IrBuildError::format("schema_identity_conflict", None, 0, 0));
             }
         }
-        builder.finish(sources, symbols)
+        builder.finish(sources, symbols, Some(program))
     }
 
     /// Records the contract of every other-unit function an external call of
@@ -26622,6 +26621,28 @@ run true
 
     fn fixture(name: &str, source: &str) -> FullProgram {
         fixture_result(name, source).unwrap()
+    }
+
+    #[test]
+    fn compact_finalization_only_reads_source_spans_for_scheme_targets() {
+        run_with_large_stack(|| {
+            use std::fmt::Write as _;
+            let mut source = String::new();
+            for index in 0..32 {
+                writeln!(source, "pure unused_{index}(value: Int) -> Int {{ value }}").unwrap();
+            }
+            source.push_str("assert unused_0(1) == 1\n");
+            let ground = fixture("scheme-span-ground.xsh", &source);
+            assert!(ground.store.scheme_callable_targets.is_empty());
+            scheme_values::SOURCE_SCHEME_TARGET_SPAN_LOOKUPS.with(|count| assert_eq!(count.get(), 0));
+
+            source.push_str("pure preserve(value) { value }\npure echo(value) { value }\n");
+            source.push_str("let operations = [preserve, echo]\nassert operations[0](42) == 42\n");
+            let quantified = fixture("scheme-span-quantified.xsh", &source);
+            let targets = quantified.store.scheme_callable_targets.len();
+            assert!(targets > 0 && targets < 32);
+            scheme_values::SOURCE_SCHEME_TARGET_SPAN_LOOKUPS.with(|count| assert_eq!(count.get(), targets));
+        });
     }
 
     #[test]
