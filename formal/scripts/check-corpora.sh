@@ -11,6 +11,7 @@ corpora=(
   ApplicationProvenanceCases
   ArithCases
   AuthoredCallableCases
+  AuthoredTailCases
   CleanupOrderCases
   CleanupPolicyCases
   ContextualResultCases
