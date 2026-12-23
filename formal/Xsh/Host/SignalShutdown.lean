@@ -165,8 +165,8 @@ structure State where
 def defaultEnding (signal : HookName) : Ending :=
   if signal.cancels then .canceled else .signalStatus signal.number
 
-/-- The ending a hook chooses. `decided` is the success the script's outcome
-was decided as before the signal, if it was. -/
+/-- The ending a hook chooses. `decided` is the ending the script selected
+before the signal, if it had selected one. -/
 def hookEnding (signal : HookName) (decided : Option Ending) : HookResult → Ending
   | .failed => .hookFailed
   | .exit status _ =>
@@ -268,6 +268,35 @@ example : decidedCleanupWaitEnds (run {} [.decide .runtimeFailure, .arrive .term
 example : decidedCleanupWaitEnds (run {} [.decide .runtimeFailure, .arrive .int, .arrive .term]).1 = true := by decide
 example : decidedCleanupWaitEnds (run {} [.decide .success, .arrive .term]).1 = false := by decide
 example : decidedCleanupWaitEnds (run {} [.arrive .int]).1 = true := by decide
+
+/-- The native cleanup regression reads these rows from the same literal. -/
+def decidedCleanupFixture : String := r#"INT success 1 continued 0
+INT success 2 interrupted 3
+INT failure 1 continued 3
+INT failure 2 interrupted 3
+TERM success 1 continued 0
+TERM success 2 interrupted 3
+TERM failure 1 continued 3
+TERM failure 2 interrupted 3
+"#
+
+private def decidedCleanupRow (name : String) (signal : HookName) (ending : Ending)
+    (count : Nat) : String :=
+  let state := (run {} ([.decide ending, .arrive signal] ++
+    (if count = 2 then [.arrive signal] else []))).1
+  let outcome := if decidedCleanupWaitEnds state then "interrupted" else "continued"
+  let status := (finalEnding (step state .checkpoint).1 ending false).code
+  let endingName := if ending.isFailure then "failure" else "success"
+  s!"{name} {endingName} {count} {outcome} {status}\n"
+
+set_option maxRecDepth 2048 in
+theorem decided_cleanup_native_fixture :
+    (["INT", "TERM"].zip [.int, .term]).foldl (fun rows (name, signal) =>
+      [.success, .runtimeFailure].foldl (fun rows ending =>
+        [1, 2].foldl (fun rows count =>
+          rows ++ decidedCleanupRow name signal ending count) rows) rows) "" =
+      decidedCleanupFixture := by decide
+
 
 /-- Whether remaining cleanup follows the error path and runs `errdefer` actions.
 A hook can require error cleanup while still explicitly choosing the exit status. -/

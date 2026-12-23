@@ -508,11 +508,23 @@ print "decided"
 }
 
 test test_failure_cleanup_waits_for_one_signal_but_not_two { |ctx|
+  let fixture = fp"{ctx.core_dir.parent()}/formal/Xsh/Host/SignalShutdown.lean".read_text()?
+  let opening = fixture.split("r#\"")
+  assert opening.len() == 2
+  let closing = opening[1].split("\"#")
+  assert closing.len() == 2
+  let rows = closing[0].split("\n")
+  assert rows.len() == 9 and rows[8] == ""
   for signal in ["INT", "TERM"] {
     for in_main in [false, true] {
-      for failure in [false, true] {
+      for ending_kind in ["success", "runtime", "propagated"] {
+        let failure = ending_kind != "success"
         let trigger = if failure { "errdefer" } else { "defer" }
-        let ending = if failure { "run false\n" } else { "print \"decided\"\n" }
+        let ending = match ending_kind {
+          "success" => "print \"decided\"\n"
+          "runtime" => "run false\n"
+          else => if in_main { "return Err(error.failure(\"primary-failure\"))\n" } else { "let failed: Result[Unit] = Err(error.failure(\"primary-failure\"))\nfailed?\n" }
+        }
         for count in [1, 2] {
           # The foreground command delivers the signals while its parent is
           # waiting for it. With one signal it must be allowed to finish.
@@ -520,23 +532,83 @@ test test_failure_cleanup_waits_for_one_signal_but_not_two { |ctx|
 """
           let body = trigger + " {\n" + wait_source.replace("SIGNAL", with: signal).replace("COUNT", with: f"{count}")
             + "print \"wait-complete\"\n}\n" + ending
-          let source = if in_main { "proc main() [process, error] {\n" + body + "}\n" } else { body }
-          let label = f"signal={signal} main={in_main} failure={failure} count={count}"
-          let ran = test.run_xsh(ctx, source:)?
-          let expected = (if failure { "" } else { "decided\n" })
-            + (if count == 1 { "wait-complete\n" } else { "" })
-          assert ran.stdout == expected, f"{label}: stdout={ran.stdout} stderr={ran.stderr}"
-          assert ran.status == (if failure or count == 2 { 3 } else { 0 }), label
-          if failure {
-            assert "`false` exited 1" in ran.stderr, f"{label}: {ran.stderr}"
-          }
-          if count == 1 {
-            if failure {
-              assert ! ("cleanup error" in ran.stderr), f"{label}: {ran.stderr}"
+          let signature = if ending_kind == "propagated" { "proc main() [process, error] -> Result[Unit] {\n" } else { "proc main() [process, error] {\n" }
+          let source = if in_main { signature + body + "}\n" } else { body }
+          for frames in [false, true] {
+            let label = f"signal={signal} main={in_main} ending={ending_kind} count={count} frames={frames}"
+            let xsh = ctx.xsh_bin
+            let script = test.temp_file(ctx, name: "cleanup.xsh", contents: bytes.from_text(source))?
+            let ran = if frames {
+              run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
             } else {
-              assert ran.stderr == "", f"{label}: {ran.stderr}"
+              run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+            }
+            let status = ran.status.shell_code()?
+            let continued = ran.stdout.ends_with("wait-complete\n")
+            let expected = (if failure { "" } else { "decided\n" })
+              + (if continued { "wait-complete\n" } else { "" })
+            assert ran.stdout == expected, f"{label}: stdout={ran.stdout} stderr={ran.stderr}"
+            let model_ending = if failure { "failure" } else { "success" }
+            let model_wait = if continued { "continued" } else { "interrupted" }
+            assert f"{signal} {model_ending} {count} {model_wait} {status}" in rows, label
+            if ending_kind == "runtime" {
+              assert "`false` exited 1" in ran.stderr, f"{label}: {ran.stderr}"
+            } else if ending_kind == "propagated" {
+              if in_main and count == 2 {
+                assert "canceled" in ran.stderr, f"{label}: {ran.stderr}"
+              } else {
+                assert "primary-failure" in ran.stderr, f"{label}: {ran.stderr}"
+              }
+            }
+            if count == 1 {
+              if failure {
+                assert ! ("cleanup error" in ran.stderr), f"{label}: {ran.stderr}"
+              } else {
+                assert ran.stderr == "", f"{label}: {ran.stderr}"
+              }
             }
           }
+        }
+      }
+    }
+  }
+}
+
+test test_failure_cleanup_preserves_earlier_signal_and_armed_hook { |ctx|
+  for signal in ["INT", "TERM"] {
+    let prior = r"""errdefer {
+  run sleep 0.05
+  print "errcleanup"
+}
+run sh -c r"kill -SIGNAL $PPID; sleep 2"
+run false
+""".replace("SIGNAL", with: signal)
+    let hooked = r"""on SIGNAL [io] { print "hook" }
+errdefer {
+  run sh -c r"kill -SIGNAL $PPID; sleep 0.3"
+  print "wait-complete"
+}
+run false
+""".replace("SIGNAL", with: signal)
+    for frames in [false, true] {
+      for before in [false, true] {
+        let source = if before { prior } else { hooked }
+        let script = test.temp_file(ctx, name: "signal-cleanup.xsh", contents: bytes.from_text(source))?
+        let xsh = ctx.xsh_bin
+        let ran = if frames {
+          run.capture --text XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+        } else {
+          run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+        }
+        assert ran.status.shell_code()? == 3, ran.stderr
+        assert ! ("cleanup error" in ran.stderr), ran.stderr
+        if before {
+          assert ran.stdout == "errcleanup\n", ran.stdout
+          assert "canceled" in ran.stderr, ran.stderr
+          assert ! ("`false` exited 1" in ran.stderr), ran.stderr
+        } else {
+          assert ran.stdout == "hook\nwait-complete\n", ran.stdout
+          assert "`false` exited 1" in ran.stderr, ran.stderr
         }
       }
     }
