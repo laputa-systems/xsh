@@ -102,10 +102,16 @@ export proc data() -> Result[Str, Error] {
   fp"{path.parent()}/asset.txt".read_text()
 }
 """)
-  raw.write("""##! Non-UTF-8 file name.
+  let raw_write = raw.write("""##! Non-UTF-8 file name.
 ## Origin as native bytes.
 export pure own() -> Path? { module.path() }
 """)
+  let raw_flag: List[Str] = if let Err(failure) = raw_write {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    []
+  } else {
+    ["raw"]
+  }
   fp"{lib}/alias.xsh".symlink(to: p"helper.xsh")
   let asset = fp"{lib}/asset.txt"
   asset.write("first")
@@ -125,29 +131,31 @@ let nested_file = fp"{lib}/nested.xsh"
 let raw_file = bytes.concat([lib.bytes(), b"/raw\xff.xsh"]) as Path
 let dynamic = module.load(helper_file)?.require(Origin)?
 let alias = module.load(fp"{lib}/alias.xsh")?.require(Origin)?
-let raw = module.load(raw_file)?.require(Raw)?
 assert helper.own() == helper_file
 assert alias_probe.own() == helper_file
 assert dynamic.own() == helper_file
 assert alias.own() == helper_file
 assert helper.nested_path() == nested_file
 assert dynamic.nested_path() == nested_file
-assert raw.own() == raw_file
+if args.len() > 1 {
+  let raw = module.load(raw_file)?.require(Raw)?
+  assert raw.own() == raw_file
+}
 assert module.path() == process.script_path()?.resolve()?
 print helper.data()?
 print dynamic.data()?
 print alias.data()?
 """)
   let cache = fp"{root}/cache"
-  let direct = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script $lib
-  let cold = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache ${ctx.xsh_bin} $script $lib
+  let direct = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script $lib @raw_flag
+  let cold = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache ${ctx.xsh_bin} $script $lib @raw_flag
   assert direct.status.exited_with(0), direct.stderr
   assert cold.status.exited_with(0), cold.stderr
   assert direct.stdout == "first\nfirst\nfirst\n", direct.stdout
   assert cold.stdout == direct.stdout, cold.stdout
   asset.write("second")
   let receipt = fp"{root}/warm.jsonl"
-  let warm = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache XSH_PREPARED_CACHE_RECEIPT=$receipt ${ctx.xsh_bin} $script $lib
+  let warm = run.capture --text XSH_MODULE_PATH=$lib XSH_PREPARED_CACHE=$cache XSH_PREPARED_CACHE_RECEIPT=$receipt ${ctx.xsh_bin} $script $lib @raw_flag
   assert warm.status.exited_with(0), warm.stderr
   assert warm.stdout == "second\nsecond\nsecond\n", warm.stdout
   let lines = receipt.read_lines()?
@@ -156,10 +164,10 @@ print alias.data()?
   assert observed.entry.lookup == "hit", lines[0]
   let hits = observed.modules.hit + observed.modules.hit_checked
   assert hits == 1, lines[0]
-  assert hits + observed.modules.miss + observed.modules.rejected + observed.modules.disabled == 2, lines[0]
+  assert hits + observed.modules.miss + observed.modules.rejected + observed.modules.disabled == 1 + raw_flag.len(), lines[0]
 
   let relative_output = fp"{root}/relative-origin.txt"
-  let relative = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, "./entry.xsh", lib], cwd: root, env: {XSH_MODULE_PATH: lib, XSH_PREPARED_CACHE: "off"}, stdout: relative_output)
+  let relative = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, "./entry.xsh", lib, @raw_flag], cwd: root, env: {XSH_MODULE_PATH: lib, XSH_PREPARED_CACHE: "off"}, stdout: relative_output)
   assert process.run(relative)?.exited_with(0)
   assert relative_output.read_text()? == warm.stdout
 }
