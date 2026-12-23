@@ -1285,13 +1285,16 @@ mod tests {
         assert_eq!(main.binding, registry.binding);
     }
 
-    /// The type as a script writes it, with the fields of its records.
-    fn spelled(ty: &super::Type) -> String {
+    /// The type as a script writes it. A record needs a name there, so its
+    /// declaration is added to `declared`.
+    fn spelled(ty: &super::Type, declared: &mut String) -> String {
         match ty {
-            super::Type::List(element) => format!("List[{}]", spelled(element)),
+            super::Type::List(element) => format!("List[{}]", spelled(element, declared)),
             super::Type::Record(fields) => {
-                let fields: Vec<_> = fields.iter().map(|(name, ty)| format!("{name}: {}", spelled(ty))).collect();
-                format!("{{{}}}", fields.join(", "))
+                let fields: Vec<_> = fields.iter().map(|(name, ty)| format!("{name}: {}", spelled(ty, declared))).collect();
+                let name = format!("Row{}", declared.lines().count());
+                declared.push_str(&format!("type {name} = {{{}}}\n", fields.join(", ")));
+                name
             }
             ty => ty.to_string(),
         }
@@ -1357,6 +1360,7 @@ mod tests {
                         .iter()
                         .filter(|param| !param.defaulted)
                         .collect::<Vec<_>>();
+                    let mut declared = String::new();
                     let params = required
                         .iter()
                         .enumerate()
@@ -1365,7 +1369,7 @@ mod tests {
                                 super::Type::Union(members) => &members[0],
                                 ty => ty,
                             };
-                            format!(", a{index}: {}", spelled(ty))
+                            format!(", a{index}: {}", spelled(ty, &mut declared))
                         })
                         .collect::<String>();
                     let args = required
@@ -1379,7 +1383,7 @@ mod tests {
                         .join(", ");
                     let probe = |effects: Vec<&str>| {
                         format!(
-                            "proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
+                            "{declared}proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
                             effects.join(", "),
                             method.name
                         )
