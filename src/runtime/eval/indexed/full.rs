@@ -9723,11 +9723,17 @@ impl<'a> FullDecoder<'a> {
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
                 || tag == FullTag::ExprField && (self.store.wrapper_site(self.owner, index as u32)?.is_some()
                     || self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok())
+                || tag == FullTag::ExprResultFallback && self.store.wrapper_site(self.owner, index as u32)?.is_some()
                 || binding_dependent_value || binding_dependent_index || scheduled_binary || scheduled_factory
             { schema::InPlaceClass::Scheduled } else { tag.in_place_class() };
             let looping = matches!(tag, FullTag::StmtWhile | FullTag::StmtWhileBool | FullTag::StmtPatternWhile | FullTag::StmtFor
                 | FullTag::StmtForRecord | FullTag::StmtForStrLines | FullTag::StmtScanLines | FullTag::StmtScanBytes | FullTag::StmtLoop);
-            if tag.kind() == schema::InstructionKind::Stmt {
+            if tag == FullTag::ExprValueBlock && self.gives_single_value(index)? {
+                let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
+                proof.borrow_mut().enter_value_block(index, immediate);
+            } else if tag == FullTag::StmtValue && proof.borrow().entering_block_value() {
+                proof.borrow_mut().enter(index, tag.kind(), schema::InPlaceClass::Operands, true, false, false);
+            } else if tag.kind() == schema::InstructionKind::Stmt {
                 let row = if !proof.borrow().entering_driven_body() {
                     None
                 } else if tag != FullTag::StmtReturn && self.store.resource_transfers.get(index).copied().unwrap_or(true) {
@@ -9755,6 +9761,19 @@ impl<'a> FullDecoder<'a> {
             }
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
+    }
+
+    /// Whether the block at `index` is one statement that gives its value and
+    /// moves no resource out of the block, so evaluating the value is
+    /// evaluating the block.
+    fn gives_single_value(&self, index: usize) -> Result<bool, IrVerifyError> {
+        let schema::ExprView::ValueBlock { mut body, .. } = self.expression_view(index)? else {
+            unreachable!("value block tag and generated view disagree")
+        };
+        if body.len() != 1 { return Ok(false); }
+        let Some(statement) = body.next().transpose()? else { return Ok(false) };
+        let statement = statement.raw() as usize;
+        Ok(self.store.tags.get(statement) == Some(&FullTag::StmtValue) && self.store.resource_transfers.get(statement) == Some(&false))
     }
 
     /// The row the immediate driver runs for a statement it may admit, with
@@ -17732,7 +17751,8 @@ impl<'a> FullDecoder<'a> {
                     match self.checked_pattern_view(pattern.raw())? {
                         schema::PatternView::Type { ty, .. } => tested.push(TestedType::Semantic(ty.id)),
                         schema::PatternView::Facet { facet, result_wrapped: false } => tested.push(TestedType::ErrorFacet(facet)),
-                        schema::PatternView::ErrorTest { family, variant, fields } if family != Name::PROCESS_ERROR && fields.len() == 0 =>
+                        // A field pattern can refuse a value of the variant, so only acceptance says something about it.
+                        schema::PatternView::ErrorTest { family, variant, fields } if family != Name::PROCESS_ERROR && (fields.len() == 0 || yes == when_true) =>
                             tested.push(TestedType::ErrorVariant { family, variant }),
                         schema::PatternView::Alternation { mut patterns } => {
                             for alternative in &mut patterns {
@@ -41135,6 +41155,7 @@ pure with_call(value: Int) -> Int { return leaf() - value * 2 }
 pure short_circuit(left: Bool, right: Bool) -> Bool { return left and right }
 pure selected(flag: Bool) -> Int { return if flag { 1 } else { 2 } }
 pure selected_call(flag: Bool) -> Int { return if flag { leaf() } else { 2 } }
+pure two_statements(flag: Bool) -> Int { return if flag { let one = 1; one } else { 2 } }
 pure aggregate() -> List[Int] { return [leaf(), 3] }
 pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
 "#;
@@ -41143,7 +41164,13 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
         let marks = program.store.in_place.get().expect("verification installs marks");
         let selected = function_instruction_indices(&program, "selected", FullTag::ExprIf);
         assert_eq!(selected.len(), 1);
-        assert!(!marks[selected[0]]);
+        assert!(marks[selected[0]], "blocks that only give a value are operands");
+        for block in function_instruction_indices(&program, "selected", FullTag::ExprValueBlock) {
+            assert!(marks[block]);
+        }
+        let two_statements = function_instruction_indices(&program, "two_statements", FullTag::ExprIf);
+        assert_eq!(two_statements.len(), 1);
+        assert!(!marks[two_statements[0]], "a block that binds a name runs in a scope of its own");
         let selected_call =
             function_instruction_indices(&program, "selected_call", FullTag::ExprIf);
         assert_eq!(selected_call.len(), 1);
@@ -41902,6 +41929,24 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
             forged.store.in_place.take();
             assert!(FullVerifier::verify(&forged).is_err(), "an immediate branch body belongs to its owner");
             assert!(forged.store.in_place.get().is_none());
+        });
+    }
+
+    #[test]
+    fn loops_over_an_inferred_parameter_run_on_rows() {
+        run_with_large_stack(|| {
+            let program = fixture("inferred-loop-rows.xsh", "pure nulls(values) {\n  var count = 0\n  for v in values { if v == null { count += 1 } }\n  count\n}\n\
+pure total(values) {\n  var sum = 0\n  for v in values { sum += v * 2 }\n  sum\n}\n\
+let optional: List[Int?] = [1, null]\nlet none = nulls(optional) + nulls([\"a\"])\nlet sum = total([1, 2])\n");
+            FullVerifier::verify(&program).unwrap();
+            let marks = program.store.in_place.get().unwrap();
+            for (function, tag) in [("nulls", FullTag::StmtIf), ("total", FullTag::StmtAssign)] {
+                let statements = function_instruction_indices(&program, function, tag);
+                assert_eq!(statements.len(), 1, "{function}");
+                let body = statement_blocks_of(&program, statements[0]);
+                assert!(body.iter().any(|&block| marks.immediate.admits(block)), "the loop body of `{function}` binds no temporaries");
+                assert!(function_instruction_indices(&program, function, FullTag::ExprValueBlock).is_empty(), "{function}");
+            }
         });
     }
 
@@ -46301,6 +46346,7 @@ assert open_bool.extra == 9
     #[test]
     fn generic_named_record_constructors_reject_forged_nominal_and_actual_field_evidence() {
         run_with_large_stack(|| {
+            let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
             let program = fixture("generic-named-record-constructor-proof.xsh", r#"
 nominal type Left = {value: Int}
 nominal type Right = {value: Int}
