@@ -108,7 +108,7 @@ for name in "${corpora[@]}"; do
 done
 
 # These finite models emit native tests, not Rust-read corpora.
-for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-splice MapLiteralCases:test-map-literal ListAccessCases:test-list-access; do
+for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-splice MapLiteralCases:test-map-literal ListAccessCases:test-list-access RecordUpdateCases:test-record-update; do
   name=${entry%%:*}
   native=${entry#*:}
   generated="$tmp/$name.xsh"
@@ -133,7 +133,7 @@ for script in scripts/*Cases.lean; do
   if [[ "$name" == SpecCases ]]; then
     (cd "$repo_root" && TMPDIR="$repo_root/.work/tmp" LAKE_CACHE_DIR="$repo_root/.work/lake-cache" \
       lake --dir="$repo_root/.work" --file="$repo_root/formal/lakefile.toml" exe spec-cases --check) || status=1
-  elif [[ "$name" == ListExecutionCases || "$name" == ListSpliceCases || "$name" == MapLiteralCases || "$name" == ListAccessCases ]]; then
+  elif [[ "$name" == ListExecutionCases || "$name" == ListSpliceCases || "$name" == MapLiteralCases || "$name" == ListAccessCases || "$name" == RecordUpdateCases ]]; then
     continue # The native generator was checked above.
   elif grep -q '^def main' "$script" && [[ " ${corpora[*]} " != *" $name "* ]]; then
     printf 'corpus script %s is not checked: add it to formal/scripts/check-corpora.sh\n' "$script" >&2
