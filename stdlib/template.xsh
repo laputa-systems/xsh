@@ -221,15 +221,17 @@ pure lex_action(source: Str, open: Int, start: Int) -> Result[Action] {
       }
       let digits = source.byte_slice(index, end - index)
       let negative = byte == 45
-      let magnitude = if negative { digits.byte_slice(1) } else { digits }
-      match magnitude.parse_int_decimal() {
-        Ok(value) => {
-          let number = if negative { 0 - value } else { value }
+      let leading_zero = negative and end - index > 2 and byte_of(source, index + 1) == 48
+      if ! leading_zero {
+        # The magnitude of the minimum Int does not itself fit in an Int.
+        let parsed = if negative { digits.parse_int() } else { digits.parse_int_decimal() }
+        if let Ok(number) = parsed {
           toks += [{kind: "int", text: digits, num: number, pos: index}]
+          index = end
+          continue
         }
-        Err(_) => return Err(syntax_error(source, index, f"invalid number `{digits}`"))
       }
-      index = end
+      return Err(syntax_error(source, index, f"invalid number `{digits}`"))
     } else if is_ident_byte(byte) {
       var end = index + 1
       while end < n and is_ident_byte(byte_of(source, end)) {
