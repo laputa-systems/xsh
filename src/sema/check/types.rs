@@ -624,6 +624,7 @@ impl Checker {
                 }
                 _ => None,
             };
+            let general_error = matches!((expected, actual), (Type::ErrorFamily(_), Type::Error));
             let (expected, actual) = self.mismatch_labels(expected, actual);
             let mut unmet_exports = unmet_exports.into_iter();
             // A branching expression takes the type of a branch, and each
@@ -669,6 +670,11 @@ impl Checker {
             }
             for reason in unmet_exports {
                 diagnostic = diagnostic.with_note(reason);
+            }
+            if general_error {
+                diagnostic = diagnostic.with_note(format!(
+                    "`Err(e)` binds the general `Error`, which may come from any family; take an `Error` here and match its variants with an `else =>` arm, or match `Err({expected}.Variant {{..}})` on the Result itself"
+                ));
             }
             self.diagnostics.push(diagnostic);
         } else {

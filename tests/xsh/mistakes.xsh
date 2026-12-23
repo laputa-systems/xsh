@@ -729,6 +729,23 @@ print "ready"
       fix: "",
     },
     {
+      name: "general_error_passed_as_a_family",
+      source: r"""error StockError = Empty | Closed
+pure why(e: StockError) -> Str { e.message }
+proc lookup(name: Str) -> Result[Str] {
+  return Err(StockError.Empty("no name")) if name == ""
+  Ok(name)
+}
+match lookup("bolt") {
+  Ok(v) => print $v
+  Err(e) => print ${why(e)}
+}
+""",
+      code: "check.type-mismatch",
+      cause: "match `Err(StockError.Variant {..})` on the Result itself",
+      fix: "",
+    },
+    {
       name: "module_function_typo",
       source: r"""let here = fs.cwdd()?
 print $here
