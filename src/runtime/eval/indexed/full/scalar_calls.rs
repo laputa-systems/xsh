@@ -1384,7 +1384,9 @@ impl<'a> BodyCompiler<'a> {
                 {
                     return None;
                 }
-                self.needs_frame_for_observation = true;
+                // A checked ordinary Int/Bool inline body can emit its own
+                // statement hits. Other call layouts keep their old fallback.
+                self.needs_frame_for_observation |= !self.scalar_bool_coverage;
                 let mut callee_slots = SmallVec::<[(usize, u8, ExprKind); 4]>::new();
                 for (arg_idx, (arg, param_kind)) in args.zip(target_header.param_kinds.iter()).enumerate() {
                     let CallArgView::Single(arg_expr) = arg.ok()? else { return None; };
@@ -1454,6 +1456,11 @@ impl<'a> BodyCompiler<'a> {
                 StmtView::LetBool { slot, value } => (slot, value.raw()),
                 _ => return None,
             };
+            if self.scalar_bool_coverage {
+                if let Some(span) = execution.statement_span(stmt) {
+                    ops.push(IntBoolOp::HitStatement(span));
+                }
+            }
             let kind = self.compile_expr(execution, value, ops, remaining)?;
             let local = self.alloc_local()?;
             ops.push(IntBoolOp::StoreLocal(local));
@@ -1467,6 +1474,11 @@ impl<'a> BodyCompiler<'a> {
             StmtView::Return { value } | StmtView::Value { value } => value.raw(),
             _ => return None,
         };
+        if self.scalar_bool_coverage {
+            if let Some(span) = execution.statement_span(last) {
+                ops.push(IntBoolOp::HitStatement(span));
+            }
+        }
         self.compile_expr(execution, value, ops, remaining)
     }
 }
@@ -1832,10 +1844,15 @@ fn compile_body(
     if (result_kind == ExprKind::Bool) != expected_return_bool {
         return None;
     }
-    // Only already-admitted ground Int/Bool expression plans can observe
-    // selection and short circuits. Other value blocks, nested calls and
-    // methods still need frames. Preserve the short-circuit-only admission.
-    let needs_frame_for_observation = compiler.needs_frame_for_observation
+    // Only already-admitted ordinary Int/Bool straight-line inline calls
+    // can count their own statements. Mixed decisions, value blocks and
+    // method sites retain the existing frame fallback until qualified.
+    let has_inline_calls = compiler.call_sites.iter().any(|site| matches!(site, ScalarSite::Call(_)));
+    let needs_frame_for_inline_calls = has_inline_calls && (
+        !scalar_bool_coverage || compiler.has_short_circuit || compiler.has_if_expr || compiler.has_value_block
+            || compiler.call_sites.iter().any(|site| !matches!(site, ScalarSite::Call(_)))
+    );
+    let needs_frame_for_observation = compiler.needs_frame_for_observation || needs_frame_for_inline_calls
         || if compiler.has_if_expr {
             !scalar_bool_coverage || compiler.has_uncovered_value_block || !compiler.call_sites.is_empty()
         } else {
@@ -3703,6 +3720,165 @@ print "unreached"
                         && event.source_span.and_then(|span| program.sources.span_text(span)).is_some_and(|text| text.contains("print \"unreached\""))
                 }));
             }
+        });
+    }
+
+    #[test]
+    fn covered_straight_line_inline_calls_keep_scalar_route() {
+        use crate::runtime::eval::SiteKind;
+        run_with_large_stack(|| {
+            let source = r#"pure leaf(value: Int) -> Int {
+  let bumped = value + 1
+  bumped * 2
+}
+pure middle(value: Int) -> Int {
+  let first = leaf(value)
+  leaf(first)
+}
+pure outer_line(value: Int) -> Int {
+  let result = middle(value)
+  result + 3
+}
+pure predicate(value: Int) -> Bool { value > 0 }
+pure bool_wrapper(value: Int) -> Bool { predicate(value) == true }
+pure method_leaf(value: Int) -> Int { value + 1 }
+pure mixed(value: Int) -> Int { method_leaf(value).bit_or(0) }
+assert outer_line(3) == 21
+assert outer_line(4) == 25
+assert bool_wrapper(1) == true
+assert bool_wrapper(-1) == false
+assert mixed(3) == 4
+"#;
+            let program = Arc::new(checked_program("covered-inline-straight-line.xsh", source));
+            let run = |force_frames, coverage| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_profiling();
+                if coverage { evaluator = evaluator.with_coverage(); }
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                for step in 0..program.driver_step_count().unwrap() {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").expect("checked scalar result");
+                }
+                let mut profile = *evaluator.profile.take().expect("profile state");
+                profile.finish();
+                let sites = profile.sites.iter().filter(|site| site.key.kind == SiteKind::Pure)
+                    .filter_map(|site| {
+                        let definition = evaluator.sources.span_text(site.key.definition?)?;
+                        Some((definition.to_owned(), site.calls, site.scalar_plan_calls))
+                    }).collect::<Vec<_>>();
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                (trace, sites)
+            };
+            let frames = run(true, true);
+            let covered = run(false, true);
+            let plain = run(false, false);
+            assert_eq!(covered.0, frames.0);
+            assert!(plain.0.iter().all(|event| !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })));
+            let route = |sites: &[(String, u64, u64)], name: &str| sites.iter()
+                .filter(|(definition, _, _)| definition.starts_with(&format!("pure {name}(")))
+                .fold((0, 0), |(calls, scalar), (_, c, s)| (calls + c, scalar + s));
+            for (name, calls) in [("outer_line", 2), ("middle", 2), ("leaf", 4), ("bool_wrapper", 2), ("predicate", 2)] {
+                assert_eq!(route(&covered.1, name), (calls, calls), "{name}");
+                assert_eq!(route(&plain.1, name), (calls, calls), "{name}");
+                assert_eq!(route(&frames.1, name), (calls, 0), "{name}");
+            }
+            assert_eq!(route(&covered.1, "mixed"), (1, 0), "mixed call/method remains on frames");
+            assert_eq!(route(&plain.1, "mixed"), (1, 1));
+            assert_eq!(route(&frames.1, "mixed"), (1, 0));
+            let hits = |text: &str| covered.0.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: None } = &event.payload else { return None; };
+                (program.sources.span_text(event.source_span?)?.trim() == text).then_some(*count)
+            }).sum::<u64>();
+            assert_eq!(hits("let bumped = value + 1"), 4);
+            assert_eq!(hits("bumped * 2"), 4);
+            assert_eq!(hits("let first = leaf(value)"), 2);
+            assert_eq!(hits("leaf(first)"), 2);
+        });
+    }
+
+    #[test]
+    fn failed_covered_inline_call_discards_nested_hits_before_frames() {
+        run_with_large_stack(|| {
+            let source = r#"pure inner_fault(value: Int) -> Int {
+  let before = value + 1
+  let bad = before / value
+  let after = bad + 3
+  after
+}
+pure outer_fault(value: Int) -> Int {
+  let first = value + 1
+  let nested = inner_fault(value)
+  nested + first
+}
+let _ = outer_fault(0)
+print "unreached"
+"#;
+            let program = Arc::new(checked_program("covered-inline-call-fault.xsh", source));
+            let _symbols = program.symbol_owner().enter();
+            let mut attempted = 0;
+            for step in 0..program.driver_step_count().unwrap() {
+                let caller = program.driver_step_view(step).unwrap().execution().unwrap();
+                for instruction in caller.instruction_range.clone() {
+                    let Some(plan) = caller.scalar_call(instruction as u32) else { continue; };
+                    if !program.sources.span_text(plan.definition_span).unwrap().starts_with("pure outer_fault(") { continue; }
+                    assert!(!plan.needs_frame_for_observation);
+                    let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                        .with_tracing().with_coverage();
+                    assert!(plan.header.captures.is_empty()
+                        || plan.header.script_argument_word.is_some_and(|word| evaluator.script_arguments.matches_word(word)));
+                    let site = ScalarCallSite { function: plan.function, definition_span: plan.definition_span, call_span: plan.call_span };
+                    let result = evaluator.observe_scalar_plan(
+                        caller.sources(), site, (&plan.statement_spans, plan.needs_frame_for_observation), |recorder| {
+                            attempted += 1;
+                            let result = plan.evaluate_direct_observed(caller.program(), &[], recorder);
+                            assert_eq!(result.as_ref().expect_err("nested divide by zero").kind, "division-by-zero");
+                            let hits = recorder.coverage_events().iter().filter_map(|event| match event {
+                                crate::runtime::eval::profile::ScalarCoverageEvent::Statement(span) =>
+                                    program.sources.span_text(*span).map(str::trim),
+                                _ => None,
+                            }).collect::<Vec<_>>();
+                            assert_eq!(hits, ["let before = value + 1", "let bad = before / value"]);
+                            result
+                        },
+                    );
+                    assert_eq!(result.expect_err("observer returns speculative fault").kind, "division-by-zero");
+                    assert!(evaluator.take_trace_events().iter().all(|event|
+                        !matches!(&event.payload, crate::trace::TracePayload::Coverage { .. })
+                            && !matches!(event.kind, crate::trace::TraceKind::PureEnter | crate::trace::TraceKind::PureExit)));
+                }
+            }
+            assert_eq!(attempted, 1);
+            let run = |force_frames| {
+                let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone())
+                    .with_tracing().with_coverage();
+                evaluator.force_frames = force_frames;
+                evaluator.indexed_program = Some(Arc::clone(&program));
+                let result = (0..program.driver_step_count().unwrap()).try_for_each(|step| {
+                    evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0))
+                        .expect("indexed driver step").map(|_| ())
+                });
+                let error = result.expect_err("nested division fails");
+                assert_eq!(error.kind, "division-by-zero");
+                let trace = evaluator.take_trace_events().into_iter().map(|mut event| {
+                    event.timing = Default::default();
+                    event
+                }).collect::<Vec<_>>();
+                ((error.kind.clone(), error.message.clone(), error.span), evaluator.pending_traceback.clone(), trace)
+            };
+            let frames = run(true);
+            assert_eq!(run(false), frames);
+            let hits = |text: &str| frames.2.iter().filter_map(|event| {
+                let crate::trace::TracePayload::Coverage { count, outcome: None } = &event.payload else { return None; };
+                (program.sources.span_text(event.source_span?)?.trim() == text).then_some(*count)
+            }).sum::<u64>();
+            assert_eq!(hits("let before = value + 1"), 1);
+            assert_eq!(hits("let bad = before / value"), 1);
+            assert_eq!(hits("let after = bad + 3"), 0);
+            assert_eq!(hits("print \"unreached\""), 0);
         });
     }
 
