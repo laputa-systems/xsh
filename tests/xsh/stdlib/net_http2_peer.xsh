@@ -72,13 +72,13 @@ proc read_frame(conn: TcpConnection) [net, error] -> Result[Frame?] {
   let size = bytes.unpack_be(head, 4)? / 256
   let payload = if size == 0 { b"" } else { read_exactly(conn, size)? }
   return Ok(null) when payload == null
-  let frame: Frame = Frame(
+  let found: Frame = Frame(
     kind: bytes.unpack_be(head, 1, 3)?,
     flags: bytes.unpack_be(head, 1, 4)?,
     id: bytes.unpack_be(head, 4, 5)?,
     payload:,
   )
-  Ok(frame)
+  Ok(found)
 }
 
 # Reads until a ping comes back, the end of stream 1, or the end of the
