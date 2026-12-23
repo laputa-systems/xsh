@@ -907,7 +907,7 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-619 · P2 · `xsht check` panics on two unannotated functions that call each other's result
+### XSH-619 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
 
 - **Area:** Checker
 - **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
