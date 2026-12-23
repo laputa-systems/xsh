@@ -654,14 +654,24 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             ArenaExprKind::Field { base, name } => Some((base, name, false)),
             // An explicit Result hop must propagate the receiver failure before
             // preparing any named arguments. Optional hops are already guarded
-            // by their enclosing match; retain the existing resource, module,
-            // callable and aggregate receiver paths.
+            // by their enclosing match. In addition to the primitive receivers,
+            // admit only the two checked, resource-free aggregate reads below;
+            // other aggregate, update, resource, module and callable paths stay
+            // on their existing lowering route.
             ArenaExprKind::NullSafeField { base, name }
                 if !slots.postfix_receivers.contains_key(&base)
-                    && self.bodies.api_calls.get(&id).is_some_and(|plan| plan.receiver.is_some())
-                    && matches!(self.checked_expr_type(base), Some(Type::Result(ok, _))
-                        if matches!(*ok, Type::Str | Type::Bytes | Type::Path | Type::Int
-                            | Type::Float | Type::Regex | Type::Digest)) =>
+                    && self.bodies.api_calls.get(&id).is_some_and(|plan| {
+                        plan.receiver.is_some()
+                            && matches!(self.checked_expr_type(base), Some(Type::Result(ok, _))
+                                if matches!(ok.as_ref(), Type::Str | Type::Bytes | Type::Path | Type::Int
+                                    | Type::Float | Type::Regex | Type::Digest)
+                                    || matches!((plan.receiver, plan.sig.op, ok.as_ref()),
+                                        (Some(crate::modules::MethodReceiver::List), RuntimeOp::TextJoin, Type::List(item))
+                                            if matches!(item.as_ref(), Type::Str))
+                                    || matches!((plan.receiver, plan.sig.op, ok.as_ref()),
+                                        (Some(crate::modules::MethodReceiver::Map), RuntimeOp::MapGet, Type::Map(key, value))
+                                            if matches!(key.as_ref(), Type::Str) && matches!(value.as_ref(), Type::Int)))
+                    }) =>
             {
                 Some((base, name, true))
             }
