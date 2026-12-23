@@ -242,15 +242,20 @@ pure test_selection(targets: List[Str]) -> List[Str] {
   }
 }
 
-## Compiles the `xsh` library's own tests. Cargo applies `--lib` to every
-## selected package, so this and the `oxish-client` library tests build apart
-## from the test targets of the same packages.
+pure linux_trace_tests(ctx: context.Context) -> Bool {
+  ctx.target.os == "linux" and ctx.target.arch in ["x86_64", "aarch64"]
+}
+
+## Compiles the `xsh` library's own tests and Linux xsht syscall trace tests.
+## Cargo applies `--lib` to every selected package, so these build apart
+## from the integration test targets.
 export pure xsh_lib_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
 ) -> Result[List[contract.CommandSpec], Error] {
+  let packages = if linux_trace_tests(ctx) { ["-p", "xsh", "-p", "xsht"] } else { ["-p", "xsh"] }
   [stages.command("test-build-xsh-lib", ctx.target.triple, "cargo",
-    [@test_build_arguments(ctx, profile), "-p", "xsh", "--lib"], ctx.root, cargo_environment(ctx)?)]
+    [@test_build_arguments(ctx, profile), @packages, "--lib"], ctx.root, cargo_environment(ctx)?)]
 }
 
 ## Compiles the test executables of `rust_plan` that need no `--lib`, and the
@@ -333,6 +338,10 @@ export pure rust_plan(
     stages.command(ci_shards.SPLIT_REST, ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsht", "--test", "integration", "--", "--skip", ci_shards.SPLIT_FILTER, @sibling_syntax_exclusions, @xsht_integration_exclusions], ctx.root, environment),
   ]
+  if linux_trace_tests(ctx) {
+    plan += [stages.command("test-xsht-syscall-trace-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--lib", "syscall_trace::platform::tests"], ctx.root, environment)]
+  }
   plan += [stages.command("test-ssh-unit", ctx.target.triple, "cargo",
     ["cargo", "test", @profile_args, "-p", "oxish-client", "--lib"], ctx.root, environment)]
   for harness in ssh_offline_harnesses {

@@ -710,6 +710,8 @@ docs.build_release(ctx)?
   expected_stdout += [
     "[test-xsht-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     "[test-xsht target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-xsht-syscall-trace-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    "[test-xsht-syscall-trace-unit target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
   ]
   expected_stdout += [
     "[test-ssh-unit-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
@@ -769,6 +771,8 @@ docs.build_release(ctx)?
   expected_log += [
     f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration --no-run {preloaded}",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib syscall_trace::platform::tests --no-run {preloaded}",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib syscall_trace::platform::tests preload=",
   ]
   for selection in ["--lib", @[f"--test {harness}" for harness in test_workflows.ssh_offline_harnesses]] {
     expected_log += [
@@ -863,6 +867,7 @@ docs.build_release(ctx)?
       for _ in range(ci_shards.LINT_SLICES)
     ],
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --lib syscall_trace::platform::tests preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --lib preload=",
     @[f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --test {harness} preload=" for harness in test_workflows.ssh_offline_harnesses],
   ]

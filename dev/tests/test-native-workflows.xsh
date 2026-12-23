@@ -366,6 +366,7 @@ test test_ci_build_parts_compile_each_test_build_once {
     ]
     assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh"]
     assert parts == test_workflows.rust_prebuilds(ctx, verification, privileged:)?
+    assert parts[0].argv[parts[0].argv.len() - 5..] == ["-p", "xsh", "-p", "xsht", "--lib"]
   }
 }
 

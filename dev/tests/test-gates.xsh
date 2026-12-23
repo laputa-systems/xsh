@@ -1150,6 +1150,8 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       let plan = tests.rust_plan(ctx, profile, privileged: true)?
       let stages = [spec.stage for spec in plan]
       assert "test-xsht" in stages
+      let trace = [spec for spec in plan |> where .stage == "test-xsht-syscall-trace-unit"][0]
+      assert trace.argv[7..] == ["-p", "xsht", "--lib", "syscall_trace::platform::tests"]
       assert "test-soundness" in stages
       assert "test-linux-priv-core_compat_extra" in stages
       assert "test-linux-priv-linux_priv" in stages
@@ -1189,7 +1191,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-allocator-unit", "test-ssh-unit"] {
+        if spec.stage in ["test-lib", "test-allocator-unit", "test-xsht-syscall-trace-unit", "test-ssh-unit"] {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1417,7 +1419,7 @@ p"{observed}".write(args.join("|"))?
     "test-rust-integration", "test-rust-ambient_fs_policy", "test-rust-symbol_plateau", "test-rust-core_compat_boundaries",
     "test-rust-core_compat_extra", "test-rust-fs_transfer",
     "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
-    @ci_shards.lint_slice_units(), "test-xsht",
+    @ci_shards.lint_slice_units(), "test-xsht", "test-xsht-syscall-trace-unit",
     "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
     "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",
   ]
