@@ -508,6 +508,12 @@ pub(in crate::runtime::eval) enum PipelineStageSlotRole {
     ReducedItem { value: usize, flatten: bool },
 }
 
+/// An enclosing driver condition evaluated before the loop binder is available.
+enum DriverModuleForGuard {
+    Expr(u32),
+    Bool(u32),
+}
+
 /// The writers of one statement-local callable slot of a driver step.
 #[derive(Default)]
 struct TemporarySlotWriters {
@@ -12135,6 +12141,7 @@ impl<'a> FullDecoder<'a> {
         }
         let writers = self.temporary_slot_writers(&temporaries)?;
         let mut pattern_bound = BTreeMap::new();
+        let mut module_for_scope = None;
         for slot in self.store.driver_slots[slots]
             .iter()
             .filter(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0)
@@ -12182,10 +12189,16 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
-                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
-                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected)?
-                    {
-                        continue;
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer) {
+                        if module_for_scope.is_none() {
+                            module_for_scope = Some(self.driver_module_for_scope(owner)?);
+                        }
+                        if let Some((loop_root, guards)) = module_for_scope.as_ref().and_then(Option::as_ref)
+                            && *loop_root == writer
+                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, guards)?
+                        {
+                            continue;
+                        }
                     }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
@@ -12257,26 +12270,51 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
-    /// A driver's sole root statement may bind a list item for its own loop
-    /// body. The checked driver payload and instruction ownership make that
-    /// body the only part of the owner outside the iterable expression.
+    /// Find the sole loop below the root statement and any one-statement
+    /// conditional wrappers. The checked block ownership leaves only the
+    /// enclosing conditions and iterable outside the loop binder's scope.
+    fn driver_module_for_scope(
+        &self,
+        owner: usize,
+    ) -> Result<Option<(usize, Vec<DriverModuleForGuard>)>, IrVerifyError> {
+        let step = self.store.driver_steps[owner];
+        if step.tag != FullDriverTag::Stmt {
+            return Ok(None);
+        }
+        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
+        let mut statement = payload.raw()? as usize;
+        payload.finish()?;
+        let mut guards = Vec::new();
+        loop {
+            use schema::StmtView;
+            let (guard, mut body) = match self.statement_view(statement)? {
+                StmtView::For { .. } => return Ok(Some((statement, guards))),
+                StmtView::If { mut branches, else_body: None } if branches.len() == 1 => {
+                    let (condition, body) = branches.next().expect("single branch")?;
+                    (DriverModuleForGuard::Expr(condition.raw()), body)
+                }
+                StmtView::IfBool { mut branches, else_body: None } if branches.len() == 1 => {
+                    let (condition, body) = branches.next().expect("single branch")?;
+                    (DriverModuleForGuard::Bool(condition.raw()), body)
+                }
+                _ => return Ok(None),
+            };
+            if body.len() != 1 {
+                return Ok(None);
+            }
+            guards.push(guard);
+            statement = body.next().expect("single statement")?.raw() as usize;
+        }
+    }
+
     fn verify_driver_module_for_writer(
         &self,
         owner: usize,
         writer: usize,
         slot: usize,
         expected: &Type,
+        guards: &[DriverModuleForGuard],
     ) -> Result<bool, IrVerifyError> {
-        let step = self.store.driver_steps[owner];
-        if step.tag != FullDriverTag::Stmt {
-            return Ok(false);
-        }
-        let mut payload = FullCursor::new(self.store.payload(step.data.range())?);
-        let root = payload.raw()? as usize;
-        payload.finish()?;
-        if root != writer {
-            return Ok(false);
-        }
         let schema::StmtView::For { slot: bound, iter, .. } = self.statement_view(writer)? else {
             return Err(IrVerifyError::new("temporary module loop writer is not a for statement"));
         };
@@ -12291,16 +12329,52 @@ impl<'a> FullDecoder<'a> {
             schema::ExprView::Param(source) => self.checked_slot_type(source)?
                 .map(|id| self.semantic_type(id)).transpose()?,
             schema::ExprView::List(_) => self.derive_checked_expression_type(iter as usize)?,
+            schema::ExprView::ListBuild(values) => {
+                let mut merged = None;
+                for entry in values {
+                    // The last field is only the source span, not a contract.
+                    let (splice, value, _span) = entry?;
+                    let actual = self.derive_checked_expression_type(value.raw() as usize)?;
+                    let item = match (splice, actual) {
+                        (false, Some(actual @ Type::Module(_))) => actual,
+                        (true, Some(Type::List(item))) if matches!(item.as_ref(), Type::Module(_)) => *item,
+                        _ => return Ok(false),
+                    };
+                    merged = match merged {
+                        None => Some(item),
+                        Some(previous) => merge_list_literal_item_ty(&previous, &item),
+                    };
+                    if merged.is_none() {
+                        return Ok(false);
+                    }
+                }
+                merged.map(|item| Type::List(Box::new(item)))
+            }
             _ => return Ok(false),
         };
         if !matches!(iterable, Some(Type::List(item)) if item.as_ref() == expected) {
             return Ok(false);
         }
-        // Re-use the structural slot verifier on the actual iterable input:
-        // reading the loop binder here would precede assignment of an item.
+        // Reverify every out-of-scope input with the binder unavailable. Only
+        // the exact loop body may read it; the enclosing conditions and the
+        // iterable execute before any item is assigned.
         let mut input = verify_schemes::decoder_for_driver_step(self.store, owner)?;
         input.unavailable_slot = Some(slot);
         input.instruction_states = Some(RefCell::new(vec![0; input.instruction_range.len()]));
+        for guard in guards {
+            let (condition, boolean) = match *guard {
+                DriverModuleForGuard::Expr(condition) => (condition, false),
+                DriverModuleForGuard::Bool(condition) => (condition, true),
+            };
+            let words = [condition];
+            let mut cursor = FullCursor::new(&words);
+            if boolean {
+                BuildBoolId::verify(&input, &mut cursor)?;
+            } else {
+                BuildExprId::verify(&input, &mut cursor)?;
+            }
+            cursor.finish()?;
+        }
         let words = [iter];
         let mut cursor = FullCursor::new(&words);
         BuildExprId::verify(&input, &mut cursor)?;

@@ -55,7 +55,8 @@ impl FullExecution<'_> {
         }
         // `slot = call(slot)` writes the slot before anything else in the
         // function runs, unless a failure or a timeout can be caught, or a
-        // statement run again, inside it.
+        // statement run again, inside it, or an argument leaves for the rest
+        // of the function without making the call.
         let tags = &store.tags[self.instruction_range.clone()];
         if tags.iter().any(|tag| matches!(
             tag,
@@ -77,7 +78,7 @@ impl FullExecution<'_> {
             for argument in &self.static_call(call).ok()?.arguments {
                 if let StaticArgument::Expression { instruction, splice: false } = argument
                     && self.parameter_read(*instruction) == Some(slot)
-                    && tree_slot_words(store, call, slot)? == 1
+                    && only_reader_before_write(store, call, slot)?
                 {
                     found.push(*instruction);
                 }
@@ -147,17 +148,23 @@ fn slot_words(store: &FullStore, range: std::ops::Range<usize>, slot: u32) -> Op
     Some(walk.found)
 }
 
-/// How often the expression at `root` and everything in it names `slot`.
-fn tree_slot_words(store: &FullStore, root: u32, slot: u32) -> Option<usize> {
+/// Whether the call at `root` names `slot` once and holds no `break` or
+/// `continue`, which would skip the write that refills the slot. One that stays
+/// inside the call is refused too; that only costs a copy.
+fn only_reader_before_write(store: &FullStore, root: u32, slot: u32) -> Option<bool> {
     let mut walk = SlotWalk { store, slot, found: 0, pending: vec![(WordRole::Expr, root as usize)] };
     while let Some((role, id)) = walk.pending.pop() {
         match role {
             WordRole::Pattern => walk.row(store.patterns.get(id)?.payload_shape(), store.pattern_data[id])?,
             WordRole::Stage => walk.row(store.stages.get(id)?.payload_shape(), store.stage_data[id])?,
-            _ => walk.row(store.tags.get(id)?.payload_shape(), store.data[id])?,
+            _ => {
+                let tag = *store.tags.get(id)?;
+                if matches!(tag, FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue) { return Some(false); }
+                walk.row(tag.payload_shape(), store.data[id])?;
+            }
         }
     }
-    Some(walk.found)
+    Some(walk.found == 1)
 }
 
 struct SlotWalk<'a> {
