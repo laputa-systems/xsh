@@ -7087,12 +7087,7 @@ impl<'a> ProducerProof<'a> {
                 let right_type = right_type.unwrap_or_else(|| Arc::clone(&left_type));
                 self.budget.charge_clone(&left_type)?;
                 self.budget.charge_clone(&right_type)?;
-                let left_operand = left_type.equality_operand_type();
-                let right_operand = right_type.equality_operand_type();
-                if left_operand != Type::Any && right_operand != Type::Any
-                    && !left_operand.matches_expected(&right_operand)
-                    && !right_operand.matches_expected(&left_operand)
-                { return Err(IrVerifyError::new("equality operands have incompatible checked domains")); }
+                if !left_type.may_equal(&right_type) { return Err(IrVerifyError::new("equality operands have incompatible checked domains")); }
                 self.expression(owner, left.raw() as usize, left_type, false);
                 self.expression(owner, right.raw() as usize, right_type, false);
                 Ok(())
