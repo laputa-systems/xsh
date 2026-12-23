@@ -1157,6 +1157,20 @@ fn crypto_module() -> ModuleSig {
                 RuntimeOp::CryptoHmacSha256Verify,
             ),
         ),
+        (
+            "pbkdf2_hmac_sha256",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("salt", Type::Bytes),
+                    param("iterations", Type::Int),
+                    param("length", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoPbkdf2HmacSha256,
+            ),
+        ),
     ])
 }
 
@@ -1229,6 +1243,20 @@ fn net_module() -> ModuleSig {
                 net_result(Type::TcpConnection),
                 false,
                 RuntimeOp::NetConnect,
+            ),
+        ),
+        (
+            "wait_ready",
+            sig(
+                vec![
+                    param("readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(crate::records::net_ready_type()),
+                false,
+                RuntimeOp::NetWaitReady,
             ),
         ),
         (

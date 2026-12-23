@@ -139,3 +139,66 @@ test test_crypto_hmac_sha256_verify_refuses_any_other_tag {
   assert !crypto.hmac_sha256_verify(b"other", message, tag)?
   assert !crypto.hmac_sha256_verify(key, b"other", tag)?
 }
+
+test test_crypto_pbkdf2_hmac_sha256_matches_published_keys {
+  # The first three are RFC 6070's inputs with SHA-256, the fourth is the salted
+  # password of RFC 7677's login, and the last has a key longer than a block.
+  let vectors = [
+    {
+      password: b"password",
+      salt: b"salt",
+      iterations: 1,
+      key: "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b",
+    },
+    {
+      password: b"password",
+      salt: b"salt",
+      iterations: 4096,
+      key: "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a",
+    },
+    {
+      password: b"passwordPASSWORDpassword",
+      salt: b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+      iterations: 4096,
+      key: "348c89dbcbd32b2f32d814b8116e84cf2b17347ebc1800181c4e2a1fb8dd53e1c635518c7dac47e9",
+    },
+    {
+      password: b"pencil",
+      salt: "W22ZaJ0SNY7soEsUEjb6gQ==".base64_decode()?,
+      iterations: 4096,
+      key: "c4a49510323ab4f952cac1fa99441939e78ea74d6be81ddf7096e87513dc615d",
+    },
+    {
+      password: b"k".repeat(70)?,
+      salt: b"",
+      iterations: 2,
+      key: "bed0926f5c648dbc182940dd3d8e7c91ca78bff2c829d3fc7147b333bd9f2fce10",
+    },
+  ]
+  for vector in vectors {
+    let key = crypto.pbkdf2_hmac_sha256(
+      vector.password,
+      vector.salt,
+      iterations: vector.iterations,
+      length: vector.key.byte_len() / 2,
+    )?
+    assert key.hex() == vector.key
+  }
+}
+
+test test_crypto_pbkdf2_hmac_sha256_bounds_its_work {
+  let refused = [
+    {iterations: 0, length: 32},
+    {iterations: -1, length: 32},
+    {iterations: 1, length: 0},
+    {iterations: 1, length: -1},
+    {iterations: 10000001, length: 32},
+    {iterations: 5000001, length: 33},
+    {iterations: 1, length: 320000001},
+    {iterations: 4294967296, length: 1},
+    {iterations: 1, length: 9223372036854775807},
+  ]
+  for limits in refused {
+    test.error_kind(crypto.pbkdf2_hmac_sha256(b"p", b"s", ...limits), "crypto-pbkdf2-range")
+  }
+}
