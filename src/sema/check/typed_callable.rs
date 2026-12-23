@@ -34,7 +34,6 @@ impl Checker {
                 let diagnostics = self.diagnostics.len();
                 self.expect_type(&expected, &materialized, arena.arena.expr_span(id));
                 if self.diagnostics.len() != diagnostics { return Type::Invalid; }
-                self.record_expr_type(arena.arena.expr_span(id), expected.clone());
                 return expected;
             }
             if expected.is_some_and(|expected| matches!(self.type_constraints.resolve(expected), Ok(Type::Inference(_)))) {
@@ -326,7 +325,6 @@ impl Checker {
             let diagnostic_count = self.diagnostics.len();
             self.expect_type(&expected, &actual, span);
             if self.diagnostics.len() != diagnostic_count { return Type::Invalid; }
-            self.expr_types.insert(span, expected.clone());
             return expected;
         }
         let Some(signature) = super::decl::callable_type_from_function_signature(&named.signature)
@@ -357,10 +355,17 @@ impl Checker {
             );
             return Type::Invalid;
         }
+        let own = match self.function_call_contract(&named.signature, span).effects {
+            super::InvocationEffects::Checked(effects) => Type::Callable(Composite::new(TypedCallable {
+                kind: named.kind,
+                sig: super::CallableType { effects, ..signature.clone() },
+            })),
+            super::InvocationEffects::Pending(_) => expected.clone(),
+        };
         if self.collecting_effects && !self.defer_named_callable_fit(&named, target, signature, span) {
             return Type::Invalid;
         }
-        self.expr_types.insert(span, expected.clone());
+        self.expr_types.insert(span, own);
         expected
     }
 

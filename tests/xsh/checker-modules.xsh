@@ -338,7 +338,7 @@ export pure label(pkg: Package) -> Str {
 }
 """,
   )?
-  expect_free_of(typed_alias, ["check.unknown-type", "check.type-mismatch"])
+  expect_free_of(typed_alias, ["check.unknown-namespace", "check.unknown-type", "check.type-mismatch"])
 
   let nested_typed_alias = check_with_module(
     ctx,
@@ -352,7 +352,7 @@ export type Leaf = {name: Str}
 export type Package = {leaf: Leaf}
 """,
   )?
-  expect_free_of(nested_typed_alias, ["check.unknown-type", "check.type-mismatch"])
+  expect_free_of(nested_typed_alias, ["check.unknown-namespace", "check.unknown-type", "check.type-mismatch"])
 
   let package_type = r"""
 export type Package = {name: Str, root: Path}
@@ -366,7 +366,7 @@ let pkg: helper.Package = {name: "demo", root: Path("src")}
     "helper.xsh",
     package_type,
   )?
-  expect_free_of(typed_default_namespace, ["check.unknown-type", "check.type-mismatch"])
+  expect_free_of(typed_default_namespace, ["check.unknown-namespace", "check.unknown-type", "check.type-mismatch"])
 
   let bare_type = check_with_module(
     ctx,

@@ -262,6 +262,7 @@ diagnostic_codes! {
         ParseStreamOptionMigration = "parse.stream-option-migration", error, "Reject stream stage flags in favor of ordinary named arguments";
         ParseTestNested = "parse.test-nested", error, "Reject a `test` declaration that is not at the top level";
         ParseTestParams = "parse.test-params", error, "Reject a `test` with more than one parameter or one that is not an immutable `TestContext`";
+        ParseTryExpression = "parse.try-expression", error, fixable, "Reject `try` before an expression; a failing call already returns its `Result`";
         ParseUnknownEffect = "parse.unknown-effect", error, "Reject an unknown effect name in an effect list";
         ParseUnknownRunForm = "parse.unknown-run-form", error, "Reject an unknown `run.NAME` form";
         ParseUnknownStreamStage = "parse.unknown-stream-stage", error, "Reject an unknown stream stage name";
@@ -481,7 +482,8 @@ diagnostic_codes! {
         CheckUnknownMethod = "check.unknown-method", error, "Reject a method call the receiver type does not have";
         CheckUnknownModule = "check.unknown-module", error, "Reject `use` of an unknown module or a module path that is not a standard module";
         CheckUnknownModuleApi = "check.unknown-module-api", error, "Reject a call to a function the standard module does not provide";
-        CheckUnknownType = "check.unknown-type", error, "Reject a type name, type namespace, or exported type that does not exist";
+        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type qualified by a name that is not an imported module";
+        CheckUnknownType = "check.unknown-type", error, "Reject a type name or exported type that does not exist";
         CheckUnreachableMatchArm = "check.unreachable-match-arm", warning, "Warn about a `match` arm already covered by earlier unguarded patterns";
         CheckUnresolvedCall = "check.unresolved-call", error, "Reject a call to a pure function that does not resolve";
         CheckUnresolvedName = "check.unresolved-name", error, "Reject a reference to a name that does not resolve";
@@ -654,6 +656,7 @@ diagnostic_codes! {
         LintStringlyTypedMatch = "lint.stringly-typed-match", warning, "Suggest a tag union type for a match with three or more string-literal arms";
         LintUnsortedImports = "lint.unsorted-imports", warning, "Sort a contiguous import block by module path and alias";
         LintTryResultAssertion = "lint.try-result-assertion", note, "Explain nested Result data when an assertion tests the outer try result";
+        LintTryResultMatch = "lint.try-result-match", note, "Explain when a match on try discards the final call's Result";
         LintUnusedCallable = "lint.unused-callable", warning, "Flag an unexported callable not reachable from a bundle entry point";
         LintUnusedConst = "lint.unused-const", warning, "Flag a private constant that is never read";
         LintUnusedExport = "lint.unused-export", mixed, "Flag an exported declaration no module references; note one only tests or its own module use";

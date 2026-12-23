@@ -1,3 +1,5 @@
+const bounded_lines = "BEGIN { while (n++ < 5000000) print \"y\" }"
+
 type RunRow = {name: Str}
 
 pure show_run_row(row: RunRow, prefix: Str) -> Str {
@@ -493,11 +495,31 @@ test test_pipeline_status_preserves_exec_failure_and_broken_pipe_segments { |ctx
   }
 
   let sink = test.temp_path(ctx)
-  let broken = run yes | run head -n 1 > $sink
+  let broken = run awk $bounded_lines | run head -n 1 > $sink
   assert broken.segments[0].kind == "signal"
 
   assert sink.read_text()? == """y
 """
+}
+
+test test_status_of_a_program_that_cannot_start_is_exec_data {
+  for {target, reason} in [
+    {target: p"/missing/tool", reason: "executable not found"},
+    {target: p"/etc/hosts", reason: "path is not an executable file"},
+  ] {
+    let status = run.status $target
+    assert status.kind == "exec"
+    assert ! status.ok and ! status.exited() and ! status.signaled()
+    for outcome in [status.exit_code(), status.signal_number(), status.shell_code()] {
+      match outcome {
+        Err(failure) => {
+          assert failure.message.starts_with("the program did not start: "), failure.message
+          assert reason in failure.message, failure.message
+        }
+        Ok(code) => assert false, f"unexpected code {code}"
+      }
+    }
+  }
 }
 
 test test_signaled_status_exposes_total_signal_helpers {
@@ -774,16 +796,16 @@ print "after"
 
 test test_pipeline_sigpipe_after_successful_downstream_exit_is_not_failure { |ctx|
   let sink = test.temp_path(ctx)
-  run yes | run head -n 1 | run cat > $sink
+  run awk $bounded_lines | run head -n 1 | run cat > $sink
   assert sink.read_text()? == "y\n"
 
-  let status = run yes | run head -n 1 > $sink
+  let status = run awk $bounded_lines | run head -n 1 > $sink
   assert status.success
   assert status.segments[0].kind == "signal"
 
   test.expect(
     ctx,
-    """run yes | run sh -c "head -n 1 >/dev/null; exit 4"
+    r"""run awk "BEGIN { while (n++ < 5000000) print \"y\" }" | run sh -c "head -n 1 >/dev/null; exit 4"
 """,
     status: 3,
     stderr: ["pipeline segment 1 `sh` exited 4"],
@@ -814,7 +836,7 @@ test test_pipeline_capture_takes_last_stdout_and_fails_on_any_segment {
   assert upper == "HELLO\n"
   let raw = run.bytes printf "a\\377" | run cat | run cat
   assert raw == b"a\xff"
-  let head = run.text yes | run head -n 2
+  let head = run.text awk $bounded_lines | run head -n 2
   assert head == "y\ny\n"
 
   let late = try run.text true | run false

@@ -678,11 +678,6 @@ impl Checker {
             if let Some(help) = unwrap_help {
                 diagnostic = diagnostic.with_fix_hint(FixHint::new(help));
             }
-            if general_error {
-                diagnostic = diagnostic.with_note(
-                    "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take it as `Error` and end the match on it with an `else` arm",
-                );
-            }
             if unscaled_duration {
                 diagnostic = diagnostic.with_note(
                     "a Duration is written `30s` or `250ms`; an Int of milliseconds becomes one as `1ms * count`",
@@ -700,6 +695,11 @@ impl Checker {
             }
             for reason in unmet_exports {
                 diagnostic = diagnostic.with_note(reason);
+            }
+            if general_error {
+                diagnostic = diagnostic.with_note(format!(
+                    "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family; take an `Error` here and match its variants with an `else =>` arm, or match `Err({expected}.Variant {{..}})` on the Result itself"
+                ));
             }
             self.diagnostics.push(diagnostic);
         } else {
@@ -1206,15 +1206,19 @@ impl Checker {
         Type::Invalid
     }
 
+    /// Whether `name` before a dot is an imported or standard module, or a type
+    /// this file declares.
+    fn is_known_qualifier(&self, name: Name) -> bool {
+        self.type_namespaces.contains_key(&name)
+            || self.type_defs.contains_key(&name)
+            || self.error_families.contains_key(&name)
+            || api_spec().is_standard_module(&name.as_str())
+    }
+
     /// Reports a name qualified by `module`, and says so when nothing in this
     /// file has that name.
     pub(super) fn report_in_module(&mut self, module: &str, span: Span, message: &str, code: DiagnosticCode) {
-        let name = Name::from(module);
-        if self.type_namespaces.contains_key(&name)
-            || self.type_defs.contains_key(&name)
-            || self.error_families.contains_key(&name)
-            || api_spec().is_standard_module(module)
-        {
+        if self.is_known_qualifier(Name::from(module)) {
             self.error(span, message, code);
             return;
         }
@@ -1265,7 +1269,12 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", DiagnosticCode::CheckUnknownType);
+            let code = if self.is_known_qualifier(namespace) {
+                DiagnosticCode::CheckUnknownType
+            } else {
+                DiagnosticCode::CheckUnknownNamespace
+            };
+            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", code);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {

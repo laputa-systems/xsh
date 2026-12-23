@@ -15564,7 +15564,7 @@ impl<'a> FullDecoder<'a> {
         fact: FullCheckedExprType,
         constant_budget: &mut Option<verify_schemes::SchemeInstantiationBudget>,
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
-        list_receiver: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
+        receiver_proof: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
     ) -> Result<(), IrVerifyError> {
         let constant_budget = RefCell::new(constant_budget);
         let ty = self.semantic_type(fact.type_id)?;
@@ -15947,7 +15947,7 @@ impl<'a> FullDecoder<'a> {
                     .collect::<Vec<_>>();
                 let receiver = receiver.raw() as usize;
                 let receiver_type = match self.derive_checked_expression_type(receiver)? {
-                    None if name == "to_queue" && args.is_empty() => list_receiver(receiver)?,
+                    None => receiver_proof(receiver)?,
                     known => known,
                 };
                 let Some(receiver_type) = receiver_type else {
@@ -16550,7 +16550,7 @@ impl<'a> FullDecoder<'a> {
 
     fn verify_checked_expression_facts_with_producers(&self,
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
-        list_receiver: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
+        receiver_proof: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
     ) -> Result<(), IrVerifyError> {
         let facts = &self.store.checked_expr_types;
         let first = facts
@@ -16561,7 +16561,7 @@ impl<'a> FullDecoder<'a> {
         for fact in &facts[first..last] {
             if !fact.is_contract() { continue; }
             let instruction = fact.instruction as usize;
-            self.verify_checked_expression_producer(instruction, *fact, &mut constant_budget, stream_read, list_receiver)?;
+            self.verify_checked_expression_producer(instruction, *fact, &mut constant_budget, stream_read, receiver_proof)?;
         }
         for instruction in self.instruction_range.clone() {
             if self.store.tags[instruction] == FullTag::ExprUInt

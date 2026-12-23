@@ -207,6 +207,40 @@ print "optional"
   assert "[check.callable-mismatch]" in rejected.stderr, rejected.stderr
 }
 
+test test_imported_generic_callables_load_when_no_call_demands_them { |ctx|
+  let modules = test.temp_dir(ctx, name: "imported-undemanded-callable")?
+  fp"{modules}/helpers.xsh".write("""##! Generic callback helpers.
+## Returns its argument.
+export pure identity(value) { value }
+""")
+  let declarations = """use helpers
+type Scale = pure(value: Int) -> Int
+type Plan = {scale: Scale}
+proc wait_for(scale: Scale) [error] { print "waited" }
+proc wait_optional(scale: Scale?) [error] { print "waited" }
+"""
+  for use_site in [
+    "wait_for(helpers.identity)",
+    "wait_optional(helpers.identity)",
+    "proc nested() [error] { wait_for(helpers.identity) }\nnested()",
+    "let alias = helpers.identity\nwait_for(alias)",
+    "let alias: Scale = helpers.identity\nprint \"waited\"",
+    "let plan: Plan = {scale: helpers.identity}\nprint \"waited\"",
+    "let scales: List[Scale] = [helpers.identity]\nprint \"waited\"",
+  ] {
+    let output = test.run_xsh(ctx, declarations + use_site + "\n", env: {XSH_MODULE_PATH: modules})?
+    assert output.status == 0, f"{use_site}: {output.stderr}"
+    assert output.stdout == "waited\n", use_site
+  }
+  let rejected = test.run_xsh(
+    ctx,
+    declarations + "proc label_with(label: pure(value: Int) -> Str) [error] { print \"waited\" }\nlabel_with(helpers.identity)\n",
+    env: {XSH_MODULE_PATH: modules},
+  )?
+  assert rejected.status == 2, rejected.stderr
+  assert "[check.type-mismatch]" in rejected.stderr, rejected.stderr
+}
+
 test test_imported_callback_with_a_declared_effect_bound { |ctx|
   let modules = test.temp_dir(ctx, name: "imported-callback-effect-bound")?
   fp"{modules}/arithmetic.xsh".write("""##! Arithmetic callbacks.

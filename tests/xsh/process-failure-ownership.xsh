@@ -45,13 +45,14 @@ test test_repeated_failed_spawns_leave_no_children_or_descriptors { |ctx|
 }
 
 test test_early_consumer_exit_leaves_no_children_or_descriptors { |ctx|
-  test.expect(ctx, oracle + r"""proc first_row() [process, error] -> Str {
-  let rows = run.stream --text sh -c "yes | head -c 100000000; sleep 30"
+  test.expect(ctx, oracle + r"""const bounded_lines = "exec awk 'BEGIN { while (n++ < 5000000) print \"y\" }'"
+proc first_row() [process, error] -> Str {
+  let rows = run.stream --text sh -c f"{bounded_lines} | head -c 100000000; sleep 30"
   for row in rows { return row }
   ""
 }
 proc fail_midway() [process, error] -> Result[Unit] {
-  let rows = run.stream --text sh -c "yes"
+  let rows = run.stream --text sh -c $bounded_lines
   for row in rows { fail "stop" }
   Ok()
 }
@@ -60,11 +61,11 @@ proc main() [env, fs, process, error] {
   for _ in range(16) {
     assert first_row() == "y"
     assert fail_midway() is Err(_)
-    let out = run.text yes | run head -n 1
+    let out = run.text sh -c $bounded_lines | run head -n 1
     assert out == "y\n"
-    let captured = run.capture --text sh -c "yes | head -n 2"
+    let captured = run.capture --text sh -c f"{bounded_lines} | head -n 2"
     assert captured.status.exited_with(0)
-    let rows = run.stream --text sh -c "yes"
+    let rows = run.stream --text sh -c $bounded_lines
     let first = collect { for r in rows { yield r; break } }
     assert first == ["y"]
   }

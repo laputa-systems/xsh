@@ -1288,9 +1288,13 @@ impl ProducerDemand {
         declarations: &'a crate::sema::check::CompactDeclOutput,
     ) -> impl Iterator<Item = Span> + 'a {
         declarations.bodies.call_instantiations.keys().filter_map(move |site| {
-            if site.role != crate::sema::schemes::InstantiationRole::Call { return None; }
+            use crate::{sema::schemes::InstantiationRole as Role, syntax::arena::ArenaExprKind as E};
             let expression = program.arena.expr(site.source);
-            matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Call { .. }).then_some(expression.span)
+            match (site.role, expression.kind) {
+                (Role::Call, E::Call { .. }) | (Role::Value, E::Field { .. }) => true,
+                (Role::Value, E::Ident(_)) => declarations.bodies.resolved_bindings.expressions.contains_key(&site.source),
+                _ => false,
+            }.then_some(expression.span)
         })
     }
 

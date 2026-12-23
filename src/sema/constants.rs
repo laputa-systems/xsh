@@ -1998,7 +1998,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;
@@ -2093,7 +2093,7 @@ impl RecordConstructors {
                     .copied()
                     .ok_or_else(|| {
                         SchemaTypeError::new(
-                            DiagnosticCode::CheckUnknownType,
+                            DiagnosticCode::CheckUnknownNamespace,
                             "unknown type namespace",
                         )
                     })?;
@@ -2879,6 +2879,54 @@ impl PreparedConstants {
                 }
             }
         }
+    }
+
+    /// The first two positional fields that a literal schema writes in another
+    /// order than the parser binds them, which is field-name order.
+    pub(crate) fn cli_misordered_positionals(
+        &self,
+        arena: &AstArena,
+        schema: ExprId,
+    ) -> Option<[(Name, crate::source::Span); 2]> {
+        let ArenaExprKind::Record(fields) =
+            arena.expr_kind(self.cli_descriptor_origin(arena, schema, 0))
+        else {
+            return None;
+        };
+        let mut previous: Option<(Name, crate::source::Span)> = None;
+        for field in arena.record_fields(fields) {
+            let ArenaRecordFieldKind::Named { name, value, .. } = field.kind else {
+                continue;
+            };
+            let descriptor = self.cli_descriptor_origin(arena, value, 0);
+            if !self.cli_descriptor_is_positional(arena, descriptor) {
+                continue;
+            }
+            let current = (name, arena.expr_span(descriptor));
+            if let Some(previous) = previous
+                && *name.as_str() < *previous.0.as_str()
+            {
+                return Some([previous, current]);
+            }
+            previous = Some(current);
+        }
+        None
+    }
+
+    fn cli_descriptor_is_positional(&self, arena: &AstArena, descriptor: ExprId) -> bool {
+        let ArenaExprKind::Record(fields) = arena.expr_kind(descriptor) else {
+            return false;
+        };
+        let written = |wanted: &str| {
+            arena.record_fields(fields).iter().find_map(|field| match field.kind {
+                ArenaRecordFieldKind::Named { name, value, .. } if name.as_str() == wanted => Some(value),
+                _ => None,
+            })
+        };
+        let known = |value| self.analyze_expression(arena, value);
+        let form = written("form").or_else(|| written("use")).and_then(known);
+        matches!(written("positional").and_then(known), Some(LiteralConstant::Bool(true)))
+            || matches!(form, Some(LiteralConstant::Str(form)) if crate::modules::cli::form_is_positional(&form))
     }
 
     pub(crate) fn cli_descriptor_plan(

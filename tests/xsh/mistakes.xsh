@@ -180,7 +180,7 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       name: "try_expression_without_block",
       source: r"""let r = try put("k", value: "v")
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `put(\"k\", value: \"v\")`",
       fix: "a call that can fail already returns its `Result`: drop `try` (`let r = put(\"k\", value: \"v\")`) to keep the `Result`, or write `try { put(\"k\", value: \"v\")? }` to capture failures inside a larger block",
     },
@@ -189,7 +189,7 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       source: r"""let n = try "12".parse_int()
 print (n ?? 0)
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()`",
       fix: "drop `try` (`let r = \"12\".parse_int()`) to keep the `Result`",
     },
@@ -199,7 +199,7 @@ print (n ?? 0)
   run.capture --text ls
 }
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `cd (p\"/\") { ...`",
       fix: "the scope block already yields a `Result` when used as a value: drop `try`",
     },
@@ -209,9 +209,36 @@ print (n ?? 0)
   run.capture --text ls
 }
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `env ({A: \"1\"}) { ...`",
       fix: "the scope block already yields a `Result` when used as a value: drop `try`",
+    },
+    {
+      name: "try_before_a_propagated_call",
+      source: r"""let n = try "12".parse_int()?
+print (n ?? 0)
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()?`",
+      fix: "write `try { \"12\".parse_int()? }`",
+    },
+    {
+      name: "try_before_a_call_with_a_propagated_argument",
+      source: r"""let n = try "12".repeat("2".parse_int()?)
+print (n ?? "")
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"12\".repeat(\"2\".parse_int()?)`",
+      fix: "write `try { \"12\".repeat(\"2\".parse_int()?)? }`",
+    },
+    {
+      name: "try_before_arithmetic_on_a_propagated_call",
+      source: r"""let n = try "2".parse_int()? + 1
+print (n ?? 0)
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"2\".parse_int()? + 1`",
+      fix: "write `try { \"2\".parse_int()? + 1 }`",
     },
   ] {
     assert_one_diagnostic(ctx, mistake)
@@ -262,7 +289,7 @@ test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
   let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
   let rejected = run.capture --text "xsht" check $wrapped
   assert ! rejected.status.exited_with(0), rejected.stderr
-  assert "err[parse.expected-token]" in rejected.stderr, rejected.stderr
+  assert "err[parse.try-expression]" in rejected.stderr, rejected.stderr
   test.expect(ctx, "let n = \"12\".parse_int()\nprint (n ?? 0)\n", status: 0, stdout: ["12"])?
   test.expect(ctx, "let listing = cd (p\"/\") { run.capture --text ls }\nprint (listing is Ok(_))\n", status: 0, stdout: ["true"])?
 }
@@ -809,6 +836,73 @@ print ${entry.nmae}
       fix: "",
     },
     {
+      name: "destructured_field_typo",
+      source: r"""let entry = {name: "a", size: 1}
+let {nmae, size} = entry
+print ${nmae} ${size}
+""",
+      code: "check.destructure-field",
+      cause: "did you mean `name`?",
+      fix: "",
+    },
+    {
+      name: "map_entry_named_by_the_loop",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, count} in counts {
+  print ${address} ${count}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address, value: count`",
+    },
+    {
+      name: "map_entry_with_one_field_renamed",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, value} in counts {
+  print ${address} ${value}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address`",
+    },
+    {
+      name: "module_used_without_import",
+      source: r"""let price = stock.lookup("bolt")?
+print ${price}
+""",
+      code: "check.unresolved-name",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "module_type_used_without_import",
+      source: r"""pure why(e: stock.StockError) -> Str { e.message }
+print "ready"
+""",
+      code: "check.unknown-namespace",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "general_error_passed_as_a_family",
+      source: r"""error StockError = Empty | Closed
+pure why(e: StockError) -> Str { e.message }
+proc lookup(name: Str) -> Result[Str] {
+  return Err(StockError.Empty("no name")) if name == ""
+  Ok(name)
+}
+match lookup("bolt") {
+  Ok(v) => print $v
+  Err(e) => print ${why(e)}
+}
+""",
+      code: "check.type-mismatch",
+      cause: "match `Err(StockError.Variant {..})` on the Result itself",
+      fix: "",
+    },
+    {
       name: "module_function_typo",
       source: r"""let here = fs.cwdd()?
 print $here
@@ -1082,6 +1176,79 @@ if status == 0 { print ok }
 """,
       code: "check.type-mismatch",
       cause: "expected Status, found Int",
+      fix: "",
+    },
+    {
+      name: "status_form_captured_with_try",
+      source: r"""let status = try run.status ls
+print done
+""",
+      code: "check.try-result",
+      cause: "note: remove `try` and test the status",
+      fix: "",
+    },
+    {
+      name: "status_displayed",
+      source: r"""let status = run.status ls
+print $status
+""",
+      code: "check.display-conversion",
+      cause: "note: show `.ok`, or the code a shell reports",
+      fix: "",
+    },
+    {
+      name: "digest_displayed",
+      source: r"""let digest = hash.sha256(b"a")
+print f"{digest}"
+""",
+      code: "check.display-conversion",
+      cause: "note: write the digest as text with `.hex()`",
+      fix: "",
+    },
+    {
+      name: "error_arms_name_variants_only",
+      source: r"""error StockError = Empty | Gone(url: Str)
+proc fetch() -> Result[Int] { return Err(StockError.Empty("none")) }
+let label = match fetch() {
+  Ok(count) => "found"
+  Err(StockError.Empty {..}) => "empty"
+  Err(StockError.Gone {..}) => "gone"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Err(_) => ...` after these arms",
+      fix: "",
+    },
+    {
+      name: "result_arms_with_nested_patterns_only",
+      source: r"""let label = match "4".parse_int() {
+  Ok(4) => "four"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Ok(_) => ...` and `Err(_) => ...` after these arms",
+      fix: "",
+    },
+    {
+      name: "result_match_without_an_error_arm",
+      source: r"""let label = match "4".parse_int() {
+  Ok(count) => "found"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "missing variant(s) `Err`",
+      fix: "",
+    },
+    {
+      name: "type_named_after_a_builtin",
+      source: r"""type Command = {name: Str}
+print done
+""",
+      code: "check.duplicate-name",
+      cause: "choose another name for this one",
       fix: "",
     },
   ] {
@@ -1449,6 +1616,27 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   }
 }
 
+test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
+  let found = check_json(ctx, "module_not_found.xsh", b"use stock\nlet price = stock.lookup(\"bolt\")?\nprint $price\n")?
+  assert [diagnostic.code for diagnostic in found] == ["check.unknown-module", "check.unresolved-name"], json.encode(found)?
+  assert found[1].notes == [], json.encode(found)?
+}
+
+test test_a_declared_type_used_as_a_namespace_is_not_an_import { |ctx|
+  let source = "enum Color { Red }\npure code(color: Color.Red) -> Int { 1 }\n"
+  let found = check_json(ctx, "declared_type_namespace.xsh", bytes.from_text(source))?
+  assert found[0].message == "unknown type namespace", json.encode(found)?
+  assert found[0].notes == [], json.encode(found)?
+}
+
+test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
+  let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
+  let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
+  let unknown = [diagnostic for diagnostic in found if diagnostic.message == "unknown destructured field `address`"]
+  assert unknown.len() == 1, json.encode(found)?
+  assert unknown[0].helps == [], json.encode(found)?
+}
+
 # Where an edit would not check, or the type came from an earlier error, the
 # diagnostic offers no edit and never shows the type left by that error.
 type Unedited = {name: Str, source: Str, code: Str, help: Str?}
@@ -1558,7 +1746,7 @@ print $quoted
     {
       name: "type_of_a_renamed_module",
       source: "use store as shop\nproc show(order: store.Order) { print a }\nshow({id: 1})\n",
-      code: "check.unknown-type",
+      code: "check.unknown-namespace",
       note: "or write the name that its `use` gives it",
     },
     {
@@ -1600,7 +1788,7 @@ print $quoted
     {
       name: "type_of_a_module_not_imported",
       source: "proc show(order: store.Order) { print a }\nshow({id: 1})\n",
-      code: "check.unknown-type",
+      code: "check.unknown-namespace",
       note: "no module is loaded as `store`",
     },
     {
@@ -1631,7 +1819,7 @@ print $quoted
       name: "general_error_passed_as_one_family",
       source: "use store\npure name(e: store.Store) -> Str {\n  match e {\n    store.Store.Missing {..} => \"missing\"\n    store.Store.Closed => \"closed\"\n  }\n}\nmatch json.decode(\"1\") {\n  Ok(_) => print ok\n  Err(e) => print \${name(e)}\n}\n",
       code: "check.type-mismatch",
-      note: "take it as `Error` and end the match on it with an `else` arm",
+      note: "take an `Error` here and match its variants with an `else =>` arm",
     },
     {
       name: "unhandled_results_in_a_list",
@@ -1679,7 +1867,7 @@ print $quoted
       name: "digest_in_text",
       source: "let sum = hash.sha256(bytes.from_text(\"a\"))\nprint \${sum}\n",
       code: "check.display-conversion",
-      note: "`.hex()` gives the text of a digest",
+      note: "write the digest as text with `.hex()`",
     },
     {
       name: "int_for_a_duration",
