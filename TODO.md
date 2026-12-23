@@ -99,36 +99,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
 - **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
 - **Fix with:** none
-- **Effort:** M
+- **Effort:** L
 
 ```xsh
-type S = {n: Int, items: List[Int], names: Map[Int]}
-
-pure add(state: S, i: Int) -> S {
-  var r = state
-  r.items += [i]
-  r.n += 1
-  r
+if true {
+  var levels = []
+  print f"{levels.len()}"
 }
-
-pure add_name(state: S, i: Int) -> S {
-  var r = state
-  r.names[f"k{i}"] = 1
-  r
-}
-
-pure inner(state: S, i: Int) -> S {
-  add(state, i)
-}
-
-let size = args[0].parse_int() ?? 1000
-let mode = args[1]
-var s = S(n: 0, items: [], names: {})
-for i in range(size) {
-  if mode == "list" { s = add(s, i) } else if mode == "map" { s = add_name(s, i) } else { s = inner(s, i) }
-}
-print f"{s.n}"
 ```
+
+The same happens with `for item in [1, 2] { var levels = []; ... }`.
 
 ### XSH-461 · P2 · Qualify remaining FIFO redirect waits
 
@@ -507,16 +487,6 @@ print f"{s.n}"
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Fix with:** root-cause
 - **Effort:** S
-
-```xsh
-if true {
-  var levels = []
-  print f"{levels.len()}"
-}
-```
-
-The same happens with `for item in [1, 2] { var levels = []; ... }`.
-
 ### XSH-566 · P3 · A byte conversion call costs about five times a `byte_at`
 
 - **Area:** Runtime, performance
