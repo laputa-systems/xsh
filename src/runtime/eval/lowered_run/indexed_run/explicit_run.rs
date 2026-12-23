@@ -1231,7 +1231,7 @@ struct DynamicArgumentsState {
         position: CallArgumentPosition,
         mode: CallArgumentMode,
         values: Vec<LoweredValue>,
-        group_ends: Vec<usize>,
+        group_ends: Option<Vec<usize>>,
         span: Span,
         next: Box<FrameContinuation>,
     }
@@ -1306,7 +1306,7 @@ struct MatchGuardState {
 struct DynamicCalleeState {
         instruction: u32,
         position: CallArgumentPosition,
-        values: Vec<LoweredValue>,
+        capacity: usize,
         typed_kind: Option<CallableKind>,
         span: Span,
         next: Box<FrameContinuation>,
@@ -5198,16 +5198,18 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         instruction: u32,
         mut position: CallArgumentPosition,
         mut values: Vec<LoweredValue>,
-        mut group_ends: Vec<usize>,
+        mut group_ends: Option<Vec<usize>>,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
-        let track_groups = self.calls[index]
+        let layout = self.calls[index]
             .execution
             .program()
             .application_layout(instruction, &self.calls[index].applications)
-            .map_err(|error| indexed_error(error, span))?
-            .is_some();
+            .map_err(|error| indexed_error(error, span))?;
+        if let Some(layout) = layout {
+            group_ends.get_or_insert_with(|| Vec::with_capacity(layout.argument_slots.len()));
+        }
         while let Some((argument, next_position)) = call_argument_at(
             &self.calls[index].execution,
             instruction,
@@ -5218,7 +5220,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 CallArgumentOperand::Default(slot) => {
                     let resolved = self.resolve_callable_value(index, &callee, span)?;
                     values.push(self.argument_default_for_target(&resolved, slot, span)?);
-                    if track_groups {
+                    if let Some(group_ends) = &mut group_ends {
                         group_ends.push(values.len());
                     }
                     position = next_position;
@@ -5231,7 +5233,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         match self.eval_inline_operand(index, argument, span)? {
                             InlineOperand::Value(value) => {
                                 append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                                if track_groups {
+                                if let Some(group_ends) = &mut group_ends {
                                     group_ends.push(values.len());
                                 }
                                 position = next_position;
@@ -5285,7 +5287,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let layout = self.calls[index].execution.program().application_layout(instruction, &self.calls[index].applications)
             .map_err(|error| indexed_error(error, span))?;
         let mut values = if let Some(layout) = layout {
-            self.arrange_application_arguments(&resolved, values, group_ends, &layout, span)?
+            self.arrange_application_arguments(&resolved, values, group_ends.unwrap_or_default(), &layout, span)?
         } else { values };
         self.retain_cross_program_arguments(index, &resolved, &mut values, span)?;
         let arguments = self.bind_dynamic_arguments(&resolved, values, span)?;
@@ -9094,7 +9096,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 instruction,
                                 position,
                                 values,
-                                Vec::new(),
+                                None,
                                 value_span,
                                 next,
                             )?;
@@ -9111,7 +9113,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     FrameContinuation::DynamicCallee(Box::new(DynamicCalleeState {
                         instruction,
                         position,
-                        values: Vec::with_capacity(capacity),
+                        capacity,
                         typed_kind,
                         span: value_span,
                         next: Box::new(next),
@@ -10981,7 +10983,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             FrameContinuation::DynamicCallee(state) => { let DynamicCalleeState {
                 instruction,
                 position,
-                values,
+                capacity,
                 typed_kind,
                 span,
                 next,
@@ -10990,14 +10992,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     if let Some(kind) = typed_kind {
                         super::indexed_typed_callee_kind(&callee, kind, span)?;
                     }
-                    let group_ends = Vec::with_capacity(values.capacity());
+                    let mut values = self.evaluator.take_lowered_slots(0);
+                    values.reserve(capacity);
                     self.push_dynamic_arguments(
                         index,
                         callee,
                         instruction,
                         position,
                         values,
-                        group_ends,
+                        None,
                         span,
                         *next,
                     )?
@@ -11018,7 +11021,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             } = *state; match value {
                 FrameValue::Value(value) => {
                     append_call_argument(&mut values, mode.runtime_kind(), value, span)?;
-                    group_ends.push(values.len());
+                    if let Some(group_ends) = &mut group_ends {
+                        group_ends.push(values.len());
+                    }
                     self.push_dynamic_arguments(
                         index,
                         callee,
