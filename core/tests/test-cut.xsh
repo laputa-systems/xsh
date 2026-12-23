@@ -39,6 +39,25 @@ test test_cut_keeps_adjacent_range_boundaries { |ctx|
   assert output == "ab:cd\n"
 }
 
+test test_cut_no_partial_places_output_delimiters_at_selected_range_starts { |ctx|
+  let crossing = test.temp_file(ctx, name: "crossing", contents: bytes.from_text("aée\n"))?
+  let gap = test.temp_file(ctx, name: "gap", contents: bytes.from_text("a🙂X\n"))?
+  let script = fp"{ctx.core_dir}/cut.xsh"
+  for row in [
+    {input: crossing, ranges: "1-2,3-4", expected: "aée\n"},
+    {input: crossing, ranges: "1,2-4", expected: "a:ée\n"},
+    {input: gap, ranges: "1-2,5-", expected: "aX\n"},
+    {input: gap, ranges: "1-2,6-", expected: "a:X\n"},
+  ] {
+    let result = run.capture --text LC_ALL=C.UTF-8 ${ctx.xsh_bin} $script -- -n -b $row.ranges -O : $row.input
+    assert result.status.exited_with(0) and result.stderr == "", result.stderr
+    assert result.stdout == row.expected, row.ranges
+  }
+  let complement = run.capture --text LC_ALL=C.UTF-8 ${ctx.xsh_bin} $script -- -n -b 3-4 --complement -O : $gap
+  assert complement.status.exited_with(0) and complement.stderr == "", complement.stderr
+  assert complement.stdout == "aX\n"
+}
+
 test test_cut_whitespace_and_merged_fields { |ctx|
   let input = test.temp_file(ctx, name: "words", contents: b"  one\ttwo   three  \n")?
   let trimmed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- --whitespace-delimited=trimmed -f 1,3 $input

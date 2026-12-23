@@ -97,6 +97,15 @@ pure selected(index: Int, spans: List[Span], complement: Bool) -> Bool {
   if complement { ! found } else { found }
 }
 
+pure starts_selected_span(index: Int, spans: List[Span], complement: Bool) -> Bool {
+  return index == 1 or ! selected(index - 1, spans, true) when complement
+  for span in spans {
+    return true when span.first == index
+    break when span.first > index
+  }
+  false
+}
+
 proc main(...argv: List[Bytes]) {
   let arguments = text.normalize_arguments(argv, ["-d", "--delimiter", "-O", "--output-delimiter"])
   let opts: Options = cli.applet(arguments.values, {
@@ -205,30 +214,30 @@ proc main(...argv: List[Bytes]) {
           }
         }
       } else {
-        var previous = false
-        var previous_span = -1
         var at = 0
         var character_index = 1
         while at < line.len() {
           let width = if multibyte { char_width(line, at, encoding) } else { 1 }
           let position = if character_positions { character_index } else { at + width }
           var take = selected(position, spans, opts.complement)
+          var first_selected = position
           if multibyte and ! character_positions {
+            # Retain a character only if its selected bytes form a suffix.
+            # The first selected byte, not the last, marks its output boundary.
             var begun = false
             for byte_position in range(at + 1, at + width + 1) {
               let included = selected(byte_position, spans, opts.complement)
-              if included { begun = true } else if begun { take = false }
+              if included and ! begun {
+                first_selected = byte_position
+                begun = true
+              } else if ! included and begun { take = false }
             }
           }
-          var span_index = -1
-          for item in spans |> enumerate() {
-            if position >= item.value.first and position <= item.value.last { span_index = item.index; break }
-          }
           if take {
-            if opts.output != null and (! previous or (! opts.complement and span_index != previous_span)) and ! chunks.is_empty() { chunks += [joiner] }
+            if opts.output != null and ! chunks.is_empty() and starts_selected_span(first_selected, spans, opts.complement) { chunks += [joiner] }
             chunks += [line[at..at + width]]
           }
-          previous = take; previous_span = span_index; at += width; character_index += 1
+          at += width; character_index += 1
         }
       }
       if fields and opts.separated and delimiter == (if opts.zero { 0 } else { 10 }) and chunks.is_empty() { continue }
