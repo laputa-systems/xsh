@@ -132,7 +132,10 @@ test test_git_ancestry_and_revisions_tell_no_from_failure { |ctx|
   assert git.commit_id(root, "main")? == next
   assert git.commit_id(root, "--all") is Err(git.GitError.Failed {..})
   assert git.commit_id(root, "HEAD^{tree}") is Err(git.GitError.Failed {..})
-  assert git.commit_id(ctx.temp_root, "HEAD") is Err(git.GitError.Failed {..})
+  let broken = ctx.temp_root / "broken"
+  broken.mkdir()
+  (broken / ".git").write("gitdir: absent\n")
+  assert git.commit_id(broken, "HEAD") is Err(git.GitError.Failed {..})
 }
 
 test test_git_lists_worktrees_with_their_state { |ctx|
