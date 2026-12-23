@@ -23,6 +23,7 @@ mod cp;
 mod date_clock;
 #[path = "core_compat_extra/lifecycle.rs"]
 mod lifecycle;
+#[cfg(not(target_os = "linux"))]
 #[path = "core_compat_extra/descriptor.rs"]
 mod descriptor;
 #[path = "core_compat_extra/startup.rs"]
