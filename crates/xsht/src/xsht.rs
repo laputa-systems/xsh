@@ -16,6 +16,8 @@ pub(crate) mod export_analysis;
 pub mod format;
 #[path = "grep.rs"]
 pub mod grep;
+#[path = "guide.rs"]
+pub(crate) mod guide;
 #[path = "help.rs"]
 pub(crate) mod help;
 #[path = "help_text.rs"]
