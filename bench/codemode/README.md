@@ -278,7 +278,7 @@ read pre3 after its registered result was known, so they are exploratory.
 XSH − TS −16.5% [−30.5, −3.5]; XSH static rejections were 14/113. Three XSH cells on
 held-log-rotate exceeded the 8192 output-token cap, which muse cannot enforce. Each call
 took 162 s on average and used about 28k tokens per solved XSH task, of which roughly
-12.5k is muse's own run context. muse scored higher than Luna on TypeScript but not on
+12.5k is run context: muse's own, and the user's rules and skills, which that run did not exclude. muse scored higher than Luna on TypeScript but not on
 XSH; the run was not concurrent with a Luna run.
 
 ### Checker feedback replay (2026-12-13)
@@ -385,7 +385,10 @@ then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset
 system prompt (`-c run.system_prompt`), and the plan records the route for resume and `luna-report`.
 muse cannot cap output tokens, so the 8192-token cap is checked after each call, as on the Luna route;
 it reports no reasoning effort, so that effort is requested but not attested; and it adds its own
-run context, about 12.5k input tokens on an empty prompt, which the route cannot remove.
+run context, which the route cannot remove. The run has its own muse config directory,
+`OUT/muse-config`, which links the login and holds nothing else, because the empty preset still
+loads the user's `AGENTS.md` and skills catalog. On one short prompt that personal context was
+10,951 of 14,933 input tokens (muse 1.5.4, 2026-12-23).
 
 ## Sessions
 

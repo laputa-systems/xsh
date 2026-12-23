@@ -345,7 +345,9 @@ proc run_luna(paths: config.Paths, wanted: Request, limit: Int?, resume: Bool, r
   let home = env.get("HOME")?
   let caller: model.Caller = match route {
     config.Luna => .Pi(model.PiCaller(pi: fp"{home}/.local/bin/pi", agent_dir: model.luna_agent_dir(fp"{out}/luna-agent")?, key:))
-    config.MuseEmber => .Muse
+    config.MuseEmber => .Muse(model.MuseCaller(
+      muse: "muse", config_home: model.muse_config_home(fp"{home}/.config/muse", fp"{out}/muse-config")?,
+    ))
   }
   let selected = plan.luna_tasks(fp"{paths.bench}/tasks", stored.split, stored.tasks.keys())?
   var ready: Map[trial.Ready] = {}
