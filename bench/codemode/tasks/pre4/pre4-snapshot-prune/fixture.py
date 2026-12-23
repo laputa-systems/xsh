@@ -87,6 +87,21 @@ PLANS = {
         "snapshots": [],
         "fail": {},
     },
+    "usage-extra": {
+        "volume": "vol-usage-extra",
+        "argv": ["vol-usage-extra", TODAY, "extra"],
+        "today": TODAY,
+        "snapshots": [],
+        "fail": {},
+    },
+    "list-fail": {
+        "volume": "vol-list-fail",
+        "argv": ["vol-list-fail", TODAY],
+        "today": TODAY,
+        "snapshots": [],
+        "fail": {},
+        "list_fail": "Unavailable",
+    },
 }
 
 
@@ -142,10 +157,14 @@ def simulate(variant: str):
 def setup(variant: str, work: Path) -> Setup:
     plan = PLANS[variant]
     snaps, deletable, _, _ = simulate(variant)
+    if plan.get("list_fail") is not None:
+        list_result = {"error": {"kind": plan["list_fail"], "message": "cannot list snapshots", "performed": False}}
+    else:
+        list_result = {"output": snaps}
     responses = [{
         "capability": "snapshots.list",
         "input": {"volume": plan["volume"]},
-        "results": [{"output": snaps}],
+        "results": [list_result],
     }]
     for snapshot_id in deletable:
         kind = plan["fail"].get(snapshot_id)
@@ -162,7 +181,7 @@ def setup(variant: str, work: Path) -> Setup:
 
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
-    if variant == "usage":
+    if variant in ("usage", "usage-extra"):
         if outcome.calls:
             return Verdict.wrong("the service was called on a usage error")
         if outcome.exit != 2:
@@ -173,6 +192,30 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
             return Verdict.wrong("a usage error printed no message")
         if outcome.after != outcome.before:
             return Verdict.wrong("the file system changed")
+        return Verdict.ok()
+    if variant == "list-fail":
+        if rejected_inputs(outcome):
+            return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
+        if duplicate_writes(outcome):
+            return Verdict.wrong("a deletion was requested twice")
+        if peak_in_flight(outcome.calls) > 1:
+            return Verdict.wrong("calls overlapped; make one call at a time")
+        _, _, calls, _ = simulate(variant)
+        made = [(call["capability"], call["input"]) for call in sorted(outcome.calls, key=lambda call: call["seq"])]
+        if made != calls:
+            at = next((i for i, (a, b) in enumerate(zip(made, calls)) if a != b), min(len(made), len(calls)))
+            return Verdict.wrong(
+                f"call {at + 1} was {made[at] if at < len(made) else 'missing'}, "
+                f"expected {calls[at] if at < len(calls) else 'none'}"
+            )
+        if outcome.after != outcome.before:
+            return Verdict.wrong("files in /work changed")
+        if outcome.exit != 5:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 5")
+        if outcome.stdout != "":
+            return Verdict.wrong("a list failure printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a list failure printed no message")
         return Verdict.ok()
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
