@@ -518,26 +518,29 @@ test test_archive_lists_pax_sparse_files_from_path_bytes_and_stream { |ctx|
   }
 }
 
-test test_archive_extracts_following_file_but_refuses_pax_sparse_payload { |ctx|
+test test_archive_extracts_pax_sparse_payload_and_enforces_logical_limits { |ctx|
   let tarball = test.temp_path(ctx, name: "sparse.tar")
   write_pax_sparse_tar(tarball)
+  let raw = tarball.read_bytes()?
   let ordinary = test.temp_path(ctx, name: "ordinary")
-  archive.extract(tarball, ordinary, .Tar, members: [p"after.txt"], max_entry: 1024)
+  archive.extract(tarball, ordinary, .Tar, members: [p"after.txt"], max_entry: 1024, max_output: raw.len())
   assert fp"{ordinary}/after.txt".read_bytes()? == b"tail"
   assert ! fp"{ordinary}/disk.img".exists()?
 
-  let rejected = test.temp_path(ctx, name: "rejected")
-  let raw = tarball.read_bytes()?
-  let result = archive.extract(sparse_tar_chunks(raw), rejected, .Tar, members: [p"disk.img"], max_entry: 1024)
-  if let Err(.Unsupported {entry, offset, format, message}) = result {
-    assert entry == p"disk.img"
-    assert offset == 1024
-    assert format == .Tar
-    assert "GNU sparse PAX 1.0" in message
-  } else {
-    assert false, "selected sparse payload must be explicitly unsupported"
-  }
+  let extracted = test.temp_path(ctx, name: "extracted")
+  let holes = 8192 - 3
+  archive.extract(sparse_tar_chunks(raw), extracted, .Tar, max_entry: 8192, max_output: raw.len() + holes)
+  let image = fp"{extracted}/disk.img".read_bytes()?
+  assert image.len() == 8192
+  assert image[0..1024] == bytes.zero(1024)?
+  assert image[1024..1027] == b"abc"
+  assert image[1027..8192] == bytes.zero(8192 - 1027)?
+  assert fp"{extracted}/after.txt".read_bytes()? == b"tail"
 
+  let rejected = test.temp_path(ctx, name: "rejected")
+  assert archive.extract(raw, rejected, .Tar, members: [p"disk.img"], max_entry: 8191) is Err(.Limit {..})
+  assert ! rejected.exists()?
+  assert archive.extract(sparse_tar_chunks(raw), rejected, .Tar, max_output: raw.len() + holes - 1) is Err(.Limit {..})
   assert ! rejected.exists()?
 }
 

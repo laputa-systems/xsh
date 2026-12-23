@@ -18,6 +18,7 @@ mod extract;
 mod file;
 mod input;
 mod output;
+mod sparse;
 mod tar_reader;
 mod zip_reader;
 
