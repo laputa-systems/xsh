@@ -1068,9 +1068,29 @@ impl Checker {
                         return Type::Invalid;
                     }
                     let callable = crate::sema::types::Composite::new(crate::sema::types::TypedCallable { kind: *kind, sig: sig.clone() });
-                    return self.check_callable_contract_call_with_checked_argument(
+                    let direct = if *kind == crate::sema::types::CallableKind::Pure
+                        && self.stream_origin_owner.is_none()
+                        && checked_argument.is_none()
+                        && matches!(&call_source, super::method::HostCallSource::Expression(_))
+                        && !sig.params.iter().any(|parameter| parameter.defaulted || parameter.rest)
+                        && let crate::sema::types::ModuleOrigin::Contract(definition) = exports.origin
+                        && let Some(key) = self.lookup_value_binding_for_expr(arena, base)
+                            .binding().and_then(|binding| binding.static_contract_source)
+                    {
+                        self.exact_static_contract_call(arena, definition, key, name, &callable)
+                    } else { None };
+                    let result = self.check_callable_contract_call_with_checked_argument(
                         arena, source, callee, args, &callable, span, checked_argument,
                     );
+                    if result != Type::Invalid && let Some((target, instantiation)) = direct {
+                        self.record_function_call_target(span, Some(target));
+                        let site = crate::sema::schemes::InstantiationSite::call(span);
+                        let instance = crate::sema::value_materialization::InstantiationEvidence::Invocation(instantiation);
+                        if let Some(previous) = self.call_instantiations.insert(site, instance.clone()) {
+                            assert_eq!(previous, instance, "an exact static export keeps one checked substitution");
+                        }
+                    }
+                    return result;
                 }
                 ModuleExportType::Value {
                     ty: Type::Callable(callable),

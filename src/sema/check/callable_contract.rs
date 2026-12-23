@@ -5,7 +5,7 @@ use crate::sema::types::Type;
 use crate::sema::wire_enums::PreparedWireEnums;
 use crate::sema::schemes::{CallableMonotype, SchemeRowParameterId,
     SchemeRowTail, SchemeType, SchemeTypeParameterId, SchemeEffectParameterId, TypeScheme};
-use crate::symbol::SymbolOwner;
+use crate::symbol::{Name, SymbolOwner};
 use crate::syntax::arena::{ArenaProgram, ArenaTypeDefBody, TypeDefId};
 use std::collections::{BTreeMap, BTreeSet};
 use std::cell::RefCell;
@@ -331,6 +331,95 @@ impl Checker {
         let identities = schema_identities(program, &self.record_constructors, &self.wire_enums, definitions);
         let requirements = module_requirement_contracts(&contract, &context, &identities, program.symbol_owner());
         Some((contract, context, identities, requirements))
+    }
+
+    /// Materialize an exact pure export of a known static import. Leave
+    /// widened signatures and retained schema boundaries on their normal
+    /// module path; selecting a direct target must not bypass either.
+    pub(super) fn exact_static_contract_call(
+        &self, program: &ArenaProgram, definition: TypeDefId, key: Name, name: Name,
+        expected: &crate::sema::types::TypedCallable,
+    ) -> Option<(super::CheckedFunctionTarget, crate::sema::schemes::CallInstantiation)> {
+        let module = self.user_modules.get(key.as_str().as_str())?;
+        let Some((Type::Module(exports), _)) = module.module_type.get() else { return None; };
+        if !exports.exact || !matches!(exports.get(&name), Some(crate::sema::types::ModuleExportType::GenericCallable {
+            kind: crate::sema::types::CallableKind::Pure, optional: false,
+        })) { return None; }
+        let signature = module.pures.get(&name)?;
+        if !signature.scheme().callable().is_quantified() { return None; }
+        let (_, context, identities, mut requirements) = self.module_contract_requirements(program, definition)?;
+        let path = [SchemaComponent::Field(name)];
+        let requirement = requirements.remove(path.as_slice()).or_else(|| {
+            let field = context.children.get(&path[0]).cloned().unwrap_or_default();
+            CheckedCallableContract::module_requirement(expected, &field, identities, program.symbol_owner().clone())
+        })?;
+        let declaration = self.scheme_value_contract(program, signature);
+        if requirement.keeps_schemas_of(Some(&declaration)) { return None; }
+        let instance = requirement.instance_evidence(&declaration).ok()??;
+        // Instance comparison allows a narrower Result error, but a direct
+        // call must keep the same checked result as the module contract.
+        let result = instance.constraints.resolve(&instance.instance.return_type).ok()?;
+        if &result != expected.sig.return_ty.as_ref() { return None; }
+        let instantiation = instance.constraints.resolve_call_instantiation(instance.scheme.callable(), &instance.instance).ok()?;
+        Some((signature.definition_target()?, instantiation))
+    }
+
+    /// Prepare the generalized fields of an annotated, immutable static
+    /// module binding. Preserve its other exports and specialize only fully
+    /// checked exact pure instances, not widened or schema-bearing entries.
+    pub(super) fn materialize_static_contract_binding(
+        &mut self, program: &ArenaProgram, expression: crate::syntax::arena::ExprId,
+        expected: &crate::sema::types::ModuleType, actual: &crate::sema::types::ModuleType, key: Name,
+    ) -> Option<()> {
+        use crate::sema::types::{CallableKind, Composite, ModuleExportType, ModuleOrigin, TypedCallable};
+        use crate::sema::value_materialization::{InstantiationEvidence, Materialization, ValueMaterialization};
+        let ModuleOrigin::Contract(definition) = expected.origin else { return None; };
+        if actual.origin != ModuleOrigin::Static(key) || !actual.exact || !expected.unmet_by(actual).is_empty() {
+            return None;
+        }
+        let mut candidates = Vec::new();
+        for (&name, entry) in expected.iter() {
+            let Some(ModuleExportType::GenericCallable { kind, optional: false }) = actual.get(&name) else { continue; };
+            let ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false } = entry else { return None; };
+            if *kind != CallableKind::Pure || sig.params.iter().any(|param| param.defaulted || param.rest) {
+                return None;
+            }
+            let callable = TypedCallable { kind: CallableKind::Pure, sig: sig.clone() };
+            let (target, instance) = self.exact_static_contract_call(program, definition, key, name, &callable)?;
+            let signature = self.user_modules.get(key.as_str().as_str())?.pures.get(&name)?;
+            if signature.scheme().params().iter().any(|param| param.defaulted || param.rest) { return None; }
+            let declaration = self.scheme_value_contract(program, signature);
+            candidates.push((name, target, instance, declaration, sig.clone()));
+        }
+        if candidates.is_empty() { return None; }
+        let mut destination = actual.clone();
+        let mut fields = BTreeMap::new();
+        for (name, target, instance, declaration, sig) in candidates {
+            let relationship = {
+                let table = self.scheme_callables.lock().expect("checked scheme callable table is poisoned");
+                crate::sema::scheme_callable::SchemeCallableRelationship::new(vec![(target, declaration)], &table).ok()?
+            };
+            let relationship = self.intern_scheme_callable_relationship(relationship).ok()?;
+            let kind = CallableKind::Pure;
+            let callable = TypedCallable { kind, sig: sig.clone() };
+            fields.insert(name, ValueMaterialization {
+                source: SchemeType::Ground(Type::SchemeCallable(relationship)),
+                destination: SchemeType::Ground(Type::Callable(Composite::new(callable))),
+                shape: Materialization::Callable { relationship, instance: Box::new(instance) },
+            });
+            destination.exports.insert(name, ModuleExportType::Callable { kind, sig, optional: false });
+        }
+        let plan = ValueMaterialization {
+            source: SchemeType::Ground(Type::Module(Composite::new(actual.clone()))),
+            destination: SchemeType::Ground(Type::Module(Composite::new(destination))),
+            shape: Materialization::Module(fields),
+        };
+        let site = crate::sema::schemes::InstantiationSite::value(program.arena.expr_span(expression));
+        let evidence = InstantiationEvidence::Value(Box::new(plan));
+        if let Some(previous) = self.call_instantiations.insert(site, evidence.clone()) {
+            assert_eq!(previous, evidence, "an exact module binding has one checked materialization");
+        }
+        Some(())
     }
 
     fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {

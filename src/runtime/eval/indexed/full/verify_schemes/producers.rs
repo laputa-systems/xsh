@@ -391,68 +391,7 @@ impl<'a> ProducerPrefixContext<'a> {
                         }
                         break;
                     }
-                    if !matches!(binding, ProducerBinding::DriverBinding(_) | ProducerBinding::HeaderCapture(_)) { return Ok(None); }
-                    let Some(storage) = evidence.storage_bindings.get(&binding) else { return Ok(None); };
-                    if storage.mutable || storage.identity == IR_NONE { return Ok(None); }
-                    let identity = decoder.store.binding_identities.get(storage.identity as usize).ok_or_else(|| IrVerifyError::new("callable module binding identity is invalid"))?;
-                    if identity.flags != 0 { return Ok(None); }
-                    let Some((_, step, program_owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten() else { return Ok(None); };
-                    if program_owner != identity.owner { return Err(IrVerifyError::new("callable source binding owner disagrees with its writer")); }
-                    let current = super::super::driver_owner_index(owner);
-                    if let Some(current) = current {
-                        if step >= current { return Err(IrVerifyError::new("callable source binding is used before its import")); }
-                    } else {
-                        let function = function_index(owner)?;
-                        let metadata = decoder.store.function_metadata.get(function).ok_or_else(|| IrVerifyError::new("callable source function metadata is missing"))?;
-                        if metadata.owner != identity.owner { return Err(IrVerifyError::new("callable module binding belongs to another function namespace")); }
-                    }
-                    let mut same_program = false;
-                    for program in &decoder.store.driver_programs {
-                        self.evidence.work.borrow_mut().charge(1)?;
-                        let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("callable source program range is invalid"))?;
-                        if program.owner == identity.owner && steps.contains(&step) && current.is_none_or(|current| steps.contains(&current)) {
-                            same_program = true;
-                            break;
-                        }
-                    }
-                    if !same_program { return Err(IrVerifyError::new("callable source binding belongs to another driver program")); }
-                    if decoder.store.driver_steps[step].tag != super::super::FullDriverTag::Use { return Ok(None); }
-                    let writer_decoder = decoder_for_driver_step(decoder.store, step)?;
-                    let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
-                    let _: Arc<str> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    let alias: Option<Name> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    let path: Vec<Name> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    let _namespace: Name = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    let exports: Vec<super::super::LoweredModuleExport> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    self.evidence.work.borrow_mut().charge(exports.len())?;
-                    let child: u32 = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-                    let Some(local_name) = alias.or_else(|| path.last().copied()) else { return Ok(None); };
-                    if local_name.as_str() != decoder.store.string(identity.name)? { return Ok(None); }
-                    let Some((kind, function_namespace)) = exports.iter().find_map(|export| match export {
-                        super::super::LoweredModuleExport::GenericCallable { name, kind, function_namespace, .. } if *name == field => Some((*kind, *function_namespace)),
-                        _ => None,
-                    }) else { return Ok(None); };
-                    let type_id = TypeId::from_raw(decoder.store.driver_steps[step].registered_module_type)
-                        .ok_or_else(|| IrVerifyError::new("callable module has no registered type"))?;
-                    let Type::Module(module) = decoder.store.semantic.to_type(type_id)? else { return Ok(None); };
-                    if !module.exact
-                        || !matches!(module.exports.get(&field), Some(ModuleExportType::GenericCallable { kind: registered, optional: false }) if *registered == kind)
-                    { return Ok(None); }
-                    let Some(child_index) = child.checked_sub(1).map(|index| index as usize).filter(|index| *index < decoder.store.driver_programs.len()) else { return Ok(None); };
-                    let child_owner = decoder.store.driver_programs[child_index].owner;
-                    if child_owner == IR_NONE || decoder.store.string(child_owner)? != function_namespace.as_str() { return Ok(None); }
-                    let function = super::super::decode::FunctionNameView::Qualified(crate::symbol::QualifiedName::new(function_namespace, field));
-                    let (target, contract, target_kind) = decoder.function_reference_contract(function)?;
-                    if target_kind != kind { return Ok(None); }
-                    let metadata = decoder.store.function_metadata.get(target.index()).ok_or_else(|| IrVerifyError::new("generic callable target metadata is missing"))?;
-                    if metadata.owner != child_owner || metadata.callable_kind != kind
-                        || metadata.flags & super::super::FUNCTION_METADATA_BASE_FLAGS != (0b10 | u8::from(kind == crate::sema::types::CallableKind::Proc))
-                        || decoder.store.string(decoder.store.functions[target.index()].name)? != field.as_str()
-                    { return Ok(None); }
-                    let super::super::FullCallableContract::Scheme(scheme_id) = contract else { return Ok(None); };
-                    let scheme = decoder.store.scheme(scheme_id)?;
-                    if scheme.callable_kind != kind || !scheme.is_quantified(decoder.store)? { return Ok(None); }
-                    return Ok(Some(super::super::ImmutableCallableSource::ImportedFunction(function)));
+                    return self.imported_generic_export_for_binding(decoder, owner, evidence, binding, field, None);
                 }
                 schema::ExprView::Param(slot) => slot,
                 _ => return Ok(None),
@@ -515,6 +454,87 @@ impl<'a> ProducerPrefixContext<'a> {
             owner = writer_decoder.owner;
             instruction = payload.raw()? as usize;
         }
+    }
+
+    fn imported_generic_export_for_binding(
+        &self, decoder: &FullDecoder<'_>, owner: u32, evidence: &ProducerOwner, binding: ProducerBinding, field: Name,
+        expected: Option<&crate::sema::types::ModuleType>,
+    ) -> Result<Option<super::super::ImmutableCallableSource>, IrVerifyError> {
+        if !matches!(binding, ProducerBinding::DriverBinding(_) | ProducerBinding::HeaderCapture(_)) { return Ok(None); }
+        let Some(storage) = evidence.storage_bindings.get(&binding) else { return Ok(None); };
+        if storage.mutable || storage.identity == IR_NONE { return Ok(None); }
+        let identity = decoder.store.binding_identities.get(storage.identity as usize).ok_or_else(|| IrVerifyError::new("callable module binding identity is invalid"))?;
+        if identity.flags != 0 { return Ok(None); }
+        let Some((_, step, program_owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten() else { return Ok(None); };
+        if program_owner != identity.owner { return Err(IrVerifyError::new("callable source binding owner disagrees with its writer")); }
+        let current = super::super::driver_owner_index(owner);
+        if let Some(current) = current {
+            if step >= current { return Err(IrVerifyError::new("callable source binding is used before its import")); }
+        } else {
+            let function = function_index(owner)?;
+            let metadata = decoder.store.function_metadata.get(function).ok_or_else(|| IrVerifyError::new("callable source function metadata is missing"))?;
+            if metadata.owner != identity.owner { return Err(IrVerifyError::new("callable module binding belongs to another function namespace")); }
+        }
+        let mut same_program = false;
+        for program in &decoder.store.driver_programs {
+            self.evidence.work.borrow_mut().charge(1)?;
+            let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("callable source program range is invalid"))?;
+            if program.owner == identity.owner && steps.contains(&step) && current.is_none_or(|current| steps.contains(&current)) {
+                same_program = true;
+                break;
+            }
+        }
+        if !same_program { return Err(IrVerifyError::new("callable source binding belongs to another driver program")); }
+        if decoder.store.driver_steps[step].tag != super::super::FullDriverTag::Use { return Ok(None); }
+        let writer_decoder = decoder_for_driver_step(decoder.store, step)?;
+        let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
+        let _: Arc<str> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let alias: Option<Name> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let path: Vec<Name> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let _namespace: Name = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let exports: Vec<super::super::LoweredModuleExport> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        self.evidence.work.borrow_mut().charge(exports.len())?;
+        let child: u32 = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let Some(local_name) = alias.or_else(|| path.last().copied()) else { return Ok(None); };
+        if local_name.as_str() != decoder.store.string(identity.name)? { return Ok(None); }
+        let Some((kind, function_namespace)) = exports.iter().find_map(|export| match export {
+            super::super::LoweredModuleExport::GenericCallable { name, kind, function_namespace, .. } if *name == field => Some((*kind, *function_namespace)),
+            _ => None,
+        }) else { return Ok(None); };
+        let type_id = TypeId::from_raw(decoder.store.driver_steps[step].registered_module_type)
+            .ok_or_else(|| IrVerifyError::new("callable module has no registered type"))?;
+        let Type::Module(module) = decoder.store.semantic.to_type(type_id)? else { return Ok(None); };
+        if !module.exact || expected.is_some_and(|expected| module.as_ref() != expected)
+            || !matches!(module.exports.get(&field), Some(ModuleExportType::GenericCallable { kind: registered, optional: false }) if *registered == kind)
+        { return Ok(None); }
+        let Some(child_index) = child.checked_sub(1).map(|index| index as usize).filter(|index| *index < decoder.store.driver_programs.len()) else { return Ok(None); };
+        let child_owner = decoder.store.driver_programs[child_index].owner;
+        if child_owner == IR_NONE || decoder.store.string(child_owner)? != function_namespace.as_str() { return Ok(None); }
+        let function = super::super::decode::FunctionNameView::Qualified(crate::symbol::QualifiedName::new(function_namespace, field));
+        let (target, contract, target_kind) = decoder.function_reference_contract(function)?;
+        if target_kind != kind { return Ok(None); }
+        let metadata = decoder.store.function_metadata.get(target.index()).ok_or_else(|| IrVerifyError::new("generic callable target metadata is missing"))?;
+        if metadata.owner != child_owner || metadata.callable_kind != kind
+            || metadata.flags & super::super::FUNCTION_METADATA_BASE_FLAGS != (0b10 | u8::from(kind == crate::sema::types::CallableKind::Proc))
+            || decoder.store.string(decoder.store.functions[target.index()].name)? != field.as_str()
+        { return Ok(None); }
+        let super::super::FullCallableContract::Scheme(scheme_id) = contract else { return Ok(None); };
+        let scheme = decoder.store.scheme(scheme_id)?;
+        if scheme.callable_kind != kind || !scheme.is_quantified(decoder.store)? { return Ok(None); }
+        return Ok(Some(super::super::ImmutableCallableSource::ImportedFunction(function)));
+    }
+
+    fn static_module_binding_export(
+        &self, decoder: &FullDecoder<'_>, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType,
+    ) -> Result<Option<IrFunctionId>, IrVerifyError> {
+        self.verify_guard_value_owner(decoder, instruction)?;
+        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { return Ok(None); };
+        let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, slot)?;
+        let Some(super::super::ImmutableCallableSource::ImportedFunction(function)) =
+            self.imported_generic_export_for_binding(decoder, decoder.owner, self.evidence, binding, field, Some(expected))?
+        else { return Ok(None); };
+        let (target, _, kind) = decoder.function_reference_contract(function)?;
+        Ok((kind == CallableKind::Pure).then_some(target))
     }
 
     pub(in crate::runtime::eval::indexed::full) fn immutable_match_subject(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize) -> Result<Option<usize>, IrVerifyError> {
@@ -1519,13 +1539,17 @@ pub(super) enum ProcessWordRole {
 struct ProducerTargets {
     functions: BTreeSet<usize>,
     opaque: bool,
+    absent: bool,
     parameters: BTreeSet<(usize, Vec<FunctionProjection>)>,
 }
 
 impl ProducerTargets {
+    fn is_unresolved(&self) -> bool { self.functions.is_empty() && !self.opaque }
+
     fn absorb(&mut self, other: &ProducerTargets) {
         self.functions.extend(other.functions.iter().copied());
         self.opaque |= other.opaque;
+        self.absent |= other.absent;
         self.parameters.extend(other.parameters.iter().cloned());
     }
 }
@@ -2096,6 +2120,12 @@ impl GroundProducerIndex {
         decoder.checked_guarded_record_read_matches_type_with_prefix(instruction, actual, expected, Some(&prefix), &mut |amount| budget.charge(amount))
     }
 
+    fn guarded_callee_is_nonnull(&self, decoder: &FullDecoder<'_>, callee: usize, budget: &mut SchemeInstantiationBudget) -> Result<bool, IrVerifyError> {
+        budget.charge(1)?;
+        let Some(prefix) = self.prefix_context(decoder.owner, &decoder.instruction_range)? else { return Ok(false) };
+        prefix.guarded_nonnull_read(decoder, callee, callee, &mut |amount| budget.charge(amount))
+    }
+
     pub(super) fn mutable_guard_source_is_snapshot(
         &self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize,
         budget: &mut SchemeInstantiationBudget,
@@ -2147,7 +2177,8 @@ impl GroundProducerIndex {
             { checked_producers.push(index); }
         }
         let mut effect_demand_work = 0usize;
-        let mut selected_demand = !store.registered_calls.is_empty() || !checked_producers.is_empty() || !store.links.is_empty();
+        let mut selected_demand = !store.registered_calls.is_empty() || !checked_producers.is_empty() || !store.links.is_empty()
+            || !store.value_materializations.is_empty();
         if !selected_demand {
             selected_demand = store.call_instantiations.iter().any(|call| {
                 effect_demand_work += 1;
@@ -3627,6 +3658,53 @@ impl<'a> ProducerProof<'a> {
         Ok(Some((*actual).clone()))
     }
 
+    /// Authenticate the actual storage role and declared contract of a module
+    /// materialization before its endpoints may be used as producer evidence.
+    pub(super) fn static_module_initializer_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        use super::super::{DecodeContext, FullCodec, FullCursor, FullDriverTag, LoweredType, LoweredTypeCheck};
+        self.budget.charge(1)?;
+        let owner = self.index.instruction_owner(instruction)?;
+        let Some(step) = super::super::driver_owner_index(owner) else { return Ok(None); };
+        let decoder = self.owner(owner)?;
+        let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
+        prefix.verify_guard_value_owner(&decoder, instruction)?;
+        if let Some(wrapper) = decoder.instruction_parent_of(instruction)? {
+            if decoder.store.tags[wrapper] != FullTag::ExprCheckedValue { return Ok(None); }
+            let schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. } = decoder.expression_view(wrapper)? else { return Ok(None); };
+            if value.raw() as usize != instruction || check.schema.is_some() { return Ok(None); }
+            let Some(declaration) = decoder.instruction_parent_of(wrapper)? else { return Ok(None); };
+            if decoder.store.tags[declaration] != FullTag::StmtLet { return Ok(None); }
+            let schema::StmtView::Let { slot, value, annotation: Some(annotation) } = decoder.statement_view(declaration)? else { return Ok(None); };
+            let binding = ProducerBinding::ScopedDeclaration(declaration, slot);
+            if value.raw() as usize != wrapper || annotation.id != check.ty.id
+                || !prefix.evidence.writers.get(&binding).is_some_and(|writers| writers.as_slice() == [declaration])
+            { return Ok(None); }
+            return self.contract_type(annotation.id).map(Some);
+        }
+
+        let driver = decoder.store.driver_steps[step];
+        if driver.tag != FullDriverTag::Let { return Ok(None); }
+        let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);
+        let _: Name = FullCodec::decode(&decoder, &mut payload)?;
+        let kind: Option<LoweredType> = FullCodec::decode(&decoder, &mut payload)?;
+        let context = DecodeContext::from_decoder(&decoder);
+        let Some(validation) = Option::<LoweredTypeCheck>::borrow(context, &mut payload)? else { return Ok(None); };
+        let Some(annotation) = Option::<Type>::borrow(context, &mut payload)? else { return Ok(None); };
+        let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
+        let source = payload.raw()? as usize;
+        if kind != Some(LoweredType::Module) || mutable || source != instruction
+            || validation.schema.is_some() || annotation.id != validation.ty.id
+        { return Ok(None); }
+        self.contract_type(annotation.id).map(Some)
+    }
+
+    pub(super) fn static_module_binding_export(&mut self, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType) -> Result<Option<IrFunctionId>, IrVerifyError> {
+        let owner = self.index.instruction_owner(instruction)?;
+        let decoder = self.owner(owner)?;
+        let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
+        prefix.static_module_binding_export(&decoder, instruction, field, expected)
+    }
+
     pub(super) fn guarded_record_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
         if !matches!(expected, Type::Record(_)) { return Ok(false); }
         let decoder = self.owner(owner)?;
@@ -3721,6 +3799,7 @@ impl<'a> ProducerProof<'a> {
         self.budget.charge(1)?;
         if !self.driver_scoped_argument_bindings.contains(&key) {
             if self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                || self.index.owners[&owner].comprehension_sources.contains_key(&binding)
                 || !matches!(decoder.statement_view(declaration)?,
                     schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
                         | schema::StmtView::LetBool { slot: bound, .. } if bound == slot)
@@ -3750,6 +3829,23 @@ impl<'a> ProducerProof<'a> {
             self.budget.charge_clone(&base_type)?;
             self.expression(owner, instruction, Arc::new(base_type.clone()), false);
             return Ok(Some(base_type));
+        }
+        if let schema::ExprView::Index { base, .. } | schema::ExprView::IndexFromEnd { base, .. } = decoder.expression_view(instruction)? {
+            let Some(base_type) = self.derived_argument_type(owner, base.raw() as usize)? else { return Ok(None) };
+            if !matches!(base_type.unvalidated(), Type::List(_) | Type::Map(..)) { return Ok(None); }
+            let item = FullDecoder::checked_index_type(base_type)?;
+            self.budget.charge_clone(&item)?;
+            self.expression(owner, instruction, Arc::new(item.clone()), false);
+            return Ok(Some(item));
+        }
+        if let schema::ExprView::Method { receiver, name, args, .. } = decoder.expression_view(instruction)? {
+            let arguments = args.map(|argument| argument.map(|argument| argument.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
+            self.budget.charge(arguments.len())?;
+            let Some(receiver) = self.derived_argument_type(owner, receiver.raw() as usize)? else { return Ok(None) };
+            let Some(result) = decoder.checked_method_return_type(&receiver, name, &arguments)? else { return Ok(None) };
+            self.budget.charge_clone(&result)?;
+            self.expression(owner, instruction, Arc::new(result.clone()), false);
+            return Ok(Some(result));
         }
         let conditional_arms = match decoder.expression_view(instruction)? {
             schema::ExprView::IfExpr { branches, else_value, .. } => Some(
@@ -3803,6 +3899,7 @@ impl<'a> ProducerProof<'a> {
             match binding {
                 ProducerBinding::ScopedDeclaration(declaration, _) => {
                     if !self.index.owners[&owner].pattern_sources.contains_key(&binding)
+                        && !self.index.owners[&owner].comprehension_sources.contains_key(&binding)
                         && !matches!(decoder.statement_view(declaration)?, schema::StmtView::Let { .. } | schema::StmtView::LetInt { .. } | schema::StmtView::LetBool { .. } | schema::StmtView::For { .. } | schema::StmtView::ForStrLines { .. } | schema::StmtView::Guard { .. } | schema::StmtView::LetRecord { .. } | schema::StmtView::ForRecord { .. })
                     { return Ok(None); }
                 }
@@ -5333,6 +5430,24 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn producer_targets(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
+        let targets = self.producer_target_query(owner, instruction, purpose, projection)?;
+        if purpose == ProducerTargetPurpose::Callable && targets.is_unresolved() {
+            return Err(IrVerifyError::new("ground callable has no executable function target"));
+        }
+        Ok(targets)
+    }
+
+    fn call_targets(&mut self, decoder: &FullDecoder<'a>, callee: usize) -> Result<ProducerTargets, IrVerifyError> {
+        let targets = self.producer_target_query(decoder.owner, callee, ProducerTargetPurpose::Callable, Vec::new())?;
+        if targets.is_unresolved()
+            && !(targets.absent && self.index.guarded_callee_is_nonnull(decoder, callee, &mut self.budget)?)
+        {
+            return Err(IrVerifyError::new("ground callable has no executable function target"));
+        }
+        Ok(targets)
+    }
+
+    fn producer_target_query(&mut self, owner: u32, instruction: usize, purpose: ProducerTargetPurpose, projection: Vec<FunctionProjection>) -> Result<ProducerTargets, IrVerifyError> {
         let already_active = std::mem::replace(&mut self.producer_target_query_active, true);
         let result = self.producer_targets_in_query(owner, instruction, purpose, projection, !already_active);
         self.producer_target_query_active = already_active;
@@ -5382,7 +5497,7 @@ impl<'a> ProducerProof<'a> {
                 // target or contract source.
                 self.budget.charge(summaries.values.len())?;
                 if std::iter::once(&root).chain(summaries.values.values())
-                    .any(|targets| targets.functions.is_empty() && !targets.opaque) {
+                    .any(ProducerTargets::is_unresolved) {
                     return Err(IrVerifyError::new("recursive callable result has no concrete producer"));
                 }
                 return Ok(root);
@@ -5429,6 +5544,7 @@ impl<'a> ProducerProof<'a> {
         let mut parameters = BTreeSet::new();
         let mut targets = BTreeSet::new();
         let mut has_contract_source = false;
+        let mut absent = false;
         // An approximation in the recursive solver is never a reusable proof.
         let memoize = purpose == ProducerTargetPurpose::Callable && summary.is_none() && recursive.is_none();
         let mut total = ProducerTargets::default();
@@ -5437,6 +5553,7 @@ impl<'a> ProducerProof<'a> {
             let expansion = ProducerTargets {
                 functions: std::mem::take(&mut targets),
                 opaque: std::mem::take(&mut has_contract_source),
+                absent: std::mem::take(&mut absent),
                 parameters: std::mem::take(&mut parameters),
             };
             total.absorb(&expansion);
@@ -5459,6 +5576,7 @@ impl<'a> ProducerProof<'a> {
                 targets.extend(known.functions.iter().copied());
                 parameters.extend(known.parameters.iter().cloned());
                 has_contract_source |= known.opaque;
+                absent |= known.absent;
                 continue;
             }
             if !visited.insert((owner, source, path.clone())) {
@@ -5525,7 +5643,7 @@ impl<'a> ProducerProof<'a> {
                 let functions = match decoder.expression_view(instruction)? {
                     schema::ExprView::Call { .. } | schema::ExprView::DirectPureCall { .. } | schema::ExprView::SelfCall { .. } => Some(BTreeSet::from([call_parts(&decoder, instruction)?.0])),
                     schema::ExprView::TypedCall { callee, .. } => {
-                        let result = self.producer_targets(owner, callee.raw() as usize, ProducerTargetPurpose::Callable, Vec::new())?;
+                        let result = self.call_targets(&decoder, callee.raw() as usize)?;
                         has_contract_source |= result.opaque || result.functions.is_empty();
                         Some(result.functions)
                     }
@@ -5993,7 +6111,7 @@ impl<'a> ProducerProof<'a> {
                     pending.push((owner, CallableProducer::Expression(left.raw() as usize), success));
                     pending.push((owner, CallableProducer::Expression(right.raw() as usize), path));
                 }
-                schema::ExprView::Null => {}
+                schema::ExprView::Null => absent = true,
                 schema::ExprView::MatchExpr { mut arms, .. } => { for arm in &mut arms { pending.push((owner, CallableProducer::Expression(arm?.2.raw() as usize), path.clone())); } }
                 schema::ExprView::StrMatchExpr { mut arms, fallback, .. } | schema::ExprView::TagMatchExpr { mut arms, fallback, .. } => {
                     for arm in &mut arms { pending.push((owner, CallableProducer::Expression(arm?.1.raw() as usize), path.clone())); }
@@ -6129,7 +6247,7 @@ impl<'a> ProducerProof<'a> {
                 _ => return Err(IrVerifyError::new(format!("ground callable has no resolved lexical function identity for {:?}", self.store.tags[instruction]))),
             }
         }
-        if purpose == ProducerTargetPurpose::Callable && recursive.is_none() && total.functions.is_empty() && !total.opaque {
+        if purpose == ProducerTargetPurpose::Callable && recursive.is_none() && total.is_unresolved() && !total.absent {
             return Err(IrVerifyError::new("ground callable has no executable function target"));
         }
         Ok(ProducerWalkOutcome::Complete(total))
@@ -6707,6 +6825,30 @@ impl<'a> ProducerProof<'a> {
                     self.expression(owner, source, contract, false);
                     Ok(())
                 } else {
+                    // A declaration or signature guarantees the stored record, not the
+                    // narrower view at this read. Independently prove the latter before
+                    // asking the writers to establish their original storage contract.
+                    if let Some(narrowed @ Type::Record(_)) = actual.as_deref()
+                        && matches!(expected.as_ref(), Type::Record(_))
+                        && let Some(stored) = match binding {
+                            ProducerBinding::DriverBinding(_) => {
+                                let source = self.index.owners[&owner].storage_bindings.get(&binding).copied();
+                                match source {
+                                    Some(source) if source.identity != IR_NONE => self.driver_binding_type(source.identity)?,
+                                    _ => None,
+                                }
+                            }
+                            ProducerBinding::HeaderParameter(_)
+                                if matches!(self.store.functions[function_index(owner)?].contract, FullCallableContract::Ground(_)) =>
+                            {
+                                self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
+                            }
+                            _ => None,
+                        }
+                        && self.index.guarded_record_read_matches_type(&decoder, instruction, &stored, narrowed, &mut self.budget)?
+                    {
+                        return self.binding_slot(owner, binding, slot, stored);
+                    }
                     if matches!(binding, ProducerBinding::HeaderParameter(_))
                         && matches!(self.store.functions[function_index(owner)?].contract, FullCallableContract::Ground(_))
                         && matches!(expected.as_ref(), Type::Record(_))
@@ -6811,7 +6953,7 @@ impl<'a> ProducerProof<'a> {
                 self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
             }
             schema::ExprView::TypedCall { callee, signature, kind, .. } => {
-                let targets = self.function_targets(owner, callee.raw() as usize)?;
+                let targets = self.call_targets(&decoder, callee.raw() as usize)?.functions;
                 let contract = self.contract_type(signature.id)?;
                 let Type::Callable(callable) = contract.as_ref() else { return Err(IrVerifyError::new("typed producer call has no callable contract")) };
                 if callable.kind != kind { return Err(IrVerifyError::new("typed producer call kind disagrees with its contract")); }

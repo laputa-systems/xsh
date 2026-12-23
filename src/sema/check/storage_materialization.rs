@@ -156,7 +156,7 @@ impl Checker {
         let changes = match &shape {
             Materialization::Keep => false,
             Materialization::Callable { .. } => true,
-            Materialization::Record(fields) => fields.values().any(|plan| !matches!(plan.shape, Materialization::Keep)),
+            Materialization::Record(fields) | Materialization::Module(fields) => fields.values().any(|plan| !matches!(plan.shape, Materialization::Keep)),
             Materialization::List(plan) | Materialization::MapValues(plan) | Materialization::Optional(plan) => !matches!(plan.shape, Materialization::Keep),
             Materialization::Result { ok, error } => !matches!(ok.shape, Materialization::Keep) || !matches!(error.shape, Materialization::Keep),
         };

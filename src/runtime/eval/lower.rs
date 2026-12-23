@@ -8972,15 +8972,22 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if wraps_plain_subject { return Some(lowered); }
         self.record_lowered_producer_inputs(id, lowered, slots)?;
         if let Some(crate::sema::value_materialization::InstantiationEvidence::Value(plan)) = self.bodies.call_instantiations.get(&crate::sema::schemes::InstantiationSite::value(id)) {
-            let plan = plan.clone();
-            let source = self.canonicalize_checked_type(plan.source.closed_ground_type()?);
-            let destination = self.canonicalize_checked_type(plan.destination.closed_ground_type()?);
-            let check = LoweredValueCheck::Materialization(Arc::from(plan));
+            let row_types = if matches!(&plan.shape, crate::sema::value_materialization::Materialization::Module(_)) {
+                // The module plan proves both endpoints from its immutable import
+                // and its owning annotated initializer, not callable fact rows.
+                None
+            } else {
+                Some((self.canonicalize_checked_type(plan.source.closed_ground_type()?),
+                    self.canonicalize_checked_type(plan.destination.closed_ground_type()?)))
+            };
+            let check = LoweredValueCheck::Materialization(Arc::from(plan.clone()));
             let checked = push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check, span: self.program.arena.expr_span(id) });
-            let mut scratch = self.scratch.borrow_mut();
-            if !scratch.record_checked_expr_type(lowered, source)
-                || !scratch.record_checked_expr_type(checked, destination)
-            { return None; }
+            if let Some((source, destination)) = row_types {
+                let mut scratch = self.scratch.borrow_mut();
+                if !scratch.record_checked_expr_type(lowered, source)
+                    || !scratch.record_checked_expr_type(checked, destination)
+                { return None; }
+            }
             return Some(checked);
         }
         if let Some(&relationship) = self.bodies.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::value(id)) {

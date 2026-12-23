@@ -47,7 +47,7 @@ The immediate-row consumers use checked indexing (for example `immediate_arm`, `
 - **Cache key:**
   - The key binds the runtime identity: ELF build-id, an executable BLAKE3 memoized by a stat stamp, or the Mach-O UUID (`prepared_cache.rs:656-760`).
   - It also binds operand paths, module roots, the entry scope and the source digests (`:107-134`), and the closure manifest plus every closure digest (`:473-490`). Unit keys are built at `:98-105`.
-  - The image itself repeats the source digests and is refused if they differ (`program_image.rs:2470-2474`, magic `XSHIMG06`/`XSHMOD05` at `:2199-2200`).
+  - The image itself repeats the source digests and is refused if they differ (`program_image.rs:2470-2474`, magic `XSHIMG07`/`XSHMOD06`).
 - **Integrity:** each file is `header || payload || BLAKE3(body)`. The header carries a magic, the identity, the key, a tag and the length (`prepared_cache.rs:525-546`). The seal is unkeyed BLAKE3 (`:187-218`).
 - **Permissions:**
   - The directory must be owned by the effective user ID with mode `& 077 == 0` (`:147-155`).
