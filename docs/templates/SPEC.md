@@ -1911,7 +1911,7 @@ The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the pa
 A `??` beside `and` or `or` is grouped only where a literal shows which operand
 the fallback belongs to; `flag ?? other and ready` gets no fix, because
 `(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
-with `xsht lint --fix --only <code>`, or every repair that has one meaning with
+with `xsht lint --fix --only <code>`, or every exact repair of an error with
 `--only exact`.
 
 Parentheses that neither change the parse nor satisfy one of these grouping
