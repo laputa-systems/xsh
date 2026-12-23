@@ -992,6 +992,7 @@ fn h12_error(error: H12Error) -> NetError {
         }
         source = error.source();
     }
+    let tls = rustls_failure(&error);
     let kind = match error.kind() {
         H12ErrorKind::UnsupportedScheme => "net-scheme",
         H12ErrorKind::AbsoluteUriRequired => "net-url",
@@ -999,7 +1000,7 @@ fn h12_error(error: H12Error) -> NetError {
         H12ErrorKind::ConnectTimeout => "net-connect-timeout",
         H12ErrorKind::TlsTimeout => "net-tls-timeout",
         H12ErrorKind::HeadersTimeout => "net-headers-timeout",
-        H12ErrorKind::Tls if is_certificate_failure(&error) => "net-certificate",
+        H12ErrorKind::Tls if matches!(tls, Some(rustls::Error::InvalidCertificate(_))) => "net-certificate",
         H12ErrorKind::Tls | H12ErrorKind::Alpn => "net-tls",
         H12ErrorKind::Connect => "net-connect",
         H12ErrorKind::SendRequest => "net-empty-reply",
@@ -1008,29 +1009,33 @@ fn h12_error(error: H12Error) -> NetError {
         H12ErrorKind::ProtocolUnavailable => "net-protocol",
         _ => "net-io",
     };
-    NetError::new(kind, error.to_string())
+    let message = match tls {
+        Some(cause) => format!("{error}: {cause}"),
+        None => error.to_string(),
+    };
+    NetError::new(kind, message)
 }
 
-/// Whether a TLS failure is the peer's certificate being rejected. The
+/// The rustls error behind a TLS failure. The
 /// handshake error reaches us as an `io::Error` wrapping the rustls error, and
 /// `io::Error::source` skips that wrapper, so the wrapped error is inspected
 /// explicitly.
-fn is_certificate_failure(error: &(dyn std::error::Error + 'static)) -> bool {
+fn rustls_failure<'a>(error: &'a (dyn std::error::Error + 'static)) -> Option<&'a rustls::Error> {
     let mut source = Some(error);
     while let Some(error) = source {
-        if let Some(rustls::Error::InvalidCertificate(_)) = error.downcast_ref::<rustls::Error>() {
-            return true;
+        if let Some(failure) = error.downcast_ref::<rustls::Error>() {
+            return Some(failure);
         }
-        if let Some(inner) = error
+        if let Some(failure) = error
             .downcast_ref::<io::Error>()
             .and_then(io::Error::get_ref)
-            && is_certificate_failure(inner)
+            .and_then(|inner| rustls_failure(inner))
         {
-            return true;
+            return Some(failure);
         }
         source = error.source();
     }
-    false
+    None
 }
 
 fn h12_request(request: &HttpRequest) -> NetResult<Request<Full<Bytes>>> {

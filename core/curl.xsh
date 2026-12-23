@@ -726,7 +726,7 @@ proc describe_failure(failure: http_transfer.TransferFailure, request: Request, 
       message: "SSL certificate problem: unable to get local issuer certificate\nMore details here: https://curl.se/docs/sslcerts.html\n\ncurl failed to verify the legitimacy of the server and therefore could not\nestablish a secure connection to it. To learn more about this situation and\nhow to fix it, please visit the webpage mentioned above.",
       again: null,
     }
-    http_transfer.TransferFailure.Handshake => {code: 35, message: "TLS connect error: handshake failure", again: null}
+    http_transfer.TransferFailure.Handshake {message} => {code: 35, message: f"TLS connect error: {message}", again: null}
     http_transfer.TransferFailure.EmptyReply => {code: 52, message: "Empty reply from server", again: "empty reply"}
     http_transfer.TransferFailure.Redirects => {code: 47, message: f"Maximum ({request.redirects}) redirects followed", again: null}
     http_transfer.TransferFailure.Status {code} => {code: 22, message: f"The requested URL returned error: {code}", again: if code in TRANSIENT_STATUS { "HTTP error" } else { null }}
