@@ -380,6 +380,62 @@ let result = not_pulled(refused)
   assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
 }
 
+test test_inferred_zero_take_keeps_narrow_capture_without_pulling { |ctx|
+  let prelude = INFERRED_STREAM_ERRORS + r"""
+proc no_pull(source) -> Result[Int, Narrow] {
+  try { source |> take(0) |> count() }
+}
+proc no_pull_named(source) -> Result[Int, Narrow] {
+  try { source |> take(count: 0) |> count() }
+}
+"""
+  let accepted = test.expect(ctx, prelude + r"""
+assert no_pull([1, 2]) == Ok(0)
+let wrapped: Result[List[Int], Narrow] = Ok([1, 2])
+assert no_pull(wrapped) == Ok(0)
+assert no_pull_named(bad_input()) == Ok(0)
+assert no_pull_named(steady_input()) == Ok(0)
+print "accepted"
+""", status: 0)?
+  assert accepted.stdout == "accepted\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  let refused = test.expect(ctx, prelude + r"""
+let refused: Result[List[Int], OtherInput] = Err(OtherInput.Unreadable("input refused"))
+let _ = no_pull(refused)
+""", status: 3, stderr: ["input refused"])?
+  assert refused.stdout == ""
+}
+
+test test_inferred_take_checks_and_evaluates_nonliteral_counts { |ctx|
+  let accepted = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+proc limit(value: Int) [io] -> Int {
+  print "count evaluated"
+  value
+}
+proc take_two(source) -> Result[Int, Error] {
+  try { source |> take(2) |> count() }
+}
+proc dynamic_take(source, value: Int) [io] -> Result[Int, Error] {
+  try { source |> take(limit(value)) |> count() }
+}
+assert take_two([1, 2, 3]) == Ok(2)
+assert take_two(bad_input()) is Err(OtherInput.Unreadable)
+assert dynamic_take(bad_input(), 0) == Ok(0)
+assert dynamic_take(bad_input(), 2) is Err(OtherInput.Unreadable)
+""", status: 0)?
+  assert accepted.stdout == "count evaluated\ncount evaluated\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  let refused = test.expect(ctx, r"""
+proc invalid_take(source) -> Result[Int, Error] {
+  try { source |> take("zero") |> count() }
+}
+let _ = invalid_take([1])
+""", status: 2, stderr: ["check.type-mismatch", "expected Int, found Str"])?
+  assert "compact.indexed-build" not in refused.stderr, refused.stderr
+}
+
 test test_try_captures_only_latent_errors_admitted_by_an_inferred_head { |ctx|
   let narrow = r"""
 error Narrow = Late
