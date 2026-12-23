@@ -545,7 +545,7 @@ impl<'a> ProducerPrefixContext<'a> {
     }
 
     fn tested_error_read_type(&self, decoder: &FullDecoder<'_>, instruction: usize, read: &Type) -> Result<Option<Type>, IrVerifyError> {
-        if read != &Type::Any { return Ok(None); }
+        if read != &Type::Any && read != &Type::Error && !is_nominal_error_type(read) { return Ok(None); }
         Ok(self.tested_read_type(decoder, instruction, read)?.filter(is_nominal_error_type))
     }
 
@@ -6464,6 +6464,11 @@ impl<'a> ProducerProof<'a> {
                             Some(prefix) => prefix.tested_error_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| tested.matches_expected(container)),
                             None => false,
                         },
+                    // A test on an error typed by its family or facet names the variant the read holds.
+                    Type::Error | Type::ErrorFamily(_) | Type::ErrorFacet(_) if is_nominal_error_type(container) => match &decoder.producer_prefix {
+                        Some(prefix) => prefix.tested_error_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| tested.matches_expected(container)),
+                        None => false,
+                    },
                     Type::Int | Type::UInt | Type::Path | Type::List(_) if matches!(container, Type::Validated(_)) => match &decoder.producer_prefix {
                         Some(prefix) => prefix.validated_read_type(&decoder, instruction, actual)?.as_ref() == Some(container),
                         None => false,
