@@ -218,7 +218,7 @@ impl CoverageCollector {
             {
                 let hits = self.api_hits.entry(api_id.to_string()).or_default();
                 hits.tests.insert(id.to_string());
-                hits.events += 1;
+                hits.events += value.get("count").and_then(|value| value.as_u64()).unwrap_or(1);
             }
             if let Some(span) = value.get("source_span") {
                 if !has_statements || kind == "coverage.statement" {
