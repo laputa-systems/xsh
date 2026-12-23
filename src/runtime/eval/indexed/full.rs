@@ -4593,6 +4593,7 @@ impl FullProgram {
             decoder.verify_checked_expression_facts()?;
             decoder.verify_callable_slot_initializers()?;
             decoder.verify_temporary_driver_slot_types()?;
+            decoder.verify_driver_pattern_bindings()?;
         }
         decoder.copy_in_place_marks_into(in_place_marks)?;
         Ok(registered_import)
@@ -9975,6 +9976,9 @@ impl<'a> FullDecoder<'a> {
             && let schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = self.expression_view(instruction as usize)?
             && let Some(proof) = &self.instruction_proof
         {
+            if !proof.borrow_mut().visit_operand() {
+                return Err(IrVerifyError::new("immediate operand is visited more often than its owner's instructions allow"));
+            }
             let row = in_place::ImmediateLazy {
                 and: op == BinaryOp::And,
                 left: self.immediate_operand_within(left.raw(), height - 1)?,
@@ -10011,6 +10015,9 @@ impl<'a> FullDecoder<'a> {
     fn decoded_operand(&self, instruction: u32, kind: NodeKind, right_of: Option<Span>, height: u16) -> Option<u32> {
         use in_place::ImmediateNode;
         let height = height.checked_sub(1)?;
+        if !self.instruction_proof.as_ref()?.borrow_mut().visit_operand() {
+            return None;
+        }
         let index = instruction as usize;
         let tag = *self.store.tags.get(index)?;
         let payload = || -> Option<FullPayload<'a>> {
@@ -23330,6 +23337,7 @@ impl FullVerifier {
         }
         producer_index.verify_callable_facts(store, &tables)?;
         let used_contexts = verify_schemes::verify(store, &producer_index, contexts, &function_signature_index, &tables)?;
+        producer_index.verify_driver_pattern_bindings(store, &tables)?;
         let immediate = immediate_rows(store, &mut in_place_marks)?;
         let mut proof = Some((in_place_marks.in_place, immediate));
         let marks = store.in_place.get_or_init(|| {
@@ -41775,6 +41783,63 @@ proc other(n: Int) -> Int {\n  var y = 0\n  for i in range(n) { y += i }\n  y\n}
                 let outcomes = run_both_routes(&program, "rows", CallableKind::Proc, &[Value::Int(n)]);
                 assert_eq!(outcomes[0], outcomes[1]);
             }
+        });
+    }
+
+    #[test]
+    fn operand_decode_of_a_shared_operand_graph_is_bounded_by_its_owner() {
+        run_with_large_stack(|| {
+            let nested = |first: &str, operator: &str| format!("{first} {operator} {}{first}{}", format!("({first} {operator} ").repeat(39), ")".repeat(39));
+            let share_children = |program: &FullProgram, tag: FullTag, op: BinaryOp| {
+                let mut binaries = function_instruction_indices(program, "nested", tag);
+                let view = unverified_return_analysis_decoder(program, "nested");
+                binaries.retain(|&binary| tag == FullTag::IntBinary
+                    || matches!(view.expression_view(binary).unwrap(), schema::ExprView::Binary { op: found, .. } if found == op));
+                drop(view);
+                assert_eq!(binaries.len(), 40);
+                let mut forged = program.clone();
+                for &binary in &binaries {
+                    let words = forged.store.data[binary].range().start as usize;
+                    let right = forged.store.extra[words + 2];
+                    forged.store.extra[words + 1] = right;
+                }
+                forged.store.in_place.take();
+                let child = |binary: usize| forged.store.extra[forged.store.data[binary].range().start as usize + 2] as usize;
+                let mut sixteen = binaries.iter().copied().find(|&binary| !binaries.contains(&child(binary))).unwrap();
+                for _ in 1..16 {
+                    sixteen = binaries.iter().copied().find(|&binary| child(binary) == sixteen).unwrap();
+                }
+                (forged, sixteen as u32)
+            };
+
+            let sums = fixture("shared-sums.xsh", &format!(
+                "proc nested(n: Int) -> Int {{\n  var x = 0\n  for i in range(n) {{\n    x = {}\n  }}\n  x\n}}\n", nested("i", "+")));
+            FullVerifier::verify(&sums).unwrap();
+            assert!(sums.store.in_place.get().unwrap().immediate.nodes.len() >= 81, "a tree of distinct instructions is decoded whole");
+            let (forged, root) = share_children(&sums, FullTag::IntBinary, BinaryOp::Add);
+            let decoder = unverified_return_analysis_decoder(&forged, "nested");
+            decoder.immediate_operand(root).unwrap();
+            let nodes = decoder.instruction_proof.as_ref().unwrap().borrow().node_count();
+            assert!(nodes <= 2 * decoder.instruction_range.len(), "{nodes} nodes decoded from {} instructions", decoder.instruction_range.len());
+            drop(decoder);
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("owned by multiple parents"), "{}", error.message);
+            assert!(forged.store.in_place.get().is_none());
+
+            let conditions = fixture("shared-conditions.xsh", &format!(
+                "proc nested(n: Int, a: Str, b: Str) -> Int {{\n  var x = 0\n  for i in range(n) {{\n    if {} {{ x += 1 }}\n  }}\n  x\n}}\n", nested("a == b", "and")));
+            FullVerifier::verify(&conditions).unwrap();
+            assert_eq!(conditions.store.in_place.get().unwrap().immediate.lazies.len(), 40);
+            let (forged, root) = share_children(&conditions, FullTag::ExprBinary, BinaryOp::And);
+            let decoder = unverified_return_analysis_decoder(&forged, "nested");
+            if let Ok(operand) = decoder.immediate_operand(root) {
+                assert!(operand.instruction as usize <= 2 * decoder.instruction_range.len(),
+                    "{} lazy rows recorded from {} instructions", operand.instruction, decoder.instruction_range.len());
+            }
+            drop(decoder);
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("visited more often than its owner's instructions allow"), "{}", error.message);
+            assert!(forged.store.in_place.get().is_none());
         });
     }
 

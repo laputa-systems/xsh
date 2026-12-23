@@ -701,8 +701,7 @@ macro_rules! instruction_schema {
                     tag: FullTag,
                     payload: FullPayload<'e>,
                 ) -> Result<$view<'e>, IrVerifyError> {
-                    debug_assert!(payload.check_store(execution).is_ok());
-                    Self::decode_row(DecodeContext::new(execution), tag, payload.cursor)
+                    Self::decode_row(DecodeContext::for_payload(execution, &payload), tag, payload.cursor)
                 }
 
                 instruction_decoder_method!($view,
@@ -2113,8 +2112,7 @@ macro_rules! driver_schema {
                 tag: FullDriverTag,
                 mut payload: FullPayload<'e>,
             ) -> Result<DriverPayloadView<'e>, IrVerifyError> {
-                debug_assert!(payload.check_store(execution).is_ok());
-                let context = DecodeContext::new(execution);
+                let context = DecodeContext::for_payload(execution, &payload);
                 let value = match tag {
                     $(
                         FullDriverTag::$variant => {
