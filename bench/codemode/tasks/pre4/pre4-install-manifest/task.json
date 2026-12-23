@@ -14,7 +14,8 @@
     "existing",
     "structure",
     "sources",
-    "perms"
+    "perms",
+    "empty"
   ],
   "exit_codes": [
     0,

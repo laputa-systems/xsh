@@ -14,7 +14,8 @@
     "create-fail",
     "store-fail",
     "verify-fail",
-    "revoke-fail"
+    "revoke-fail",
+    "empty"
   ],
   "exit_codes": [
     0,

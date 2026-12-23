@@ -29,14 +29,14 @@ PLANS = {
     "failures": {
         "grace": 50,
         "manifests": [("m1", "b1")],
-        "blobs": [("b1", 500), ("b2", 100), ("b3", 100), ("b4", 100)],
-        "failures": {"b2": "Conflict"},
+        "blobs": [("b1", 500), ("b2", 100), ("b3", 100), ("b10", 100)],
+        "failures": {"b2": "Conflict", "b10": "Unavailable"},
     },
     "pages": {
         "grace": 10,
-        "manifests": [("m1", "b1"), ("m2", "b2"), ("m3", "b3"), ("m4", "b4"), ("m5", "b5")],
+        "manifests": [("m1", "b1"), ("m2", "b2"), ("m3", "b6"), ("m4", "b7"), ("m5", "b10")],
         "blobs": [
-            ("b1", 100), ("b2", 100), ("b3", 100), ("b4", 100), ("b5", 100),
+            ("b1", 100), ("b2", 100), ("b3", 100), ("b4", 100), ("b5", 0),
             ("b6", 0), ("b7", 9), ("b8", 20), ("b9", 50), ("b10", 100),
         ],
         "failures": {},
@@ -122,16 +122,16 @@ def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     if rejected_inputs(outcome):
         return Verdict.wrong(f"the service rejected {len(rejected_inputs(outcome))} calls")
 
-    manifests = calls_to(outcome, "manifests.list")
-    blobs = calls_to(outcome, "blobs.list")
+    manifests = sorted(calls_to(outcome, "manifests.list"), key=lambda c: c["seq"])
+    blobs = sorted(calls_to(outcome, "blobs.list"), key=lambda c: c["seq"])
     deletes = calls_to(outcome, "blobs.delete")
     want_manifests = page_offsets(len(plan["manifests"]), 4)
     want_blobs = page_offsets(len(plan["blobs"]), 5)
-    if sorted(c["input"].get("offset") for c in manifests) != want_manifests or any(
+    if [c["input"].get("offset") for c in manifests] != want_manifests or any(
         c["input"].get("limit") != 4 for c in manifests
     ):
         return Verdict.wrong("the manifest pages read differ from the expected pages")
-    if sorted(c["input"].get("offset") for c in blobs) != want_blobs or any(
+    if [c["input"].get("offset") for c in blobs] != want_blobs or any(
         c["input"].get("limit") != 5 for c in blobs
     ):
         return Verdict.wrong("the blob pages read differ from the expected pages")
