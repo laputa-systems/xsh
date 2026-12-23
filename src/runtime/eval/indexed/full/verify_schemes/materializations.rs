@@ -198,7 +198,7 @@ impl PlanProof<'_, '_> {
         &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: &crate::sema::types::Type,
         mut export_target: impl FnMut(Name, &crate::sema::types::ModuleType) -> Result<Option<super::IrFunctionId>, IrVerifyError>,
     ) -> Result<usize, IrVerifyError> {
-        use crate::sema::types::{CallableKind, Composite, ModuleExportType, Type, TypedCallable};
+        use crate::sema::types::{CallableEffects, CallableKind, Composite, ModuleExportType, Type, TypedCallable};
         let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination)), Type::Module(declared)) =
             (source, destination, annotation)
         else { return Err(invalid()); };
@@ -238,7 +238,9 @@ impl PlanProof<'_, '_> {
             let FullCallableContract::Scheme(scheme_id) = function.contract else { return Err(invalid()); };
             let scheme = self.store.scheme(scheme_id)?;
             let scope = self.scopes.get(scheme_id.index()).and_then(Option::as_ref).ok_or_else(invalid)?;
-            let claimed = Type::Callable(Composite::new(TypedCallable { kind: CallableKind::Pure, sig: sig.clone() }));
+            let mut sig = sig.clone();
+            sig.effects = CallableEffects::from_contract(sig.effects.contract().clone().for_invocation(CallableKind::Pure));
+            let claimed = Type::Callable(Composite::new(TypedCallable { kind: CallableKind::Pure, sig }));
             self.leaf_instance(function, scheme, scope, &leaf.instance, &SchemeType::Ground(claimed))?;
         }
         if source.iter().zip(destination.iter()).any(|((name, before), (_, after))| !selected.contains(name) && before != after) {

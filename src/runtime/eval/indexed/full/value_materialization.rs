@@ -106,6 +106,10 @@ impl super::FullBuilder {
         Ok(id)
     }
 
+    pub(super) fn has_unattached_value_materialization(&self) -> bool {
+        self.store.value_materializations.last().is_some_and(|plan| plan.instruction == super::IR_NONE)
+    }
+
     pub(super) fn attach_value_materialization(&mut self, instruction: usize, scope: Option<crate::sema::guarded_requirements::GuardScopeId>) -> Result<(), super::IrBuildError> {
         if self.store.tags.get(instruction) != Some(&super::FullTag::ExprCheckedValue) { return Ok(()); }
         let payload = self.store.payload(self.store.data[instruction].range()).map_err(|_| materialization_build_error())?;

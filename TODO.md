@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 595
+Next: 596
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -721,6 +721,15 @@ if true {
 - **Problem:** macOS products use the system allocator (docs/RELENG.md#allocator), so the Darwin code has never run in a product. The audit found re-entrant TLS first use, a TLS write from the exit destructor and private SPI marked `safe` as unproven. Tier 2 correctness defects are still defects if the branch is ever enabled.
 - **Recommendation:** Before selecting xsh-allocator on macOS, run `cargo test -p xsh-allocator` on macOS arm64 and fix or remove each item; until then keep the system allocator there. Waits for the owner's Mac.
 - **Fix with:** none
+- **Effort:** M
+
+### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
+
+- **Area:** Modules, lowering
+- **Where:** module plans in `src/runtime/eval/indexed/full/value_materialization.rs`; `module_node` in `src/runtime/eval/indexed/full/verify_schemes/materializations.rs`
+- **Problem:** With `plugin` exporting the generic `export pure value(payload, number: Int) -> Int` and `type C = module { export pure value(payload: Str, number: Int) -> Int }`, `let m: C = plugin` at top level loads and runs. The checker also accepts two forms that fail: `pure f(m: C) -> Int { m.value("a", 1) }` called as `f(plugin)` stops at load with `ground producer value disagrees with its checked contract`, and `let m: C = plugin` inside a proc stops at load or fails its schema check at run time. Binding the module at top level first and passing the name works. Part of [#376](https://github.com/laputa-systems/xsh/issues/376).
+- **Recommendation:** Plan the instance at call arguments and at function-local bindings as the top-level `let` does, and extend `module_node` to a caller owner. Failing tests first in `tests/xsh/module-contract-parameters.xsh`, plus altered-IR tests.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one

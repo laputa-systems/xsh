@@ -25228,6 +25228,7 @@ macro_rules! impl_build_id_codec {
                     || scheme_guard_scope.is_some() || !scheme_guard_sites.is_empty();
                 let output_start = output.len();
                 row.encode(builder, output)?;
+                let needs_instruction = needs_instruction || builder.has_unattached_value_materialization();
                 let instruction = emitted_build_instruction(
                     output,
                     output_start,
