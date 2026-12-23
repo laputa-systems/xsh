@@ -158,6 +158,55 @@ export proc apply(callback: proc(value: Int) -> Int, value: Int) -> Int { callba
   assert "[check.callable-mismatch]" in rejected.stderr, rejected.stderr
 }
 
+test test_imported_callables_fill_optional_callable_slots { |ctx|
+  let modules = test.temp_dir(ctx, name: "imported-optional-callable")?
+  fp"{modules}/helpers.xsh".write("""##! Integer callback helpers.
+## Adds one.
+export proc increment(value: Int) -> Int { value + 1 }
+## Doubles.
+export pure double(value: Int) -> Int { value * 2 }
+## Returns its argument.
+export pure identity(value) { value }
+## Returns a string.
+export proc label(value: Int) -> Str { "label" }
+""")
+  let declarations = """use helpers
+type Step = proc(value: Int) -> Int
+type Scale = pure(value: Int) -> Int
+type Plan = {step: Step?, scale: Scale? = null}
+proc run_step(step: Step?, value: Int) -> Int {
+  guard let chosen = step else {
+    return value
+  }
+  chosen(value)
+}
+pure rescale(scale: Scale?, value: Int) -> Int {
+  guard let chosen = scale else {
+    return value
+  }
+  chosen(value)
+}
+pure planned() -> Plan { Plan(step: helpers.increment, scale: helpers.double) }
+"""
+  let output = test.run_xsh(ctx, declarations + r"""assert run_step(helpers.increment, 41) == 42
+assert run_step(null, 41) == 41
+assert rescale(helpers.double, 21) == 42
+assert rescale(helpers.identity, 21) == 21
+assert rescale(null, 21) == 21
+let plan = planned()
+assert run_step(plan.step, 1) == 2
+assert rescale(plan.scale, 4) == 8
+let literal: Plan = {step: helpers.increment, scale: null}
+assert run_step(literal.step, 2) == 3
+print "optional"
+""", env: {XSH_MODULE_PATH: modules})?
+  assert output.status == 0, output.stderr
+  assert output.stdout == "optional\n"
+  let rejected = test.run_xsh(ctx, declarations + "print run_step(helpers.label, 41)\n", env: {XSH_MODULE_PATH: modules})?
+  assert rejected.status == 2, rejected.stderr
+  assert "[check.callable-mismatch]" in rejected.stderr, rejected.stderr
+}
+
 test test_imported_callback_with_a_declared_effect_bound { |ctx|
   let modules = test.temp_dir(ctx, name: "imported-callback-effect-bound")?
   fp"{modules}/arithmetic.xsh".write("""##! Arithmetic callbacks.

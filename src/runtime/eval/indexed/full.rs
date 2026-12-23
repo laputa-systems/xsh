@@ -48670,6 +48670,31 @@ pure foreign(payload, count: Int) {
     }
 
     #[test]
+    fn full_verifier_rejects_a_match_arm_that_falls_through() {
+        let program = fixture(
+            "match-arm-fallthrough.xsh",
+            "enum Step { Missing, Found(Str) }\n\
+             proc show(step: Step) {\n\
+               match step {\n\
+                 Missing => { fail \"m\" }\n\
+                 Found(token) => print $token\n\
+               }\n\
+             }\n",
+        );
+        FullVerifier::verify(&program).unwrap();
+        let completion = function_instruction_indices(&program, "show", FullTag::StmtReturn)
+            .into_iter()
+            .next_back()
+            .expect("the body returns after its match");
+        let mut forged = program;
+        forged.store.in_place.take();
+        forged.store.tags[completion] = FullTag::StmtValue;
+        verify_schemes::prepare_tables(&forged.store).unwrap();
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert_eq!(error.message, "function 0 body does not terminate with a return");
+    }
+
+    #[test]
     fn return_analysis_treats_abort_as_noncompleting() {
         let program = fixture(
             "exit-terminates.xsh",

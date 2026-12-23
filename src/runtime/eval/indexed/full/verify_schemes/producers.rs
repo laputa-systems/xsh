@@ -6680,6 +6680,7 @@ impl<'a> ProducerProof<'a> {
         let contextual_list_source = if matches!(expected.as_ref(), Type::List(_))
             && actual.as_ref().is_none_or(|actual| !Arc::ptr_eq(actual, &expected) && !actual.matches_expected(&expected))
         { self.fresh_contextual_list_source(&decoder, instruction)? } else { None };
+        let mut imported_callable_contract = false;
         if let Some(actual) = &actual {
             let optional_dynamic_payload = actual.as_ref() == &Type::Any
                 && matches!(expected.as_ref(), Type::Optional(payload) if payload.as_ref() == &Type::Any);
@@ -6725,7 +6726,10 @@ impl<'a> ProducerProof<'a> {
                 matches!(self.pipeline_stage(&decoder, instruction, last)?, S::Map { .. } | S::MapBlock { .. })
                     && produced.matches_expected(required)
             } else { fits };
-            let imported_callable_contract = !fits && decoder.checked_imported_callable_relationship(instruction, actual, container)?;
+            imported_callable_contract = !fits && decoder.checked_imported_callable_relationship(instruction, actual, match container.unvalidated() {
+                Type::Optional(payload) => payload,
+                _ => container,
+            })?;
             let literal_list = matches!(view, schema::ExprView::List(_) | schema::ExprView::ListBuild(_))
                 && expected_list_item(container, true).is_some();
             let fresh_comprehension = self.store.tags[instruction] == FullTag::ExprListComp
@@ -6803,7 +6807,9 @@ impl<'a> ProducerProof<'a> {
             }
         } else { expected };
         let expected = if let Type::Optional(payload) = expected.unvalidated()
-            && (actual.as_ref().is_some_and(|actual| actual.unvalidated() != &Type::Null && !matches!(actual.unvalidated(), Type::Optional(_)) && actual.matches_expected(payload))
+            && (imported_callable_contract
+                || actual.is_none() && matches!((&view, payload.as_ref()), (schema::ExprView::Field { .. }, Type::Callable(_)))
+                || actual.as_ref().is_some_and(|actual| actual.unvalidated() != &Type::Null && !matches!(actual.unvalidated(), Type::Optional(_)) && actual.matches_expected(payload))
                 || (matches!(expected.as_ref(), Type::Optional(_))
                     && matches!((&view, payload.as_ref()),
                     (schema::ExprView::Record(_), Type::Record(_))

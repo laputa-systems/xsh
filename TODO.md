@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 597
+Next: 605
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -83,14 +83,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
+### XSH-461 · P2 · Qualify remaining FIFO redirect waits
 
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
-- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
-- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
-- **Fix with:** none
-- **Effort:** L
+- **Area:** Runtime, process launch and signals
+- **Where:** `spawn run ... > $fifo` (redirect targets opened before the fork)
+- **Problem:** In the original Linux report, `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocked the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it. Repro: `proc main() { let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?; print "spawned"; writer.cancel(signal: "TERM", kill_after: 1s) }`.
+- **Recommendation:** The original Linux owned output-FIFO case is fixed in #678/#687: exact hosted Test/Lint and named TERM/INT and descriptor controls passed, repeated on released fefd5975 with no reader and exact delayed-reader append transfer. Remaining non-Linux, input and non-owned launch routes were explicitly deferred. Reproduce those independently before changing them; preserve blocking, append and cancellation semantics.
+- **Fix with:** root-cause, lifecycle-concurrency
+- **Effort:** M
 
 ```xsh
 if true {
@@ -100,15 +100,6 @@ if true {
 ```
 
 The same happens with `for item in [1, 2] { var levels = []; ... }`.
-
-### XSH-461 · P2 · Qualify remaining FIFO redirect waits
-
-- **Area:** Runtime, process launch and signals
-- **Where:** `spawn run ... > $fifo` (redirect targets opened before the fork)
-- **Problem:** In the original Linux report, `spawn run sh -c "printf data; sleep 5" > p"/tmp/fifo"` blocked the script until some process opens the FIFO for reading, because the parent opens the redirect target itself. While it is blocked, a TERM from `timeout 3` neither runs the script's cancellation nor stops it: the script stays in `futex_do_wait` until it is killed. The Bun cleanup tests in `dev/tests/test-compression-bun.xsh` open each FIFO inside the child shell (`sh -c 'exec > "$1"; ...'`) to avoid it. Repro: `proc main() { let writer = spawn run sh -c "printf data; sleep 5" > p"/tmp/xsh-461.fifo" ?; print "spawned"; writer.cancel(signal: "TERM", kill_after: 1s) }`.
-- **Recommendation:** The original Linux owned output-FIFO case is fixed in #678/#687: exact hosted Test/Lint and named TERM/INT and descriptor controls passed, repeated on released fefd5975 with no reader and exact delayed-reader append transfer. Remaining non-Linux, input and non-owned launch routes were explicitly deferred. Reproduce those independently before changing them; preserve blocking, append and cancellation semantics.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
 
 ### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
 
@@ -136,6 +127,24 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-603 · P2 · An unannotated export passed to a callable parameter that never calls it fails to load
+
+- **Area:** Runtime, verifier
+- **Where:** `src/runtime/eval/indexed/full.rs`, the `materialized callable field has no producer proof` error in the full IR verifier
+- **Problem:** With `lib1.xsh` holding `export pure same(n) { n }`, a script that declares `proc wait_for(step: pure(n: Int) -> Int) [error] { print "waited" }` and runs `wait_for(lib1.same)` type-checks, then fails with `err[compact.indexed-build] ... materialized callable field has no producer proof`. It loads when `wait_for` calls `step`, and when the export has annotations. The failure is present on `release-99c70c4b0594de876fd8328d6a60e30b0c34028e`. Pull request #1322 fixes the annotated case only.
+- **Recommendation:** Publish the producer proof for an instantiated export that no call demands, or drop the materialized field when nothing reads it. Add this script as a regression test beside `tests/xsh/typing-imported-pure.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-604 · P2 · `try { f() }` around a failing call that returns a Result is never `Err`
+
+- **Area:** Checker, language
+- **Where:** `try` block typing in `src/sema/check`, and the discarded-nested-Result check from #1029
+- **Problem:** When `f` returns a Result, `try { f() }` has type `Result[Result[T]]`. Its outer value is `Ok` even when `f` failed, so the natural test for failure is silently false. With `proc failing() [error] -> Result[Int] { fail "no" }`, `let outcome = try { failing() }` makes `outcome is Err(_)` false, while `let outcome = failing()` makes it true. The checker accepts both, and #1029 does not cover this form.
+- **Recommendation:** Reject a `try` block whose last expression is an unpropagated Result, and offer two exact forms: `try { failing()? }` or `failing()`. Check the repository for deliberate uses first. Cover it in `tests/xsh/mistakes.xsh`.
+- **Fix with:** design
+- **Effort:** S
 
 ### XSH-192 · P3 · Repeated fused par-map stages create workers
 
@@ -344,6 +353,15 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** test-audit
 - **Effort:** S
 
+### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
+
+- **Area:** Tooling, test runner
+- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
+- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
+- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
+- **Fix with:** none
+- **Effort:** L
+
 ### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
 
 - **Area:** runtime · indexed IR verifier
@@ -460,7 +478,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** #962 now publishes the complete PID readiness record atomically and waits for process-group verification. The named hosted test and 20 local exact copies passed; the delayed-empty-marker control changed from 0/3 to 3/3. Repeat on the original Threadripper host to establish whether its natural failure is resolved. Do not relax the cleanup assertion.
 - **Fix with:** root-cause
 - **Effort:** S
-
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
 
 - **Area:** Release targets
@@ -478,6 +495,7 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-566 · P3 · A byte conversion call costs about five times a `byte_at`
 
 - **Area:** Runtime, performance
@@ -550,6 +568,49 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-597 · P3 · A comment inside a parameter list is a parse error
+
+- **Area:** Parser, formatter
+- **Where:** Parameter parsing in `src/syntax/parser`, the Lean grammar and the formatter
+- **Problem:** Record types and record values accept comments between fields. A parameter list does not: `proc add(` followed by a line `# the left operand` reports `parse.expected-ident` and three follow-on errors. Agents write this form when they document parameters.
+- **Recommendation:** Accept and preserve a comment between parameters, as #1304 did for record types. Update the grammar definition, the formatter and the conformance tests together.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-598 · P3 · `Enum.Variant` reports a bare unresolved name
+
+- **Area:** Checker, diagnostics
+- **Where:** Field access name resolution in `src/sema/check`
+- **Problem:** With `enum Shape { Dot, Line(Int) }`, `Shape.Dot` reports `check.unresolved-name` for `Shape` with no help, although the type is in scope and the variant exists. Variants are written bare. This is the usual spelling in Rust, Python and TypeScript.
+- **Recommendation:** When the receiver names an enum or error family in scope and the field names one of its variants, say so and offer the bare variant as an exact replacement for `xsht lint --fix`. Keep the plain error when the variant does not exist, and list the variants.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-599 · P3 · `a ?? b != c` does not explain that `??` binds loosest
+
+- **Area:** Checker, diagnostics
+- **Where:** `??` operand checking in `src/sema/check/types.rs`
+- **Problem:** `if env.get("A") ?? "" != "y" { ... }` reports `expected Str, found Bool` on `"" != "y"` and then `condition must be Bool or Status`. Neither error names the precedence. `m.get("a") ?? null` reports only `expected Int, found Null`. Together these are 7 of the 105 programs in the agent mistake corpus whose first error carried no help.
+- **Recommendation:** When the right operand of `??` is a comparison and its left side fits the fallback type, report the precedence once and show `(a ?? b) != c` as the repair. For `?? null` on a Result, name the way to get an optional value. Suppress the follow-on condition error.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-600 · P3 · The musl linker test fails when a parallel test forks while its script is open
+
+- **Area:** Dev tooling, tests
+- **Where:** `dev/tests/test-targets.xsh`, `test_musl_linker_translates_direct_linker_arguments_and_preserves_others`
+- **Problem:** The test writes an executable script and runs it at once. In the first attempt of CI run 51315710469 it failed with `/bin/sh: bad interpreter: Text file busy`. The other 6250 tests passed and a rerun of the same commit passed. This is the usual effect of another thread forking while the script's write descriptor is open.
+- **Recommendation:** Write the script through a path that closes the writer before any fork can inherit it, for example a rename into place from a child process, or install the script once as a fixture. Do not add a retry around the assertion.
+- **Fix with:** root-cause
+- **Effort:** S
+
+```xsh
+const boundary = rx"\bfoo"
+const word = rx"^\w$"
+const space = rx"^\s$"
+print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
+```
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -603,13 +664,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Confirm there is no reader, delete the tail and its codec, and bump the module image magic. Cache bytes and decode instructions should fall slightly; the oracle sweeps cold and warm must stay clean.
 - **Fix with:** delete
 - **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
 
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
@@ -773,6 +827,18 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
+```
+  let calls = args[0] as Int
+  var seen = 0
+  let first: List[Int] = [0]
+  let queue = first.to_queue()
+  for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
+    seen += 1
+    if seen < calls { queue.push(seen) }
+  }
+  print f"seen={seen}"
+  ```
+
 ### XSH-468 · P4 · Replace the ctypes kmod helpers once XSH can reach libcrypto and libkmod
 
 - **Area:** dev tooling · Python port
@@ -827,14 +893,21 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-```
-  let calls = args[0] as Int
-  var seen = 0
-  let first: List[Int] = [0]
-  let queue = first.to_queue()
-  for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
-    seen += 1
-    if seen < calls { queue.push(seen) }
-  }
-  print f"seen={seen}"
-  ```
+### XSH-601 · P4 · Two Code Mode tasks fail their own reference on a case-insensitive disk
+
+- **Area:** Code Mode, bench
+- **Where:** `bench/codemode`, tasks `pre-symlink-audit` and `pre-rename-batch`
+- **Problem:** On a default macOS volume the fixtures of these tasks hold names that differ only by case, so accepted programs are judged wrong. They pass on a case-sensitive volume.
+- **Recommendation:** Refuse to grade these tasks on a case-insensitive scratch directory and say why, or change the fixture names.
+- **Fix with:** direct
+- **Effort:** S
+
+### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
+
+- **Area:** Language, processes
+- **Where:** `run.status` in `docs/templates/SPEC.md` and the process runtime
+- **Problem:** `let s = run.status no-such-program` returns a Status with `kind == "exec"` and the script continues. An expired `--timeout` and a redirection that cannot open raise an error instead. Agent programs that check only `s.code` or `s.signal` miss a program that is not installed.
+- **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
+- **Fix with:** design
+- **Effort:** S
+
