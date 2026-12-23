@@ -852,15 +852,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-616 · P4 · `reveal_type` inside a block or a proc is refused as an internal error
-
-- **Area:** Checker, tooling
-- **Where:** `reveal_type` in `src/sema/check` and `src/runtime/eval/lower.rs`
-- **Problem:** `if true { reveal_type(1) }` fails with ``indexed IR could not encode `top_level_boundary_blocker` ``, and `proc go() { reveal_type(1) }` with ``this function cannot be compiled yet: call `reveal_type` ``. The type is still reported.
-- **Recommendation:** Do not lower a program that calls `reveal_type`, or say in the message that the call is for `xsht check` only.
-- **Fix with:** direct
-- **Effort:** S
-
 ### XSH-617 · P4 · An unannotated function with another parameter name is refused without a reason
 
 - **Area:** Diagnostics
