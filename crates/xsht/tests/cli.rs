@@ -210,6 +210,29 @@ fn processes_with_marker(marker: &str) -> Vec<String> {
 }
 
 #[test]
+fn test_runner_gives_scripts_the_default_quit_disposition() {
+    let root = TempDir::new().expect("temporary disposition fixture");
+    fs::create_dir(root.path().join("tests")).expect("create test root");
+    fs::write(
+        root.path().join("tests/quit.xsh"),
+        r#"test hooks_quit { |ctx|
+  let output = test.run_script(ctx, """on QUIT [process] { exit 9 }
+run sh -c r"kill -QUIT $PPID; exec sleep 2"
+""")?
+  assert output.status == 9
+}
+"#,
+    )
+    .expect("write disposition fixture");
+    let output = Command::new("sh")
+        .args(["-c", "trap '' QUIT; exec \"$0\" test", test_bin!("xsht")])
+        .current_dir(root.path())
+        .output()
+        .expect("run xsht test with SIGQUIT ignored");
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stdout));
+}
+
+#[test]
 fn test_runner_cancellation_stops_run_script_descendants() {
     for signal in [libc::SIGTERM, libc::SIGINT] {
         let root = TempDir::new().expect("temporary descendant fixture");
