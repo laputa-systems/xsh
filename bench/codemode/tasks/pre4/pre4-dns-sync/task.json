@@ -1,0 +1,98 @@
+{
+  "id": "pre4-dns-sync",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "text-processing",
+    "persistent-effects"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Make a DNS zone match a local record file. The program takes two arguments, `ZONE` and `OWNER`, both well formed. Read the UTF-8 file `/work/records`, which has `\\n` line endings and may be empty. A line whose text with leading and trailing spaces and tabs removed is empty or starts with `#` is ignored. Every other line is promised to be well formed as three fields separated by one or more spaces or tabs: `NAME RTYPE VALUE`. Every `name` and record type in the file and in the zone is a non-empty token containing only ASCII letters, digits, `-`, `_` and `.`; no two non-ignored lines have the same pair `(NAME, RTYPE)`. These lines are the desired records of `OWNER`; no other desired records exist.\n\nList the zone's records once with `dns_list` (`svc.dnsList`), passing `ZONE`. Each record is `{id, name, rtype, value, owner}`, where `rtype` holds the record type. Within the zone, an owner has at most one record per `name` and `rtype`, and different owners may have the same `name` and `rtype`. A record is managed by `OWNER` only when its `owner` equals `OWNER`. Records of other owners must not be updated or deleted, and are ignored when deciding what managed records exist.\n\nUse the pair `(name, rtype)` as a record's identity. Compare the managed records with the desired records and make exactly the calls needed, one at a time:\n\n- A desired identity with no managed record: create it with `dns_create` (`svc.dnsCreate`), passing `ZONE` as `zone`, its `name`, `rtype`, `value`, and `OWNER` as `owner`.\n- A desired identity whose managed record has a different `value`: update the managed record with `dns_update` (`svc.dnsUpdate`), passing the managed record's `id` and the desired `value`.\n- A managed identity that is not desired: delete the managed record with `dns_delete` (`svc.dnsDelete`), passing its `id`.\n- A desired identity whose managed record has the same `value`: make no call.\n- Existing records of other owners are left untouched.\n\nMake all create calls first, then all update calls, then all delete calls. Within each group, call in ascending byte order of `name`, and for the same `name` in ascending byte order of `rtype`. Every service call succeeds.\n\nPrint one JSON line to standard output: `{\"created\": [ID, ...], \"updated\": [ID, ...], \"deleted\": [ID, ...]}`. `created` lists in call order the `id` of each record returned by `dns_create`, `updated` lists in call order the `id` of each record returned by `dns_update`, and `deleted` lists in call order the `id` returned by each `dns_delete`. Print nothing to standard error, change no files, and exit with status 0.",
+  "variants": [
+    "public",
+    "unchanged",
+    "foreign",
+    "order",
+    "same-name"
+  ],
+  "exit_codes": [
+    0
+  ],
+  "timeout_s": 60,
+  "types": {
+    "DnsRecord": {
+      "type": "{id: Str, name: Str, rtype: Str, value: Str, owner: Str}",
+      "doc": "One DNS record in a zone, with its id, name, record type, value and owner."
+    },
+    "Deleted": {
+      "type": "{id: Str}",
+      "doc": "The id of a deleted DNS record."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "dns.list",
+      "effect": "read",
+      "input": {
+        "zone": "Str"
+      },
+      "output": "List[DnsRecord]",
+      "description": "Lists every record of a zone, by all owners."
+    },
+    {
+      "id": "dns.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "zone": "Str",
+        "name": "Str",
+        "rtype": "Str",
+        "value": "Str",
+        "owner": "Str"
+      },
+      "output": "DnsRecord",
+      "description": "Creates a record in a zone and returns it."
+    },
+    {
+      "id": "dns.update",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str",
+        "value": "Str"
+      },
+      "output": "DnsRecord",
+      "description": "Changes the value of a record and returns it."
+    },
+    {
+      "id": "dns.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Deleted",
+      "description": "Deletes a record."
+    }
+  ],
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Str.starts_with",
+    "method:Str.fields",
+    "method:Str.split",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "api:json.encode",
+    "language:core.results"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
