@@ -1,0 +1,64 @@
+{
+  "id": "pre4-queue-balance",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "planning",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Move pending jobs between the build queues of one pool until no queue exceeds its limit. The program's only argument is the pool name.\n\nList the pool's queues once with `queues_list` (`svc.queuesList` in TypeScript), passing the pool. This call always succeeds. Each queue is `{id, pending, limit}`, where `id` is unique, `pending` is the number of pending jobs and `limit` is the queue's limit; the list may be empty, and the sum of the limits is at least the sum of the pending jobs. Change only your own copy of the pending counts as described below.\n\nA queue with `pending` greater than `limit` has excess `pending - limit`; a queue with `pending` less than `limit` has free capacity `limit - pending`. Repeatedly, until no queue has excess:\n\n1. Choose the source queue: among the queues with excess, the one with the greatest excess; if several tie, the one whose `id` is smallest in ascending byte order.\n2. Choose the destination queue: among the queues with free capacity, the one with the greatest free capacity; if several tie, the one whose `id` is smallest in ascending byte order.\n3. Move one pending job from the source to the destination with `queues_move` (`svc.queuesMove` in TypeScript), passing the source's id as `from` and the destination's id as `to`. This call moves exactly one job; after it succeeds, subtract 1 from the source's pending count and add 1 to the destination's pending count. The limits never change.\n\nEach move takes one job out of an over-limit queue and puts it in an under-limit queue, so this uses the minimum possible number of moves. Make one call at a time, finishing each move before the next. If any `queues_move` call fails, stop at once, whatever the failure kind: do not retry it, make no further calls, and do not count the failed move as moved. A `queues_move` call that failed is never repeated.\n\nPrint one line to standard output: a JSON object `{\"moved\": [{\"from\": ID, \"to\": ID}, ...], \"failed\": {\"from\": ID, \"to\": ID, \"kind\": KIND} | null}`. `moved` holds each successful move in call order, with the source and destination queue ids. `failed` is null when no call failed; otherwise it describes the failed call, with `KIND` the failure kind's name (such as `Unavailable`). Print nothing else. Change no files. Exit with status 0 when `failed` is null (also when the queue list is empty or no queue has excess), and with status 4 when a call failed.",
+  "variants": [
+    "public",
+    "ties",
+    "failures",
+    "multi",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Queue": {
+      "type": "{id: Str, pending: Int, limit: Int}",
+      "doc": "One build queue with its pending job count and its limit."
+    },
+    "Move": {
+      "type": "{from: Str, to: Str}",
+      "doc": "The source and destination queue ids of one moved job."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "queues.list",
+      "effect": "read",
+      "input": {
+        "pool": "Str"
+      },
+      "output": "List[Queue]",
+      "description": "Lists the build queues of a pool."
+    },
+    {
+      "id": "queues.move",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "from": "Str",
+        "to": "Str"
+      },
+      "output": "Move",
+      "description": "Moves one pending job from one queue to another and returns the two queue ids."
+    }
+  ],
+  "xsh_api": [
+    "language:core.results",
+    "language:core.list-splicing",
+    "language:core.list-element-assignment",
+    "api:json.encode",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}
