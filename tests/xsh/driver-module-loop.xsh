@@ -60,3 +60,88 @@ test test_driver_module_loop_neighboring_contracts { |ctx|
   test.expect(ctx, DRIVER_MODULES + invalid, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
   Ok()
 }
+
+test test_driver_proves_module_loop_in_a_single_conditional_body { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let taken_body = "let modules = [first_bound, second]\nif args.len() == 0 {\n  if args.len() != 1 {\n    for donor in modules { print level(donor) }\n  }\n}\nprint \"after\"\n"
+  assert test.expect(ctx, DRIVER_MODULES + taken_body, status: 0, env:)?.stdout == "1\n2\nafter\n"
+  let skipped_body = "let modules = [first_bound, second]\nif args.len() == 1 {\n  for donor in modules { print level(donor) }\n}\nprint \"after\"\n"
+  assert test.expect(ctx, DRIVER_MODULES + skipped_body, status: 0, env:)?.stdout == "after\n"
+  Ok()
+}
+
+test test_driver_proves_module_loop_from_checked_list_splices { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let inputs = [
+    {prefix: "[first_bound]", expected: "1\n2\n"},
+    {prefix: "[]", expected: "2\n"},
+  ]
+  for fixture in inputs {
+    let body = f"let prefix: List[C] = {fixture.prefix}\nfor donor in [@prefix, second] {{ print level(donor) }}\n"
+    let result = test.expect(ctx, DRIVER_MODULES + body, status: 0, env:)?
+    assert result.stdout == fixture.expected, result.stdout
+    assert result.stderr == "", result.stderr
+  }
+  Ok()
+}
+
+test test_driver_rejects_incompatible_and_non_list_module_splices { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let wrong_schema = "use wrong\nlet prefix = [wrong]\nfor donor in [@prefix, first_bound] { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + wrong_schema, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
+  let not_a_list = "use wrong\nlet prefix = wrong\nfor donor in [@prefix, first_bound] { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + not_a_list, status: 2, stderr: ["check.list-splice-type"], env:)?
+  Ok()
+}
+
+test test_driver_proves_immutable_named_module_splice_writers { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let inputs = [
+    {body: "let donors = [@prefix, second]\n", output: "1\n2\n"},
+    {body: "let spliced = [@prefix, second]\nlet donors = spliced\n", output: "1\n2\n"},
+    {body: "let spliced = [@prefix, second]\nlet donors = [@spliced, first_bound]\n", output: "1\n2\n1\n"},
+    {body: "let donors = [@prefix]\n", output: "1\n"},
+  ]
+  for fixture in inputs {
+    let source = DRIVER_MODULES + "let prefix: List[C] = [first_bound]\n" + fixture.body + "for donor in donors { print level(donor) }\n"
+    let result = test.expect(ctx, source, status: 0, env:)?
+    assert result.stdout == fixture.output, result.stdout
+    assert result.stderr == "", result.stderr
+  }
+  Ok()
+}
+
+test test_driver_keeps_iterative_aliases_out_of_module_splice_depth { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let prefix = DRIVER_MODULES + "let prefix: List[C] = [first_bound]\n"
+  var aliases = ""
+  for index in range(1, 13) {
+    aliases += f"let donor{index} = donor{index - 1}\n"
+  }
+  for declaration in [
+    "let donor0 = [first_bound, second]\n",
+    "let donor0: List[C] = [@prefix, second]\n",
+    "let donor0 = [@prefix, second]\n",
+  ] {
+    let source = prefix + declaration + aliases + "for donor in donor12 { print level(donor) }\n"
+    let result = test.expect(ctx, source, status: 0, env:)?
+    assert result.stdout == "1\n2\n", result.stdout
+    assert result.stderr == "", result.stderr
+  }
+  Ok()
+}
+
+test test_driver_rejects_cyclic_and_incompatible_named_module_splices { |ctx|
+  let root = driver_module_loop_fixtures(ctx)?
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let cycle = "let donors = [@donors, second]\nfor donor in donors { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + cycle, status: 2, stderr: ["check.unresolved-name"], env:)?
+  let wrong_schema = "use wrong\nlet prefix: List[C] = [first_bound]\nlet donors = [@prefix, wrong]\nfor donor in donors { print level(donor) }\n"
+  test.expect(ctx, DRIVER_MODULES + wrong_schema, status: 2, stderr: ["check.type-mismatch", "mismatched export"], env:)?
+  Ok()
+}

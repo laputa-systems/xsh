@@ -1572,6 +1572,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         self.lower_tail_stmt_as_expr(tail, slots, current_function, item_slot)
                 {
                     let stmt = push_build_row!(self, stmt, BuildStmtRow::Value { value });
+                    self.scratch.borrow_mut().statement_spans[stmt.index()] = Some(self.program.arena.stmt_span(tail));
                     if transfers_resource {
                         self.scratch.borrow_mut().mark_resource_transfer(stmt);
                         emitted_transfer = true;

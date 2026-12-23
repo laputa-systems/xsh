@@ -1262,7 +1262,8 @@ fn prepared_cache_warm_module_interfaces_match_the_checker_for_every_signature_s
 #[test]
 fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
     let fixture = Fixture::new();
-    let plugin = fixture.script("tested.xsh", "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n");
+    fixture.script("tested_arith.xsh", "##! Arithmetic.\n## Doubles.\nexport pure twice(n: Int) -> Int { n * 2 }\n");
+    let plugin = fixture.script("tested.xsh", "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(2) == 4 }\n");
     let host = fixture.script("test-host.xsh", &format!(
         "type Plugin = module {{ export pure double(n: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.double(21)\n",
     ));
@@ -1277,7 +1278,7 @@ fn prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test() {
     assert_same_run("warm", &expected, &warm);
     assert_eq!((module_count(&line, "hit"), module_count(&line, "hit_checked")), (1, 0), "{line}");
     let images = module_images(&cache);
-    std::fs::write(&plugin, "##! Plugin.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { let wrong: Int = \"bad\"; assert wrong == 4 }\n").unwrap();
+    std::fs::write(&plugin, "##! Plugin.\nuse tested_arith\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert tested_arith.twice(\"bad\") == 4 }\n").unwrap();
     let expected = xsh(&host, &[], None);
     assert_eq!(expected.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&expected.stderr).contains("failed to check"));
@@ -2500,6 +2501,44 @@ fn prepared_cache_declines_inferred_schema_unit_without_changing_results() {
 }
 
 #[test]
+fn prepared_cache_ignores_import_demand_from_omitted_native_tests() {
+    let fixture = Fixture::new();
+    fixture.script("arith.xsh", "##! Arithmetic.\n## Doubles a value.\nexport pure twice(x: Int) -> Int { x * 2 }\n");
+    for (name, body, native_test, linked) in [
+        ("test-only", "x + 6", "test doubles { assert arith.twice(5) == 10 }", false),
+        ("nested-sugar", "x + 6", "test doubles {\n  for i, row in [[5]] {\n    for j, item in row {\n      assert arith.twice(item) == 10 + i + j\n    }\n  }\n}", false),
+        ("runtime-only", "arith.twice(x) + 1", "", true),
+        ("test-and-runtime", "arith.twice(x) + 1", "test doubles { assert arith.twice(5) == 10 }", true),
+    ] {
+        let plugin = fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Plugin.\nuse arith\n\n## Value.\nexport pure value(x: Int) -> Int {{ {body} }}\n\n{native_test}\n",
+        ));
+        let host = fixture.script(&format!("{name}-host.xsh"), &format!(
+            "type Plugin = module {{ export pure value(x: Int) -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint (plugin.value(5))\n",
+        ));
+        let cache = fixture.cache(name);
+        let receipt = receipt_path(&cache);
+        let expected = xsh(&host, &[], None);
+        assert_eq!(expected.status.code(), Some(0), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+        assert_eq!(expected.stdout, b"11\n", "{name}");
+        assert!(expected.stderr.is_empty(), "{name}: {}", String::from_utf8_lossy(&expected.stderr));
+
+        let (cold, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &cold);
+        let cold_units: &[(&str, u32)] = if linked { &[("built", 1), ("stored", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "miss", "stored", &[("miss", 1), ("stored", 1)], cold_units), "{name} cold");
+        let stored = stored_entries(&cache);
+        assert_eq!(stored.keys().filter(|entry| entry.ends_with(".unit.xshprep")).count(), if linked { 1 } else { 0 }, "{name}");
+
+        let (warm, line) = xsh_with_receipt(&host, &[], Some(&cache), &receipt);
+        assert_same_run(name, &expected, &warm);
+        let warm_units: &[(&str, u32)] = if linked { &[("hit", 1)] } else { &[] };
+        assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("hit", 1), ("none", 1)], warm_units), "{name} warm");
+        assert_eq!(stored_entries(&cache), stored, "{name} warm rebuilt an image");
+    }
+}
+
+#[test]
 fn prepared_cache_receipt_counts_units_shared_between_loads() {
     let fixture = Fixture::new();
     let helper = |factor: u32| format!("##! Shared arithmetic.\n\n## Scales a value.\nexport pure scale(x: Int) -> Int {{ x * {factor} }}\n");
@@ -2528,6 +2567,90 @@ fn prepared_cache_receipt_counts_units_shared_between_loads() {
     let (output, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt_path);
     assert_eq!((output.status.success(), output.stdout.as_slice()), (true, b"16\n16\n".as_slice()), "edited: {}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(line, receipt_with_units("directory", "hit", "none", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]), "edited");
+}
+
+#[test]
+fn prepared_cache_shares_units_for_qualified_enum_constructors() {
+    let fixture = Fixture::new();
+    fixture.script("common.xsh", r#"##! Common nominal values.
+
+## A value with an optional payload.
+export enum Column { Empty, Item(Int) }
+
+## Return the payload or zero.
+export pure total(col: Column) -> Int {
+  match col {
+    Empty => 0
+    Item(value) => value
+  }
+}
+"#);
+    for (file, alias, offset) in [("first.xsh", "common", 0), ("second.xsh", "other", 3)] {
+        fixture.script(file, &format!(r#"##! Plugin.
+use common as {alias}
+
+## Construct both variants and pass them to the same shared unit.
+export pure value(x: Int) -> Int {{
+  {alias}.total({alias}.Item(x + {offset})) + {alias}.total({alias}.Empty)
+}}
+"#));
+    }
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{\n  export pure value(x: Int) -> Int\n}}\nfor name in args {{\n  let plugin = module.load(fp\"{}/{{name}}.xsh\")?.require(Plugin)?\n  print (plugin.value(5))\n}}\n",
+        fixture.root.path().display(),
+    ));
+    let receipt_path = fixture.root.path().join("receipt.jsonl");
+    let cache = fixture.cache("qualified-tag-units");
+    let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)], &[(&str, u32)]); 3] = [
+        ("off", None, "disabled", "none", &[("disabled", 2), ("none", 2)], &[("built", 1), ("shared", 1), ("none", 1)]),
+        ("cold", Some(&cache), "miss", "stored", &[("miss", 2), ("stored", 2)], &[("built", 1), ("shared", 1), ("stored", 1)]),
+        ("warm", Some(&cache), "hit", "none", &[("hit", 2), ("none", 2)], &[("hit", 1), ("shared", 1)]),
+    ];
+    for (label, setting, lookup, store, modules, units) in cases {
+        let (output, line) = xsh_with_receipt(&loader, &["first", "second"], setting, &receipt_path);
+        assert!(output.status.success(), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+        assert_eq!(output.stdout, b"5\n8\n", "{label}");
+        assert!(output.stderr.is_empty(), "{label}: {output:?}");
+        let policy = if setting.is_some() { "directory" } else { "off" };
+        assert_eq!(line, receipt_with_units(policy, lookup, store, modules, units), "{label}");
+    }
+
+    fixture.script("escaped.xsh", r#"##! Plugin.
+use common as other
+
+type Tools = module { export pure total(col: other.Column) -> Int }
+
+pure via_tools(tools: Tools, col: other.Column) -> Int { tools.total(col) }
+
+## Pass the whole namespace as a constructor operand's argument.
+export pure value(x: Int) -> Int {
+  other.total(other.Item(via_tools(other, other.Item(x)))) + other.total(other.Empty)
+}
+"#);
+    fixture.script("shorthand.xsh", r#"##! Plugin.
+use common as other
+
+## A list shorthand operand still names the namespace itself as a value.
+export pure value(x: Int) -> Int {
+  other.total(other.Item([{other}].len() + x - 1)) + other.total(other.Empty)
+}
+"#);
+    for escaped in ["escaped", "shorthand"] {
+        let escaped_cache = fixture.cache(escaped);
+        let cases: [(&str, Option<&Path>, &str, &str, &[(&str, u32)]); 3] = [
+            ("off", None, "disabled", "none", &[("disabled", 1), ("none", 1)]),
+            ("cold", Some(&escaped_cache), "miss", "stored", &[("miss", 1), ("stored", 1)]),
+            ("warm", Some(&escaped_cache), "hit", "none", &[("hit", 1), ("none", 1)]),
+        ];
+        for (label, setting, lookup, store, modules) in cases {
+            let (output, line) = xsh_with_receipt(&loader, &[escaped], setting, &receipt_path);
+            assert!(output.status.success(), "{escaped} {label}: {}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(output.stdout, b"5\n", "{escaped} {label}");
+            assert!(output.stderr.is_empty(), "{escaped} {label}: {output:?}");
+            let policy = if setting.is_some() { "directory" } else { "off" };
+            assert_eq!(line, receipt(policy, lookup, store, modules), "{escaped} {label}: the namespace must not link");
+        }
+    }
 }
 
 #[test]

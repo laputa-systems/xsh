@@ -162,14 +162,7 @@ impl Checker {
             }
             Type::Record(_) | Type::Unknown => Type::Unknown,
             Type::Optional(inner) => self.optional_index_error(&inner, span),
-            _ => {
-                self.error(
-                    span,
-                    "indexing requires List or Record",
-                    DiagnosticCode::CheckIndexType,
-                );
-                Type::Unknown
-            }
+            other => self.unsupported_index_error(&other, span),
         }
     }
 

@@ -171,3 +171,24 @@ test test_mktemp_failed_stdout_removes_created_entry { |ctx|
     for entry in fs.children(root) { assert ! entry.name.starts_with("name.") }
   }
 }
+
+test test_mktemp_directory_prefix_keeps_root_and_trims_trailing_separators { |ctx|
+  let root = test.temp_dir(ctx, name: "mktemp-directory-prefix")?
+  for pair in [{dir: "/", prefix: "/"}, {dir: "//", prefix: "//"}, {dir: "///", prefix: "///"}, {dir: root.display() + "///", prefix: root.display() + "/"}, {dir: root.display() + "/./", prefix: root.display() + "/./"}] {
+    for args in [["-u", "-p", pair.dir, "mk.XXXX"], ["-u", "--tmpdir=" + pair.dir, "mk.XXXX"], ["-u", "--tmpdir", "mk.XXXX"]] {
+      let result = run_applet(ctx, root, args, tempdir: pair.dir)?
+      assert result.status == 0, result.stderr
+      assert result.stderr.is_empty(), result.stderr
+      assert result.stdout.starts_with(pair.prefix + "mk."), result.stdout
+      assert result.stdout.ends_with("\n") and result.stdout.byte_len() == pair.prefix.byte_len() + 8, result.stdout
+    }
+  }
+  let dir = bytes.concat([root.bytes(), b"/missing-\xff///"]) as Path
+  let args: List[Union[Str, Path]] = ["-u", "-p", dir, "mk.XXXX"]
+  let raw = run_applet_paths(ctx, root, args)?
+  let prefix = bytes.concat([root.bytes(), b"/missing-\xff/mk."])
+  assert raw.status == 0, raw.stderr
+  assert raw.stderr.is_empty(), raw.stderr
+  assert raw.stdout.starts_with(prefix) and raw.stdout.ends_with(b"\n")
+  assert raw.stdout.len() == prefix.len() + 5
+}

@@ -202,6 +202,7 @@ pub(super) struct InstructionProof {
     arms: Vec<ImmediateArm>,
     lazies: Vec<ImmediateLazy>,
     nodes: Vec<ImmediateNode>,
+    operand_visits: usize,
     /// The range expression of the `for` statement just entered, with the
     /// loop's body block and bounds, until that expression finishes.
     expected_range: Option<(u32, u32, ImmediateRange)>,
@@ -221,6 +222,9 @@ enum OpenRole {
     /// A lazy `and` or `or`, immediate when its operands are although it is
     /// not in place.
     Lazy,
+    /// A block whose only statement gives its value, in place when that value
+    /// is.
+    ValueBlock,
 }
 
 struct OpenInstruction {
@@ -250,6 +254,7 @@ impl InstructionProof {
             arms: Vec::new(),
             lazies: Vec::new(),
             nodes: Vec::new(),
+            operand_visits: 0,
             expected_range: None,
             ranges: Vec::new(),
             fallbacks: Vec::new(),
@@ -265,6 +270,12 @@ impl InstructionProof {
     /// driver, so only their statements get rows.
     pub(super) fn entering_driven_body(&self) -> bool {
         self.open.last().map_or(self.function, |parent| parent.driven)
+    }
+
+    /// Whether the statement about to be entered gives the value of a block
+    /// entered as one, so that it is an operand and gets no row.
+    pub(super) fn entering_block_value(&self) -> bool {
+        self.open.last().is_some_and(|parent| parent.role == OpenRole::ValueBlock)
     }
 
     /// Records the row of the statement just entered, one of a driven body.
@@ -304,6 +315,16 @@ impl InstructionProof {
         let index = u32::try_from(self.lazies.len()).expect("lazy rows fit a u32 index");
         self.lazies.push(lazy);
         index
+    }
+
+    /// Counts one instruction visited by an operand decode, which runs before
+    /// the walk has proved that no two instructions share a child, and returns
+    /// whether the decode may go on. A statement decodes each instruction
+    /// beneath it at most twice, for the sum and the right operand of an
+    /// `AssignSum` row, so only a refused image exceeds the bound.
+    pub(super) fn visit_operand(&mut self) -> bool {
+        self.operand_visits = self.operand_visits.saturating_add(1);
+        self.operand_visits <= 2 * self.range.len()
     }
 
     /// Records a decoded operand node and returns its index among this
@@ -389,6 +410,22 @@ impl InstructionProof {
     /// `looping` marks a loop statement, whose body the driver may run.
     /// `lazy` marks a lazy `and` or `or`.
     pub(super) fn enter(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, lazy: bool) {
+        let role = if kind == InstructionKind::Stmt && !self.entering_block_value() {
+            OpenRole::Statement
+        } else if lazy {
+            OpenRole::Lazy
+        } else {
+            OpenRole::Expression
+        };
+        self.enter_as(instruction, kind, class, immediate, looping, role);
+    }
+
+    /// Enters a block whose only statement gives its value.
+    pub(super) fn enter_value_block(&mut self, instruction: usize, immediate: bool) {
+        self.enter_as(instruction, InstructionKind::Expr, InPlaceClass::Operands, immediate, false, OpenRole::ValueBlock);
+    }
+
+    fn enter_as(&mut self, instruction: usize, kind: InstructionKind, class: InPlaceClass, immediate: bool, looping: bool, role: OpenRole) {
         debug_assert!(self.range.contains(&instruction));
         let local = u32::try_from(instruction - self.range.start).expect("instruction owner range fits a u32 index");
         let mut driven = looping || self.function;
@@ -397,15 +434,8 @@ impl InstructionProof {
             driven |= parent.driven;
         }
         let statement = kind == InstructionKind::Stmt;
-        let role = if statement {
-            OpenRole::Statement
-        } else if self.expected_range.is_some_and(|(iter, ..)| iter == local) {
-            OpenRole::Range
-        } else if lazy {
-            OpenRole::Lazy
-        } else {
-            OpenRole::Expression
-        };
+        let expected = role != OpenRole::Statement && self.expected_range.is_some_and(|(iter, ..)| iter == local);
+        let role = if expected { OpenRole::Range } else { role };
         self.statements[local as usize] = if statement {
             local
         } else {

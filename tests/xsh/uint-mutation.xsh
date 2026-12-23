@@ -502,3 +502,65 @@ print (absent ?? -1)""",
     assert "UInt" in output.stderr
   }
 }
+
+test test_owned_uint_record_append_keeps_snapshots_and_aliased_rhs { |ctx|
+  let script = r"""
+type Row = {items: List[UInt], stamp: Int}
+proc check_updates() {
+  var row: Row = {items: [], stamp: 0}
+  for i in range(16) { row.items += [i] }
+  let snapshot = row
+  row.items += if true {
+    row.items = [40, 50]
+    row.stamp = 9
+    [60, 70]
+  } else {
+    [80]
+  }
+  let expected: List[UInt] = [40, 50, 60, 70]
+  assert row.items == expected and row.stamp == 9
+  let before_self_append = row.items
+  row.items += row.items
+  let doubled: List[UInt] = [40, 50, 60, 70, 40, 50, 60, 70]
+  assert row.items == doubled and before_self_append == expected
+  assert ([0] |> map { |delta| row.items.len() + delta }) == [8]
+  assert snapshot.items.len() == 16 and snapshot.items[15] == 15 and snapshot.stamp == 0
+}
+check_updates()
+"""
+  test.expect(ctx, script, status: 0)?
+}
+
+test test_owned_uint_record_append_rejects_suffix_after_rhs_without_mutation { |ctx|
+  let script = r"""
+type Row = {items: List[UInt], stamp: Int}
+proc check_failed_updates(mode: Str) {
+  var row: Row = {items: [], stamp: 0}
+  for i in range(16) { row.items += [i] }
+  let snapshot = row
+  defer { print f"{json.encode(row)?} {snapshot.items.len()} {snapshot.stamp}" }
+  if mode == "single" {
+    row.items += [if true {
+      row.items = [40, 50]
+      row.stamp = 9
+      -1
+    } else {
+      1
+    }]
+  } else {
+    row.items += if true {
+      row.items = [40, 50]
+      row.stamp = 9
+      [60, -1]
+    } else {
+      [80]
+    }
+  }
+}
+check_failed_updates(args[0])
+"""
+  for mode in ["single", "multi"] {
+    let output = test.expect(ctx, script, args: [mode], status: 3, stderr: ["violates UInt constraint"])?
+    assert output.stdout == "{\"items\":[40,50],\"stamp\":9} 16 0\n", output.stdout
+  }
+}

@@ -8,11 +8,11 @@ is the definition. `scripts/ExportEffects.lean` writes the Rust copy,
 `syntax::effects::tests::rust_effect_table_is_generated_from_the_lean_definition`
 renders that copy back to Lean and fails when it differs from the rows here.
 
-A module call takes the effects of the first row that applies to it, and none
-when no row applies. A row lists modules, the functions it covers (all of
-them, or the named ones), and whether it holds only when the program is
-checked for Linux. A pure registry overload requires nothing whatever the
-row says; the registry, not this table, records purity.
+A nonpure module overload takes the effects of the first row that applies.
+A missing row is not permission. A row lists modules, the functions it covers
+(all of them, or the named ones), and whether it holds only when the program
+is checked for Linux. A pure registry overload explicitly requires no module
+effects; the registry, not this table, records overload purity.
 
 Raw descriptors and address families do not prove that a socket stays local,
 so the generic socket and descriptor calls of `linux` and `unix` require both
@@ -91,6 +91,9 @@ structure MethodRow where
   effects : EffectSet
   deriving DecidableEq
 
+/-- Empty nonpure rows explicitly carry no direct host effects. In particular,
+a test-local bookkeeping operation does not touch the host, and a stream or
+callback argument's own effects are not a fixed effect of its consumer. -/
 def moduleCallRows : List ModuleCallRow := [
   { modules := ["fs", "sqlite", "archive", "compression", "fat", "diff", "elf", "patch", "user", "group", "module"],
     functions := .any, linuxOnly := false, effects := [.fs] },
@@ -102,6 +105,7 @@ def moduleCallRows : List ModuleCallRow := [
   { modules := ["net"], functions := .named ["validate_root_bundle", "parse_request_head"], linuxOnly := false, effects := [] },
   { modules := ["net", "dns"], functions := .any, linuxOnly := false, effects := [.net] },
   { modules := ["env", "random"], functions := .any, linuxOnly := false, effects := [.env] },
+  { modules := ["cpu"], functions := .named ["count"], linuxOnly := false, effects := [.env] },
   { modules := ["error"], functions := .any, linuxOnly := false, effects := [.error] },
   { modules := ["time"], functions := .named ["millis", "seconds"], linuxOnly := false, effects := [] },
   { modules := ["time"], functions := .any, linuxOnly := false, effects := [.time] },
@@ -126,9 +130,23 @@ def moduleCallRows : List ModuleCallRow := [
     effects := [.fs] },
   { modules := ["json", "yaml", "toml", "ini", "csv"], functions := .named ["read", "write"], linuxOnly := false,
     effects := [.fs] },
+  { modules := ["json"], functions := .named ["write_lines"], linuxOnly := false, effects := [.fs] },
   { modules := ["mime"], functions := .named ["lookup_ext", "lookup_path"], linuxOnly := false, effects := [.fs] },
-  { modules := ["path"], functions := .named ["resolve"], linuxOnly := false, effects := [.fs] },
-  { modules := ["hash"], functions := .named ["verify_file"], linuxOnly := false, effects := [.fs] }
+  { modules := ["path"], functions := .named ["absolute", "resolve"], linuxOnly := false, effects := [.fs] },
+  { modules := ["hash"], functions := .named ["digest_file", "checksum", "md5", "sha1", "sha256", "sha512", "verify_file"],
+    linuxOnly := false, effects := [.fs] },
+  { modules := ["hash"], functions := .named ["digest_stdin", "checksum_stdin"], linuxOnly := false, effects := [.io] },
+  { modules := ["ssh"], functions := .named ["connect", "connect_all", "exec"], linuxOnly := false, effects := [.fs, .net] },
+  { modules := ["ssh"], functions := .named ["close"], linuxOnly := false, effects := [.net] },
+  { modules := ["ssh"], functions := .named ["info"], linuxOnly := false, effects := [] },
+  { modules := ["test"], functions := .named ["temp_dir", "temp_file", "linux_fake", "unix_fake"],
+    linuxOnly := false, effects := [.fs] },
+  { modules := ["test"], functions := .named ["run_script", "run_xsh", "run_xsht_trace", "expect"],
+    linuxOnly := false, effects := [.fs, .process] },
+  { modules := ["test"], functions := .named ["timeout", "temp_path", "mock", "calls"],
+    linuxOnly := false, effects := [] },
+  { modules := ["hash"], functions := .named ["digest_stream"], linuxOnly := false, effects := [] },
+  { modules := ["utils"], functions := .named ["cache"], linuxOnly := false, effects := [] }
 ]
 
 def methodRows : List MethodRow := [
@@ -149,35 +167,38 @@ def ModuleCallRow.applies (row : ModuleCallRow) (platform : Platform) (module fu
   row.modules.contains module && row.functions.covers function &&
     (!row.linuxOnly || platform == .linux)
 
-/-- The effects of the first row of `rows` that applies, or none. -/
+/-- The effects of the first row of `rows` that applies, if classified. -/
 def firstModuleCallEffects (rows : List ModuleCallRow) (platform : Platform)
-    (module function : String) : EffectSet :=
-  match rows.find? (·.applies platform module function) with
-  | some row => row.effects
-  | none => []
+    (module function : String) : Option EffectSet :=
+  (rows.find? (·.applies platform module function)).map (·.effects)
 
-/-- The effects a call of `module.function` requires on `platform`. -/
-def moduleCallEffects (platform : Platform) (module function : String) : EffectSet :=
-  firstModuleCallEffects moduleCallRows platform module function
+/-- The effects of a registered overload, if classified. -/
+def moduleCallEffects (platform : Platform) (module function : String)
+    (pure : Bool := false) : Option EffectSet :=
+  if pure then some [] else firstModuleCallEffects moduleCallRows platform module function
 
 /-- Whether a method row applies to a method of `receiver` that is `pure` or not. -/
 def MethodRow.applies (row : MethodRow) (receiver : MethodReceiver) (pure : Bool) : Bool :=
   row.receivers.contains receiver && (!row.impureOnly || !pure)
 
-/-- The effects a method call on `receiver` requires. -/
-def methodEffects (receiver : MethodReceiver) (pure : Bool) : EffectSet :=
+/-- The effects of a registered method, if classified. -/
+def methodEffects (receiver : MethodReceiver) (pure : Bool) : Option EffectSet :=
   match methodRows.find? (·.applies receiver pure) with
-  | some row => row.effects
-  | none => []
+  | some row => some row.effects
+  | none => if pure then some [] else none
 
 /-- Attach a supplied lexical source label to each requirement of a call. -/
 def obligationsFor (required : EffectSet) (source : Expr) : List EffectObligation :=
   required.map fun effect => ⟨source, effect⟩
 
-/-- Whether a lexical context permits every requirement of `module.function`. -/
+private def permitsClassified (context : LexicalContext) (source : Expr) : Option EffectSet → Prop
+  | some effects => permitsObligations context (obligationsFor effects source)
+  | none => False
+
+/-- Whether a lexical context permits every requirement of a classified call. -/
 def permitsModuleCall (platform : Platform) (context : LexicalContext) (source : Expr)
     (module function : String) : Prop :=
-  permitsObligations context (obligationsFor (moduleCallEffects platform module function) source)
+  permitsClassified context source (moduleCallEffects platform module function)
 
 private def ioBoundContext : LexicalContext :=
   ⟨[.io], []⟩
@@ -202,110 +223,126 @@ def rowsWithoutSocketNet : List ModuleCallRow :=
     if row.modules == ["linux"] && row.effects == [.process, .net] then { row with effects := [.process] } else row
 
 theorem file_read_requires_filesystem (platform : Platform) :
-    moduleCallEffects platform "fs" "read_text" = [.fs] := by
+    moduleCallEffects platform "fs" "read_text" = some [.fs] := by
   cases platform <;> decide +kernel
 
 theorem run_requires_process (platform : Platform) :
-    moduleCallEffects platform "process" "run" = [.process] := by
+    moduleCallEffects platform "process" "run" = some [.process] := by
   cases platform <;> decide +kernel
 
 theorem time_now_requires_time (platform : Platform) :
-    moduleCallEffects platform "time" "now" = [.time] ∧
-      moduleCallEffects platform "time" "seconds" = [] := by
+    moduleCallEffects platform "time" "now" = some [.time] ∧
+      moduleCallEffects platform "time" "seconds" = some [] := by
   cases platform <;> decide +kernel
 
 theorem socket_connect_requires_process_and_network (platform : Platform) :
-    moduleCallEffects platform "linux" "connect" = [.process, .net] ∧
-      moduleCallEffects platform "unix" "connect_stream" = [.process, .net] ∧
-      moduleCallEffects platform "linux" "link_up" = [.process, .net] := by
+    moduleCallEffects platform "linux" "connect" = some [.process, .net] ∧
+      moduleCallEffects platform "unix" "connect_stream" = some [.process, .net] ∧
+      moduleCallEffects platform "linux" "link_up" = some [.process, .net] := by
   cases platform <;> decide +kernel
 
 theorem print_requires_no_effects (platform : Platform) :
-    moduleCallEffects platform "json" "encode" = [] ∧
-      moduleCallEffects platform "process" "command_argv" = [] ∧
-      moduleCallEffects platform "net" "validate_root_bundle" = [] ∧
-      moduleCallEffects platform "strings" "trim" = [] := by
+    moduleCallEffects platform "json" "encode" true = some [] ∧
+      moduleCallEffects platform "process" "command_argv" = some [] ∧
+      moduleCallEffects platform "net" "validate_root_bundle" = some [] ∧
+      moduleCallEffects platform "strings" "trim" true = some [] := by
   cases platform <;> decide +kernel
 
 /-- The rows that the old prose table of SPEC 9.6 left out or stated wrongly. -/
 theorem host_reading_modules_require_filesystem (platform : Platform) :
-    moduleCallEffects platform "random" "int" = [.env] ∧
-      moduleCallEffects platform "sqlite" "open" = [.fs] ∧
-      moduleCallEffects platform "compression" "gzip" = [.fs] ∧
-      moduleCallEffects platform "fat" "read" = [.fs] ∧
-      moduleCallEffects platform "elf" "read" = [.fs] ∧
-      moduleCallEffects platform "codec" "read_as" = [.fs] ∧
-      moduleCallEffects platform "codec" "decode" = [] ∧
-      moduleCallEffects platform "yaml" "write" = [.fs] ∧
-      moduleCallEffects platform "yaml" "parse" = [] ∧
-      moduleCallEffects platform "mime" "lookup_path" = [.fs] ∧
-      moduleCallEffects platform "mime" "lookup" = [] ∧
-      moduleCallEffects platform "path" "resolve" = [.fs] ∧
-      moduleCallEffects platform "hash" "verify_file" = [.fs] ∧
-      moduleCallEffects platform "hash" "sha256" = [] := by
+    moduleCallEffects platform "random" "int" = some [.env] ∧
+      moduleCallEffects platform "sqlite" "open" = some [.fs] ∧
+      moduleCallEffects platform "compression" "gzip" = some [.fs] ∧
+      moduleCallEffects platform "fat" "read" = some [.fs] ∧
+      moduleCallEffects platform "elf" "read" = some [.fs] ∧
+      moduleCallEffects platform "codec" "read_as" = some [.fs] ∧
+      moduleCallEffects platform "codec" "decode" true = some [] ∧
+      moduleCallEffects platform "yaml" "write" = some [.fs] ∧
+      moduleCallEffects platform "yaml" "parse" true = some [] ∧
+      moduleCallEffects platform "mime" "lookup_path" = some [.fs] ∧
+      moduleCallEffects platform "mime" "lookup" true = some [] ∧
+      moduleCallEffects platform "path" "resolve" = some [.fs] ∧
+      moduleCallEffects platform "hash" "verify_file" = some [.fs] ∧
+      moduleCallEffects platform "hash" "sha256" true = some [] := by
   cases platform <;> decide +kernel
 
 /-- `unix.uptime_seconds` reads the filesystem only when checked for Linux. -/
 theorem uptime_depends_on_the_platform :
-    moduleCallEffects .linux "unix" "uptime_seconds" = [.fs] ∧
-      moduleCallEffects .other "unix" "uptime_seconds" = [.process] ∧
-      moduleCallEffects .other "linux" "sample" = [.fs] := by
+    moduleCallEffects .linux "unix" "uptime_seconds" = some [.fs] ∧
+      moduleCallEffects .other "unix" "uptime_seconds" = some [.process] ∧
+      moduleCallEffects .other "linux" "sample" = some [.fs] := by
   decide +kernel
 
 theorem file_backed_bytes_require_filesystem (platform : Platform) :
-    moduleCallEffects platform "bytes" "write_at" = [.fs] ∧
-      moduleCallEffects platform "bytes" "concat" = [] ∧
-      moduleCallEffects platform "tui" "read_secret" = [.io] ∧
-      moduleCallEffects platform "tui" "clear" = [] := by
+    moduleCallEffects platform "bytes" "write_at" = some [.fs] ∧
+      moduleCallEffects platform "bytes" "concat" true = some [] ∧
+      moduleCallEffects platform "tui" "read_secret" = some [.io] ∧
+      moduleCallEffects platform "tui" "clear" true = some [] := by
   cases platform <;> decide +kernel
 
 theorem method_effects_follow_the_receiver :
-    methodEffects .path false = [.fs] ∧ methodEffects .path true = [] ∧
-      methodEffects .relPath false = [] ∧ methodEffects .envPathList true = [.env] ∧
-      methodEffects .processHandle true = [.process] ∧ methodEffects .netJob false = [.net] ∧
-      methodEffects .fsRoot true = [.fs] ∧ methodEffects .sqliteDb false = [.fs] ∧
-      methodEffects .tcpListener true = [.net] ∧ methodEffects .tcpConnection true = [.net] ∧
-      methodEffects .udpSocket true = [.net] ∧ methodEffects .httpStream true = [.net] ∧
-      methodEffects .str false = [] := by
+    methodEffects .path false = some [.fs] ∧ methodEffects .path true = some [] ∧
+      methodEffects .relPath true = some [] ∧ methodEffects .envPathList true = some [.env] ∧
+      methodEffects .processHandle true = some [.process] ∧ methodEffects .netJob false = some [.net] ∧
+      methodEffects .fsRoot true = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
+      methodEffects .tcpListener true = some [.net] ∧ methodEffects .tcpConnection true = some [.net] ∧
+      methodEffects .udpSocket true = some [.net] ∧ methodEffects .httpStream true = some [.net] ∧
+      methodEffects .str false = none := by
   decide +kernel
+
+theorem registered_overloads_distinguish_absent_and_empty (platform : Platform) :
+    moduleCallEffects platform "cpu" "count" = some [.env] ∧
+    moduleCallEffects platform "path" "absolute" = some [.fs] ∧
+    moduleCallEffects platform "hash" "sha256" = some [.fs] ∧
+    moduleCallEffects platform "hash" "sha256" true = some [] ∧
+    moduleCallEffects platform "test" "run_script" = some [.fs, .process] ∧
+    moduleCallEffects platform "test" "calls" = some [] ∧
+    moduleCallEffects platform "test" "unclassified" = none := by
+  cases platform <;> decide +kernel
+
+theorem unclassified_call_has_no_permission (platform : Platform) (source : Expr) :
+    ¬ permitsModuleCall platform ioBoundContext source "test" "unclassified" := by
+  cases platform <;>
+  simp [permitsModuleCall, permitsClassified, moduleCallEffects, firstModuleCallEffects,
+    moduleCallRows, ModuleCallRow.applies, Functions.covers]
 
 theorem io_bound_permits_run (platform : Platform) (source : Expr) :
     permitsModuleCall platform ioBoundContext source "process" "run" := by
   cases platform <;>
-  simp [permitsModuleCall, ioBoundContext, obligationsFor, moduleCallEffects, firstModuleCallEffects,
+  simp [permitsModuleCall, permitsClassified, ioBoundContext, obligationsFor, moduleCallEffects, firstModuleCallEffects,
     moduleCallRows, ModuleCallRow.applies, Functions.covers, permitsObligations, permits,
     clauseCovers, ioCovers, blockedBy]
 
 theorem without_net_rejects_socket_connect (platform : Platform) (source : Expr) :
     ¬ permitsModuleCall platform withoutNetContext source "linux" "connect" := by
   cases platform <;>
-  simp [permitsModuleCall, withoutNetContext, obligationsFor, moduleCallEffects, firstModuleCallEffects,
+  simp [permitsModuleCall, permitsClassified, withoutNetContext, obligationsFor, moduleCallEffects, firstModuleCallEffects,
     moduleCallRows, ModuleCallRow.applies, Functions.covers, permitsObligations, permits,
     clauseCovers, ioCovers, blockedBy, withoutBlocks]
 
 theorem file_read_fs_to_process_mutation_changes_permission (source : Expr) :
-    permitsObligations fileSystemBoundContext
-        (obligationsFor (firstModuleCallEffects moduleCallRows .linux "fs" "read_text") source) ∧
-      ¬ permitsObligations fileSystemBoundContext
-        (obligationsFor (firstModuleCallEffects rowsWithFsAsProcess .linux "fs" "read_text") source) := by
-  have table : firstModuleCallEffects moduleCallRows .linux "fs" "read_text" = [.fs] := by decide +kernel
-  have mutated : firstModuleCallEffects rowsWithFsAsProcess .linux "fs" "read_text" = [.process] := by
+    permitsClassified fileSystemBoundContext source
+        (firstModuleCallEffects moduleCallRows .linux "fs" "read_text") ∧
+      ¬ permitsClassified fileSystemBoundContext source
+        (firstModuleCallEffects rowsWithFsAsProcess .linux "fs" "read_text") := by
+  have table : firstModuleCallEffects moduleCallRows .linux "fs" "read_text" = some [.fs] := by decide +kernel
+  have mutated : firstModuleCallEffects rowsWithFsAsProcess .linux "fs" "read_text" = some [.process] := by
     decide +kernel
   rw [table, mutated]
-  simp [fileSystemBoundContext, obligationsFor, permitsObligations, permits, clauseCovers, ioCovers,
+  simp [permitsClassified, fileSystemBoundContext, obligationsFor, permitsObligations, permits, clauseCovers, ioCovers,
     blockedBy]
 
 theorem socket_connect_dropped_net_mutation_changes_permission (source : Expr) :
-    ¬ permitsObligations processBoundContext
-        (obligationsFor (firstModuleCallEffects moduleCallRows .linux "linux" "connect") source) ∧
-      permitsObligations processBoundContext
-        (obligationsFor (firstModuleCallEffects rowsWithoutSocketNet .linux "linux" "connect") source) := by
-  have table : firstModuleCallEffects moduleCallRows .linux "linux" "connect" = [.process, .net] := by
+    ¬ permitsClassified processBoundContext source
+        (firstModuleCallEffects moduleCallRows .linux "linux" "connect") ∧
+      permitsClassified processBoundContext source
+        (firstModuleCallEffects rowsWithoutSocketNet .linux "linux" "connect") := by
+  have table : firstModuleCallEffects moduleCallRows .linux "linux" "connect" = some [.process, .net] := by
     decide +kernel
-  have mutated : firstModuleCallEffects rowsWithoutSocketNet .linux "linux" "connect" = [.process] := by
+  have mutated : firstModuleCallEffects rowsWithoutSocketNet .linux "linux" "connect" = some [.process] := by
     decide +kernel
   rw [table, mutated]
-  simp [processBoundContext, obligationsFor, permitsObligations, permits, clauseCovers, ioCovers,
+  simp [permitsClassified, processBoundContext, obligationsFor, permitsObligations, permits, clauseCovers, ioCovers,
     blockedBy]
 
 end Xsh.Semantics.Effects.Api

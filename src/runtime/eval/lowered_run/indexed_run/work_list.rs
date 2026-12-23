@@ -280,7 +280,7 @@ impl WorkList {
                 )
                 .with_span(self.span)
             })?;
-            let shared = shared.get_or_insert_with(|| evaluator.lowered_shared_state());
+            let shared = shared.get_or_insert_with(|| evaluator.lowered_worker_state());
             let worker = match self.idle.pop() {
                 Some(worker) => worker,
                 None => self.spawn()?,

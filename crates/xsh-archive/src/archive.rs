@@ -2,7 +2,7 @@ use crate::budget::{Budget, Metered};
 use crate::compression::{self, BUFFER_SIZE, Codec, Compression};
 use crate::cpio_reader::CpioCursor;
 use crate::cursor::{Completion, Cursor, Entry, read_up_to};
-use crate::entry::Format;
+use crate::entry::{EntryMeta, Format};
 use crate::error::{Error, Result};
 use crate::input::{Input, Source};
 use crate::tar_reader::TarCursor;
@@ -42,6 +42,11 @@ impl Archive {
 
     pub fn next_entry(&mut self) -> Result<Option<Entry<'_>>> {
         self.cursor.next_entry()
+    }
+
+    /// Read the next member's metadata without making its body readable.
+    pub fn next_meta(&mut self) -> Result<Option<EntryMeta>> {
+        self.cursor.next_meta()
     }
 
     pub fn finish(&mut self, payload_consumed: bool) -> Result<Completion> {

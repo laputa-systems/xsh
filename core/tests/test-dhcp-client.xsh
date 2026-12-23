@@ -128,6 +128,28 @@ test test_a_client_acquires_probes_configures_publishes_and_records_the_lease { 
   assert "\"state\":\"bound\"" in fp"{h.root}/run/eth0.status".read_text()?
 }
 
+test test_a_carrier_that_came_up_before_the_event_subscription_is_not_missed { |ctx|
+  let h = harness(ctx, "early-carrier")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let world = fake.world_of(h.link, 1000, rules, [after(5000, "ask", "stop")])
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: {...fake.observed_in(world), carrier: false}, admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert session.machine.state == .Bound
+}
+
+test test_an_interface_recreated_before_the_event_subscription_is_followed { |ctx|
+  let h = harness(ctx, "early-recreate")?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let world = fake.world_of({...h.link, ifindex: 13}, 1000, rules, [after(5000, "ask", "stop")])
+  fake.save(h.settings, world)
+  let beginning = client.Beginning(record: null, observed: {...fake.observed_in(world), ifindex: h.link.ifindex}, admin_down: false)
+  let session = client.drive(fake.scripted_io(), h.context, beginning, .Supervised)?
+  assert session.context.link.ifindex == 13
+  assert session.machine.state == .Bound
+  assert session.record.owned.ifindex == 13
+}
+
 pure destinations(world: fake.World, message: Int) -> List[Int] {
   [item.destination for item in world.sent if item.kind == "dhcp" and item.message == message]
 }

@@ -1,4 +1,5 @@
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
+type RawOption = {option: Str, value: Path, expected: Bytes}
 
 proc invoke(ctx: TestContext, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "od")?
@@ -20,6 +21,53 @@ test test_od_default_and_byte_formats { |ctx|
   assert invoke(ctx, [], b"abcdefghijklmnopqrstuvwxyz\n")?.stdout == b"0000000 061141 062143 063145 064147 065151 066153 067155 070157\n0000020 071161 072163 073165 074167 075171 000012\n0000033\n"
   assert invoke(ctx, ["-An", "-tx1"], b"\0\xff\xfe")?.stdout == b" 00 ff fe\n"
   assert invoke(ctx, ["-An", "-c"], b"a\n\xff")?.stdout == b"   a  \\n 377\n"
+}
+
+test test_od_preserves_raw_file_operands { |ctx|
+  let root = test.temp_dir(ctx, name: "od-raw-operands")?
+  let raw = bytes.concat([root.bytes(), b"/file\xff"]) as Path
+  if let Err(failure) = raw.write(b"abcdef\n") {
+    assert (failure.errno ?? 0) in [84, 92], failure.message
+    test.skip("the filesystem refuses file names that are not valid UTF-8")
+    return
+  }
+  (bytes.concat([root.bytes(), b"/-file\xfe"]) as Path).write(b"ab cdef\n")
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/od.xsh", "--"]
+  let inputs: List[Union[Str, Path]] = ["-An", "-tx1", b"missing\xff" as Path, b"file\xff" as Path]
+  let files = process.command_argv(ctx.xsh_bin, prefix.extend(inputs), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(files)?.exited_with(1)
+  assert out.read_bytes()? == b" 61 62 63 64 65 66 0a\n"
+  assert err.read_bytes()? == b"od: 'missing'$'\\377': No such file or directory\n"
+  let options: List[Union[Str, Path]] = ["-An", "-tx1", "--", b"-file\xfe" as Path]
+  let dashed = process.command_argv(ctx.xsh_bin, prefix.extend(options), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(dashed)?.exited_with(0)
+  assert out.read_bytes()? == b" 61 62 20 63 64 65 66 0a\n"
+  assert err.read_bytes()? == b""
+  let offsets: List[Union[Str, Path]] = ["--traditional", b"file\xff" as Path, "2", "0x10"]
+  let labeled = process.command_argv(ctx.xsh_bin, prefix.extend(offsets), root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(labeled)?.exited_with(0)
+  assert out.read_bytes()? == b"0000002 (0000020) 062143 063145 000012\n0000007 (0000025)\n"
+  assert err.read_bytes()? == b""
+}
+
+test test_od_quotes_undecodable_option_values_as_typed { |ctx|
+  let root = test.temp_dir(ctx, name: "od-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/od.xsh", "--"]
+  let cases: List[RawOption] = [
+    {option: "-j", value: b"\xff" as Path, expected: b"od: invalid -j argument '\\377'\n"},
+    {option: "-N", value: b"3\xff" as Path, expected: b"od: invalid suffix in -N argument '3\\377'\n"},
+  ]
+  for sample in cases {
+    let inputs: List[Union[Str, Path]] = [sample.option, sample.value]
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(inputs), root, {LC_ALL: "C"}, b"", out, err)
+    assert process.run(plan)?.exited_with(1)
+    assert out.read_bytes()? == b""
+    assert err.read_bytes()? == sample.expected
+  }
 }
 
 test test_od_machine_word_signed_unsigned_endian { |ctx|

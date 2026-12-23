@@ -14,6 +14,7 @@ use super::{
     normalize_path_value, path_parent, path_posix_dirname, path_posix_extension,
     path_text_field, path_value_from_pathbuf, path_with_ext, pathbuf_from_path_value,
 };
+use super::lowered_run::lowered_held_value;
 use super::type_view::ValueView;
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::runtime::process::{ProcessStatus, ProcessStatusKind};
@@ -62,7 +63,7 @@ pub(super) fn append_lowered_list_element(
         output.extend(items);
     } else {
         reserve_list_elements(output, 1, span)?;
-        output.push(value);
+        output.push(lowered_held_value(value));
     }
     Ok(())
 }
@@ -144,7 +145,7 @@ pub(super) fn append_lowered_map_literal(
 ) -> Result<(), RuntimeError> {
     if let Some(key) = key {
         require_lowered_map_key_domain(output, key.as_ref(), span)?;
-        output.insert(key, value);
+        output.insert(key, lowered_held_value(value));
     } else {
         let LoweredValue::Map(values) = value else {
             return Err(
@@ -488,11 +489,47 @@ pub(super) fn lowered_assertion_value_detail(value: &LoweredValue) -> String {
                 _ => render(&lowered_map_key_value(key), depth + 1),
             }
         }
+        fn call(name: String, arguments: &[String], more: bool) -> String {
+            if arguments.is_empty() {
+                return name;
+            }
+            format!("{name}({}{})", arguments.join(", "), if more { ", …" } else { "" })
+        }
+        // An error reads as the constructor call that builds it.
+        fn error(value: &Value, depth: usize) -> String {
+            let Value::Error(error) = value else {
+                return "Error".to_string();
+            };
+            let name = format!("{}.{}", error.family, error.variant);
+            // An error built without a message carries its own name as one.
+            let mut arguments = error
+                .payload
+                .iter()
+                .filter(|(_, value)| !matches!(value, Value::Str(text) if **text == *name))
+                .take(8)
+                .filter_map(|(key, value)| {
+                    let value = lowered_value_from_runtime_any(value)?;
+                    Some(format!("{key}: {}", render(&value, depth + 1)))
+                })
+                .collect::<Vec<_>>();
+            if arguments.is_empty() && !error.message.is_empty() && error.message != name {
+                arguments.push(format!("message: {:?}", error.message.chars().take(256).collect::<String>()));
+            }
+            call(name, &arguments, error.payload.len() > 8)
+        }
         match value {
+            LoweredValue::ResultOk(value) => format!("Ok({})", render(value, depth + 1)),
+            LoweredValue::ResultErr(value) => format!("Err({})", error(value, depth + 1)),
+            LoweredValue::Error(value) => error(value, depth),
+            LoweredValue::Tag(tag) => {
+                let fields = tag.fields.iter().take(8).map(|value| render(value, depth + 1)).collect::<Vec<_>>();
+                call(tag.name.to_string(), &fields, tag.fields.len() > 8)
+            }
             LoweredValue::Int(value) => value.to_string(),
             LoweredValue::Float(value) => value.format(),
             LoweredValue::Bool(value) => value.to_string(),
             LoweredValue::Null => "null".to_string(),
+            LoweredValue::Unit => "()".to_string(),
             LoweredValue::Path(path) => format!(
                 "p{:?}",
                 path.display().chars().take(256).collect::<String>()
@@ -3411,6 +3448,11 @@ pub(super) fn lowered_slice_value(
         Ok(Some(if index >= 0 { distance.min(len) } else { len.saturating_sub(distance) }))
     }
 
+    fn reuse_whole_list_slice(start: usize, end: usize, len: usize, capacity: usize) -> bool {
+        // Keep full snapshots cheap without retaining large spare capacity.
+        start == 0 && end == len && len != 0 && capacity <= len.saturating_mul(2)
+    }
+
     fn scalar_boundary(text: &str, index: i64) -> usize {
         if index == 0 { return 0; }
         let distance = index.unsigned_abs();
@@ -3427,12 +3469,18 @@ pub(super) fn lowered_slice_value(
             let len = values.len();
             let start = to_index(start, len, span)?.unwrap_or(0);
             let end = to_index(end, len, span)?.unwrap_or(len).max(start);
+            if reuse_whole_list_slice(start, end, len, values.capacity()) {
+                return Ok(LoweredValue::List(values));
+            }
             Ok(LoweredValue::List(values[start..end].to_vec()))
         }
         LoweredValue::SharedList(values) => {
             let len = values.len();
             let start = to_index(start, len, span)?.unwrap_or(0);
             let end = to_index(end, len, span)?.unwrap_or(len).max(start);
+            if reuse_whole_list_slice(start, end, len, values.capacity()) {
+                return Ok(LoweredValue::SharedList(values));
+            }
             Ok(LoweredValue::List(values[start..end].to_vec()))
         }
         value @ (LoweredValue::Str(_) | LoweredValue::StrView(_)) => {
@@ -3507,7 +3555,7 @@ pub(super) fn lowered_list_method_value(
         }
         "push" if args.len() == 1 => {
             let mut items = items;
-            items.push(args[0].clone());
+            items.extend(args.into_iter().map(lowered_held_value));
             Ok(LoweredValue::List(items))
         }
         "extend" if args.len() == 1 => {
@@ -3680,7 +3728,8 @@ pub(super) fn lowered_map_method_value(
             let key = lowered_map_key_ref(&args[0], span)?;
             require_lowered_map_key_domain(&map, key, span)?;
             let mut map = map;
-            map.insert(key.to_owned(), args[1].clone());
+            let key = key.to_owned();
+            map.insert(key, lowered_held_value(args.into_iter().nth(1).expect("set has two arguments")));
             Ok(LoweredValue::Map(Arc::new(map)))
         }
         "remove" if args.len() == 1 => {
@@ -3852,6 +3901,38 @@ mod slice_tests {
 
     use super::{LoweredValue, lowered_bytes_parts, lowered_slice_value, lowered_str_parts};
     use crate::source::{SourceId, Span};
+
+    #[test]
+    fn whole_list_slices_reuse_ordinary_storage_only() {
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let owned = vec![LoweredValue::Bool(true), LoweredValue::Bool(false)];
+        let storage = owned.as_ptr();
+        let selected = lowered_slice_value(LoweredValue::List(owned), None, None, span).unwrap();
+        assert!(matches!(selected, LoweredValue::List(values) if values.as_ptr() == storage));
+
+        let shared = Arc::new(vec![LoweredValue::Int(1), LoweredValue::Int(2)]);
+        let selected = lowered_slice_value(
+            LoweredValue::SharedList(shared.clone()),
+            Some(LoweredValue::Int(i64::MIN)),
+            Some(LoweredValue::Int(i64::MAX)),
+            span,
+        ).unwrap();
+        assert!(matches!(selected, LoweredValue::SharedList(values) if Arc::ptr_eq(&values, &shared)));
+
+        let partial = lowered_slice_value(
+            LoweredValue::SharedList(shared),
+            None,
+            Some(LoweredValue::Int(1)),
+            span,
+        ).unwrap();
+        assert!(matches!(partial, LoweredValue::List(values) if matches!(values.as_slice(), [LoweredValue::Int(1)])));
+
+        let mut oversized = Vec::with_capacity(64);
+        oversized.push(LoweredValue::Int(3));
+        let oversized = LoweredValue::SharedList(Arc::new(oversized));
+        let selected = lowered_slice_value(oversized, None, None, span).unwrap();
+        assert!(matches!(selected, LoweredValue::List(values) if matches!(values.as_slice(), [LoweredValue::Int(3)])));
+    }
 
     #[test]
     fn nested_text_and_byte_slices_retain_immutable_backing_storage() {

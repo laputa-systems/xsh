@@ -30,6 +30,27 @@ test test_unexpand_finite_stops_and_single_spaces { |ctx|
   assert output == "\t\t  a b c\n"
 }
 
+test test_unexpand_final_finite_stop_preserves_one_nonleading_blank { |ctx|
+  let data = b"abc d\nabc  d\nab  d\nab   d\na  b\n    d\n     d\nabc  \nabc\t d\n    \x08  d\n"
+  let input = test.temp_file(ctx, name: "final-stop", contents: data)?
+  let script = fp"{ctx.core_dir}/unexpand.xsh"
+  let finite = b"abc d\nabc  d\nab\td\nab\t d\na\t b\n\t\td\n\t\t d\nabc  \nabc\t d\n\t\t\x08  d\n"
+  let extended = b"abc d\nabc\t d\nab\td\nab\t d\na\t b\n\t\td\n\t\t d\nabc\t \nabc\t d\n\t\t\x08\t d\n"
+  for fixture in [
+    {args: ["-t2,4"], expected: finite},
+    {args: ["-t2", "-t4"], expected: finite},
+    {args: ["-t4"], expected: b"abc d\nabc\t d\nab\td\nab\t d\na  b\n\td\n\t d\nabc\t \nabc\t d\n\t\x08\t d\n"},
+    {args: ["-t2,4,+3"], expected: extended},
+    {args: ["-t2,4,/4"], expected: extended},
+  ] {
+    let args = fixture.args
+    let output = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} $script -- @args $input
+    assert output.status.exited_with(0)
+    assert output.stderr == b""
+    assert output.stdout == fixture.expected, args.join(" ")
+  }
+}
+
 test test_unexpand_unicode_display_columns { |ctx|
   let input = test.temp_file(ctx, name: "wide", contents: b"\xe4\xb8\xad      X")?
   let output = run.text LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a $input

@@ -795,6 +795,13 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
     *slot = LoweredValue::SharedList(Arc::new(items));
 }
 
+/// A value about to become part of a record, list or map. Reading it back out
+/// then shares a long list instead of copying it.
+pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    value
+}
+
 fn lowered_reduce_fields_owned(
     output: LoweredValue,
     key_field: &str,
@@ -1782,20 +1789,21 @@ fn prepare_dynamic_module(
                         super::lower::StdlibLowerLinkage::External,
                         scope,
                     );
-                    let (root_units, reached) = units.root_units(module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, |candidates| {
-                        super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_linking(program, &declarations.bodies, &module_sources, None, candidates)
-                    });
+                    let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
+                    let (root_units, reached) = units.root_units(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope,
+                    );
                     let (linking, unlinked) = match reached {
                         Some(reached) if root_units.is_empty() => (None, Some(reached)),
                         Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program)
+                        None => ((!root_units.is_empty()).then(|| root_scope.clone()
                             .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
                             .flatten(), None),
                     };
                     let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
                     let built = match linked {
                         Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program).reachable_from_root(program, &declarations.bodies, &module_sources)))?,
+                        None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
                     let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
@@ -4820,6 +4828,41 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
     });
 }
 
+/// Gives up what the container at `address` was accepted as, so that a write
+/// can change it where it stands.
+fn release_accepted(address: usize) -> Option<Type> {
+    ACCEPTED.with_borrow_mut(|accepted| {
+        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
+        slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
+    })
+}
+
+/// Stores one entry. A map that matched its type before still does when the
+/// entry fits, so a loop that stores into a checked map does not have the
+/// whole map read again each time.
+pub(super) fn store_map_entry(map: &mut Arc<BTreeMap<MapKey, LoweredValue>>, key: crate::map_key::MapKeyRef<'_>, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(map) == 1).then(|| release_accepted(Arc::as_ptr(map) as usize)).flatten().filter(|ty| {
+        matches!(ty, Type::Map(expected, item)
+            if value_matches_static_type(ValueView::Key(key), expected) && lowered_value_fits(&value, item))
+    });
+    let entries = Arc::make_mut(map);
+    match key.get_mut(entries) {
+        Some(entry) => *entry = value,
+        None => { entries.insert(key.to_owned(), value); }
+    }
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::Map(Arc::downgrade(map)), &ty); }
+}
+
+/// `store_map_entry` for an item that `items` already has.
+pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
+    let value = lowered_held_value(value);
+    let accepted = (Arc::strong_count(items) == 1).then(|| release_accepted(Arc::as_ptr(items) as usize)).flatten()
+        .filter(|ty| matches!(ty, Type::List(item) if lowered_value_fits(&value, item)));
+    super::replace_shared_list_item(items, index, value);
+    if let Some(ty) = accepted { remember_accepted(CheckedRecord::List(Arc::downgrade(items)), &ty); }
+}
+
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
@@ -4827,6 +4870,17 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
+        (LoweredValue::Int(_), Type::Int)
+        | (LoweredValue::Bool(_), Type::Bool)
+        | (LoweredValue::Float(_), Type::Float)
+        | (LoweredValue::Str(_), Type::Str) => true,
+        (LoweredValue::ResultOk(value), Type::Result(ok, _)) => lowered_value_fits(value, ok),
+        // A record with the type's own fields holds them in the type's order.
+        (LoweredValue::RecordVec(items), Type::Record(fields))
+            if items.len() == fields.len() && items.iter().zip(fields.keys()).all(|((held, _), name)| held == name) =>
+        {
+            items.iter().zip(fields.values()).all(|((_, value), ty)| lowered_value_fits(value, ty))
+        }
         (LoweredValue::RecordVec(_) | LoweredValue::Record(_), Type::Record(fields)) => {
             let view = ValueView::Lowered(value);
             fields.iter().all(|(name, ty)| match view.field(*name) {
@@ -7850,13 +7904,14 @@ impl Evaluator {
             callable; RuntimeOp::TestCalls if values.len() == 1 || values.len() == 2 => {
                 let _ctx = lowered_record_arg(values.first().cloned(), "test.calls", span)?;
                 let op = lowered_str_arg_owned(values.get(1).cloned(), "", "test.calls", span)?;
-                let mut calls = Vec::new();
-                for call in self
-                    .test_calls
-                    .iter()
-                    .filter(|call| op.is_empty() || call.op == op)
-                {
-                    let args = lowered_runtime_value(Value::Record(call.args.clone()), span)?;
+                let recorded = self.test_host_effects.as_ref().map_or_else(Vec::new, |effects| {
+                    effects.lock().expect("test host effects").calls.iter()
+                        .filter(|call| op.is_empty() || call.op == op)
+                        .cloned().collect()
+                });
+                let mut calls = Vec::with_capacity(recorded.len());
+                for call in recorded {
+                    let args = lowered_runtime_value(Value::Record(call.args), span)?;
                     calls.push(LoweredValue::Record(Arc::new(BTreeMap::from([
                         (Arc::from("op"), LoweredValue::Str(call.op.as_str().into())),
                         (Arc::from("args"), args),
@@ -8831,6 +8886,12 @@ impl Evaluator {
 
         self.active_modules.push(key.clone());
         let mut child = Evaluator::new_lowered_worker(harvest);
+        #[cfg(feature = "native-tests")]
+        {
+            // A prepared module is shared across callers; its initializer
+            // must inherit the live test's effects, not the cached snapshot.
+            child.test_host_effects = self.test_host_effects.clone();
+        }
         child.script_operand = self.script_operand.clone();
         child.cwd = self.cwd.clone();
         child.par_map_depth = self.par_map_depth.clone();
@@ -11427,15 +11488,17 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 4] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 5] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
-                ("an enum constructor argument", &[("lib", SPEED)],
-                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 0),
+                ("a qualified enum constructor argument", &[("lib", SPEED)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.enc(lib.Slow) }\n", "1\n", 1),
                 ("a function value", &[("lib", "##! Lib.\n\n## Twice.\nexport pure twice(x: Int) -> Int { x * 2 }\n")],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  let f = lib.twice\n  f(3)\n}\n", "6\n", 0),
-                ("a linked import beside one named as a value", &[("lib", PAD), ("speed", SPEED)],
-                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 1),
+                ("two linked imports with a qualified enum constructor", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
+                ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
+                    "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {

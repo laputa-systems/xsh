@@ -402,7 +402,7 @@ impl Evaluator {
         let setup_start = self.profile.as_ref().map(|_| std::time::Instant::now());
         let items: Arc<Vec<_>> = Arc::new(items.into_iter().map(|item| std::sync::Mutex::new(Some(item))).collect());
         let next_item = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let shared = self.lowered_shared_state();
+        let shared = self.lowered_worker_state();
         let symbols = execution.program().symbol_owner().clone();
         let base_slots: Arc<[LoweredValue]> = Arc::from(slots);
         let call_stack = self.call_stack.clone();
@@ -858,7 +858,7 @@ impl Evaluator {
         if let Some(profile) = &mut self.profile { profile.dropped = profile.dropped.saturating_add(1); }
         let worker_count = jobs.min(items.len()).max(1);
         let chunk_size = items.len().div_ceil(worker_count);
-        let shared = self.lowered_shared_state();
+        let shared = self.lowered_worker_state();
         let symbols = execution.program().symbol_owner().clone();
         let base_slots = slots.to_vec();
         let call_stack = self.call_stack.clone();

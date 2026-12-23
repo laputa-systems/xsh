@@ -660,8 +660,13 @@ test test_curl_tls_verification { |ctx|
   assert "More details here: https://curl.se/docs/sslcerts.html\n" in untrusted.stderr
 
   let insecure = curl(ctx, ["-sSk", "-o", "/dev/null", "-w", "%{http_code}", tls.url])?
-  assert insecure.status == 0, insecure.stderr
-  assert insecure.stdout == "200"
+  if http_tls.trust_policy_installed() {
+    assert insecure.status == 35, insecure.stderr
+    assert http_tls.UNVERIFIED_REFUSED in insecure.stderr, insecure.stderr
+  } else {
+    assert insecure.status == 0, insecure.stderr
+    assert insecure.stdout == "200"
+  }
 
   let trusted = curl(ctx, ["-sS", "--cacert", f"{tls.ca}", "-o", "/dev/null", "-w", "%{http_code}", tls.url])?
   assert trusted.status == 0, trusted.stderr
@@ -690,8 +695,13 @@ test test_curl_https_with_an_empty_trust_store_fails_unless_told_otherwise { |ct
   assert distrusted.status != 0, "an empty trust store must not verify a server"
 
   let insecure = curl_without_trust_store(ctx, ["-sSk", "-o", "/dev/null", "-w", "%{http_code}", tls.url])?
-  assert insecure.status == 0, insecure.stderr
-  assert insecure.stdout == "200"
+  if http_tls.trust_policy_installed() {
+    assert insecure.status == 35, insecure.stderr
+    assert http_tls.UNVERIFIED_REFUSED in insecure.stderr, insecure.stderr
+  } else {
+    assert insecure.status == 0, insecure.stderr
+    assert insecure.stdout == "200"
+  }
 
   let pinned = curl_without_trust_store(ctx, ["-sS", "--cacert", f"{tls.ca}", "-o", "/dev/null", "-w", "%{http_code}", tls.url])?
   assert pinned.status == 0, pinned.stderr

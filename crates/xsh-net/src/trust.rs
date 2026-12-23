@@ -483,7 +483,11 @@ mod tests {
     }
 
     fn test_agent(trust: Arc<TrustGuard>, ca: PathBuf, executor: &Arc<Executor<'static>>) -> NetAgent {
-        let key = NetAgentKey { pool: "test".into(), tls_verify: true, ca_certificate: Some(ca), system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(60) };
+        verifying_agent(trust, ca, executor, true)
+    }
+
+    fn verifying_agent(trust: Arc<TrustGuard>, ca: PathBuf, executor: &Arc<Executor<'static>>, tls_verify: bool) -> NetAgent {
+        let key = NetAgentKey { pool: "test".into(), tls_verify, ca_certificate: Some(ca), system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(60) };
         let tls = tls_config_for_key(&key, Arc::clone(&trust)).unwrap();
         NetAgent {
             h1_client: h12_client(Arc::clone(executor), tls.clone(), Arc::clone(&trust), 1, Duration::from_secs(60), true),
@@ -578,6 +582,29 @@ mod tests {
                 Arc::get_mut(&mut refreshed).unwrap().roots = RootSource::Custom(ca.clone(), ROOT_PEM.to_vec());
                 let refreshed_agent = test_agent(refreshed, ca, &executor);
                 assert_eq!(run_request(&refreshed_agent, fixture_request(port), runtime::NetProtocol::Http1, Instant::now()).await.unwrap().body.as_deref(), Some(b"ok".as_slice()));
+            }));
+            server.join().unwrap();
+        });
+    }
+
+    #[test]
+    fn a_policy_refusing_unverified_tls_is_named_in_the_request_error() {
+        let scratch = Scratch::new();
+        let ca = scratch.0.join("ca.pem"); fs::write(&ca, ROOT_PEM).unwrap();
+        let trust = guard(&scratch.0, Some(&policy(1, &[])));
+        let executor = Arc::new(Executor::new());
+        let agent = verifying_agent(trust, ca, &executor, false);
+        let listener = Async::new(std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap()).unwrap();
+        let port = listener.get_ref().local_addr().unwrap().port();
+        thread::scope(|scope| {
+            let server = scope.spawn(move || {
+                let mut stream = fixture_stream(fixture_accept(&listener));
+                assert!(stream.read_exact(&mut [0]).is_err());
+            });
+            async_io::block_on(executor.run(async {
+                let error = run_request(&agent, fixture_request(port), runtime::NetProtocol::Http1, Instant::now()).await.unwrap_err();
+                assert_eq!(error.kind, "net-tls");
+                assert!(error.message.contains("TLS verification cannot be disabled while a Laputa trust policy is installed"), "{}", error.message);
             }));
             server.join().unwrap();
         });

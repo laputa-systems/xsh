@@ -286,7 +286,51 @@ pure byte_count_overflow(text: Str) -> Bool {
   parts[2] != "" and byte_count(text) == 9223372036854775807
 }
 
-proc main(...argv: List[Str]) [fs, process, env, error, io] {
+proc source_for(name: Bytes) -> Result[tio.Source, Error] {
+  if let Ok(text) = name.utf8() {
+    return tio.open_source(text)
+  }
+
+  let input_path = name as Path
+  let target = input_path.resolve()?
+  tio.source_of(target.display(), target)
+}
+
+proc name_error(name: Bytes, failure: Error) {
+  if let Ok(text) = name.utf8() {
+    gnu.name_error(text, failure)
+  } else {
+    gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
+  }
+}
+
+proc extra_file_operand(name: Str, raw: List[gnu.RawArgument]) {
+  let original = gnu.argument_bytes(name, raw)
+  if let Ok(_) = original.utf8() { gnu.extra_operand(name) }
+  gnu.usage_error(f"extra operand {gnu.quote_value_bytes(original)}")
+}
+
+# An option value as typed; undecodable bytes print as octal.
+proc quote_argument(value: Str, raw: List[gnu.RawArgument]) [env] -> Str {
+  return gnu.quote(value) when raw.is_empty()
+  gnu.quote_value_bytes(gnu.argument_bytes(value, raw))
+}
+
+proc invalid_number(option: Str, value: Str, raw: List[gnu.RawArgument]) [env] -> Str {
+  let typed = gnu.argument_bytes(value, raw)
+  var digits = 0
+  while digits < typed.len() {
+    let byte = typed.byte_at(digits) ?? 0
+    break when byte < 48 or byte > 57
+    digits += 1
+  }
+  let problem = if digits > 0 and digits < typed.len() { "invalid suffix in" } else { "invalid" }
+  f"{problem} {option} argument {quote_argument(value, raw)}"
+}
+
+proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
+  let prepared = gnu.prepare_arguments(raw_argv)
+  let argv = prepared.text
   # Each traditional format option appends at its position, preserving GNU's
   # output order even when short options and explicit type strings mix.
   var args = []
@@ -356,7 +400,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   var origin = null
   var label = null
   if opts.traditional {
-    if operands.len() > 3 { gnu.extra_operand(operands[3]) }
+    if operands.len() > 3 { extra_file_operand(operands[3], prepared.raw) }
     if operands.len() >= 2 and old_offset(operands[-2]) != null and old_offset(operands[-1]) != null {
       origin = old_offset(operands[-2])
       label = old_offset(operands[-1])
@@ -365,7 +409,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
       origin = old_offset(operands[-1])
       operands = operands[0..operands.len() - 1]
     }
-    if operands.len() > 1 { gnu.extra_operand(operands[1]) }
+    if operands.len() > 1 { extra_file_operand(operands[1], prepared.raw) }
   } else if ! operands.is_empty() and (operands[-1].starts_with("+") or operands.len() == 2) {
     if let value = old_offset(operands[-1]) {
       origin = value
@@ -378,30 +422,26 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
   if opts.address == "none" { opts = {...opts, address: "n"} }
   if opts.address == "" { gnu.error("invalid output address radix '\0'; it must be one character from [doxn]"); exit 1 }
-  if ! (opts.address in ["d", "o", "x", "n"]) { gnu.usage_error(f"invalid argument {gnu.quote(opts.address)} for 'address radix'") }
+  if ! (opts.address in ["d", "o", "x", "n"]) { gnu.usage_error(f"invalid argument {quote_argument(opts.address, prepared.raw)} for 'address radix'") }
   let big = opts.endian != "" and "big".starts_with(opts.endian)
-  if ! big and ! (opts.endian != "" and "little".starts_with(opts.endian)) { gnu.usage_error(f"invalid argument {gnu.quote(opts.endian)} for 'endian'") }
+  if ! big and ! (opts.endian != "" and "little".starts_with(opts.endian)) { gnu.usage_error(f"invalid argument {quote_argument(opts.endian, prepared.raw)} for 'endian'") }
   let skip_value: Int? = if origin != null { origin } else { byte_count(opts.skip) }
   let skip_option = if "-j" in argv { "-j" } else { "--skip-bytes" }
   let count_option = if "-N" in argv { "-N" } else { "--read-bytes" }
   guard let skip = skip_value else {
-    let parts = rx"^([0-9]*)(.*)$".captures(opts.skip)
-    let message = if parts[1] != "" and parts[2] != "" { f"invalid suffix in {skip_option} argument {gnu.quote(opts.skip)}" } else { f"invalid {skip_option} argument {gnu.quote(opts.skip)}" }
-    gnu.error(message)
+    gnu.error(invalid_number(skip_option, opts.skip, prepared.raw))
     exit 1
   }
   guard let count = byte_count(opts.count) else {
-    let parts = rx"^([0-9]*)(.*)$".captures(opts.count)
-    let message = if parts[1] != "" and parts[2] != "" { f"invalid suffix in {count_option} argument {gnu.quote(opts.count)}" } else { f"invalid {count_option} argument {gnu.quote(opts.count)}" }
-    gnu.error(message)
+    gnu.error(invalid_number(count_option, opts.count, prepared.raw))
     exit 1
   }
   if byte_count_overflow(opts.skip) {
-    gnu.error(f"{skip_option} argument {gnu.quote(opts.skip)} too large")
+    gnu.error(f"{skip_option} argument {quote_argument(opts.skip, prepared.raw)} too large")
     exit 1
   }
   if byte_count_overflow(opts.count) {
-    gnu.error(f"{count_option} argument {gnu.quote(opts.count)} too large")
+    gnu.error(f"{count_option} argument {quote_argument(opts.count, prepared.raw)} too large")
     exit 1
   }
   var width_option = "--width"
@@ -411,18 +451,16 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   }
   let parsed_width = if rx"^[0-9]+$".matches(opts.width) { tio.parse_count(opts.width) } else { null }
   guard let width_value = parsed_width else {
-    let parts = rx"^([0-9]*)(.*)$".captures(opts.width)
-    let message = if parts[1] != "" and parts[2] != "" { f"invalid suffix in {width_option} argument {gnu.quote(opts.width)}" } else { f"invalid {width_option} argument {gnu.quote(opts.width)}" }
-    gnu.error(message)
+    gnu.error(invalid_number(width_option, opts.width, prepared.raw))
     exit 1
   }
   if byte_count_overflow(opts.width) {
-    gnu.error(f"{width_option} argument {gnu.quote(opts.width)} too large")
+    gnu.error(f"{width_option} argument {quote_argument(opts.width, prepared.raw)} too large")
     exit 1
   }
   var width = width_value
   if width <= 0 {
-    gnu.error(f"invalid {width_option} argument {gnu.quote(opts.width)}")
+    gnu.error(f"invalid {width_option} argument {quote_argument(opts.width, prepared.raw)}")
     exit 1
   }
   let selected: List[Format] = collect {
@@ -456,12 +494,13 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   var remaining = if count > 9223372036854775807 - skip { 9223372036854775807 } else { count + skip }
   var seekable_device = null
   let chunks = collect {
-    for name in files {
-      if name == "-" {
+    for operand in files {
+      let name = gnu.argument_bytes(operand, prepared.raw)
+      if name == b"-" {
         while remaining > 0 {
           let want = if remaining < 65536 { remaining } else { 65536 }
           guard let block = io.stdin_read(want) else { |failure|
-            gnu.name_error(name, failure)
+            name_error(name, failure)
             failed = true
             break
           }
@@ -470,8 +509,8 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
           remaining -= block.len()
         }
       } else {
-        guard let source = tio.open_source(name) else { |failure|
-          gnu.name_error(name, failure)
+        guard let source = source_for(name) else { |failure|
+          name_error(name, failure)
           failed = true
           continue
         }
@@ -480,7 +519,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
         while remaining > 0 {
           let want = if remaining < 65536 { remaining } else { 65536 }
           guard let block = tio.read_chunk(source, at, want) else { |failure|
-            gnu.name_error(name, failure)
+            name_error(name, failure)
             failed = true
             break
           }
@@ -511,7 +550,7 @@ proc main(...argv: List[Str]) [fs, process, env, error, io] {
   if opts.strings != "" {
     let minimum = opts.strings
     let min = minimum.parse_int() ?? -1
-    if min < 0 { gnu.usage_error(f"invalid minimum string length: {gnu.quote(minimum)}") }
+    if min < 0 { gnu.usage_error(f"invalid minimum string length: {quote_argument(minimum, prepared.raw)}") }
     var start = 0
     for at in range(data.len()) {
       let byte = data.byte_at(at) ?? 0

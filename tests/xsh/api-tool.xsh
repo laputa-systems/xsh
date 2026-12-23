@@ -827,3 +827,61 @@ test test_api_local_inference_describes_one_fixed_type_and_static_contributions 
     ],
   )
 }
+
+type ApiVariant = {name: Str, summary: Str}
+type ApiMatch = {id: Str, kind: Str, variants: List[ApiVariant]}
+type ApiReply = {schema_version: Int, query: Str, status: Str, matches: List[ApiMatch]}
+
+proc exact_jsonl_api(query: Str) -> Result[ApiMatch] {
+  let stdout = api(["--format", "jsonl", query])?
+  let lines = stdout.lines()
+  assert lines.len() == 1, stdout
+  let reply = json.decode(lines[0])?.require(ApiReply)?
+  assert reply.schema_version == 1
+  assert reply.query == query
+  assert reply.status == "exact"
+  assert reply.matches.len() == 1
+  Ok(reply.matches[0])
+}
+
+test test_api_enum_jsonl_keeps_archive_variants_and_purposes {
+  let item = exact_jsonl_api("enum:archive.Format")?
+  assert item.id == "enum.archive.Format"
+  assert item.kind == "enum"
+  assert item.variants == [
+    {name: "Tar", summary: "A tar archive: ustar, GNU or pax headers."},
+    {name: "Zip", summary: "A ZIP archive. It needs a seekable input and compresses its own entries."},
+    {name: "Cpio", summary: "A cpio archive in the newc (070701) or crc (070702) format."},
+  ]
+}
+
+test test_api_error_jsonl_keeps_every_process_error_variant {
+  let item = exact_jsonl_api("error:ProcessError")?
+  assert item.id == "error.ProcessError"
+  assert item.kind == "error"
+  assert [variant.name for variant in item.variants] == [
+    "NotFound", "PermissionDenied", "NonzeroExit", "UnexpectedExit",
+    "Signal", "Timeout", "Canceled", "CaptureLimit", "InvalidUtf8",
+    "PipelineFailure", "ExecFailure", "Spawn", "Io", "Redirection",
+    "InvalidTarget", "Unknown",
+  ]
+  assert item.variants |> all .summary == ""
+}
+
+test test_api_enum_module_selector_lists_only_archive_enums {
+  let stdout = api(["enum:archive"])?
+  let lines = stdout.lines()
+  assert lines[0] == "query: enum:archive", stdout
+  assert lines[1] == "status: matches", stdout
+  let ids = lines |> where .starts_with("api: ")
+  assert ids == [
+    "api: enum.archive.Collision",
+    "api: enum.archive.Compression",
+    "api: enum.archive.EntryKind",
+    "api: enum.archive.Format",
+    "api: enum.archive.Links",
+    "api: enum.archive.Modes",
+    "api: enum.archive.Ownership",
+    "api: enum.archive.Special",
+  ], stdout
+}

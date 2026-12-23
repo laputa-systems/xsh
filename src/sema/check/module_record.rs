@@ -34,6 +34,10 @@ pub(super) struct ModuleRecordKey {
 }
 
 impl ModuleRecordKey {
+    pub(super) fn is_entry_of(&self, source_id: SourceId) -> bool {
+        self.role == ModuleRecordRole::Entry && self.source_id == source_id
+    }
+
     fn trace_event(&self, trace: Option<&CacheTrace>, event: &'static str) {
         if let Some(trace) = trace {
             trace.event(
@@ -58,7 +62,6 @@ impl ModuleRecordKey {
 
 pub(super) struct ModuleRecord {
     key: ModuleRecordKey,
-    dependency_keys: FxHashSet<String>,
     statements: Arc<[StmtId]>,
     owner_facts: Arc<PreparedModuleFacts>,
     prepared_facts: Arc<PreparedModuleFacts>,
@@ -165,7 +168,7 @@ impl ModuleRecords {
                         view.sources,
                         source_id,
                     );
-                    let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
+                    let owner_facts = PreparedModuleFacts::prepare_owner(
                         &module_view,
                         &dependency_facts,
                         shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
@@ -177,14 +180,13 @@ impl ModuleRecords {
                     );
                     let owner_facts = Arc::new(owner_facts);
                     let mut visible_facts = dependency_facts;
-                    visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
+                    visible_facts.merge_prepared_owner(&owner_facts);
                     #[cfg(test)]
                     {
                         record_test_preparation(preparations, key.clone());
                     }
                     let record = Arc::new(ModuleRecord {
                         key: key.clone(),
-                        dependency_keys,
                         statements: program.module_statements(module).collect::<Vec<_>>().into(),
                         owner_facts,
                         prepared_facts: Arc::new(visible_facts),
@@ -228,7 +230,7 @@ impl ModuleRecords {
                         view.sources,
                         Some(root_source_id),
                     );
-                    let (owner_facts, visible_bindings) = PreparedModuleFacts::prepare_owner(
+                    let owner_facts = PreparedModuleFacts::prepare_owner(
                         &root_view,
                         &dependency_facts,
                         shorthand_records.get_or_init(|| RecordShorthandIndex::build(program)),
@@ -238,7 +240,7 @@ impl ModuleRecords {
                     let mut wire_diagnostics = owner_facts.wire_diagnostics.clone();
                     wire_diagnostics.extend(dependency_facts.wire_diagnostics.iter().cloned());
                     let mut visible_facts = dependency_facts;
-                    visible_facts.merge_prepared_owner(&owner_facts, visible_bindings);
+                    visible_facts.merge_prepared_owner(&owner_facts);
                     visible_facts.wire_diagnostics = wire_diagnostics;
                     // The legacy collector visited entry constants before module constants.
                     // Reassemble owner-local instances in that order for stable publication.
@@ -258,7 +260,6 @@ impl ModuleRecords {
                     record_test_preparation(preparations, root_key.clone());
                     let record = Arc::new(ModuleRecord {
                         key: root_key.clone(),
-                        dependency_keys: FxHashSet::default(),
                         statements: view.statement_ids().collect::<Vec<_>>().into(),
                         owner_facts,
                         prepared_facts: Arc::new(visible_facts),
@@ -573,6 +574,7 @@ impl ModuleRecordCache {
 #[derive(Clone, Default)]
 pub(super) struct PreparedModuleFacts {
     pub(super) resolved_bindings: Arc<ResolvedBindings>,
+    pub(super) dependency_bindings: Vec<Arc<ResolvedBindings>>,
     pub(super) assignment_facts: super::assignment_facts::AssignmentFacts,
     pub(super) return_inference_index: Arc<ReturnInferenceIndex>,
     pub(super) local_inference: LocalInference,
@@ -582,19 +584,31 @@ pub(super) struct PreparedModuleFacts {
     wire_diagnostics: Vec<Diagnostic>,
 }
 
+fn merge_visible_bindings(
+    dependencies: &[Arc<ResolvedBindings>],
+    owner: &ResolvedBindings,
+) -> ResolvedBindings {
+    let Some((first, rest)) = dependencies.split_first() else {
+        return owner.clone();
+    };
+    let mut merged = (**first).merge_visible(owner);
+    for dependency in rest {
+        merged.merge_visible_in_place(dependency);
+    }
+    merged
+}
+
 impl PreparedModuleFacts {
     fn prepare_owner(
         view: &CheckBundleView<'_>,
         dependencies: &PreparedModuleFacts,
         shorthand_records: &RecordShorthandIndex,
         dependency_sources_disjoint: bool,
-    ) -> (Self, ResolvedBindings) {
+    ) -> Self {
         let program = view.program;
         let (owner_bindings, assignment_facts) =
             ResolvedBindings::collect_bundle_with_assignment_facts(view);
-        let mut visible_bindings = dependencies
-            .resolved_bindings
-            .merge_visible(&owner_bindings);
+        let mut visible_bindings = merge_visible_bindings(&dependencies.dependency_bindings, &owner_bindings);
         let mut resolved_bindings = owner_bindings;
         visible_bindings.resolve_owner_module_fields(&mut resolved_bindings, program);
         let resolved_bindings = Arc::new(resolved_bindings);
@@ -624,8 +638,9 @@ impl PreparedModuleFacts {
             view.root_source_id().unwrap_or_else(|| SourceId::new(0)),
             &visible_bindings,
         );
-        let owner = Self {
+        Self {
             resolved_bindings,
+            dependency_bindings: Vec::new(),
             assignment_facts,
             return_inference_index,
             local_inference,
@@ -633,32 +648,31 @@ impl PreparedModuleFacts {
             prepared_constants: prepared_for_owner,
             regex_diagnostics,
             wire_diagnostics,
-        };
-        (owner, visible_bindings)
+        }
     }
 
-    fn merge_prepared_owner(&mut self, owner: &Self, visible_bindings: ResolvedBindings) {
-        self.resolved_bindings = Arc::new(visible_bindings);
+    fn merge_prepared_owner(&mut self, owner: &Self) {
+        self.resolved_bindings = Arc::clone(&owner.resolved_bindings);
         self.merge_owner_facts(&[owner]);
     }
 
     fn merge_dependencies(&mut self, dependencies: &[&ModuleRecord]) {
-        let Some(covering) = dependencies.iter().copied().max_by_key(|record| record.dependency_keys.len()) else {
-            return;
-        };
-        self.resolved_bindings = Arc::clone(&covering.prepared_facts().resolved_bindings);
-        let uncovered = dependencies.iter().filter(|record| {
-            record.key.module_key != covering.key.module_key
-                && !covering.dependency_keys.contains(record.key.module_key.as_ref())
-        }).collect::<Vec<_>>();
-        if !uncovered.is_empty() {
-            let bindings = Arc::make_mut(&mut self.resolved_bindings);
-            for record in uncovered {
-                bindings.merge_visible_in_place(&record.owner_facts().resolved_bindings);
-            }
-        }
+        self.dependency_bindings = dependencies
+            .iter()
+            .map(|record| Arc::clone(&record.owner_facts().resolved_bindings))
+            .collect();
         let owners = dependencies.iter().map(|record| record.owner_facts().as_ref()).collect::<Vec<_>>();
         self.merge_owner_facts(&owners);
+    }
+
+    pub(super) fn visible_bindings(&self) -> Arc<ResolvedBindings> {
+        if self.dependency_bindings.is_empty() {
+            return Arc::clone(&self.resolved_bindings);
+        }
+        Arc::new(merge_visible_bindings(
+            &self.dependency_bindings,
+            &self.resolved_bindings,
+        ))
     }
 
     fn merge_owner_facts(&mut self, owners: &[&Self]) {
@@ -680,8 +694,17 @@ impl PreparedModuleFacts {
     }
 
     pub(super) fn install(&self, checker: &mut Checker, program: &ArenaProgram) {
-        checker.resolved_bindings = self.resolved_bindings.clone();
-        checker.prepared_bindings = Some(super::PreparedBindings::new(&self.resolved_bindings));
+        self.install_with_bindings(checker, program, self.visible_bindings());
+    }
+
+    pub(super) fn install_with_bindings(
+        &self,
+        checker: &mut Checker,
+        program: &ArenaProgram,
+        resolved_bindings: Arc<ResolvedBindings>,
+    ) {
+        checker.resolved_bindings = Arc::clone(&resolved_bindings);
+        checker.prepared_bindings = Some(super::PreparedBindings::new(&resolved_bindings));
         checker.assignment_facts = self.assignment_facts.clone();
         checker.return_inference_index = Some(self.return_inference_index.clone());
         checker.local_inference = self.local_inference.clone();
@@ -1521,5 +1544,78 @@ mod tests {
                 >= records.root().owner_facts().prepared_constants.values.len()
                     + left.owner_facts().prepared_constants.values.len()
         );
+    }
+
+    #[test]
+    fn prepared_module_facts_share_dependency_bindings_instead_of_copying_them() {
+        let workspace = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let view = CheckBundleView::for_root(
+            &workspace.program,
+            workspace.root,
+            Some(&workspace.sources),
+            Some(workspace.root_source),
+        );
+        let mut cache = ModuleRecordCache::default();
+        let records = cache.get_or_prepare(&view, ArgsDomain::Str);
+        let left = records.module("left").unwrap();
+        let base = records.module("base").unwrap();
+        let base_declarations = &base.owner_facts().resolved_bindings.declarations;
+        let base_declaration = base_declarations
+            .iter()
+            .find_map(|(&id, declaration)| {
+                (declaration.span.source_id == base.source_id()).then_some(id)
+            })
+            .expect("base module declares bindings");
+        assert!(
+            !left
+                .prepared_facts()
+                .resolved_bindings
+                .declarations
+                .contains_key(&base_declaration),
+            "dependency declarations are shared, not copied into the module record"
+        );
+        assert!(Arc::ptr_eq(
+            &left.prepared_facts().resolved_bindings,
+            &left.owner_facts().resolved_bindings,
+        ));
+    }
+
+    #[test]
+    fn releasing_a_root_record_keeps_shared_module_records_for_the_next_entry() {
+        let workspace = workspace(&CHAIN_MODULES, CHAIN_ROOT);
+        let _symbols = workspace.program.symbol_owner().enter();
+        let session = crate::sema::check::CheckSession::new(
+            Arc::clone(&workspace.program),
+            Arc::new(workspace.sources.clone()),
+        );
+        let options = crate::sema::check::CheckOptions::for_check_cli();
+        let first = session.check(workspace.root, workspace.root_source, options);
+        assert!(first.diagnostics.is_empty(), "{:?}", first.diagnostics);
+        let counts = |session: &crate::sema::check::CheckSession| {
+            let records = session
+                .records
+                .lock()
+                .expect("module record cache poisoned");
+            (
+                records
+                    .keys()
+                    .filter(|key| key.role == ModuleRecordRole::Entry)
+                    .count(),
+                records
+                    .keys()
+                    .filter(|key| key.role == ModuleRecordRole::User)
+                    .count(),
+            )
+        };
+        let (entries, modules) = counts(&session);
+        assert_eq!(entries, 1);
+        assert!(modules > 0);
+        session.release_root_record(workspace.root_source);
+        let (entries, after) = counts(&session);
+        assert_eq!(entries, 0);
+        assert_eq!(after, modules);
+        let second = session.check(workspace.root, workspace.root_source, options);
+        assert_eq!(second.diagnostics, first.diagnostics);
     }
 }

@@ -113,7 +113,17 @@ test test_profile_output_interrupted_run_is_incomplete { |ctx|
   assert ! observed.complete and observed.completeness.dropped > 0
 }
 
-type AccountingSite = {name: Str, inclusive_ns: UInt, exclusive_ns: UInt, blocked_ns: UInt}
+type AccountingSite = {
+  name: Str,
+  calls: UInt,
+  inclusive_ns: UInt,
+  exclusive_ns: UInt,
+  blocked_ns: UInt,
+  alloc_count: UInt,
+  alloc_bytes: UInt,
+}
+type AccountingEdge = {caller: Int, callee: Int, calls: UInt}
+
 type OpaqueRegion = {kind: Str, overlapping: Bool, wall_ns: UInt}
 type AccountingCompleteness = {
   dropped: UInt,
@@ -129,6 +139,7 @@ type AccountingReport = {
   complete: Bool,
   completeness: AccountingCompleteness,
   sites: List[AccountingSite],
+  edges: List[AccountingEdge],
 }
 
 proc accounting_profile(ctx: TestContext, name: Str) -> Result[AccountingReport] {
@@ -180,5 +191,50 @@ test test_profile_synchronous_external_wait_is_blocked { |ctx|
   assert call.blocked_ns >= call.inclusive_ns - call.inclusive_ns / 5
   assert observed.completeness.opaque_regions |> any {
     .kind == "external-command" and ! .overlapping and .wall_ns > 0
+  }
+}
+
+pure accounting_site_index(sites: List[AccountingSite], name: Str) -> Int? {
+  for index in range(sites.len()) {
+    return index when sites[index].name == name
+  }
+  null
+}
+
+test test_profile_nested_calls_reconcile { |ctx|
+  let observed = accounting_profile(ctx, "nested")?
+  guard let outer = accounting_site_index(observed.sites, "outer") else { fail "missing outer profile site" }
+  guard let middle = accounting_site_index(observed.sites, "middle") else { fail "missing middle profile site" }
+  guard let leaf = accounting_site_index(observed.sites, "leaf") else { fail "missing leaf profile site" }
+
+  for wanted in [{caller: outer, callee: middle, calls: 3}, {caller: middle, callee: leaf, calls: 12}] {
+    assert observed.edges |> any {
+      .caller == wanted.caller and .callee == wanted.callee and .calls == wanted.calls
+    }, f"missing edge {wanted.caller} to {wanted.callee} with {wanted.calls} calls"
+  }
+  let leaf_site = observed.sites[leaf]
+  assert leaf_site.alloc_count > 0 and leaf_site.alloc_bytes > 0
+
+  # These live fixture counters fit in Int; Rust keeps the full-u64 check.
+  let tolerance = observed.completeness.overhead_ns_per_hook * 1000 + 2000000
+  for wanted in [{index: outer, calls: 1}, {index: middle, calls: 3}, {index: leaf, calls: 12}] {
+    let site = observed.sites[wanted.index]
+    assert site.calls == wanted.calls
+    assert site.inclusive_ns >= site.exclusive_ns
+    var children = 0
+    for edge in observed.edges {
+      if edge.caller == wanted.index {
+        assert edge.calls > 0
+        assert edge.callee >= 0 and edge.callee < observed.sites.len()
+        children += observed.sites[edge.callee].inclusive_ns
+      }
+    }
+    let accounted = site.exclusive_ns + children + site.blocked_ns
+    let remainder = if site.inclusive_ns >= accounted {
+      site.inclusive_ns - accounted
+    } else {
+      accounted - site.inclusive_ns
+    }
+    assert remainder <= tolerance, f"{site.name}: remainder {remainder}"
   }
 }

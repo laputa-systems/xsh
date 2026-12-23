@@ -3945,6 +3945,9 @@ impl Checker {
                             Type::Optional(_) => Some(
                                 "handle `null` with `??` or a null test before using the value",
                             ),
+                            Type::Str if op == BinaryOp::Mul => Some(
+                                "`text.repeat(count)` repeats text and returns a Result; unwrap it with `?` or `??`",
+                            ),
                             _ => None,
                         };
                         if let Some(note) = note {
@@ -4260,6 +4263,28 @@ impl Checker {
             "generic callable module exports must be called directly",
             DiagnosticCode::CheckModuleMember,
         );
+        Type::Unknown
+    }
+
+    pub(super) fn unsupported_index_error(&mut self, receiver: &Type, span: Span) -> Type {
+        let reported = self.diagnostics.len();
+        self.error(
+            span,
+            "indexing requires List or Record",
+            DiagnosticCode::CheckIndexType,
+        );
+        let note = match receiver.unvalidated() {
+            Type::Str => Some(
+                "`text[start..end]` slices by character; `text.byte_at(offset)` reads one byte as `Int?`",
+            ),
+            Type::Bytes => Some(
+                "`data.byte_at(offset)` reads one byte as `Int?`; `data[start..end]` slices",
+            ),
+            _ => None,
+        };
+        if let (Some(note), Some(diagnostic)) = (note, self.diagnostics.get_mut(reported)) {
+            diagnostic.notes.push(note.to_owned());
+        }
         Type::Unknown
     }
 
@@ -4907,14 +4932,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Optional(inner) => self.optional_index_error(&inner, span),
-            _ => {
-                self.error(
-                    span,
-                    "indexing requires List or Record",
-                    DiagnosticCode::CheckIndexType,
-                );
-                Type::Unknown
-            }
+            other => self.unsupported_index_error(&other, span),
         };
         Self::lift_postfix_type(result, lift)
     }

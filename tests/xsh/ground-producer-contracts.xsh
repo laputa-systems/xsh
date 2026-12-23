@@ -586,3 +586,128 @@ print make(["a"]).items.len()
   )?
   assert "check." in output.stderr
 }
+
+test test_proc_field_narrowed_by_an_earlier_exit { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+proc hear(watch: Watcher) [error] -> Result[Int, Error] { watch("now") }
+
+proc guarded(registry: Registry) [error] -> Result[Int, Error] {
+  guard registry.watch != null else { return Ok(9) }
+  let watch = registry.watch
+  Ok(watch("now")? + registry.watch("now")? + hear(registry.watch)? + offers(registry))
+}
+
+proc returned(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch == null { return Ok(9) }
+  let watch = registry.watch
+  Ok(watch("now")? + registry.watch("now")? + hear(registry.watch)? + offers(registry))
+}
+
+proc otherwise(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch != null { let seen = 1 } else { return Ok(9) }
+  registry.watch("now")
+}
+
+proc between(first: Registry) [error] -> Result[Int, Error] {
+  var registry = first
+  if registry.watch == null { return Ok(9) }
+  let before = offers(registry)
+  registry.offered = {}
+  Ok(before + registry.watch("now")? + offers(registry))
+}
+
+proc looped(registries: List[Registry]) [error] -> Result[Int, Error] {
+  var total = 0
+  var registry = registries[0]
+  for next in registries {
+    registry = next
+    if registry.watch == null { continue }
+    total += registry.watch("now")? + offers(registry)
+  }
+  Ok(total)
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{guarded(some)?} {guarded(none)?}"
+print f"{returned(some)?} {returned(none)?}"
+print f"{otherwise(some)?} {otherwise(none)?}"
+print f"{between(some)?} {between(none)?}"
+print f"{looped([some, none, some])?}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "22 9\n22 9\n7 9\n8 9\n16\n"
+}
+
+test test_proc_field_read_in_a_pipeline_stage_under_its_null_test { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+
+proc branch(registry: Registry) -> Int {
+  if let watch = registry.watch {
+    return [1, 2] |> where { |i| i > 0 } |> map { |i| offers(registry) + i } |> sum
+  }
+  0
+}
+
+proc called(registry: Registry) [error] -> Result[Int, Error] {
+  if registry.watch != null {
+    return Ok([1, 2] |> map { |i| registry.watch("now")? + i } |> sum)
+  }
+  Ok(0)
+}
+
+proc after_exit(first: Registry) -> Int {
+  var registry = first
+  if registry.watch == null { return 9 }
+  [1, 2] |> map { |i| offers(registry) + i } |> sum
+}
+
+let some = Registry(watch: tick, offered: {a: 1})
+let none = Registry(watch: null, offered: {a: 1})
+print f"{branch(some)} {branch(none)}"
+print f"{called(some)?} {called(none)?}"
+print f"{after_exit(some)} {after_exit(none)}"
+""",
+    status: 0,
+  )?
+  assert output.stdout == "5 0\n17 0\n5 9\n"
+}
+
+test test_proc_field_loses_its_narrowing_when_the_record_may_have_changed { |ctx|
+  let prelude = r"""type Watcher = proc(since: Str) [error] -> Result[Int, Error]
+type Registry = {watch: Watcher?, offered: Map[Any]}
+
+proc tick(since: Str) -> Result[Int, Error] { Ok(7) }
+pure offers(registry: Registry) -> Int { registry.offered.len() }
+var shared = Registry(watch: tick, offered: {})
+proc wipe() { shared = Registry(watch: null, offered: {}) }
+proc go(first: Registry) [error] -> Result[Int, Error] {
+  var registry = first
+"""
+  let bodies = [
+    "  if registry.watch == null { return Ok(9) }\n  registry = first",
+    "  if registry.watch == null { return Ok(9) }\n  registry.watch = null",
+    "  if registry.watch == null { return Ok(9) }\n  if true { registry = first }",
+    "  if registry.watch == null { let unused = 1 }\n  let filler = 1",
+    "  guard shared.watch != null else { return Ok(9) }\n  wipe()",
+  ]
+  for body in bodies {
+    let read = if "shared" in body { "shared" } else { "registry" }
+    let output = test.expect(ctx, f"{prelude}{body}\n  {read}.watch(\"now\")\n}}\nprint f\"{{go(shared)?}}\"\n", status: 2)?
+    assert "err[check.unknown-method]" in output.stderr
+    assert ":12:3" in output.stderr
+  }
+}
