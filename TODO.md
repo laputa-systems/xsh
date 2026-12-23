@@ -425,15 +425,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-544 · P3 · Consider opt-in inherited stdin for background launchers
-
-- **Area:** Stdlib, process
-- **Where:** spawn / process.command_argv / unix.spawn_process_group stdin handling; release 50bcdcc5
-- **Problem:** The current owned `spawn` and `process.run` inherit stdin; owned same-group spawn passed a real Linux PTY control on fefd5975. `process.spawn` defaults to headless EOF but honors explicit Bytes or Path input, and `process.spawn_duplex` is available. `unix.spawn_process_group` starts headless and currently ignores explicit plan stdin as well.
-- **Recommendation:** Keep existing defaults. Add opt-in inherited fd 0 only on a concrete background-launch consumer that cannot use owned, PTY, or duplex routes. Preserve session, notification, and reaping semantics; test with a private pipe and closed fd 0. Treat explicit group-plan redirection as a separate API-policy question rather than silently changing all supervisor stdio.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-548 · P3 · Qualify allocator tests on larger-page ARM64 Linux
 
 - **Area:** Allocator, tests
@@ -1208,15 +1199,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** [#731](https://github.com/laputa-systems/xsh/pull/731) replaced host-specific text in these reasons with fixed strings and kept the details on captured stderr. Its DHCP control produced the same reason when either reference tool was absent. In a later [paired Crabc/musl run](https://github.com/joshuarli/crabc/actions/runs/50409147603), both providers agreed on outcomes and skip reasons for all 17,780 native test IDs per architecture. The named chown, loopback, deep-directory, mode-bit and representative util-linux cases passed rather than exercising the changed skip branches; DHCP skipped earlier for lack of real root in that full run. A separate x86-64 Linux PATH control with its [matched static pair](https://github.com/joshuarli/crabc/actions/runs/50409147603/artifacts/17277307506) and XSH fixture source at `2c893a79` exercised the missing-tool branch on both providers. All four combinations (missing dnsmasq or tcpdump, Crabc or stock musl) reported the same skip reason and named only the missing tool on captured stderr. Progress: Twelve additional x86-64 Linux cells used the same matched static pair and private kernel namespaces. Missing IPv6 loopback produced the same reason and bound-address detail for ping and tracepath; two private group databases produced one chown skip reason with two distinct group names/counts; the absent mountpoint and namei references shared one reason with the missing command named on stderr. Every case selected exactly one intentional skip in the native lifecycle stream.
 - **Recommendation:** Qualify the IPv4 address and unavailable UDP-family branches and the two filesystem-dependent reasons (directory nesting limit and stripped mode bits) under matched provider conditions. Keep the skip reason fixed and verify the captured diagnostic where the fixture emits one.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-540 · P4 · `FsRoot.mkdir(mode:)` clears an inherited setgid bit
-
-- **Area:** Stdlib, fs
-- **Where:** `FsRoot.mkdir` mode handling; usr tools/worktree-prepare `private_dir` works around it
-- **Problem:** The usr worktree-preparation use case exposed the difference between Linux mkdir inheritance and an explicit exact mode. The existing `FsRoot.mkdir` contract keeps inherited setgid with mode omitted and permits clearing it with explicit mode. Both the inherited setgid and umask controls passed in the Linux ARM64 tests for #955.
-- **Recommendation:** Keep the current API behavior. For inheritance, omit `mode:` and choose the process umask. Revisit only if a consumer needs an explicit permission mask while preserving inherited setgid and cannot use the existing API.
-- **Fix with:** architect
 - **Effort:** S
 
 ### XSH-549 · P4 · The allocator's Darwin branch is unshipped and unqualified
