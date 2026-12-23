@@ -58,7 +58,6 @@ pub(crate) fn block_callable_body_cannot_fall_through_arena(
     block_id: BlockId,
     tail_is_value: bool,
     expression_types: &FxHashMap<ExprId, Type>,
-    tag_variants: &FxHashMap<Name, TagVariantInfo>,
     conversions: &FxHashMap<ExprId, super::Conversion>,
     argument_bindings: &BTreeMap<Span, super::CheckedArguments>,
     checked_control_flow: &super::CheckedControlFlowFacts,
@@ -67,7 +66,6 @@ pub(crate) fn block_callable_body_cannot_fall_through_arena(
     let cardinality_cache = StreamCardinalityCache::default();
     let facts = FlowFacts {
         expression_types_by_id: Some(expression_types),
-        tag_variants: Some(tag_variants),
         conversions_by_id: Some(conversions),
         builtin_calls: Some(&checked_control_flow.builtin_calls),
         cardinality_preserving_collection_calls: Some(
@@ -105,7 +103,6 @@ struct FlowFacts<'a> {
     expression_types: Option<&'a BTreeMap<Span, Type>>,
     checker_expression_types: Option<&'a super::fact_slots::ExpressionTypes>,
     expression_types_by_id: Option<&'a FxHashMap<ExprId, Type>>,
-    tag_variants: Option<&'a FxHashMap<Name, TagVariantInfo>>,
     conversions: Option<&'a BTreeMap<Span, super::Conversion>>,
     conversions_by_id: Option<&'a FxHashMap<ExprId, super::Conversion>>,
     builtin_calls: Option<&'a BTreeMap<Span, super::CheckedBuiltinCall>>,
@@ -181,7 +178,6 @@ impl FlowFacts<'static> {
         expression_types: None,
         checker_expression_types: None,
         expression_types_by_id: None,
-        tag_variants: None,
         conversions: None,
         conversions_by_id: None,
         builtin_calls: None,
@@ -807,8 +803,11 @@ fn pattern_matches_every_subject(
             pattern_matches_every_subject(arena, inner, subject, facts)
         }
         crate::syntax::arena::ArenaPatternKind::Binding(name) => facts
-            .tag_variants
-            .map(|variants| !variants.contains_key(&name))
+            .bindings
+            .map(|bindings| {
+                let span = arena.arena.span(arena.arena.pattern(pattern).span);
+                bindings.declaration_sites.contains_key(&(span, name))
+            })
             .unwrap_or_else(|| {
                 !matches!(
                     expression_type(arena, subject, facts),
@@ -819,27 +818,6 @@ fn pattern_matches_every_subject(
             .arena
             .pattern_ids(patterns)
             .any(|pattern| pattern_matches_every_subject(arena, pattern, subject, facts)),
-        _ => false,
-    }
-}
-
-fn tag_pattern_covers_variant(
-    arena: &ArenaProgram,
-    pattern: crate::syntax::arena::PatternId,
-    variant: Name,
-) -> bool {
-    use crate::syntax::arena::ArenaPatternKind;
-    match arena.arena.pattern(pattern).kind {
-        ArenaPatternKind::Group(inner) | ArenaPatternKind::Alias { pattern: inner, .. } => {
-            tag_pattern_covers_variant(arena, inner, variant)
-        }
-        ArenaPatternKind::Alternation(patterns) => arena
-            .arena
-            .pattern_ids(patterns)
-            .any(|pattern| tag_pattern_covers_variant(arena, pattern, variant)),
-        ArenaPatternKind::Binding(name)
-        | ArenaPatternKind::Constructor { name, .. }
-            if unqualified_name(name) == variant => true,
         _ => false,
     }
 }
@@ -864,21 +842,7 @@ fn match_is_exhaustive_with_facts(
             patterns_are_exhaustive_arena(arena, ty, patterns.iter().copied(), &exhaustiveness)
         })
     });
-    let tag_exhaustive = matches!(expression_type(arena, subject, facts), Some(Type::Tag(type_name))
-        if facts.tag_variants.is_some_and(|variants| {
-            let variant_names = variants
-                .iter()
-                .filter(|(_, info)| info.type_name == *type_name)
-                .map(|(name, _)| unqualified_name(*name))
-                .collect::<BTreeSet<_>>();
-            !variant_names.is_empty()
-                && variant_names.iter().all(|variant| {
-                    patterns.iter().any(|pattern| {
-                        tag_pattern_covers_variant(arena, *pattern, *variant)
-                    })
-                })
-        }));
-    bool_exhaustive || checked_exhaustive || tag_exhaustive
+    bool_exhaustive || checked_exhaustive
 }
 
 fn match_arm_control_flow(
@@ -2330,7 +2294,6 @@ impl Checker {
             checker_expression_types: Some(&self.expr_types),
             expression_types: None,
             expression_types_by_id: None,
-            tag_variants: Some(&self.tag_variants),
             conversions: Some(&self.conversions),
             conversions_by_id: None,
             builtin_calls: Some(&self.builtin_calls),

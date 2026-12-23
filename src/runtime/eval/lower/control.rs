@@ -1516,7 +1516,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 block,
                 false,
                 &self.bodies.expr_types,
-                &self.declarations.tag_variants_by_name,
                 &self.bodies.conversions,
                 &self.bodies.argument_bindings,
                 &self.bodies.checked_control_flow,
