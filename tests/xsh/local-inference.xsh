@@ -1406,3 +1406,85 @@ if true {
   assert "check.type-mismatch" in invalid.stderr, invalid.stderr
   assert ! ("check.local-inference" in invalid.stderr), invalid.stderr
 }
+
+test direct_nested_list_for_uses_independently_typed_siblings { |ctx|
+  let accepted = test.expect(
+    ctx,
+    r"""for row in [[], [1]] {
+  let typed: List[Int] = row
+  print f"{typed.len()}"
+}
+proc reverse() [io] {
+  for row in [[1], []] { print f"{row.len()}" }
+}
+reverse()
+proc splice_source() [io] -> List[List[Int]] {
+  print "one splice"
+  [[1, 2]]
+}
+for row in [[], @splice_source()] { print f"{row.len()}" }
+for row in [[], [true]] {
+  let typed: List[Bool] = row
+  print f"{typed.len()}"
+}
+for row in [[], ["apple", "pear"]] {
+  let typed: List[Str] = row
+  print f"fruits: {typed.join(",")}"
+}
+""",
+    status: 0,
+  )?
+  assert accepted.stdout == "0\n1\n1\n0\none splice\n0\n2\n0\n1\nfruits: \nfruits: apple,pear\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+}
+
+test direct_nested_list_for_preserves_type_controls { |ctx|
+  let accepted = test.expect(
+    ctx,
+    r"""let typed: List[List[Int]] = [[], [1]]
+for row in typed { print f"{row.len()}" }
+let empty: List[Int] = []
+for row in [empty, @typed] { print f"{row.len()}" }
+for row in [@[], [1]] { print f"{row.len()}" }
+for row in [[], []] { let _ = row; print "inert" }
+for row in [[], @[], []] { let _ = row; print "inert splice" }
+for row in [] { print "unreachable" }
+""",
+    status: 0,
+  )?
+  assert accepted.stdout == "0\n1\n0\n0\n1\n1\ninert\ninert\ninert splice\ninert splice\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
+
+  for source in [
+    r"""for row in [[], [1], ["text"]] { print f"{row.len()}" }
+""",
+    r"""let values: List[List[Int]] = [[1]]
+for row in [[], @values] { let _: List[Str] = row }
+""",
+  ] {
+    let refused = test.expect(ctx, source, status: 2, stderr: ["check.type-mismatch"])?
+    assert "compact.indexed-build" not in refused.stderr, refused.stderr
+  }
+}
+
+test direct_nested_list_for_does_not_establish_an_unproved_item_contract { |ctx|
+  let unknown = test.expect(
+    ctx,
+    r"""for row in [[], []] { print f"{row.len()}" }
+""",
+    status: 2,
+    stderr: ["check.local-inference", "no unique concrete type is established"],
+  )?
+  assert "compact.indexed-build" not in unknown.stderr, unknown.stderr
+
+  let invalid = test.expect(
+    ctx,
+    r"""let known: List[NonEmpty[Int]] = [[1]]
+let wrong: List[NonEmpty[Int]] = [[], @known]
+for row in wrong { print f"{row.len()}" }
+""",
+    status: 2,
+    stderr: ["check.validated-literal", "an empty list literal is not a NonEmpty[Int]"],
+  )?
+  assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
+}
