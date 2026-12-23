@@ -1,4 +1,5 @@
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
+type RawOption = {option: Str, value: Path, expected: Bytes}
 
 proc invoke(ctx: TestContext, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "od")?
@@ -49,6 +50,24 @@ test test_od_preserves_raw_file_operands { |ctx|
   assert process.run(labeled)?.exited_with(0)
   assert out.read_bytes()? == b"0000002 (0000020) 062143 063145 000012\n0000007 (0000025)\n"
   assert err.read_bytes()? == b""
+}
+
+test test_od_quotes_undecodable_option_values_as_typed { |ctx|
+  let root = test.temp_dir(ctx, name: "od-raw-options")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let prefix: List[Union[Str, Path]] = [ctx.xsh_bin, fp"{ctx.core_dir}/od.xsh", "--"]
+  let cases: List[RawOption] = [
+    {option: "-j", value: b"\xff" as Path, expected: b"od: invalid -j argument '\\377'\n"},
+    {option: "-N", value: b"3\xff" as Path, expected: b"od: invalid suffix in -N argument '3\\377'\n"},
+  ]
+  for sample in cases {
+    let inputs: List[Union[Str, Path]] = [sample.option, sample.value]
+    let plan = process.command_argv(ctx.xsh_bin, prefix.extend(inputs), root, {LC_ALL: "C"}, b"", out, err)
+    assert process.run(plan)?.exited_with(1)
+    assert out.read_bytes()? == b""
+    assert err.read_bytes()? == sample.expected
+  }
 }
 
 test test_od_machine_word_signed_unsigned_endian { |ctx|

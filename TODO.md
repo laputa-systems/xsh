@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 581
+Next: 583
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -164,6 +164,24 @@ if true {
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-581 · P2 · A timed-out process stream can lose its exit status when the child dies slowly
+
+- **Area:** Process streams
+- **Where:** `src/runtime/process.rs` (`reap_timeout_child`, `reap_canceled_stream`, `CANCELLATION_GRACE`)
+- **Problem:** After a stream times out, the runtime waits 150 ms for the signalled child and then hands it to the background reaper. A child that needs longer to die, for example under load, turns the timeout error into `io: could not reap timed out process stream`, without the exit status. Found by review of #1147; not reproduced.
+- **Recommendation:** Reproduce it with the existing deadline test hook. The error must stay a `timeout` error in every case, with the status attached when it is known. Then decide whether waiting longer after SIGKILL is worth it.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
+
+- **Area:** IR verifier
+- **Where:** `src/runtime/eval/indexed/full.rs` (the `ListPipeline` arm of the binding-path preservation check)
+- **Problem:** The arm covers a write in any stage that can run before a read in another, but nothing covers a pipeline inside a loop body, and no test alters the IR to show that the verifier refuses the unsafe form. Found by review of #1147; no wrong result is known.
+- **Recommendation:** Add an altered-IR test for a stage write that follows a cached read, inside and outside a loop. Add the loop-body check if the first fails.
+- **Fix with:** test-audit
+- **Effort:** S
+
 ### XSH-578 · P3 · Two stream reaper tests fail on macOS
 
 - **Area:** Runtime, process cancellation, macOS
@@ -172,15 +190,6 @@ if true {
 - **Recommendation:** Find out which, together with XSH-522 and XSH-524, which own the same code.
 - **Fix with:** root-cause
 - **Effort:** S
-
-### XSH-569 · P2 · An inferred parameter rejects lists of records that have an `Any` field
-
-- **Area:** Type inference
-- **Where:** generic call instantiation, the `Emptiness` and `Length` receivers (`check.callable-mismatch`)
-- **Problem:** An exported `proc walk(starts, look, setting)` that calls `frontier.is_empty()` or `.len()` checks for `List[State]` with `type State = {left: Int, inner: Int}`. With `inner: Any` or `inner: Map[Any]` the caller fails: "Emptiness has no canonical result for List[Record]". The length of a list does not depend on its element. This kept iac's model search from being a generic library; it carries states as `Any` and calls `.require` instead (iac `tests/support/explore.xsh`). Same on release e9147045 and master ef855dfc3.
-- **Recommendation:** Settle `is_empty` and `len` from the container alone. Check which other operations ask for a canonical element type that they do not use.
-- **Fix with:** root-cause
-- **Effort:** M
 
 ### XSH-570 · P2 · A procedure with an inferred parameter copies a map on each write that follows a read
 

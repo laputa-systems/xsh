@@ -137,6 +137,9 @@ test test_cmp_preserves_raw_operand_names_and_status { |ctx|
   assert process.run(different)?.exited_with(1)
   assert out.read_bytes()? == b"file\xff -file\xfe differ: char 3, line 1\n"
   assert err.read_bytes()? == b""
+  let named = process.command_argv(ctx.xsh_bin, base.extend(pair), root, {LC_ALL: "C.UTF-8"}, b"", out, err)
+  assert process.run(named)?.exited_with(1)
+  assert out.read_bytes()? == b"file\xff -file\xfe differ: char 3, line 1\n"
   let quiet: List[Union[Str, Path]] = ["-s", b"missing\xff" as Path, b"file\xff" as Path]
   let missing = process.command_argv(ctx.xsh_bin, base.extend(quiet), root, {LC_ALL: "C"}, b"", out, err)
   assert process.run(missing)?.exited_with(2)

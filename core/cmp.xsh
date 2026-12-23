@@ -205,15 +205,6 @@ pure initial_error_bytes(bad: Str, value: Str, raw: List[gnu.RawArgument]) -> By
   original
 }
 
-proc messages_use_byte() -> Bool {
-  for name in ["LC_ALL", "LC_MESSAGES", "LANG"] {
-    if let Ok(value) = env.get(name) {
-      return value not in ["C", "POSIX"] when value != ""
-    }
-  }
-  false
-}
-
 proc write_difference(left: Bytes, right: Bytes, detail: Str) {
   gnu.write_bytes(bytes.concat([left, b" ", right, bytes.from_text(detail)]))
 }
@@ -380,8 +371,7 @@ proc main(...raw_argv: List[Bytes]) [fs, io, process, env, error] {
         if opts.print_bytes {
           write_difference(left, right, f" differ: byte {place}, line {line} is {diffutils.octal(found.left)} {diffutils.display_byte(found.left)} {diffutils.octal(found.right)} {diffutils.display_byte(found.right)}\n")
         } else {
-          let unit = if ! prepared.raw.is_empty() and messages_use_byte() { "byte" } else { "char" }
-          write_difference(left, right, f" differ: {unit} {place}, line {line}\n")
+          write_difference(left, right, f" differ: char {place}, line {line}\n")
         }
         exit 1
       }
