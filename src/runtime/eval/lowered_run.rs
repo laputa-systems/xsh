@@ -2703,6 +2703,34 @@ pub(super) fn lowered_int_list_arg(
     Ok(ints)
 }
 
+fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
+    let items = match value {
+        LoweredValue::List(items) => items.as_slice(),
+        LoweredValue::SharedList(items) => items.as_slice(),
+        _ => {
+            return Err(RuntimeError::new("type-error", "bytes.from_ints expected List[Int]")
+                .with_span(span));
+        }
+    };
+    // Preserve the checked-list conversion's error precedence: a noninteger
+    // anywhere in the list is rejected before any byte range is checked.
+    if let Some(item) = items.iter().find(|item| !matches!(item, LoweredValue::Int(_))) {
+        return Err(RuntimeError::new(
+            "type-error",
+            format!("bytes.from_ints expected List[Int], found List containing {}", item.type_name()),
+        )
+        .with_span(span));
+    }
+    let ints = items.iter().map(|item| {
+        let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
+        *value
+    });
+    Ok(match bytes_module::from_ints(ints, span) {
+        Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
+        Err(error) => lowered_result_err_value(error),
+    })
+}
+
 fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
@@ -6978,11 +7006,8 @@ impl Evaluator {
                 LoweredValue::Bytes(bytes_module::from_text(text))
             }
             callable; RuntimeOp::BytesFromInts if values.len() == 1 => {
-                let ints = lowered_int_list_arg(values.pop(), "bytes.from_ints", span)?;
-                match bytes_module::from_ints(ints, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
+                let input = values.pop().expect("checked value length");
+                lowered_bytes_from_ints(&input, span)?
             }
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
@@ -9637,6 +9662,27 @@ impl Evaluator {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod bytes_argument_tests {
+    use super::*;
+
+    #[test]
+    fn from_ints_checks_element_types_before_byte_ranges() {
+        let span = Span::new(crate::source::SourceId::new(0), 4, 9);
+        let mixed = vec![LoweredValue::Int(256), LoweredValue::Bool(false), LoweredValue::Null];
+        for input in [LoweredValue::List(mixed.clone()), LoweredValue::SharedList(Arc::new(mixed))] {
+            let error = lowered_bytes_from_ints(&input, span).unwrap_err();
+            assert_eq!(error.kind, "type-error");
+            assert_eq!(error.message, "bytes.from_ints expected List[Int], found List containing Bool");
+            assert_eq!(error.span, Some(span));
+        }
+        let error = lowered_bytes_from_ints(&LoweredValue::Null, span).unwrap_err();
+        assert_eq!(error.kind, "type-error");
+        assert_eq!(error.message, "bytes.from_ints expected List[Int]");
+        assert_eq!(error.span, Some(span));
     }
 }
 
