@@ -884,27 +884,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-615 · P3 · `json.write_lines` of a typed list as the last line of a `tempdir` block is refused at load
-
-- **Area:** Verifier
-- **Where:** native calls in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** The loader reports `ground native operation arguments have no matching contract`. `core/tests/data/findutils/regen.xsh` does not load for this reason. The call loads outside the block.
-
-  ```xsh
-  type Row = {name: Str}
-  proc go() {
-    tempdir work {
-      let records: List[Row] = []
-      json.write_lines(p"/dev/null", records)?
-    }
-  }
-  go()
-  ```
-
-- **Recommendation:** Check the arguments of a block's tail call as those of a call statement. Keep a forged-IR test beside each fix so the verifier does not get weaker.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-616 · P4 · `reveal_type` inside a block or a proc is refused as an internal error
 
 - **Area:** Checker, tooling

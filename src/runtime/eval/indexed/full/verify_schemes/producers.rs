@@ -222,6 +222,7 @@ enum NativeParameterDomain {
     Invariant,
     ReadonlyArgv,
     ReadonlyJsonKeyPath,
+    ReadonlyJsonLines,
 }
 
 impl NativeParameterDomain {
@@ -230,7 +231,11 @@ impl NativeParameterDomain {
     }
 
     fn for_operation(op: super::super::RuntimeOp, ty: &Type) -> Self {
-        if op == super::super::RuntimeOp::JsonDeclaredKeys { Self::ReadonlyJsonKeyPath } else { Self::declared(ty) }
+        match op {
+            super::super::RuntimeOp::JsonDeclaredKeys => Self::ReadonlyJsonKeyPath,
+            super::super::RuntimeOp::JsonWriteLines if matches!(ty, Type::List(item) if **item == Type::Any) => Self::ReadonlyJsonLines,
+            _ => Self::declared(ty),
+        }
     }
 
     fn accepts(self, parameter: &Type, actual: &Type) -> bool {
@@ -238,6 +243,7 @@ impl NativeParameterDomain {
             Self::Invariant => false,
             Self::ReadonlyArgv => parameter.accepts_readonly_argv_argument(actual),
             Self::ReadonlyJsonKeyPath => parameter.accepts_json_declared_key_path(actual),
+            Self::ReadonlyJsonLines => matches!(actual.unvalidated(), Type::List(_)),
         }) && ensure_closed_type(actual).is_ok()
     }
 }
@@ -10795,6 +10801,21 @@ if true {
         }
         let invariant = NativeParameterDomain::declared(&Type::List(Box::new(Type::Any)));
         assert!(!invariant.accepts(&parameter, &Type::List(Box::new(Type::Str))));
+    }
+
+    #[test]
+    fn only_json_write_lines_reads_a_list_of_another_item_type() {
+        use crate::runtime::eval::RuntimeOp;
+        let parameter = Type::List(Box::new(Type::Any));
+        let rows = Type::List(Box::new(Type::Int));
+        let lines = NativeParameterDomain::for_operation(RuntimeOp::JsonWriteLines, &parameter);
+        assert!(lines.accepts(&parameter, &rows));
+        for actual in [Type::Str, Type::Map(Box::new(Type::Str), Box::new(Type::Int)), Type::List(Box::new(Type::Unknown))] {
+            assert!(!lines.accepts(&parameter, &actual), "{actual}");
+        }
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonWriteLines, &Type::Path).accepts(&Type::Path, &rows));
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonDeclaredKeys, &parameter).accepts(&parameter, &Type::Str));
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonWrite, &parameter).accepts(&parameter, &rows));
     }
 
     #[test]
