@@ -598,7 +598,8 @@ test test_uu_cp_dir_perm_race_with_preserve_mode_and_ownership { |ctx|
 test test_uu_cp_cp_xattr_enotsup_handling { |ctx|
   let s = uu.scene(ctx)?
   uu.write(s, "src", "x")
-  if fs.xattr_set(uu.at(s, "src"), "user.t", b"v") is Err(_) {
+  if let Err(failure) = fs.xattr_set(uu.at(s, "src"), "user.t", b"v") {
+    assert failure.errno == 95 or failure.errno == 45, failure.message
     test.skip("source filesystem does not support user xattrs")
     return
   }
@@ -607,9 +608,12 @@ test test_uu_cp_cp_xattr_enotsup_handling { |ctx|
   let probe = fp"/dev/shm/xattr_test_probe_{base}"
   probe.write("test")
   defer probe.remove()
-  if fs.xattr_set(probe, "user.t", b"v") is Ok(_) {
-    test.skip("/dev/shm supports xattrs on this system")
-    return
+  match fs.xattr_set(probe, "user.t", b"v") {
+    Ok(_) => {
+      test.skip("/dev/shm supports xattrs on this system")
+      return
+    }
+    Err(failure) => { assert failure.errno == 95 or failure.errno == 45, failure.message }
   }
   let t1 = fp"/dev/shm/t1_{base}"
   let t2 = fp"/dev/shm/t2_{base}"
