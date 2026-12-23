@@ -151,7 +151,7 @@ fn production_matches_lean_assertion_reports() {
             continue;
         };
         let (name, expected) = header.split_once('\t').unwrap();
-        let entry = crate::loader::entry_source_from_text(file, format!("{source}\n"));
+        let entry = crate::loader::entry_source_from_text(file, format!("{source}\nproc report() -> Result[Unit, AssertionError] {{ observed() }}\n"));
         let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only(file, entry, Vec::new());
         assert!(parsed.diagnostics.is_empty(), "{name}: {:?}", parsed.diagnostics);
         let source_id = parsed.arena.source_text_source_id().unwrap();
@@ -162,7 +162,7 @@ fn production_matches_lean_assertion_reports() {
             .expect("assertion fixture should prepare");
         for force_frames in [false, true] {
             let result = prepared.eval_test(
-                "observed",
+                "report",
                 Value::Unit,
                 false,
                 force_frames,
