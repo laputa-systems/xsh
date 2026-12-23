@@ -1577,6 +1577,15 @@ impl Checker {
         }
     }
 
+    fn report_builtin_type_name(&mut self, span: Span, name: Name, message: &str) {
+        self.error_with_note(
+            span,
+            message,
+            DiagnosticCode::CheckDuplicateName,
+            format!("XSH already defines a type `{name}` in every file; choose another name for this one"),
+        );
+    }
+
     pub(super) fn collect_definitions_arena(
         &mut self,
         program: &ArenaProgram,
@@ -1594,10 +1603,10 @@ impl Checker {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1626,10 +1635,10 @@ impl Checker {
                 ArenaStmtKind::ErrorDef(def_id) => {
                     let def = program.arena.error_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             "error family name conflicts with a built-in type",
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);
@@ -1767,10 +1776,10 @@ impl Checker {
                 );
             }
             if is_builtin_or_standard_record_type_name(variant.name.as_str()) {
-                self.error(
+                self.report_builtin_type_name(
                     span,
+                    variant.name,
                     "enum constructor conflicts with a built-in type",
-                    DiagnosticCode::CheckDuplicateName,
                 );
             }
         }
@@ -1816,10 +1825,10 @@ impl Checker {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
                     if is_builtin_or_standard_record_type_name(def.name.as_str()) {
-                        self.error(
+                        self.report_builtin_type_name(
                             span,
+                            def.name,
                             &format!("type name `{}` conflicts with a built-in type", def.name),
-                            DiagnosticCode::CheckDuplicateName,
                         );
                     }
                     self.check_standard_module_shadow(&def.name.as_str(), span);

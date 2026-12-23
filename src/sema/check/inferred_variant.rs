@@ -48,6 +48,63 @@ impl Checker {
             && !self.item_shorthand_in_scope()
     }
 
+    /// The enum that `base` names, when `base` is no value.
+    pub(super) fn enum_qualifier(&self, arena: &ArenaProgram, base: ExprId) -> Option<Name> {
+        let ArenaExprKind::Ident(name) = arena.arena.expr_kind(base) else {
+            return None;
+        };
+        (self.lookup_value_binding_for_expr(arena, base).binding().is_none()
+            && !self.error_families.contains_key(&name)
+            && !self.bare_variants(name).is_empty())
+        .then_some(name)
+    }
+
+    /// The variants of `qualifier` in scope by their own names, sorted.
+    fn bare_variants(&self, qualifier: Name) -> Vec<String> {
+        let mut variants: Vec<String> = self
+            .tag_variants
+            .iter()
+            .filter(|(spelling, info)| info.type_name == qualifier && !spelling.as_str().contains('.'))
+            .map(|(spelling, _)| spelling.to_string())
+            .collect();
+        variants.sort();
+        variants
+    }
+
+    /// Reports `Shape.Dot` where `Shape` is an enum in scope: a variant is
+    /// written without its enum. `span` begins at the qualifier. Returns the
+    /// type the bare variant has, or `None` when `qualifier` names no enum.
+    pub(super) fn reject_enum_qualifier(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+    ) -> Option<Type> {
+        let variants = self.bare_variants(qualifier);
+        if variants.is_empty() || self.error_families.contains_key(&qualifier) {
+            return None;
+        }
+        let declared = variants.contains(&variant.to_string());
+        let label = Span::new(span.source_id, span.start(), span.start() + qualifier.as_str().len());
+        let mut diagnostic = Diagnostic::error(if declared {
+            format!("write the variant `{variant}` without its enum `{qualifier}`")
+        } else {
+            format!("enum `{qualifier}` has no variant `{variant}`")
+        })
+        .with_code(DiagnosticCode::CheckUnresolvedName)
+        .with_label(Label::primary(label, "an enum is a type, not a value"));
+        let written = Span::new(label.source_id, label.start(), label.end() + 1);
+        if !declared {
+            let listed = variants.iter().map(|variant| format!("`{variant}`")).collect::<Vec<_>>().join(", ");
+            diagnostic = diagnostic.with_note(format!("its variants, written bare, are {listed}"));
+        } else if source.get(written.range()) == Some(format!("{qualifier}.").as_str()) {
+            diagnostic = diagnostic.with_note("the rule: an enum's variants are in scope by their own names").with_edit(source, super::FixHint::deletion(written, format!("write `{variant}`")));
+        }
+        self.diagnostics.push(diagnostic);
+        Some(if declared { Type::Tag(qualifier) } else { Type::Unknown })
+    }
+
     /// An equality operand spelled `module.Variant` whose other operand has
     /// the variant's enum type: `.Variant` would compare the same value.
     pub(super) fn note_compared_variant_qualifier(

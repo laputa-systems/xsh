@@ -559,24 +559,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-598 · P3 · `Enum.Variant` reports a bare unresolved name
-
-- **Area:** Checker, diagnostics
-- **Where:** Field access name resolution in `src/sema/check`
-- **Problem:** With `enum Shape { Dot, Line(Int) }`, `Shape.Dot` reports `check.unresolved-name` for `Shape` with no help, although the type is in scope and the variant exists. Variants are written bare. This is the usual spelling in Rust, Python and TypeScript.
-- **Recommendation:** When the receiver names an enum or error family in scope and the field names one of its variants, say so and offer the bare variant as an exact replacement for `xsht lint --fix`. Keep the plain error when the variant does not exist, and list the variants.
-- **Fix with:** direct
-- **Effort:** S
-
-### XSH-599 · P3 · `a ?? b != c` does not explain that `??` binds loosest
-
-- **Area:** Checker, diagnostics
-- **Where:** `??` operand checking in `src/sema/check/types.rs`
-- **Problem:** `if env.get("A") ?? "" != "y" { ... }` reports `expected Str, found Bool` on `"" != "y"` and then `condition must be Bool or Status`. Neither error names the precedence. `m.get("a") ?? null` reports only `expected Int, found Null`. Together these are 7 of the 105 programs in the agent mistake corpus whose first error carried no help.
-- **Recommendation:** When the right operand of `??` is a comparison and its left side fits the fallback type, report the precedence once and show `(a ?? b) != c` as the repair. For `?? null` on a Result, name the way to get an optional value. Suppress the follow-on condition error.
-- **Fix with:** direct
-- **Effort:** S
-
 ### XSH-600 · P3 · The musl linker test fails when a parallel test forks while its script is open
 
 - **Area:** Dev tooling, tests
@@ -592,6 +574,24 @@ const word = rx"^\w$"
 const space = rx"^\s$"
 print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
 ```
+
+### XSH-605 · P3 · `xsht lint --fix` cannot be asked for every exact repair the checker knows
+
+- **Area:** Tooling, agents
+- **Where:** `--only` handling in `crates/xsht/src/lint_rules.rs` and the exact fixes in `src/sema/check`
+- **Problem:** An agent loop that wants mechanical repairs must name each code: `parse.detached-else`, `check.redundant-parens` and so on. One unknown code makes the command exit 2 and repair nothing, so a list written for a newer release breaks an older one. Some checker errors carry an exact edit that no lint code reaches. `Shape.Dot` reports `check.unresolved-name` with the edit that writes `Dot`, and `--only check.unresolved-name` is refused.
+- **Recommendation:** Give the set one name that each release resolves for itself, for example `xsht lint --fix --spelling`, and include every checker error that carries one exact edit. Keep style rules out of it. Measure it with the agent mistake corpus.
+- **Fix with:** design
+- **Effort:** M
+
+### XSH-607 · P3 · `check.bool-statement` offers `assert` for calls that run effects
+
+- **Area:** Checker, diagnostics
+- **Where:** `bool_statement_assert_fix` in `src/sema/check/stmt.rs`
+- **Problem:** A statement such as `visit(root, dry_run)?`, whose proc returns `Bool`, gets the exact repair `assert visit(root, dry_run)?`. `xsht lint --fix` applies it, and the program then fails whenever the call returns `false`. Agents meet this when they ignore a returned flag: three programs in the lab's mistake corpus do.
+- **Recommendation:** Keep the `assert` edit for comparisons and pure predicates. For a call to a `proc`, offer no automatic edit and show both `let _ = CALL` and `assert CALL` as help.
+- **Fix with:** direct
+- **Effort:** S
 
 ### XSH-608 · P3 · Three unannotated function bodies pass the checker and cannot be compiled
 
@@ -1135,6 +1135,18 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** L
 
+```
+  let calls = args[0] as Int
+  var seen = 0
+  let first: List[Int] = [0]
+  let queue = first.to_queue()
+  for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
+    seen += 1
+    if seen < calls { queue.push(seen) }
+  }
+  print f"seen={seen}"
+  ```
+
 ### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
 
 - **Area:** stdlib, sockets
@@ -1152,18 +1164,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Abrupt death before rename may leave a staged sibling. Verify whether these siblings need reclamation and, if so, test cleanup without deleting an active writer's stage or weakening atomic publication, no-clobber behavior, or durability. A direct `Path.write_new` would expose the name before its contents are complete and is not a substitute.
 - **Fix with:** none
 - **Effort:** S
-
-```
-  let calls = args[0] as Int
-  var seen = 0
-  let first: List[Int] = [0]
-  let queue = first.to_queue()
-  for r in queue |> par-map(jobs: 10) { |i| f"Hello, n{i}!" } {
-    seen += 1
-    if seen < calls { queue.push(seen) }
-  }
-  print f"seen={seen}"
-  ```
 
 ### XSH-468 · P4 · Replace the ctypes kmod helpers once XSH can reach libcrypto and libkmod
 

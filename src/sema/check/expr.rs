@@ -3078,10 +3078,11 @@ impl Checker {
         let ty = self.check_run_arena(arena, source, run_id);
         let captured = arena.arena.run_form(run_id).captured;
         if captured && !ty.is_result() && !matches!(ty, Type::Unknown | Type::Invalid) {
-            self.error(
+            self.error_with_note(
                 run_span,
                 &format!("`try` captures a run form that can fail, and this one yields `{ty}`"),
                 DiagnosticCode::CheckTryResult,
+                "remove `try` and test the status: `.ok` is false after a nonzero exit, a signal, or a failed start, whose `.kind` is `\"exec\"`",
             );
         }
         ty
@@ -3530,7 +3531,11 @@ impl Checker {
         let right_span = arena.arena.expr_span(right);
         match op {
             BinaryOp::ResultFallback => {
+                let reported = self.diagnostics.len();
                 let left_ty = self.check_expr_arena(arena, source, left, None);
+                if let Some(result) = self.reject_ungrouped_compared_fallback(arena, source, left, right, reported) {
+                    return result;
+                }
                 if matches!(left_ty, Type::Inference(_))
                     && !matches!(arena.arena.expr_kind(right), ArenaExprKind::ValueBlock(_))
                     && self.is_proven_nonnull_subject_arena(arena, left)
@@ -3590,6 +3595,12 @@ impl Checker {
                     self.check_expr_arena(arena, source, right, None);
                     return Type::Unknown;
                 };
+                if let Some(result) = self.reject_ungrouped_fallback_comparison(arena, source, &value_ty, left_span, right) {
+                    return result;
+                }
+                if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) && self.reject_null_fallback(source, &left_ty, &value_ty, left_span, right_span) {
+                    return Type::Optional(Box::new(value_ty));
+                }
                 // The unreachable fallback is checked, but cannot mutate its success continuation.
                 let saved_scopes = self
                     .proven_nonnull_fallback_receivers
@@ -4133,6 +4144,11 @@ impl Checker {
             );
             return Type::Unknown;
         }
+        if let Some(qualifier) = self.enum_qualifier(arena, base)
+            && let Some(ty) = self.reject_enum_qualifier(source, qualifier, name, span)
+        {
+            return ty;
+        }
         let base_ty = self.check_expr_arena(arena, source, base, None);
         let base_ty = if matches!(base_ty, Type::Inference(_)) {
             let Ok(resolved) = self.resolve_field_type(&base_ty, span) else { return Type::Invalid };
@@ -4200,6 +4216,7 @@ impl Checker {
                 Type::Unknown
             }
             Type::Unknown => Type::Unknown,
+            Type::Invalid if self.has_errors() => Type::Unknown,
             Type::Optional(inner) => self.optional_field_error(&inner, &name.as_str(), span),
             // A field read on a `Result` propagates its failure as `?.` does.
             receiver @ Type::Result(_, _) => {

@@ -85,6 +85,40 @@ print $name
       fix: "",
     },
     {
+      name: "inline_record_type_argument",
+      source: r"""let rows: List[{id: Str, tags: List[Str]}] = []
+print ${rows.len()}
+""",
+      code: "parse.expected-ident",
+      cause: "a record type needs a name",
+      fix: "`type Row = {id: Str, tags: List[Str]}`, then write `Row` here",
+    },
+    {
+      name: "inline_record_type_result",
+      source: r"""pure split(line: Str) -> {
+  key: Str,
+  value: Str,
+}? {
+  null
+}
+print ${split("a") == null}
+""",
+      code: "parse.expected-ident",
+      cause: "a record type needs a name",
+      fix: "`type Row = {...}`, then write `Row` here",
+    },
+    {
+      name: "missing_result_type",
+      source: r"""proc greet() -> {
+  print hi
+}
+greet()
+""",
+      code: "parse.expected-ident",
+      cause: "expected type name",
+      fix: "",
+    },
+    {
       name: "retry_on_pattern_without_parentheses",
       source: r"""error FetchError = Busy(message: Str) | Timeout(message: Str)
 let r = retry [1ms] on FetchError.Busy {..} | FetchError.Timeout {..} {
@@ -146,7 +180,7 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       name: "try_expression_without_block",
       source: r"""let r = try put("k", value: "v")
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `put(\"k\", value: \"v\")`",
       fix: "a call that can fail already returns its `Result`: drop `try` (`let r = put(\"k\", value: \"v\")`) to keep the `Result`, or write `try { put(\"k\", value: \"v\")? }` to capture failures inside a larger block",
     },
@@ -155,7 +189,7 @@ let r = retry backoff 1ms..5ms within 1s on (FetchError.Busy)
       source: r"""let n = try "12".parse_int()
 print (n ?? 0)
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()`",
       fix: "drop `try` (`let r = \"12\".parse_int()`) to keep the `Result`",
     },
@@ -165,7 +199,7 @@ print (n ?? 0)
   run.capture --text ls
 }
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `cd (p\"/\") { ...`",
       fix: "the scope block already yields a `Result` when used as a value: drop `try`",
     },
@@ -175,20 +209,87 @@ print (n ?? 0)
   run.capture --text ls
 }
 """,
-      code: "parse.expected-token",
+      code: "parse.try-expression",
       cause: "`try` takes a block or a run form, not the expression `env ({A: \"1\"}) { ...`",
       fix: "the scope block already yields a `Result` when used as a value: drop `try`",
+    },
+    {
+      name: "try_before_a_propagated_call",
+      source: r"""let n = try "12".parse_int()?
+print (n ?? 0)
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"12\".parse_int()?`",
+      fix: "write `try { \"12\".parse_int()? }`",
+    },
+    {
+      name: "try_before_a_call_with_a_propagated_argument",
+      source: r"""let n = try "12".repeat("2".parse_int()?)
+print (n ?? "")
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"12\".repeat(\"2\".parse_int()?)`",
+      fix: "write `try { \"12\".repeat(\"2\".parse_int()?)? }`",
+    },
+    {
+      name: "try_before_arithmetic_on_a_propagated_call",
+      source: r"""let n = try "2".parse_int()? + 1
+print (n ?? 0)
+""",
+      code: "parse.try-expression",
+      cause: "`try` takes a block or a run form, not the expression `\"2\".parse_int()? + 1`",
+      fix: "write `try { \"2\".parse_int()? + 1 }`",
     },
   ] {
     assert_one_diagnostic(ctx, mistake)
   }
 }
 
+test test_nested_inline_record_types_each_ask_for_a_name { |ctx|
+  let found = check_json(ctx, "nested_records", b"let rows: List[{id: Str, at: {x: Int}}] = []\nprint ${rows.len()}\n")?
+  assert [shown.code for shown in found] == ["parse.expected-ident", "parse.expected-ident"]
+}
+
+test test_a_fallback_that_may_be_a_bool_keeps_its_comparison { |ctx|
+  let found = check_json(ctx, "bool_fallback", b"type Flag = Union[Bool, Int]\nlet flag: Flag? = null\nlet any = flag ?? true != false\nlet plain: Bool? = null\nprint ${any is Bool} ${plain ?? 1 == 1}\n")?
+  assert [shown.code for shown in found] == []
+}
+
+test test_a_comparison_of_two_optionals_may_take_a_fallback { |ctx|
+  let found = check_json(ctx, "compared_optionals.xsh", b"let a: Int? = 1\nlet b: Int? = 2\nlet same = a == b ?? true\nprint $same\n")?
+  assert [shown.code for shown in found] == []
+}
+
+test test_a_value_named_like_an_enum_is_still_a_value { |ctx|
+  let found = check_json(ctx, "enum_shadow", b"enum Shape { Dot, Line(Int) }\ntype Row = {Dot: Int}\nproc show(Shape: Row) { print ${Shape.Dot} }\nshow({Dot: 4})\nlet Shape: Row = {Dot: 5}\nprint ${Shape.Dot}\n")?
+  assert [shown.code for shown in found] == []
+}
+
+test test_a_chain_of_fallbacks_is_grouped_before_its_comparison { |ctx|
+  let script = test.temp_file(ctx, name: "chain.xsh", contents: b"let a: Str? = null\nlet b: Str? = null\nif a ?? b ?? \"\" != \"x\" { print yes }\n")?
+  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,check.redundant-parens $script
+  assert "if (a ?? b ?? \"\") != \"x\" { print yes }" in script.read_text()?
+}
+
+test test_a_compared_fallback_is_grouped_whole { |ctx|
+  let source = "let n: Int? = null\nlet m: Int? = 3\nlet ready = true\nlet chain = n ?? m ?? 0 > 2 and ready\nlet negative = n ?? -1 > -2 and ready\n"
+  let script = test.temp_file(ctx, name: "fallbacks.xsh", contents: bytes.from_text(source))?
+  let _ = run.capture --text "xsht" lint --fix --only check.mixed-logical $script
+  let fixed = script.read_text()?
+  assert "let chain = (n ?? m ?? 0) > 2 and ready\n" in fixed, fixed
+  assert "let negative = (n ?? -1) > -2 and ready\n" in fixed, fixed
+}
+
+test test_a_dollar_name_assignment_reports_only_the_name { |ctx|
+  let found = check_json(ctx, "dollar_assignment", b"var count = 1\n$count = 2\nprint $count\n")?
+  assert [shown.code for shown in found] == ["parse.dollar-name"]
+}
+
 test test_dropping_try_from_a_failing_call_keeps_its_result { |ctx|
   let wrapped = test.temp_file(ctx, name: "try_call.xsh", contents: bytes.from_text("let n = try \"12\".parse_int()\nprint (n ?? 0)\n"))?
   let rejected = run.capture --text "xsht" check $wrapped
   assert ! rejected.status.exited_with(0), rejected.stderr
-  assert "err[parse.expected-token]" in rejected.stderr, rejected.stderr
+  assert "err[parse.try-expression]" in rejected.stderr, rejected.stderr
   test.expect(ctx, "let n = \"12\".parse_int()\nprint (n ?? 0)\n", status: 0, stdout: ["12"])?
   test.expect(ctx, "let listing = cd (p\"/\") { run.capture --text ls }\nprint (listing is Ok(_))\n", status: 0, stdout: ["true"])?
 }
@@ -500,6 +601,62 @@ if x > 0:
 test test_xsh_typing_mistakes_name_the_real_cause { |ctx|
   for mistake in [
     {
+      name: "null_fallback_on_result",
+      source: r"""let ports = {web: 80}
+let port: Int? = ports.get("web") ?? null
+print ${port == null}
+""",
+      code: "check.type-mismatch",
+      cause: "expected Int, found Null",
+      fix: "write `if let Ok(value) = ports.get(\"web\") { value } else { null }`",
+    },
+    {
+      name: "null_fallback_on_optional",
+      source: r"""let port: Int? = 80
+let same = port ?? null
+print ${same == null}
+""",
+      code: "check.type-mismatch",
+      cause: "`??` cannot fall back to `null`",
+      fix: "drop the `?? null`",
+    },
+    {
+      name: "enum_qualified_unknown_variant",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Dto
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "its variants, written bare, are `Dot`, `Line`",
+      fix: "",
+    },
+    {
+      name: "constructor_pattern_from_another_language",
+      source: r"""let n: Int = 4
+match n {
+  Some(x) => { print $x }
+  else => { print none }
+}
+""",
+      code: "check.pattern-constructor",
+      cause: "unknown constructor pattern",
+      fix: "",
+    },
+    {
+      name: "enum_qualified_constructor_pattern",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Line(3)
+let size: Int = match shape {
+  Dot => 0,
+  Shape.Line(length) => length,
+}
+print $size
+""",
+      code: "check.unresolved-name",
+      cause: "write the variant `Line` without its enum `Shape`",
+      fix: "write `Line`",
+    },
+    {
       name: "fallible_int_condition",
       source: r"""if "4".parse_int() { print yes }
 """,
@@ -676,6 +833,73 @@ print ${entry.nmae}
 """,
       code: "check.unknown-field",
       cause: "did you mean `name`?",
+      fix: "",
+    },
+    {
+      name: "destructured_field_typo",
+      source: r"""let entry = {name: "a", size: 1}
+let {nmae, size} = entry
+print ${nmae} ${size}
+""",
+      code: "check.destructure-field",
+      cause: "did you mean `name`?",
+      fix: "",
+    },
+    {
+      name: "map_entry_named_by_the_loop",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, count} in counts {
+  print ${address} ${count}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address, value: count`",
+    },
+    {
+      name: "map_entry_with_one_field_renamed",
+      source: r"""let counts: Map[Int] = {a: 1}
+for {address, value} in counts {
+  print ${address} ${value}
+}
+""",
+      code: "check.destructure-field",
+      cause: "the fields are `key`, `value`",
+      fix: "`key: address`",
+    },
+    {
+      name: "module_used_without_import",
+      source: r"""let price = stock.lookup("bolt")?
+print ${price}
+""",
+      code: "check.unresolved-name",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "module_type_used_without_import",
+      source: r"""pure why(e: stock.StockError) -> Str { e.message }
+print "ready"
+""",
+      code: "check.unknown-namespace",
+      cause: "add `use stock`",
+      fix: "",
+    },
+    {
+      name: "general_error_passed_as_a_family",
+      source: r"""error StockError = Empty | Closed
+pure why(e: StockError) -> Str { e.message }
+proc lookup(name: Str) -> Result[Str] {
+  return Err(StockError.Empty("no name")) if name == ""
+  Ok(name)
+}
+match lookup("bolt") {
+  Ok(v) => print $v
+  Err(e) => print ${why(e)}
+}
+""",
+      code: "check.type-mismatch",
+      cause: "match `Err(StockError.Variant {..})` on the Result itself",
       fix: "",
     },
     {
@@ -889,9 +1113,9 @@ print $at
 let next = $count + 1
 print $next
 """,
-      code: "parse.expected-expression",
+      code: "parse.dollar-name",
       cause: "use `count` here",
-      fix: "",
+      fix: "write `count`",
     },
     {
       name: "redeclared_var",
@@ -904,12 +1128,127 @@ print $count
       fix: "",
     },
     {
+      name: "builtin_record_type_redeclared",
+      source: r"""type User = {name: Str, shell: Str}
+pure describe(user: User) -> Str { user.name + user.shell }
+print ${describe({name: "a", shell: "b"})}
+""",
+      code: "check.duplicate-name",
+      cause: "XSH already defines a type `User` in every file; choose another name for this one",
+      fix: "",
+    },
+    {
+      name: "builtin_type_redeclared",
+      source: r"""type Command = {argv: List[Str]}
+let first: Command = {argv: ["ls"]}
+print ${first.argv.len()}
+""",
+      code: "check.duplicate-name",
+      cause: "XSH already defines a type `Command` in every file; choose another name for this one",
+      fix: "",
+    },
+    {
+      name: "failed_conversion_used_later",
+      source: r"""let size = [1] as Int
+let next = size + 1
+print $next
+""",
+      code: "check.conversion",
+      cause: "no conversion from List[Int] to Int",
+      fix: "",
+    },
+    {
+      name: "fail_in_a_function_returning_a_plain_value",
+      source: r"""proc size(text: Str) -> Int {
+  if text == "" { fail "empty" }
+  text.byte_len()
+}
+print ${size("a")}
+""",
+      code: "check.type-mismatch",
+      cause: "found Result",
+      fix: "a function that can fail this way returns `Result[Int]`",
+    },
+    {
       name: "status_compared_to_int",
       source: r"""let status = run.status ls
 if status == 0 { print ok }
 """,
       code: "check.type-mismatch",
       cause: "expected Status, found Int",
+      fix: "",
+    },
+    {
+      name: "status_form_captured_with_try",
+      source: r"""let status = try run.status ls
+print done
+""",
+      code: "check.try-result",
+      cause: "note: remove `try` and test the status",
+      fix: "",
+    },
+    {
+      name: "status_displayed",
+      source: r"""let status = run.status ls
+print $status
+""",
+      code: "check.display-conversion",
+      cause: "note: show `.ok`, or the code a shell reports",
+      fix: "",
+    },
+    {
+      name: "digest_displayed",
+      source: r"""let digest = hash.sha256(b"a")
+print f"{digest}"
+""",
+      code: "check.display-conversion",
+      cause: "note: write the digest as text with `.hex()`",
+      fix: "",
+    },
+    {
+      name: "error_arms_name_variants_only",
+      source: r"""error StockError = Empty | Gone(url: Str)
+proc fetch() -> Result[Int] { return Err(StockError.Empty("none")) }
+let label = match fetch() {
+  Ok(count) => "found"
+  Err(StockError.Empty {..}) => "empty"
+  Err(StockError.Gone {..}) => "gone"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Err(_) => ...` after these arms",
+      fix: "",
+    },
+    {
+      name: "result_arms_with_nested_patterns_only",
+      source: r"""let label = match "4".parse_int() {
+  Ok(4) => "four"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "add `Ok(_) => ...` and `Err(_) => ...` after these arms",
+      fix: "",
+    },
+    {
+      name: "result_match_without_an_error_arm",
+      source: r"""let label = match "4".parse_int() {
+  Ok(count) => "found"
+}
+print $label
+""",
+      code: "check.match-value-exhaustive",
+      cause: "missing variant(s) `Err`",
+      fix: "",
+    },
+    {
+      name: "type_named_after_a_builtin",
+      source: r"""type Command = {name: Str}
+print done
+""",
+      code: "check.duplicate-name",
+      cause: "choose another name for this one",
       fix: "",
     },
   ] {
@@ -1105,6 +1444,85 @@ print ${r.jan}
       fix: "close the type arguments with `]`",
       becomes: "var xs: List[Int] = []",
     },
+    {
+      name: "fallback_before_comparison",
+      source: r"""let name: Str? = null
+if name ?? "" != "ada" { print other }
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "the rule: `??` binds looser than a comparison",
+      fix: "add parentheses",
+      becomes: "if (name ?? \"\") != \"ada\" { print other }",
+    },
+    {
+      name: "result_fallback_before_membership",
+      source: r"""let ports = {web: 80}
+let known = ports.get("web") ?? 0 in [80, 443]
+print $known
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "without parentheses the fallback for this Int is the comparison's Bool",
+      fix: "add parentheses",
+      becomes: "let known = (ports.get(\"web\") ?? 0) in [80, 443]",
+    },
+    {
+      name: "comparison_before_result_fallback",
+      source: r"""let ports = {web: 80}
+if 3 < ports.get("web") ?? 0 { print low }
+""",
+      code: "check.ambiguous-grouping",
+      cause: "add parentheses around this operand",
+      origin: null,
+      note: "the rule: `??` binds looser than a comparison",
+      fix: "add parentheses",
+      becomes: "if 3 < (ports.get(\"web\") ?? 0) { print low }",
+    },
+    {
+      name: "enum_qualified_variant",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Dot
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Dot`",
+      becomes: "let shape = Dot",
+    },
+    {
+      name: "enum_qualified_constructor",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape = Shape.Line(3)
+print ${shape == Dot}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Line`",
+      becomes: "let shape = Line(3)",
+    },
+    {
+      name: "enum_qualified_pattern",
+      source: r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Dot
+match shape {
+  Shape.Dot => { print dot }
+  Line(size) => { print $size }
+}
+""",
+      code: "check.unresolved-name",
+      cause: "an enum is a type, not a value",
+      origin: null,
+      note: "the rule: an enum's variants are in scope by their own names",
+      fix: "write `Dot`",
+      becomes: "Dot => { print dot }",
+    },
   ]
 }
 
@@ -1151,6 +1569,25 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   for extra in [
     {name: "crlf_detached_else", source: "let x = 1\nif x > 0 {\n  print yes\n}\nelse {\n  print no\n}\n".replace("\n", with: "\r\n")},
     {name: "map_angle_bracket", source: "let v: Any = {}\nlet ok = v is Map[Str, Int>\nprint $ok\n"},
+    {name: "dollar_name_timeout", source: "let limit = 5s\nlet status = run.status --timeout=$limit true\nprint \${status.exited_with(0)}\n"},
+    {name: "dollar_name_field", source: "let r = {size: 1}\nlet next = $r.size + 1\nprint $next\n"},
+    {name: "dollar_name_argument", source: "let word = \"abc\"\nlet size = [$word].len()\nprint $size\n"},
+    {name: "compared_fallback_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? 0 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_after_and", source: "let n: Int? = 1\nlet ready = true\nlet ok = ready and n ?? 0 > 2 and !ready\nprint $ok\n"},
+    {name: "compared_fallback_membership", source: "let n: Str? = null\nlet ready = true\nlet ok = n ?? \"a\" in [\"a\"] or ready\nprint $ok\n"},
+    {name: "compared_fallback_chain", source: "let n: Int? = 1\nlet m: Int? = 1\nlet ready = true\nlet ok = n ?? m ?? 0 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_chain_after_or", source: "let n: Int? = 1\nlet m: Int? = 1\nlet ready = true\nlet ok = ready or n ?? m ?? 0 > 2 or ready\nprint $ok\n"},
+    {name: "compared_fallback_negative", source: "let n: Int? = 1\nlet ready = true\nlet ok = n ?? -1 > 2 and ready\nprint $ok\n"},
+    {name: "compared_fallback_path", source: "let n: Path? = null\nlet ready = true\nlet ok = n ?? p\"/a\" == p\"/a\" and ready\nprint $ok\n"},
+    {name: "comparison_before_fallback", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n < ports.get(\"web\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_and", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n < ports.get(\"web\") ?? 0 and n > 1\nprint $ok\n"},
+    {name: "comparison_before_fallback_after_and", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n > 1 and n == ports.get(\"web\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_or", source: "let ports = {web: 80}\nlet n = 3\nlet ok = n > 1 or n == ports.get(\"web\") ?? -1 or n > 2\nprint $ok\n"},
+    {name: "comparison_before_fallback_chain", source: "let ports: Map[Int] = {web: 80}\nlet n = 3\nlet ok = n == ports.get(\"web\") ?? ports.get(\"dns\") ?? 0\nprint $ok\n"},
+    {name: "comparison_before_fallback_name", source: "let ports = {web: 80}\nlet n = 3\nlet other = 2\nlet ok = n == ports.get(\"web\") ?? other\nprint $ok\n"},
+    {name: "membership_before_fallback", source: "let groups = {web: [80]}\nlet n = 80\nlet ok = n in groups.get(\"web\") ?? []\nprint $ok\n"},
+    {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
+    {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},
@@ -1179,6 +1616,27 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
   }
 }
 
+test test_an_import_that_found_no_module_is_not_asked_for_again { |ctx|
+  let found = check_json(ctx, "module_not_found.xsh", b"use stock\nlet price = stock.lookup(\"bolt\")?\nprint $price\n")?
+  assert [diagnostic.code for diagnostic in found] == ["check.unknown-module", "check.unresolved-name"], json.encode(found)?
+  assert found[1].notes == [], json.encode(found)?
+}
+
+test test_a_declared_type_used_as_a_namespace_is_not_an_import { |ctx|
+  let source = "enum Color { Red }\npure code(color: Color.Red) -> Int { 1 }\n"
+  let found = check_json(ctx, "declared_type_namespace.xsh", bytes.from_text(source))?
+  assert found[0].message == "unknown type namespace", json.encode(found)?
+  assert found[0].notes == [], json.encode(found)?
+}
+
+test test_a_repeated_unknown_field_is_not_paired_with_the_map_entry_fields { |ctx|
+  let source = "let counts: Map[Int] = {a: 1}\nfor {address, address} in counts { print seen }\n"
+  let found = check_json(ctx, "repeated_unknown_field.xsh", bytes.from_text(source))?
+  let unknown = [diagnostic for diagnostic in found if diagnostic.message == "unknown destructured field `address`"]
+  assert unknown.len() == 1, json.encode(found)?
+  assert unknown[0].helps == [], json.encode(found)?
+}
+
 # Where an edit would not check, or the type came from an earlier error, the
 # diagnostic offers no edit and never shows the type left by that error.
 type Unedited = {name: Str, source: Str, code: Str, help: Str?}
@@ -1188,6 +1646,9 @@ test test_no_edit_where_it_would_not_check { |ctx|
     {name: "pattern_on_unknown_type", source: "proc read_page() -> Result[nosuch.Page] { return 1 }\nlet answer = match read_page() {\n  Ok(answer) => answer\n  Err(error) => { exit 4 }\n}\nprint \${answer.pages}\n", code: "check.pattern-type", help: null},
     {name: "fallback_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  let q = read_page() ?? 0\n  q\n}\n", code: "check.result-fallback", help: null},
     {name: "null_safe_field_on_unknown_type", source: "proc read_page() -> nosuch.Page { return 1 }\nproc main2() -> Result[Int] {\n  print \${read_page()?.x}\n  1\n}\n", code: "check.null-safe-field", help: null},
+    {name: "foreign_guard_on_an_else_arm", source: "match 1 {\n  else when true => print 1\n}\n", code: "parse.match-else-arm", help: null},
+    {name: "dollar_before_reserved_word", source: "let kinds = [$type]\nprint $kinds\n", code: "parse.dollar-name", help: null},
+    {name: "comparison_before_bool_fallback", source: "let flags = {web: true}\nlet on = true\nlet ok = on == flags.get(\"web\") ?? false\nprint $ok\n", code: "check.type-mismatch", help: null},
     {name: "ok_pattern_on_optional", source: "let n: Int? = null\nmatch n {\n  Ok(v) => print $v\n  null => print none\n}\n", code: "check.pattern-type", help: "match the value directly: bind it with a name or match a literal"},
   ]
   for mistake in unedited {
@@ -1201,6 +1662,272 @@ test test_no_edit_where_it_would_not_check { |ctx|
     match mistake.help {
       null => {}
       else => assert [diagnostic for diagnostic in targeted if (mistake.help ?? "") in diagnostic.helps] != [], report
+    }
+  }
+}
+
+# A mistake whose repair the checker cannot know exactly: a note says what to
+# write. `note: null` is a program close to one of these that must not get it.
+type Noted = {name: Str, source: Str, code: Str, note: Str?}
+
+const store_module = """##! Orders.
+## One order.
+export type Order = {id: Int}
+## What a store can report.
+export error Store = Missing(id: Int) | Closed
+"""
+
+pure noted_mistakes() -> List[Noted] {
+  [
+    {
+      name: "capture_mode_after_an_option",
+      source: "let out = run.capture --timeout 5s --text echo hi\nprint \${out.stdout}\n",
+      code: "parse.capture-mode",
+      note: "the mode comes first: write `run.capture --text` or `run.capture --bytes`",
+    },
+    {
+      name: "capture_without_a_mode",
+      source: "let out = run.capture (\"echo\") hi\nprint \${out.stdout}\n",
+      code: "parse.expected-word",
+      note: "the mode comes first: write `run.capture --text` or `run.capture --bytes`",
+    },
+    {
+      name: "escaped_quote_ends_a_raw_regex",
+      source: r"""let line = rx"a\"([^\"]*)\" b"
+print $line
+""",
+      code: "lex.unexpected-character",
+      note: "to put a quote inside it, use three quotes on each side",
+    },
+    {
+      name: "raw_regex_cut_at_its_escape",
+      source: r"""let quoted = rx"[a-z]\"
+print $quoted
+""",
+      code: "check.regex-literal",
+      note: "to put a quote inside it, use three quotes on each side",
+    },
+    {
+      name: "regex_wrong_for_another_reason",
+      source: "let open = rx\"(a\"\nprint $open\n",
+      code: "check.regex-literal",
+      note: null,
+    },
+    {
+      name: "command_in_a_pure_function",
+      source: "pure shout(n: Int) -> Int {\n  print $n\n  n\n}\nprint \${shout(1)}\n",
+      code: "check.pure-command",
+      note: "declare the function with `proc` to run commands in it",
+    },
+    {
+      name: "removed_membership_method",
+      source: "let word = \"abc\"\nif word.contains(\"b\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `\"b\" in word`, or `\"b\" not in word` for the opposite test",
+    },
+    {
+      name: "raw_text_ending_in_a_backslash_before_another_mistake",
+      source: "let s = r\"a\\\" ^\nprint $s\n",
+      code: "lex.unexpected-character",
+      note: null,
+    },
+    {
+      name: "command_ending_a_pure_function",
+      source: "pure shout() -> Unit {\n  print hi\n}\nshout()\n",
+      code: "check.pure-command",
+      note: "declare the function with `proc` to run commands in it",
+    },
+    {
+      name: "type_qualified_by_a_builtin_type",
+      source: "let count: Int.Small = 1\nprint $count\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_qualified_by_a_standard_record",
+      source: "proc show(user: User.Name) { print a }\nshow(1)\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "field_of_an_unknown_name",
+      source: "let total = missing.count + 1\nprint $total\n",
+      code: "check.unresolved-name",
+      note: "nothing in this file is named `missing`; if it is a module, add `use missing`",
+    },
+    {
+      name: "tripled_regex_ending_in_a_backslash",
+      source: "let q = rx\"\"\"a\\\"\"\"\nprint $q\n",
+      code: "check.regex-literal",
+      note: null,
+    },
+    {
+      name: "type_qualified_by_a_local_type",
+      source: "enum Color { Red }\nproc show(color: Color.Red) { print a }\nshow(Red)\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_of_a_renamed_module",
+      source: "use store as shop\nproc show(order: store.Order) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-namespace",
+      note: "or write the name that its `use` gives it",
+    },
+    {
+      name: "general_error_from_a_parameter",
+      source: "error Store = Closed\npure show(e: Store) -> Str {\n  match e { Store.Closed => \"closed\" }\n}\npure caller(e: Error) -> Str { show(e) }\nprint \${caller(error(\"x\"))}\n",
+      code: "check.type-mismatch",
+      note: "a general `Error`, such as the `e` of an `Err(e)` arm, may come from any family",
+    },
+    {
+      name: "membership_method_of_a_module",
+      source: "use store\nprint \${store.has(\"Order\")}\n",
+      code: "check.removed-membership",
+      note: null,
+    },
+    {
+      name: "removed_membership_method_with_a_fallback",
+      source: "let word = \"abc\"\nlet part: Str? = null\nif word.contains(part ?? \"b\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `(part ?? \"b\") in word`, or `(part ?? \"b\") not in word` for the opposite test",
+    },
+    {
+      name: "removed_membership_method_with_a_joined_text",
+      source: "let word = \"abc\"\nif (word + \"d\").contains(\"c\" + \"d\") { print yes }\n",
+      code: "check.removed-membership",
+      note: "write `\"c\" + \"d\" in word + \"d\"`, or `\"c\" + \"d\" not in word + \"d\"` for the opposite test",
+    },
+    {
+      name: "imported_type_without_its_module",
+      source: "use store\nproc show(order: Order) { print \${order.id} }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: "write `store.Order`",
+    },
+    {
+      name: "type_that_no_module_exports",
+      source: "use store\nproc show(order: Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "type_of_a_module_not_imported",
+      source: "proc show(order: store.Order) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-namespace",
+      note: "no module is loaded as `store`",
+    },
+    {
+      name: "missing_type_of_an_imported_module",
+      source: "use store\nproc show(order: store.Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "missing_type_of_a_standard_module",
+      source: "proc show(order: fs.Parcel) { print a }\nshow({id: 1})\n",
+      code: "check.unknown-type",
+      note: null,
+    },
+    {
+      name: "error_variant_of_a_module_not_imported",
+      source: "pure name(e: Error) -> Str {\n  match e {\n    store.Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.pattern-constructor",
+      note: "no module is loaded as `store`",
+    },
+    {
+      name: "unknown_error_variant_of_an_imported_module",
+      source: "use store\npure name(e: Error) -> Str {\n  match e {\n    store.Store.Lost => \"lost\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.pattern-constructor",
+      note: null,
+    },
+    {
+      name: "general_error_passed_as_one_family",
+      source: "use store\npure name(e: store.Store) -> Str {\n  match e {\n    store.Store.Missing {..} => \"missing\"\n    store.Store.Closed => \"closed\"\n  }\n}\nmatch json.decode(\"1\") {\n  Ok(_) => print ok\n  Err(e) => print \${name(e)}\n}\n",
+      code: "check.type-mismatch",
+      note: "take an `Error` here and match its variants with an `else =>` arm",
+    },
+    {
+      name: "unhandled_results_in_a_list",
+      source: "proc parse(text: Str) -> Result[Int] { text.parse_int() }\nlet parsed = [parse(text) for text in [\"1\"]]\nlet found: List[Int] = parsed\nprint \${found.len()}\n",
+      code: "check.type-mismatch",
+      note: "each item is still a Result",
+    },
+    {
+      name: "list_of_another_item_type",
+      source: "let texts = [\"1\"]\nlet found: List[Int] = texts\nprint \${found.len()}\n",
+      code: "check.type-mismatch",
+      note: null,
+    },
+    {
+      name: "pattern_test_that_binds",
+      source: "let n = \"3\".parse_int()\nif n is Ok(value) { print $value }\n",
+      code: "check.pattern-test-binding",
+      note: "bind it with `if let PATTERN = VALUE { ... }`",
+    },
+    {
+      name: "match_on_an_error_without_else",
+      source: "use store\npure name(e: Error) -> Str {\n  match e {\n    store.Store.Closed => \"closed\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.match-value-exhaustive",
+      note: "an `Error` can hold an error of any family; end the match with `else => VALUE`",
+    },
+    {
+      name: "match_on_text_without_else",
+      source: "let word = \"a\"\nlet n = match word {\n  \"a\" => 1\n}\nprint $n\n",
+      code: "check.match-value-exhaustive",
+      note: "end the match with `else => VALUE` for the values its arms leave out",
+    },
+    {
+      name: "else_after_a_whole_family",
+      source: "error Store = Missing(id: Int) | Closed\npure name(e: Store) -> Str {\n  match e {\n    Store.Missing {..} => \"missing\"\n    Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(Store.Closed)}\n",
+      code: "check.unreachable-match-arm",
+      note: "or take the value as `Error` if it can hold any other error",
+    },
+    {
+      name: "else_after_every_bool",
+      source: "let n = match 1 < 2 {\n  true => 1\n  false => 2\n  else => 3\n}\nprint $n\n",
+      code: "check.unreachable-match-arm",
+      note: "the arms before it cover every value; delete this arm",
+    },
+    {
+      name: "digest_in_text",
+      source: "let sum = hash.sha256(bytes.from_text(\"a\"))\nprint \${sum}\n",
+      code: "check.display-conversion",
+      note: "write the digest as text with `.hex()`",
+    },
+    {
+      name: "int_for_a_duration",
+      source: "let limit: Duration = 250\nprint \${limit}\n",
+      code: "check.type-mismatch",
+      note: "an Int of milliseconds becomes one as `1ms * count`",
+    },
+    {
+      name: "text_for_a_duration",
+      source: "let limit: Duration = \"30s\"\nprint \${limit}\n",
+      code: "check.type-mismatch",
+      note: "a Duration is written `30s` or `250ms`, without quotes",
+    },
+    {
+      name: "arm_after_its_values_are_covered",
+      source: "let n: Int? = 3\nmatch n {\n  any => print $any\n  null => print none\n}\n",
+      code: "check.unreachable-match-arm",
+      note: "move it before the arm that covers its values",
+    },
+  ]
+}
+
+test test_a_note_says_what_to_write { |ctx|
+  let root = test.temp_dir(ctx, name: "noted-mistakes")?
+  fp"{root}/store.xsh".write_atomic(store_module)
+  for mistake in noted_mistakes() {
+    let file = fp"{root}/{mistake.name}.xsh"
+    file.write_atomic(mistake.source)
+    let checked = run.capture --text "xsht" check --format json $file
+    let report = mistake.name + ": " + checked.stdout
+    let found: List[Shown] = [json.decode(line)?.require(Shown)? for line in checked.stdout.lines()]
+    let targeted = [diagnostic for diagnostic in found if diagnostic.code == mistake.code]
+    assert targeted != [], report
+    match mistake.note {
+      null => assert [diagnostic for diagnostic in targeted if diagnostic.notes != []] == [], report
+      else => assert [diagnostic for diagnostic in targeted if [note for note in diagnostic.notes if (mistake.note ?? "") in note] != []] != [], report
     }
   }
 }
