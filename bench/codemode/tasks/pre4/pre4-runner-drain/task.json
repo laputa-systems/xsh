@@ -14,7 +14,10 @@
     "budget",
     "queued",
     "stop-cancel",
-    "stop-pause"
+    "stop-pause",
+    "usage",
+    "list-error",
+    "remove-error"
   ],
   "exit_codes": [
     0,

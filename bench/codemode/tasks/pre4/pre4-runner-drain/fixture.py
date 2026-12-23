@@ -54,6 +54,37 @@ PLANS = {
         "cancel_failures": {},
         "remove_error": None,
     },
+    "usage": {
+        "runner": "ci-6",
+        "pause_error": None,
+        "polls": [
+            [("job-b", "running")],
+            [],
+        ],
+        "cancel_failures": {},
+        "remove_error": None,
+        "argv": ["ci-6", "extra"],
+    },
+    "list-error": {
+        "runner": "ci-7",
+        "pause_error": None,
+        "polls": [
+            [("job-1", "running")],
+        ],
+        "list_error": "Unavailable",
+        "list_error_after": 1,
+        "cancel_failures": {},
+        "remove_error": None,
+    },
+    "remove-error": {
+        "runner": "ci-8",
+        "pause_error": None,
+        "polls": [
+            [("job-1", "finished")],
+        ],
+        "cancel_failures": {},
+        "remove_error": "Conflict",
+    },
 }
 
 
@@ -75,9 +106,19 @@ def expected(plan: dict) -> tuple[list[tuple[str, dict]], dict, int]:
     polls = 0
     cancelled: list[str] = []
     last: list[tuple[str, str]] = []
+    list_error = plan.get("list_error")
+    list_error_after = plan.get("list_error_after", 0)
     while polls < 4:
         polls += 1
         calls.append(("jobs.list", {"runner": runner}))
+        if list_error is not None and polls > list_error_after:
+            result = {
+                "polls": polls,
+                "cancelled": cancelled,
+                "removed": False,
+                "stopped": {"stage": "list", "job": None, "kind": list_error},
+            }
+            return calls, result, 5
         last = plan["polls"][polls - 1] if polls - 1 < len(plan["polls"]) else plan["polls"][-1]
         if not any(state == "running" for _, state in last):
             break
@@ -118,6 +159,8 @@ def setup(variant: str, work: Path) -> Setup:
             {"output": [{"id": job_id, "state": state} for job_id, state in page]}
             for page in plan["polls"]
         ]
+        if plan.get("list_error") is not None:
+            results.insert(plan.get("list_error_after", 0), failure(plan["list_error"]))
         responses.append({"capability": "jobs.list", "input": {"runner": runner}, "results": results})
         for job_id, _ in plan["polls"][-1]:
             kind = plan["cancel_failures"].get(("jobs.cancel", job_id))
@@ -126,11 +169,23 @@ def setup(variant: str, work: Path) -> Setup:
         kind = plan["remove_error"]
         remove_result = failure(kind) if kind else {"output": {"runner": runner, "state": "removed"}}
         responses.append({"capability": "runner.remove", "input": {"runner": runner}, "results": [remove_result]})
-    return Setup(argv=[runner], responses=responses)
+    return Setup(argv=list(plan.get("argv", [runner])), responses=responses)
 
 
 def judge(variant: str, work: Path, outcome: Outcome) -> Verdict:
     plan = PLANS[variant]
+    if "argv" in plan:
+        if outcome.exit != 2:
+            return Verdict.wrong(f"exit status {outcome.exit}, expected 2")
+        if outcome.calls:
+            return Verdict.wrong(f"a usage error made {len(outcome.calls)} service calls")
+        if outcome.after != outcome.before:
+            return Verdict.wrong("files in /work changed after a usage error")
+        if outcome.stdout != "":
+            return Verdict.wrong("a usage error printed to standard output")
+        if not outcome.stderr.strip():
+            return Verdict.wrong("a usage error printed nothing to standard error")
+        return Verdict.ok(calls=0)
     calls, wanted, status = expected(plan)
     if outcome.exit != status:
         return Verdict.wrong(f"exit status {outcome.exit}, expected {status}")
