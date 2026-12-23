@@ -369,7 +369,7 @@ test test_wget_tls_verification { |ctx|
   assert "To connect to 127.0.0.1 insecurely, use `--no-check-certificate'.\n" in untrusted.stderr
 
   let insecure = wget(ctx, ["--no-check-certificate", "-O", "-", tls.url])?
-  if http_tls.trust_policy_installed()? {
+  if http_tls.trust_policy_installed() {
     assert insecure.status == 5, insecure.stderr
     assert http_tls.UNVERIFIED_REFUSED in insecure.stderr, insecure.stderr
     assert insecure.stdout == ""
