@@ -3461,7 +3461,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 def.body,
                 tail_is_value,
                 &self.bodies.expr_types,
-                &self.declarations.tag_variants_by_name,
                 &self.bodies.conversions,
                 &self.bodies.argument_bindings,
                 &self.bodies.checked_control_flow,
@@ -3599,7 +3598,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.lower_scheme_statement(statement, slots, current_function, facts, &mut visited, &mut lowered_types, &mut body)?;
             }
             if !block_callable_body_cannot_fall_through_arena(self.program, block, false, &self.bodies.expr_types,
-                &self.declarations.tag_variants_by_name, &self.bodies.conversions, &self.bodies.argument_bindings,
+                &self.bodies.conversions, &self.bodies.argument_bindings,
                 &self.bodies.checked_control_flow, &self.bodies.resolved_bindings)
             {
                 let value = push_build_row!(self, expr, BuildExprRow::Unit);
