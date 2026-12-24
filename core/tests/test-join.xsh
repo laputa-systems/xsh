@@ -384,3 +384,38 @@ test test_join_ignore_case_keeps_bytes_at_raw_chunk_boundaries { |ctx|
   assert joined.status == 0 and joined.stderr == "", joined.stderr
   assert joined.stdout == bytes.concat([left_key, b":one:two\n"])
 }
+
+test test_join_default_fields_follow_character_locale { |ctx|
+  let root = test.temp_dir(ctx, name: "join-blank-locale")?
+  let left = fp"{root}/left"
+  let right = fp"{root}/right"
+  for separator in ["\u{1680}", "\u{2003}", "\u{200a}", "\u{205f}", "\u{3000}"] {
+    left.write(f"{separator}id{separator}left{separator}\n")
+    right.write(f"id{separator}right\n")
+    let utf8 = join_run(ctx, root, ["left", "right"], locale: "C.UTF-8")?
+    assert utf8.status == 0 and utf8.stderr == "" and utf8.stdout == b"id left right\n"
+    let byte_locale = join_run(ctx, root, ["left", "right"])?
+    assert byte_locale.status == 0 and byte_locale.stderr == "" and byte_locale.stdout == b""
+  }
+  # These look like whitespace but are not GNU blank separators.
+  for separator in ["\u{a0}", "\u{2007}", "\u{202f}", "\u{b}", "\u{c}"] {
+    left.write(f"id{separator}left\n")
+    right.write(f"id{separator}right\n")
+    let nonblank = join_run(ctx, root, ["left", "right"], locale: "C.UTF-8")?
+    assert nonblank.status == 0 and nonblank.stderr == "" and nonblank.stdout == b""
+  }
+
+  # One malformed byte must not disable valid multibyte blank recognition.
+  left.write(b"id\xff\xe2\x80\x83left\0")
+  right.write(b"id\xff\xe3\x80\x80right\0")
+  let raw = join_run(ctx, root, ["-z", "left", "right"], locale: "C.UTF-8")?
+  assert raw.status == 0 and raw.stderr == "" and raw.stdout == b"id\xff left right\0"
+
+  # Explicit separators and whole-record mode retain their existing meaning.
+  left.write("id:left\u{2003}word\n")
+  right.write("id:right\n")
+  let explicit = join_run(ctx, root, ["-t:", "left", "right"], locale: "C.UTF-8")?
+  assert explicit.status == 0 and explicit.stderr == "" and explicit.stdout == bytes.from_text("id:left\u{2003}word:right\n")
+  let whole = join_run(ctx, root, ["-t", "", "left", "right"], locale: "C.UTF-8")?
+  assert whole.status == 0 and whole.stderr == "" and whole.stdout == b""
+}
