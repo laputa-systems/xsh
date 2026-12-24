@@ -31,6 +31,8 @@ proc invoke(
   var settings: Map[Str, Bytes] = {
     XSH_PREPARED_CACHE: bytes.from_text(cache),
     XSH_PREPARED_CACHE_VERIFY: b"full",
+    XSH_MODULE_PATH: script.parent().bytes(),
+    XSH_PREPARED_CACHE_RECEIPT: b"",
     XSH_PREPARED_CACHE_ORACLE: if oracle { b"1" } else { b"0" },
   }
   if let path = receipt { settings["XSH_PREPARED_CACHE_RECEIPT"] = path.bytes() }
@@ -72,6 +74,7 @@ proc read_receipt(path: Path) -> Result[Receipt] {
 
 test test_prepared_cache_reuses_module_images_across_load_orders { |ctx|
   let root = test.temp_dir(ctx, name: "module-cache-load-orders")?.resolve()?
+  fp"{root}/xsht-config.ini".write("module_path = .\n")
   fp"{root}/shared.xsh".write("##! Shared.\n## Box.\nexport type Box = {n: Int}\n## Make a box.\nexport pure make(n: Int) -> Box { Box(n: n + 1) }\n")
   fp"{root}/one.xsh".write("##! Plugin.\nuse shared\ntype Extra = {text: Str}\n## Read a value.\nexport pure value(n: Int) -> Int { shared.make(n).n + 1 }\n")
   fp"{root}/two.xsh".write("##! Plugin.\nuse shared\n## Read a value.\nexport pure value(n: Int) -> Int { shared.make(n).n + 2 }\n")
@@ -98,6 +101,7 @@ for name in args {
 
 test test_prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test { |ctx|
   let root = test.temp_dir(ctx, name: "module-cache-unexecuted-test")?.resolve()?
+  fp"{root}/xsht-config.ini".write("module_path = .\n")
   fp"{root}/tested_arith.xsh".write("##! Arithmetic.\n## Doubles.\nexport pure twice(n: Int) -> Int { n * 2 }\n")
   let plugin = fp"{root}/tested.xsh"
   plugin.write(TESTED_PLUGIN)
@@ -128,6 +132,7 @@ test test_prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test {
 
 test test_prepared_cache_binds_dynamic_module_with_a_test_in_its_import { |ctx|
   let root = test.temp_dir(ctx, name: "module-cache-test-in-import")?.resolve()?
+  fp"{root}/xsht-config.ini".write("module_path = .\n")
   fp"{root}/tested_helper.xsh".write("##! Helper.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n")
   let plugin = fp"{root}/tested_import.xsh"
   plugin.write("##! Plugin.\nuse tested_helper\n## Delegates.\nexport pure double(n: Int) -> Int { tested_helper.double(n) }\n")
