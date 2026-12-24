@@ -17,7 +17,8 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and Armv8-A with the crypto extension for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
+aarch64. The shipped `xsh` requests `xsh/net xsh/ssh xsh/tools xsh/allocator-bun` and is
+also the interactive shell when it is started as `xshi`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. A third, separate Cargo command builds the
@@ -163,7 +164,8 @@ Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
 `dev/targets.xsh`. Their default Cargo builds select it too. A no-default
 build that does not specify `allocator-bun` keeps the system allocator,
 including Laputa's Linux seed `xsh`. Other platforms use the system allocator
-regardless of feature selection. `xshi` also uses the system allocator.
+regardless of feature selection. The shell is the `xsh` program under the name
+`xshi`, so it uses the same allocator.
 The jemalloc package in `Dockerfile.test` is preloaded into compiler
 steps only; no shipping product links it.
 
@@ -324,10 +326,18 @@ for stripped x86_64 musl `dist` products. The baseline is `6ab55223c`.
 | 2026-12-24 | `4a325019f` | `xsh` | 33,492,504 |
 | 2026-12-24 | `4a325019f` | `xsht` | 48,789,144 |
 | 2026-12-24 | `4a325019f` | `xshi` | 34,793,112 |
+| 2026-12-24 | `9b4da8716` | `xsh` | 34,940,320 |
+| 2026-12-24 | `9b4da8716` | `xsht` | 48,878,496 |
+| 2026-12-24 | `9b4da8716` | `xshi` | link to `xsh` |
 
-The December rows are the published x86_64 Linux release assets. `xshi` was a
-stub until `5ccfb8e02` (2026-12-20) put the real shell in every product, so each
-release has since carried the runtime a second time (XSH-630).
+The rows from 2026-12-17 to `4a325019f` are the published x86_64 Linux release
+assets. `xshi` was a stub until `5ccfb8e02` (2026-12-20) put the real shell in
+every product, and each release then carried the runtime a second time.
+`9b4da8716` put the shell in `xsh` and made `xshi` a link to it. Its rows are a
+`cargo dev dist --docker never` build with the pinned Crabc. The same build of
+its base, `76126d335`, has an `xsh` of 33,532,704 bytes and an `xshi` of
+34,833,056, so the shell adds 1,407,616 bytes to `xsh` and an installation of
+both names is 33,425,440 bytes smaller.
 
 When a product of a release is more than 1 MB larger than its last row, add rows
 for that release and name the change that caused it.
@@ -384,16 +394,16 @@ green.
 
 ### What the release tests
 
-On Linux, `cargo dev dist` builds the shipped `xsh`, `xsht` and `xshi` once,
-and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
+On Linux, `cargo dev dist` builds the shipped `xsh` and `xsht` once, links
+`xshi` to `xsh`, and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
 test-runner linux` then runs the full native `xsht test` suite against those
 exact files under `target/$TARGET/dist`, without rebuilding any shipped
 product. Before running it verifies the `.work/ci-plan/native-products.json`
 receipt written by `cargo dev dist` (commit, tree, target, profile, native test
 inventory and each product's SHA-256), so a missing product or a product whose
 digest changed since the build fails the release. `xsht` is the one shipped
-product built with `xsht/native-tests,xsht/allocator-bun`; `xsh` and `xshi`
-stay without native-test seams. The few child scripts that need the `test`
+product built with `xsht/native-tests,xsht/allocator-bun`; `xsh`
+stays without native-test seams. The few child scripts that need the `test`
 module, `TestContext`, test fakes or fixture environment overrides run a
 verification `xsh` built from source by the split build; the suite itself and
 every other child run the shipped files. The native suite therefore exercises

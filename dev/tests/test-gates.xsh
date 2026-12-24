@@ -806,7 +806,7 @@ test test_cargo_callers_select_their_exact_native_tests_and_products {
   assert broad.native_files.is_empty()
   let broad_plan = gates.lane_plan(ctx, tests.Verification, broad)?
   assert [spec.stage for spec in broad_plan] == ["test-products", "native-dev/tests"]
-  assert "xshi" in broad_plan[0].argv
+  assert broad_plan[0].argv[broad_plan[0].argv.len() - 7..] == ["-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht"]
 }
 
 test test_ratchet_changes_select_both_native_contracts {
@@ -857,7 +857,7 @@ test test_route_witness_leaf_selects_its_direct_unit_cli_and_native_cases {
   let builds = [spec.argv for spec in plan |> where .stage == "test-products"]
   let build = ["cargo", "build", "--locked", "--profile", "verification", "--target", ctx.target.triple]
   assert builds == [
-    [@build, "-p", "xsh", "--bins", "-p", "xshi", "--bin", "xshi"],
+    [@build, "-p", "xsh", "--bins"],
     [@build, "-p", "xsht", "--bin", "xsht"],
   ]
 
@@ -999,8 +999,8 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "crates/xsh-fuzz/src/driver.rs", stage: "test-effect-oracle", words: ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true},
     {path: "crates/xsht/src/lint.rs", stage: "test-tooling-unit", words: ["-p", "xsht", "--lib", "--skip", "sugar_expansion_tests", "--skip", "desugar_tests"], debug: true},
     {path: "crates/xshi/src/lib.rs", stage: "test-xshi-unit", words: ["-p", "xshi", "--lib"], debug: true},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xshi", "--test", "cli"], debug: false},
-    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xshi", "--test", "parity", "--test-threads=4"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-cli", words: ["-p", "xsh", "--test", "xshi_cli"], debug: false},
+    {path: "crates/xshi/src/lib.rs", stage: "test-xshi-parity", words: ["-p", "xsh", "--test", "xshi_parity", "--test-threads=4"], debug: false},
   ]
   for owner in owners {
     let plan = gates.lane_plan(ctx, tests.Verification, gates.select([owner.path])?)?
@@ -1025,7 +1025,7 @@ test test_interactive_harnesses_run_in_the_product_target {
   let harnesses = [spec for spec in plan |> where .stage.starts_with("test-xshi-")]
   assert harnesses.len() == 4
   for spec in harnesses {
-    assert "xshi" in spec.argv and "--target-dir" not in spec.argv, spec.stage
+    assert "--target-dir" not in spec.argv, spec.stage
   }
   let parity = [spec for spec in harnesses |> where .stage == "test-xshi-parity"][0]
   assert gates.harness_arguments(parity.argv) == ["--test-threads=4"]
@@ -1087,6 +1087,15 @@ test test_every_workspace_rust_harness_has_a_change_case {
     continue when harness in harnesses_run_outside_change_cases or harness in harnesses_without_tests
     assert harness in owned
   }
+}
+
+test test_the_shell_product_is_a_link_to_the_built_program {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let steps = tests.product_builds(ctx, tests.Verification, gates.laputa_products("laputa/pm.execute/reuse-count"))?
+  let directory = f"/repo/target/{ctx.target.triple}/verification"
+  assert steps.len() == 2
+  assert "xshi" not in steps[0].argv
+  assert steps[1].argv == ["ln", "-sf", "xsh", f"{directory}/xshi"]
 }
 
 test test_soundness_leaf_gates_skip_product_builds {
@@ -1189,7 +1198,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
       let product_build = [spec for spec in plan |> where .stage == "test-products"][0]
       assert product_build.argv[1..] == [
         "build", "--locked", "--profile", tests.profile_name(profile), "--target", ctx.target.triple,
-        "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+        "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht",
       ]
       let xsht_integration = [spec for spec in plan |> where .stage == "test-xsht"][0]
       assert xsht_integration.argv[xsht_integration.argv.len() - 4..] == [
@@ -1222,7 +1231,7 @@ test test_lane_native_selection_never_requests_a_full_native_suite {
   assert [spec.stage for spec in native_file] == ["test-products", "native-tests/xsh/retry.xsh"]
   assert native_file[0].argv[1..] == [
     "build", "--locked", "--profile", "verification", "--target", ctx.target.triple,
-    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht", "-p", "xshi", "--bin", "xshi",
+    "-p", "xsh", "--bins", "-p", "xsht", "--bin", "xsht",
   ]
 }
 
@@ -1369,9 +1378,9 @@ test test_ci_skip_extends_only_the_xsh_package_test_units {
   env ({XSH_CI_SKIP: " runtime::process::port  other "}) {
     for spec in plan {
       let adjusted = tests.with_ci_skips(spec)?
-      if spec.stage == "test-lib" {
+      if spec.stage in ["test-lib", "test-xshi-cli"] {
         assert adjusted == {...spec, argv: [@spec.argv, "--", @skips]}
-      } else if spec.stage.starts_with("test-rust-") or spec.stage.starts_with("test-linux-priv-") {
+      } else if spec.stage == "test-xshi-parity" or spec.stage.starts_with("test-rust-") or spec.stage.starts_with("test-linux-priv-") {
         assert adjusted == {...spec, argv: [@spec.argv, @skips]}
       } else {
         assert adjusted == spec
@@ -3234,6 +3243,17 @@ run $executable (Path(args[1])) -- (Path(args[2]))
   }?
   assert observed.status.exited_with(0), observed.stderr
   assert hash.sha256(ctx.xsh_bin)?.hex() in observed.stdout, observed.stdout
+}
+
+test test_product_observer_binds_the_program_a_linked_product_names { |ctx|
+  let repo = fs.cwd()?
+  let scratch = test.temp_dir(ctx, name: "gate-observer-link")?
+  let program = fp"{scratch}/xsh"
+  program.write("fixture\n", mode: 0o755)
+  fp"{scratch}/xshi".symlink(to: p"xsh")
+  let observed = run.capture --text $ctx.xsh_bin fp"{repo}/dev/gate_product.xsh" -- fp"{scratch}/xshi"
+  assert observed.status.exited_with(0), observed.stderr
+  assert hash.sha256(program)?.hex() in observed.stdout, observed.stdout
 }
 
 test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { |ctx|

@@ -2,6 +2,9 @@
 name = "xshi"
 version = "0.0.1"
 edition = "2024"
+# The process tests in `tests/` are targets of the root package, whose `xsh`
+# program they start.
+autotests = false
 publish = false
 
 [dependencies]
@@ -28,18 +31,15 @@ tempfile = "3"
 # Without it the harnesses would build the `xsh` library a second time.
 xsh = { path = "../.." }
 
+[[bin]]
+# Not a release product: Laputa's seed still builds this target from source.
+name = "xshi"
+path = "src/main.rs"
+
 [[bench]]
 name = "bench"
 harness = false
 required-features = ["benchmark"]
-
-[[test]]
-name = "cli"
-path = "tests/cli.rs"
-
-[[test]]
-name = "parity"
-path = "tests/parity.rs"
 
 [[test]]
 name = "stdlib_preparation"

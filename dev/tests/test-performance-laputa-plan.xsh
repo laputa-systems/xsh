@@ -115,9 +115,10 @@ proc make_fixture(ctx: TestContext, name: Str, raw = 0) [fs, process, env, error
   fp"{laputa}/source.txt".write("laputa-source\n")
   let bin = fp"{base}/bin"
   bin.mkdir()
-  for product in ["xsh", "xsht", "xshi"] {
+  for product in ["xsh", "xsht"] {
     fp"{bin}/{product}".write("product", mode: 0o755)
   }
+  fp"{bin}/xshi".symlink(to: p"xsh")
 
   let scenario = fp"{base}/scenario"
   scenario.mkdir()

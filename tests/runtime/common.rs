@@ -14,7 +14,6 @@ pub(crate) use std::sync::{
 pub(crate) use std::time::{Duration, Instant};
 
 struct WorkspaceBinaries {
-    xshi: String,
     xsht: String,
 }
 
@@ -23,7 +22,6 @@ static WORKSPACE_BINARIES: OnceLock<WorkspaceBinaries> = OnceLock::new();
 pub(crate) fn workspace_binary(name: &str) -> &'static str {
     let binaries = WORKSPACE_BINARIES.get_or_init(resolve_workspace_binaries);
     match name {
-        "xshi" => binaries.xshi.as_str(),
         "xsht" => binaries.xsht.as_str(),
         _ => panic!("unsupported workspace binary '{name}'"),
     }
@@ -44,7 +42,6 @@ fn resolve_workspace_binaries() -> WorkspaceBinaries {
             .to_owned()
     };
     WorkspaceBinaries {
-        xshi: binary("xshi"),
         xsht: binary("xsht"),
     }
 }
@@ -86,7 +83,7 @@ fn workspace_product_prebuild_command(target_dir: &Path, profile_dir: &Path) -> 
         .map(|triple| format!(" --target {triple}"))
         .unwrap_or_default();
     format!(
-        "cargo build --locked --profile {profile}{target} --bins -p xsh -p xsht -p xshi"
+        "cargo build --locked --profile {profile}{target} --bins -p xsh -p xsht"
     )
 }
 

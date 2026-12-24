@@ -701,7 +701,8 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-**Owner direction, 2026-12-24:** fold `xshi` into `xsh` first (XSH-630). The
+**Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, and
+XSH-639 holds what Laputa still has to change. The
 rest of this section is side work for after stabilization, not part of the next
 performance checkpoint. It has no size target yet; set one from the refreshed size map.
 

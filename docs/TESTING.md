@@ -852,7 +852,7 @@ stragglers by the run's environment tag; macOS identifies non-zombie processes
 by their inherited, unique working directory.
 A companion case starts the shell with SIGHUP ignored and requires it to survive
 a SIGHUP in raw mode.
-That test needs `cargo test -p xshi`. A SIGHUP
+That test needs `cargo test -p xsh --test xshi_cli`. A SIGHUP
 raised by closing the master is not observable this way, because the slave then
 answers `tcgetattr` with `EIO`, so the seeded SIGHUP is delivered directly.
 SIGKILL of the runner cannot restore a terminal and stays out of scope. `tests/xsh/process-failure-ownership.xsh` holds the
@@ -871,7 +871,7 @@ After editing grammar productions, run the grammar module tests, including both
 generator depths, before starting full qualification. Fixed seeds select from the
 current production graph, so a local grammar edit can expose another parser case.
 
-Cargo process tests resolve `xsh`, `xsht`, `xshi`, `xsh-fuzz`, and
+Cargo process tests resolve `xsh`, `xsht`, `xsh-fuzz`, and
 `xsh-test-helper` through `test_bin!`, which rejects unsupported profiles.
 Build products from the same target and profile before running filtered tests.
 The canonical gate builds the required products for you.
@@ -936,7 +936,7 @@ The [util-linux README](../dev/util-linux/README.md) lists its checks and parity
 `tools/copied_product_smoke.xsh` checks copied distribution binaries against a
 core archive from `cargo dev release core`. Run it from the repository root and
 use its `--help` for archive and output paths. It also runs a
-command with the copied `xshi`. Keep test runs in
+command with `xshi`, which it copies as a file of its own. Keep test runs in
 `verification` or `release`, not the `dist` profile.
 
 The release workflow starts each hosted test lane with
@@ -947,9 +947,9 @@ links Homebrew's `gtimeout` as `timeout` in a scratch directory under
 resolved `.work/tmp`. Both then run `cargo dev test ... --ci`. After the
 per-product assets are validated, `cargo dev release archive` builds
 `dist/xsh-TAG-TRIPLE.tar.xz` for each release target and writes
-`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`,
-`xshi` and `xsht` with mode 0755, owner 0 and modification time 0, so the same
-inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
+`dist/SHA256SUMS`, which `sha256sum -c` accepts. Archive entries are `xsh`
+and `xsht` with mode 0755 and `xshi`, a link to `xsh`, all with owner 0 and
+modification time 0, so the same inputs give the same bytes. `dev/tests/test-release.xsh` covers these commands.
 
 ## Remove a Docker-backed worktree
 
@@ -1602,15 +1602,16 @@ syslog and `xinit` work, and aarch64 guests are not claimed.
 
 ## Interactive parity
 
-Interactive tests run with `-p xshi`. Use `--lib` for units and
-`--test cli --test stdlib_preparation` for CLI and repeated-input preparation.
+Use `-p xshi --lib` for the shell's units, `-p xshi --test stdlib_preparation` for
+repeated-input preparation, and `-p xsh --test xshi_cli` for its command line.
+The process tests start `xsh` through a link named `xshi`.
 Linux runs use the pinned image.
 History storage unit tests in `crates/xshi/src/interactive/history/tests.rs`
 cover lock contention, failed writes and retries, reset, and torn log tails.
 They do not establish crash or power-loss durability.
 
-`cargo test -p xshi --test parity` drives the real
-`xshi` binary through a kernel PTY and compares each scenario with
+`cargo test -p xsh --test xshi_parity` drives the real
+program through a kernel PTY and compares each scenario with
 `tests/fixtures/interactive-parity/<os>/`; ordinary runs need no `ish` install.
 Set `XSHI_PARITY_ISH_BIN` to an `ish` binary to replay the same scripts against
 `ish` and fail on drift, and add `XSHI_PARITY_RECORD=1` to rewrite the goldens

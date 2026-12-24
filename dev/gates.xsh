@@ -847,8 +847,8 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
     ]
     Interactive => [
       rust_gate(ctx, profile, "test-xshi-unit", ["-p", "xshi", "--lib"], debug: true)?,
-      rust_gate(ctx, profile, "test-xshi-cli", ["-p", "xshi", "--test", "cli"])?,
-      rust_gate(ctx, profile, "test-xshi-parity", ["-p", "xshi", "--test", "parity", "--", "--test-threads=4"])?,
+      rust_gate(ctx, profile, "test-xshi-cli", ["-p", "xsh", "--test", "xshi_cli"])?,
+      rust_gate(ctx, profile, "test-xshi-parity", ["-p", "xsh", "--test", "xshi_parity", "--", "--test-threads=4"])?,
       rust_gate(ctx, profile, "test-xshi-preparation", ["-p", "xshi", "--test", "stdlib_preparation"])?,
     ]
     else => []
