@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text
 use lib.textio_a1 as tio
 
 const USAGE = """Usage: uniq [OPTION]... [INPUT [OUTPUT]]
@@ -189,8 +190,24 @@ pure split_records(data: Bytes, sep: Int) -> List[Bytes] {
 }
 
 # GNU uniq treats embedded LF as a field separator in NUL-delimited records.
-pure is_field_separator(value: Int) -> Bool {
-  value == 32 or value == 9 or value == 10
+pure field_separator_size(line: Bytes, at: Int, utf8: Bool) -> Int {
+  let value = line.byte_at(at) ?? 0
+  return 1 when value == 32 or value == 9 or value == 10
+  return 0 when ! utf8 or value < 128
+  text.blank_size(line, at)
+}
+
+# On a malformed UTF-8 line, valid sequences still count as one character,
+# while undecodable bytes each count as one. Keep their original byte slices.
+pure advance_characters(line: Bytes, begin: Int, count: Int) -> Int {
+  return line.len() when count >= line.len() - begin
+  var at = begin
+  var left = count
+  while left > 0 and at < line.len() {
+    at += text.character(line, at).size
+    left -= 1
+  }
+  at
 }
 
 # The part of a line GNU uniq compares: skip FIELDS blank-then-nonblank runs,
@@ -204,11 +221,13 @@ proc key_of(line: Bytes, key: Key) [error] -> Bytes {
     var left = key.fields
 
     while left > 0 and at < total {
-      while at < total and is_field_separator(line.byte_at(at) ?? 0) {
-        at += 1
+      while at < total {
+        let size = field_separator_size(line, at, key.utf8)
+        break when size == 0
+        at += size
       }
 
-      while at < total and ! is_field_separator(line.byte_at(at) ?? 0) {
+      while at < total and field_separator_size(line, at, key.utf8) == 0 {
         at += 1
       }
 
@@ -230,9 +249,15 @@ proc key_of(line: Bytes, key: Key) [error] -> Bytes {
     }
 
     if ! done {
-      let start = if key.skip > rest.len() { rest.len() } else { key.skip }
-      let tail = rest[start..]
-      rest = if key.width >= 0 and key.width < tail.len() { tail[..key.width] } else { tail }
+      if key.utf8 {
+        let start = advance_characters(rest, 0, key.skip)
+        let end = if key.width >= 0 { advance_characters(rest, start, key.width) } else { rest.len() }
+        rest = rest[start..end]
+      } else {
+        let start = if key.skip > rest.len() { rest.len() } else { key.skip }
+        let tail = rest[start..]
+        rest = if key.width >= 0 and key.width < tail.len() { tail[..key.width] } else { tail }
+      }
     }
   }
 
