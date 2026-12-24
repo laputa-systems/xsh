@@ -808,10 +808,17 @@ impl Checker {
         } else { actual };
         let actual = self.name_typed_callable(arena, id, actual, expected);
         self.boundary.in_control_position = outer_control;
-        let actual = self.propagate_condition_arena(arena, id, control, actual);
+        let mut actual = self.propagate_condition_arena(arena, id, control, actual);
         self.boundary.expected_schema = previous;
         if actual == Type::Any {
             self.record_dynamic_require_receiver(arena, source, id, expected);
+        }
+        if let Some(super::types::TypeExpectation::Required(expected)) = expectation {
+            if matches!(arena.arena.expr_kind(id), ArenaExprKind::Ident(_))
+                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(|binding| binding.static_namespace)
+            {
+                actual = self.materialize_static_contract_value(arena, arena.arena.expr_span(id), expected, &actual).unwrap_or(actual);
+            }
         }
         self.record_checked_expression_origins(arena, id, &actual);
         actual

@@ -3114,6 +3114,7 @@ pub(super) struct ProducerProof<'a> {
     callable_targets: rustc_hash::FxHashMap<(u32, usize), ProducerTargets>,
     callable_target_incoming_reads: rustc_hash::FxHashSet<usize>,
     typed_call_results: rustc_hash::FxHashSet<(u32, usize)>,
+    unreceived_static_modules: BTreeSet<usize>,
     producer_target_query_active: bool,
     budget: SchemeInstantiationBudget,
 }
@@ -3139,7 +3140,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
         return Err(IrVerifyError::new("producer context has no selected operation"));
     }
     if index.demand == crate::runtime::eval::ProducerDemand::Absent {
-        if !requests.is_empty() || !proof.scheme_applications.is_empty() || !proof.pending.is_empty() { return Err(IrVerifyError::new("generic body requests have no mandatory producer demand")); }
+        if !requests.is_empty() || !proof.scheme_applications.is_empty() || !proof.pending.is_empty() || !proof.unreceived_static_modules.is_empty() { return Err(IrVerifyError::new("generic body requests have no mandatory producer demand")); }
         return Ok(Vec::new());
     }
     proof.budget.charge(requests.applications.len())?;
@@ -3464,6 +3465,8 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
     }
     if !scheme_methods.is_empty() { return Err(IrVerifyError::new("generic method site has no producer method root")); }
     proof.finish()?;
+    if !proof.unreceived_static_modules.is_empty() { proof.request_static_module_receivers()?; }
+    if !proof.unreceived_static_modules.is_empty() { return Err(super::materializations::invalid()); }
     if let Some(work) = &index.work {
         let census_work = SchemeInstantiationBudget::new(store).remaining - work.borrow().remaining;
         proof.budget.charge(census_work)?;
@@ -3522,6 +3525,35 @@ fn integer_literal(store: &FullStore, decoder: &FullDecoder<'_>, view: &schema::
         }
         _ => None,
     })
+}
+
+type DriverLetDeclaration<'a> = (Option<super::super::LoweredType>, Option<super::super::decode::TypeCheckView<'a>>, super::super::decode::TypeRef<'a>, bool, usize);
+
+/// The annotated top-level `let` this owner is, with its initializer.
+fn driver_let_declaration<'a>(decoder: &FullDecoder<'a>) -> Result<Option<DriverLetDeclaration<'a>>, IrVerifyError> {
+    use super::super::{DecodeContext, FullCodec, FullCursor, FullDriverTag, LoweredTypeCheck};
+    let Some(step) = super::super::driver_owner_index(decoder.owner) else { return Ok(None); };
+    let driver = decoder.store.driver_steps[step];
+    if driver.tag != FullDriverTag::Let { return Ok(None); }
+    let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);
+    let _: Name = FullCodec::decode(decoder, &mut payload)?;
+    let kind = FullCodec::decode(decoder, &mut payload)?;
+    let context = DecodeContext::from_decoder(decoder);
+    let validation = Option::<LoweredTypeCheck>::borrow(context, &mut payload)?;
+    let Some(annotation) = Option::<Type>::borrow(context, &mut payload)? else { return Ok(None); };
+    let mutable = FullCodec::decode(decoder, &mut payload)?;
+    Ok(Some((kind, validation, annotation, mutable, payload.raw()? as usize)))
+}
+
+/// The binding a top-level assignment writes.
+fn driver_assignment_binding(decoder: &FullDecoder<'_>) -> Result<Option<u32>, IrVerifyError> {
+    use super::super::{FullCodec, FullCursor, FullDriverTag};
+    let Some(step) = super::super::driver_owner_index(decoder.owner) else { return Ok(None); };
+    let driver = decoder.store.driver_steps[step];
+    if driver.tag != FullDriverTag::Assign { return Ok(None); }
+    let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);
+    let _: Name = FullCodec::decode(decoder, &mut payload)?;
+    FullCodec::decode(decoder, &mut payload).map(Some)
 }
 
 fn call_values(decoder: &FullDecoder<'_>, instruction: usize) -> Result<Vec<ProducerArgument>, IrVerifyError> {
@@ -3593,7 +3625,7 @@ impl ConditionalProducerType {
 
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
-        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), driver_scoped_argument_bindings: rustc_hash::FxHashSet::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), producer_target_query_active: false, budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
+        let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), driver_scoped_argument_bindings: rustc_hash::FxHashSet::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), unreceived_static_modules: BTreeSet::new(), producer_target_query_active: false, budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
         if index.demand == crate::runtime::eval::ProducerDemand::Needed {
             for call in &store.checked_call_targets {
                 if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
@@ -3669,7 +3701,7 @@ impl<'a> ProducerProof<'a> {
     /// Authenticate the actual storage role and declared contract of a module
     /// materialization before its endpoints may be used as producer evidence.
     pub(super) fn static_module_initializer_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
-        use super::super::{DecodeContext, FullCodec, FullCursor, FullDriverTag, LoweredType, LoweredTypeCheck};
+        use super::super::LoweredType;
         self.budget.charge(1)?;
         let owner = self.index.instruction_owner(instruction)?;
         let decoder = self.owner(owner)?;
@@ -3689,25 +3721,16 @@ impl<'a> ProducerProof<'a> {
             return self.contract_type(annotation.id).map(Some);
         }
 
-        let Some(step) = super::super::driver_owner_index(owner) else { return Ok(None); };
-        let driver = decoder.store.driver_steps[step];
-        if driver.tag != FullDriverTag::Let { return Ok(None); }
-        let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);
-        let _: Name = FullCodec::decode(&decoder, &mut payload)?;
-        let kind: Option<LoweredType> = FullCodec::decode(&decoder, &mut payload)?;
-        let context = DecodeContext::from_decoder(&decoder);
-        let Some(validation) = Option::<LoweredTypeCheck>::borrow(context, &mut payload)? else { return Ok(None); };
-        let Some(annotation) = Option::<Type>::borrow(context, &mut payload)? else { return Ok(None); };
-        let mutable: bool = FullCodec::decode(&decoder, &mut payload)?;
-        let source = payload.raw()? as usize;
+        let Some((kind, validation, annotation, mutable, source)) = driver_let_declaration(&decoder)? else { return Ok(None); };
+        let Some(validation) = validation else { return Ok(None); };
         if kind != Some(LoweredType::Module) || mutable || source != instruction
             || validation.schema.is_some() || annotation.id != validation.ty.id
         { return Ok(None); }
         self.contract_type(annotation.id).map(Some)
     }
 
-    /// The declared contract of the fixed parameter that receives this value
-    /// in a call of an annotated function or through a callable type. The
+    /// The declared contract of the parameter that receives this value, or of a
+    /// rest parameter's element, in a call of an annotated function or through a callable type. The
     /// producer walk checks the callee of the second against the same type.
     pub(super) fn static_module_argument_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
         self.budget.charge(1)?;
@@ -3715,12 +3738,30 @@ impl<'a> ProducerProof<'a> {
         let decoder = self.owner(owner)?;
         let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
         prefix.verify_guard_value_owner(&decoder, instruction)?;
-        let Some(call) = decoder.instruction_parent_of(instruction)? else { return Ok(None); };
+        let Some(mut call) = decoder.instruction_parent_of(instruction)? else { return Ok(None); };
+        // Named arguments written out of parameter order bind first, one
+        // whole-value match each, and the innermost arm calls with the slots.
+        let bound = decoder.store.tags[call] == FullTag::ExprMatch;
+        while decoder.store.tags[call] == FullTag::ExprMatch {
+            self.budget.charge(1)?;
+            let schema::ExprView::MatchExpr { mut arms, .. } = decoder.expression_view(call)? else { return Ok(None); };
+            let (Some(arm), None) = (arms.next(), arms.next()) else { return Ok(None); };
+            call = arm?.2.raw() as usize;
+        }
         if !matches!(decoder.store.tags[call], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall | FullTag::ExprTypedCall) { return Ok(None); }
         let arguments = call_values(&decoder, call)?;
         self.budget.charge(arguments.len())?;
         if arguments.iter().any(|argument| matches!(argument, ProducerArgument::Splice(_))) { return Ok(None); }
-        let Some(position) = arguments.iter().position(|argument| matches!(argument, ProducerArgument::Single(value) if *value == instruction)) else { return Ok(None); };
+        let mut position = None;
+        for (index, argument) in arguments.iter().enumerate() {
+            let ProducerArgument::Single(value) = argument else { continue; };
+            let supplies = if bound {
+                matches!(decoder.expression_view(*value)?, schema::ExprView::Param(slot)
+                    if prefix.immutable_match_subject(&decoder, *value, slot)? == Some(instruction))
+            } else { *value == instruction };
+            if supplies { position = Some(index); break; }
+        }
+        let Some(position) = position else { return Ok(None); };
         if let schema::ExprView::TypedCall { signature, .. } = decoder.expression_view(call)? {
             let contract = self.contract_type(signature.id)?;
             let Type::Callable(callable) = contract.as_ref() else { return Ok(None); };
@@ -3730,10 +3771,74 @@ impl<'a> ProducerProof<'a> {
         }
         let (function, _) = call_parts(&decoder, call)?;
         let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(None); };
-        if position >= self.store.semantic.signature_param_count(signature)? { return Ok(None); }
-        let (_, contract, flags) = self.store.semantic.signature_param(signature, position)?;
-        if flags & 2 != 0 { return Ok(None); }
-        self.contract_type(contract).map(Some)
+        let Some(last) = self.store.semantic.signature_param_count(signature)?.checked_sub(1) else { return Ok(None); };
+        let (_, contract, flags) = self.store.semantic.signature_param(signature, position.min(last))?;
+        let contract = self.contract_type(contract)?;
+        if flags & 2 != 0 {
+            let Type::List(item) = contract.as_ref() else { return Ok(None); };
+            self.budget.charge_clone(item)?;
+            return Ok(Some(Arc::new(item.as_ref().clone())));
+        }
+        Ok((position <= last).then_some(contract))
+    }
+
+    /// Hold a static module plan until the producer walk reaches it with the
+    /// contract its receiver declares: an element, field, return, branch,
+    /// default or replacement that no declaration names directly.
+    pub(super) fn require_static_module_receiver(&mut self, instruction: usize) {
+        self.unreceived_static_modules.insert(instruction);
+    }
+
+    /// Walk the declaration around each static module plan no read reached. An
+    /// unread binding or parameter still declares what its value must be.
+    fn request_static_module_receivers(&mut self) -> Result<(), IrVerifyError> {
+        for plan in self.unreceived_static_modules.clone() {
+            let owner = self.index.instruction_owner(plan)?;
+            let decoder = self.owner(owner)?;
+            let mut value = plan;
+            loop {
+                self.budget.charge(1)?;
+                if let Some(contract) = self.static_module_argument_contract(value)? {
+                    self.expression(owner, value, contract, false);
+                    break;
+                }
+                let Some(parent) = decoder.instruction_parent_of(value)? else {
+                    if let Some((_, _, annotation, _, source)) = driver_let_declaration(&decoder)? && source == value {
+                        let contract = self.contract_type(annotation.id)?;
+                        self.expression(owner, value, contract, false);
+                    } else if let Some(binding) = driver_assignment_binding(&decoder)?
+                        && let Some((_, step, _)) = self.index.binding_writers.get(binding as usize).and_then(|writer| *writer)
+                    {
+                        let declaration = self.owner(driver_owner(step).map_err(|_| IrVerifyError::new("static module receiver has an invalid declaration"))?)?;
+                        if let Some((_, _, annotation, _, _)) = driver_let_declaration(&declaration)? {
+                            let contract = self.contract_type(annotation.id)?;
+                            self.binding_writer(binding, contract)?;
+                        }
+                    }
+                    break;
+                };
+                match decoder.store.tags[parent] {
+                    FullTag::StmtLet => {
+                        if let schema::StmtView::Let { slot, annotation: Some(annotation), .. } = decoder.statement_view(parent)? {
+                            let contract = self.contract_type(annotation.id)?;
+                            self.binding_slot(owner, ProducerBinding::ScopedDeclaration(parent, slot), slot, contract)?;
+                        }
+                        break;
+                    }
+                    FullTag::StmtAssign | FullTag::StmtDefaultParameter => {
+                        if let schema::StmtView::Assign { slot, .. } | schema::StmtView::DefaultParameter { slot, .. } = decoder.statement_view(parent)? {
+                            let binding = self.binding(owner, parent, slot)?;
+                            if let Some(contract) = self.slot_context_type_for_binding(&decoder, parent, slot, binding)? {
+                                self.binding_slot(owner, binding, slot, contract)?;
+                            }
+                        }
+                        break;
+                    }
+                    _ => value = parent,
+                }
+            }
+        }
+        self.finish()
     }
 
     pub(super) fn static_module_binding_export(&mut self, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType) -> Result<Option<IrFunctionId>, IrVerifyError> {
@@ -7734,6 +7839,9 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::CheckedValue { check: ValueCheckView::Materialization(id), value, .. } => {
                 let (source, destination) = super::materialization_endpoints(self.store, id, instruction, &mut self.budget)?;
                 if !destination.matches_expected(&expected) { return Err(IrVerifyError::new("materialization destination disagrees with its ground producer contract")); }
+                if self.unreceived_static_modules.contains(&instruction)
+                    && super::materializations::receiver_declares_instances(self.store, id, &destination, &expected, &mut self.budget)?
+                { self.unreceived_static_modules.remove(&instruction); }
                 self.expression(owner, value.raw() as usize, Arc::new(source), false);
                 Ok(())
             }

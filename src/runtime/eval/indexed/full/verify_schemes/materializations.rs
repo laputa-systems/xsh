@@ -46,9 +46,11 @@ pub(super) fn verify(
             { return Err(invalid()); }
             let contract = match producer_proof.static_module_initializer_contract(instruction)? {
                 Some(contract) => Some(contract),
-                None => producer_proof.static_module_argument_contract(instruction)?,
+                None => producer_proof.static_module_argument_contract(instruction)?
+                    .and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
             };
-            Some(contract.ok_or_else(invalid)?)
+            if contract.is_none() { producer_proof.require_static_module_receiver(instruction); }
+            Some(contract)
         } else {
             if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
                 || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)
@@ -57,7 +59,7 @@ pub(super) fn verify(
         };
         let mut proof = PlanProof { store, scopes, caller, nodes: &mut nodes, edges: &mut edges, leaves: &mut leaves, type_coverage, row_coverage, field_coverage, budget: &mut budget };
         let count = if let Some(annotation) = annotation {
-            proof.module_node(header.root, &source, &destination, &annotation,
+            proof.module_node(header.root, &source, &destination, annotation.as_deref(),
                 |name, module| producer_proof.static_module_binding_export(value.raw() as usize, name, module))?
         } else {
             proof.node(header.root, BodyTypeRef::Scheme(&source), BodyTypeRef::Scheme(&destination), 0)?
@@ -199,16 +201,20 @@ impl PlanProof<'_, '_> {
     }
 
     fn module_node(
-        &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: &crate::sema::types::Type,
+        &mut self, id: u32, source: &SchemeType, destination: &SchemeType, annotation: Option<&crate::sema::types::Type>,
         mut export_target: impl FnMut(Name, &crate::sema::types::ModuleType) -> Result<Option<super::IrFunctionId>, IrVerifyError>,
     ) -> Result<usize, IrVerifyError> {
         use crate::sema::types::{CallableEffects, CallableKind, Composite, ModuleExportType, Type, TypedCallable};
-        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination)), Type::Module(declared)) =
-            (source, destination, annotation)
+        let (SchemeType::Ground(Type::Module(source)), SchemeType::Ground(destination_type @ Type::Module(destination))) = (source, destination)
         else { return Err(invalid()); };
-        self.budget.charge(source.exports.len().saturating_add(declared.exports.len()).saturating_add(1))?;
+        let declared = match annotation {
+            Some(Type::Module(declared)) => Some(declared),
+            Some(_) => return Err(invalid()),
+            None => None,
+        };
+        self.budget.charge(source.exports.len().saturating_add(declared.map_or(0, |declared| declared.exports.len())).saturating_add(1))?;
         if self.caller.is_some() || !source.exact || !destination.exact || !source.keys().eq(destination.keys())
-            || !destination_type.matches_expected(annotation)
+            || annotation.is_some_and(|annotation| !destination_type.matches_expected(annotation))
         { return Err(invalid()); }
         if std::mem::replace(self.nodes.get_mut(id as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
         let root = self.store.materialization_nodes.get(id as usize).ok_or_else(invalid)?;
@@ -224,7 +230,7 @@ impl PlanProof<'_, '_> {
                 else { return Err(invalid()); };
             let Some(ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false }) = destination.get(&name)
                 else { return Err(invalid()); };
-            if declared.get(&name) != destination.get(&name) { return Err(invalid()); }
+            if declared.is_some_and(|declared| declared.get(&name) != destination.get(&name)) { return Err(invalid()); }
             if std::mem::replace(self.nodes.get_mut(child.node as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
             let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
             if node.kind != K::Callable || node.reserved != [0; 3]
@@ -300,7 +306,36 @@ impl PlanProof<'_, '_> {
     }
 }
 
-fn invalid() -> IrVerifyError { IrVerifyError::new("value materialization has incomplete or inconsistent owned evidence") }
+/// Whether `contract` declares each export this module plan instantiates with
+/// the signature the plan gives it. An exact type cannot serve: the plan's own
+/// destination is exact, so it would vouch for itself.
+pub(super) fn receiver_declares_instances(
+    store: &FullStore, id: u32, destination: &crate::sema::types::Type, contract: &crate::sema::types::Type, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    let (crate::sema::types::Type::Module(destination), Some(declared)) = (destination, receiver_module(contract)) else { return Ok(false); };
+    if declared.exact { return Ok(false); }
+    let header = store.value_materializations.get(id as usize).ok_or_else(invalid)?;
+    let root = store.materialization_nodes.get(header.root as usize).ok_or_else(invalid)?;
+    let children = bounded(root.children, &store.materialization_edges, "module materialization child range is invalid")?;
+    budget.charge(children.len())?;
+    for child in children {
+        let name = Name::intern(store.string(child.name)?);
+        if declared.get(&name) != destination.get(&name) { return Ok(false); }
+    }
+    Ok(true)
+}
+
+/// The module contract a receiver declares, directly or as an optional's payload.
+fn receiver_module(contract: &crate::sema::types::Type) -> Option<&crate::sema::types::Composite<crate::sema::types::ModuleType>> {
+    use crate::sema::types::Type;
+    match contract.unvalidated() {
+        Type::Optional(payload) => match payload.unvalidated() { Type::Module(module) => Some(module), _ => None },
+        Type::Module(module) => Some(module),
+        _ => None,
+    }
+}
+
+pub(super) fn invalid() -> IrVerifyError { IrVerifyError::new("value materialization has incomplete or inconsistent owned evidence") }
 
 pub(super) fn owned_instances(
     store: &FullStore,
