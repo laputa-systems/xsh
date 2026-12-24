@@ -867,6 +867,7 @@ impl<'a> Parser<'a> {
         } else {
             self.expect(TokenKindMatch::Equals, "expected `=` in error definition");
             self.skip_enum_trivia();
+            // Only the first variant may have an optional leading pipe.
             if self.consume(TokenKindMatch::Pipe).is_some() {
                 self.skip_enum_trivia();
             }
