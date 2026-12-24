@@ -541,6 +541,7 @@ impl Checker {
         };
 
         checker.resolve_checked_types();
+        checker.report_untyped_lists(program, record.statements());
         let instances = checker
             .record_constructor_instances
             .iter()

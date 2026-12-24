@@ -357,7 +357,11 @@ impl Checker {
                     {
                         let before = self.annotation_facts.len();
                         let reported = self.diagnostics.len();
-                        let annotated = ty.map(|id| self.type_from_arena(program, id));
+                        let mutable = matches!(kind, ArenaStmtKind::Var { .. });
+                        let annotated = match ty {
+                            Some(id) => Some(self.type_from_arena(program, id)),
+                            None => self.local_binding_expectation(program, target, initializer, mutable, decl.span),
+                        };
                         let actual = self.without_pending_call_instantiations(|checker| {
                             checker.check_expr_or_run_arena(
                                 program,
@@ -367,7 +371,10 @@ impl Checker {
                             )
                         });
                         self.diagnostics.truncate(reported);
-                        let ty = annotated.unwrap_or(actual);
+                        let ty = match annotated {
+                            Some(annotated) => annotated,
+                            None => self.infer_local_binding(program, target, initializer, mutable, decl.span, actual),
+                        };
                         let origin = match initializer {
                             ArenaExprOrRun::Expr(expression) => self.stream_expr_origin(program, expression),
                             ArenaExprOrRun::Run(_) => super::stream_origins::StreamOrigins::unproven(&ty),
@@ -379,7 +386,7 @@ impl Checker {
                             program,
                             target,
                             &ty,
-                            matches!(kind, ArenaStmtKind::Var { .. }),
+                            mutable,
                             decl.span,
                             &origin,
                         );

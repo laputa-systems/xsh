@@ -40682,7 +40682,7 @@ if true {
             let map_literal = list_literal.replace("[s, \"x\"].join(s)", "{[s]: 1}.len()");
             let map_literal = map_literal.as_str();
             for (label, source, nth, from, to, expected) in [
-                ("pushed item", built_list, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("pushed item", built_list, 0, 0, 1, "ground method arguments do not match a registered contract"),
                 ("refined read", refined, 1, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("type test", refined, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("optional field", optional_field, 0, 0, 1, "generic call argument does not match its checked parameter slot"),

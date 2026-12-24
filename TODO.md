@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 633
+Next: 636
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -93,16 +93,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-557 · P3 · An unannotated empty list in a script block reaches lowering without an element type
-
-- **Area:** Checker · lowering
-- **Where:** `src/sema/check/local_inference.rs` (empty-list origins, use tracing), the `.len()` case in `src/sema/check/method.rs`, tests in `tests/xsh/local-inference.xsh`
-- **Problem:** A function body reports `check.local-inference` when no use fixes the element type of `var x = []`, or accepts the use. A script-level binding follows one use at a time instead, so a use the tracing does not know passes the checker and fails in lowering with `compact.indexed-build`. Witnesses on e693503b0, each with `var x = []` inside a script-level `if`, `for`, `while` or `match`: `[v for v in x].len()`, `(x |> collect()).len()`, `(x |> where true |> collect()).len()`, `x[0..0].len()`, `(x + x).len()`, `[@x].len()`, `[x].len()`, `{a: x}` as a map, `(if true { x } else { [] }).len()` and `(collect { yield x }).len()` report that a ground method has no receiver contract; `[@x, 1]` reports that a list splice disagrees with its element contract; `let z: List[Int] = x` reports that a checked value input has no producer contract. At the top level of a script, also after `x += [1]`: `x + [1]`, `[1] + x`, `[x] + [[1]]`, `if true { x } else { [1] }`, a `match` with such arms, `[1].extend(x)`, `z += x` and `collect { yield x }`. The same uses inside a function pass or get the proper diagnostic. An annotation, `var x: List[Int] = []`, avoids all of them.
-- **Decision (2026-12-24):** A script binding follows the function rule: an empty list whose element type no use fixes is refused with `check.local-inference` and asks for the annotation. The inert, shadowed and inferred-global cases that tests pin today keep their results. Accepting an always-empty list was rejected because it hides the likely mistake, a list nobody fills.
-- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Make the change on its own branch, and leave `export let NAME = []` accepted: its element type comes from the module contract of the importer, which no use in the file shows. A search of the tracked `.xsh` files of XSH and its consumers (2026-12-24) found no other unannotated empty list bound at script level or in a script-level block, except in XSH's own tests, and 278 such exports in 93 files of Laputa (its `PKGBUILD.xsh` recipes and their tests). Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
-- **Fix with:** root-cause
-- **Effort:** L
-
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
@@ -168,3 +158,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Leave it until a script needs it: declare `error`, or pass `steady().collect()`. A fix has to carry the infallible origin of an argument to the call's constraint, which is a new iteration policy.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-635 · P3 · Two empty-list forms pass the checker and fail in lowering
+
+- **Area:** Checker · lowering
+- **Where:** the list receiver in `src/sema/check/method.rs`; local record contributions in `src/sema/check/local_inference.rs`; `verify_registered_method` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `proc f() [io] { let out = [].extend([7]); print ${out.len()} }` ends with `compact.indexed-build` (ground method has no receiver contract), and so does the statement at the top level of a script. `[].push(7)`, a declared result type (`let out: List[Int] = [].extend([7])`) and the same statement in a script-level block work. `proc f() { var x = []; x += [{a: 1, b: null}]; x += [{a: 1, b: 2}]; let n = x.len() }` ends with `compact.indexed-build` (ground producer value disagrees with its checked contract); outside a function the checker refuses the null with `check.type-mismatch`, expected Int, found Null.
+- **Recommendation:** `checked_fresh_collection_method_receiver` derives the receiver of a call without a declared result only for `push`; derive it for `extend` in the same way. Give the second case the type mismatch that the script route reports.
+- **Fix with:** root-cause
+- **Effort:** S

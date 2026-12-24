@@ -2009,7 +2009,10 @@ type that later writes, arguments, and returns in the same function resolve,
 including writes in branches and loops. Fresh empty lists nested in a local
 record or list initializer follow the same rule, including a record whose leading
 spread has a record type the checker is still inferring. Each surviving empty list has
-one element type across all writers. A closed record written before a
+one element type across all writers. An empty list bound outside functions
+follows the same rule across the whole script, including the functions that
+write it, unless it is exported: an importer's contract fixes the type of an
+export. A closed record written before a
 projection fixes the element's full shape, retaining nested `Any` fields.
 A discarded empty list or `map.empty()`,
 or such a field replaced by a later record spread, contributes no unresolved
