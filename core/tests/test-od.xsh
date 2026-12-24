@@ -23,6 +23,31 @@ test test_od_default_and_byte_formats { |ctx|
   assert invoke(ctx, ["-An", "-c"], b"a\n\xff")?.stdout == b"   a  \\n 377\n"
 }
 
+test test_od_ascii_trailer_covers_all_byte_values { |ctx|
+  let input = bytes.from_ints([byte for byte in range(256)])?
+  let result = invoke(ctx, ["-An", "-v", "-w32", "-tx1z"], input)?
+  assert result.status == 0
+  assert result.stderr == ""
+  let lines = (result.stdout.utf8() ?? "").lines().collect()
+  let dots = ">................................<"
+  let expected = [
+    dots,
+    r"""> !"#$%&'()*+,-./0123456789:;<=>?<""",
+    r""">@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_<""",
+    r""">`abcdefghijklmnopqrstuvwxyz{|}~.<""",
+    dots, dots, dots, dots,
+  ]
+  assert lines.len() == expected.len()
+  for index in range(lines.len()) {
+    assert lines[index].ends_with(expected[index]), lines[index]
+  }
+
+  let partial = invoke(ctx, ["-An", "-tx1z", "-w8"], b"\x1f\x20\x21\x7e\x7f\x80\xff\x00a\n")?
+  assert partial.status == 0
+  assert partial.stderr == ""
+  assert partial.stdout == b" 1f 20 21 7e 7f 80 ff 00  >. !~....<\n 61 0a                    >a.<\n"
+}
+
 test test_od_preserves_raw_file_operands { |ctx|
   let root = test.temp_dir(ctx, name: "od-raw-operands")?
   let raw = bytes.concat([root.bytes(), b"/file\xff"]) as Path
