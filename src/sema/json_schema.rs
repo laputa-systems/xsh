@@ -134,7 +134,7 @@ fn keywords(ty: &Type, enums: &PreparedWireEnums) -> Result<Keywords, NoJsonForm
         | Type::TcpListener
         | Type::TcpConnection
         | Type::UdpSocket
-        | Type::HttpStream
+        | Type::HttpStream| Type::Http2Connection
         | Type::Unit
         | Type::Callable(_)
         | Type::SchemeCallable(_) => return Err(unsupported()),

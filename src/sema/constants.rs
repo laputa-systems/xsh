@@ -4625,6 +4625,7 @@ enum ValueClass {
     TcpConnection,
     UdpSocket,
     HttpStream,
+    Http2Connection,
     SshSession,
     SqliteDb,
 }
@@ -4684,6 +4685,7 @@ fn value_classes(ty: &Type) -> Option<Vec<ValueClass>> {
         Type::TcpConnection => ValueClass::TcpConnection,
         Type::UdpSocket => ValueClass::UdpSocket,
         Type::HttpStream => ValueClass::HttpStream,
+        Type::Http2Connection => ValueClass::Http2Connection,
         Type::SshSession => ValueClass::SshSession,
         Type::SqliteDb => ValueClass::SqliteDb,
         Type::EnvPathList => ValueClass::EnvPathList,

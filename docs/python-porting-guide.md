@@ -392,6 +392,7 @@ the pinned test image, the util-linux ones inside private namespaces.
   use `linux.socket` and `linux.sendto` with `rights:`.
   `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
   `tls_connect` starts TLS on a connection that a protocol opened in the clear.
+  `http2_client` and `http2_server` then speak HTTP/2 on it, for streaming and gRPC.
   Probe a TLS peer with `net.request` and `ca_certificate:`, not with a second
   Python process.
 - **Set a process name by executing a link.** `prctl(PR_SET_NAME)` has no XSH

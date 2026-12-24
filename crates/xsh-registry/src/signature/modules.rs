@@ -1255,6 +1255,7 @@ fn net_module() -> ModuleSig {
                     default_param("writable", Type::List(Box::new(Type::TcpConnection))),
                     default_param("listeners", Type::List(Box::new(Type::TcpListener))),
                     default_param("timeout", Type::Duration),
+                    default_param("http2", Type::List(Box::new(Type::Http2Connection))),
                 ],
                 net_result(crate::records::net_ready_type()),
                 false,

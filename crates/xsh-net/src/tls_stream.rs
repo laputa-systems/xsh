@@ -30,8 +30,9 @@ impl TlsServerCredentials {
     /// the leaf. A file that cannot be read, holds no usable item, or a key
     /// that does not match the leaf fails with `net-credentials`. `version`
     /// limits the handshake to one protocol version; without it the client
-    /// chooses between TLS 1.2 and TLS 1.3.
-    pub fn load(cert_chain: &Path, key: &Path, version: Option<TlsVersion>) -> NetResult<Self> {
+    /// chooses between TLS 1.2 and TLS 1.3. `alpn` are the application
+    /// protocols to agree on one of, most wanted first.
+    pub fn load(cert_chain: &Path, key: &Path, version: Option<TlsVersion>, alpn: Vec<Vec<u8>>) -> NetResult<Self> {
         graviola_cpu::require().map_err(hardware_error)?;
         let chain = CertificateDer::pem_slice_iter(&read_pem(cert_chain)?)
             .collect::<Result<Vec<_>, _>>()
@@ -60,6 +61,7 @@ impl TlsServerCredentials {
         // Every handshake builds its own configuration, so no ticket could
         // ever be redeemed, and unread tickets make a closing client reset.
         config.send_tls13_tickets = 0;
+        config.alpn_protocols = alpn;
         Ok(Self(Arc::new(config)))
     }
 
@@ -83,7 +85,7 @@ pub struct TlsClientTrust {
 /// Takes the client side of `socket`, which must be nonblocking and connected
 /// to the server that `server_name`, a host name or an IP address, identifies.
 /// Certificates are checked as for an HTTPS request.
-pub fn tls_connect(socket: TcpStream, server_name: &str, trust: TlsClientTrust) -> NetResult<TlsStream> {
+pub fn tls_connect(socket: TcpStream, server_name: &str, trust: TlsClientTrust, alpn: Vec<Vec<u8>>) -> NetResult<TlsStream> {
     let name = ServerName::try_from(server_name.to_string())
         .map_err(|error| NetError::new("net-tls", format!("{server_name}: {error}")))?;
     let key = NetAgentKey {
@@ -99,6 +101,7 @@ pub fn tls_connect(socket: TcpStream, server_name: &str, trust: TlsClientTrust) 
     guard.check()?;
     // Every session builds its own configuration, so no ticket could be used.
     config.resumption = Resumption::disabled();
+    config.alpn_protocols = alpn;
     let connection = ClientConnection::new(Arc::new(config), name)
         .map_err(|error| NetError::new("net-tls", error.to_string()))?;
     Ok(TlsStream { connection: connection.into(), socket, write_closed: false })
@@ -166,6 +169,11 @@ impl Write for SendOnly<'_> {
 impl TlsStream {
     pub fn socket(&self) -> &TcpStream {
         &self.socket
+    }
+
+    /// The application protocol the handshake agreed on.
+    pub fn alpn(&self) -> Option<&[u8]> {
+        self.connection.alpn_protocol()
     }
 
     /// Advances the handshake. A peer that leaves before it ends fails with
@@ -341,7 +349,7 @@ mod tests {
         });
         let (socket, _) = listener.accept().unwrap();
         socket.set_nonblocking(true).unwrap();
-        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key"), version).unwrap();
+        let credentials = TlsServerCredentials::load(&fixture("leaf.pem"), &fixture("leaf.key"), version, Vec::new()).unwrap();
         let mut server = credentials.accept(socket).unwrap();
         while server.handshake().unwrap() != TlsStep::Done(()) {
             thread::yield_now();

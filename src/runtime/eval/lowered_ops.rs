@@ -1273,7 +1273,7 @@ impl NetEndpoint {
     pub(super) fn field(&self, name: &str) -> Option<LoweredValue> {
         let (address, part) = match self {
             Self::TcpListener { local, .. } | Self::UdpSocket { local } => (local, name),
-            Self::TcpConnection { local, peer } => match name.split_once('_')? {
+            Self::TcpConnection { local, peer } | Self::Http2Connection { local, peer } => match name.split_once('_')? {
                 ("local", part) => (local, part),
                 ("peer", part) => (peer, part),
                 _ => return None,
@@ -1294,6 +1294,7 @@ fn socket_lowered_type(endpoint: &NetEndpoint) -> LoweredType {
         NetEndpoint::TcpConnection { .. } => LoweredType::TcpConnection,
         NetEndpoint::UdpSocket { .. } => LoweredType::UdpSocket,
         NetEndpoint::HttpStream { .. } => LoweredType::HttpStream,
+        NetEndpoint::Http2Connection { .. } => LoweredType::Http2Connection,
     }
 }
 
@@ -1323,6 +1324,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::TcpConnection => "TcpConnection",
         LoweredType::UdpSocket => "UdpSocket",
         LoweredType::HttpStream => "HttpStream",
+        LoweredType::Http2Connection => "Http2Connection",
         LoweredType::Stream => "Stream",
         LoweredType::Function(kind) => kind.value_type_name(),
         LoweredType::SchemeCallable => "callable",
@@ -1776,7 +1778,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
             | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
-            | Domain::ProcessHandle
+            | Domain::Http2Connection | Domain::ProcessHandle
     )
 }
 

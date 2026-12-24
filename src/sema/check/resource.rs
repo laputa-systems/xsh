@@ -378,6 +378,7 @@ impl Analyzer<'_> {
             Type::TcpConnection => ManagedResource::TcpConnection,
             Type::UdpSocket => ManagedResource::UdpSocket,
             Type::HttpStream => ManagedResource::HttpStream,
+            Type::Http2Connection => ManagedResource::Http2Connection,
             _ => return None,
         };
         if resource == ManagedResource::Stream {
@@ -794,8 +795,11 @@ impl Analyzer<'_> {
                 {
                     let id = self.checker.resolved_bindings.expressions.get(&base).copied()?;
                     let kind = locals.get(&id)?;
-                    let op = ResourceConsumption::Operation(api.sig.op);
-                    if kind.rule().consuming.contains(&op) {
+                    let op = api.sig.op;
+                    if kind.rule().consuming.iter().any(|consumption| {
+                        matches!(consumption, ResourceConsumption::Operation(consuming)
+                            | ResourceConsumption::Conversion(consuming) if *consuming == op)
+                    }) {
                         Some((id, self.program.arena.expr_span(base)))
                     } else {
                         None

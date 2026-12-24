@@ -1,9 +1,13 @@
-//! Payload-free enums that standard modules declare for their closed option sets.
+//! Enums that standard modules declare: closed option sets, and events whose
+//! variants each carry one record.
 //!
 //! A variant is selected only by its target-typed spelling (`.Tar`): the
 //! expected type is the parameter, record field or comparison operand that
 //! names the enum. Variants are never bare names or module members, so two
 //! enums may share a variant name without a collision.
+
+use crate::records;
+use crate::types::Type;
 
 pub struct BuiltinEnum {
     pub name: &'static str,
@@ -15,14 +19,19 @@ pub struct BuiltinVariant {
     pub name: &'static str,
     pub summary: &'static str,
     pub wire: Option<&'static str>,
+    pub payload: Option<fn() -> Type>,
 }
 
 const fn variant(name: &'static str, summary: &'static str) -> BuiltinVariant {
-    BuiltinVariant { name, summary, wire: None }
+    BuiltinVariant { name, summary, wire: None, payload: None }
 }
 
 const fn wired_variant(name: &'static str, wire: &'static str, summary: &'static str) -> BuiltinVariant {
-    BuiltinVariant { name, summary, wire: Some(wire) }
+    BuiltinVariant { name, summary, wire: Some(wire), payload: None }
+}
+
+const fn event(name: &'static str, payload: fn() -> Type, summary: &'static str) -> BuiltinVariant {
+    BuiltinVariant { name, summary, wire: None, payload: Some(payload) }
 }
 
 pub const ARCHIVE_FORMAT: &str = "archive.Format";
@@ -39,6 +48,7 @@ pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
 pub const NET_SHUTDOWN: &str = "net.Shutdown";
 pub const NET_TLS_VERSION: &str = "net.TlsVersion";
+pub const NET_HTTP2_EVENT: &str = "net.Http2Event";
 
 static BUILTIN_ENUMS: &[BuiltinEnum] = &[
     BuiltinEnum {
@@ -64,6 +74,19 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
         variants: &[
             variant("Tls12", "TLS 1.2 only."),
             variant("Tls13", "TLS 1.3 only."),
+        ],
+    },
+    BuiltinEnum {
+        name: NET_HTTP2_EVENT,
+        summary: "What an HTTP/2 peer did, in the order it did it on each stream.",
+        variants: &[
+            event("Request", records::http2_request_type, "A client opened the stream id. end is true when the request has no body."),
+            event("Response", records::http2_response_type, "The final answer to a request; interim 1xx answers are skipped. end is true when it has no body or trailers."),
+            event("Data", records::http2_data_type, "Part of a body. end is true for the last part, which may be empty."),
+            event("Trailers", records::http2_trailers_type, "The headers after a body, always the peer's last word on the stream."),
+            event("Reset", records::http2_reset_type, "The stream ended early and takes no more calls. code is the peer's HTTP/2 error code; 7 (REFUSED_STREAM) means the peer never handled it, so it is safe to send again."),
+            event("Writable", records::http2_writable_type, "A stream whose send_some took less than it was given takes more now."),
+            event("Closed", records::http2_closed_type, "The connection ended; no event follows. code is the HTTP/2 error code it ended with, 0 for a normal end."),
         ],
     },
     BuiltinEnum {
