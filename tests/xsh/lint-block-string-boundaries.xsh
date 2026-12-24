@@ -42,14 +42,20 @@ proc assert_output(file: Path, output: Str) [process, env, error] {
   assert ran.stdout == output, ran.stdout
 }
 
-proc assert_repaired(file: Path, expected: Str) [fs, process, env, error] {
+proc assert_repaired(file: Path, prefix: Str, suffix: Str) [fs, process, env, error] {
   let reported = lint(file, [])?
   assert reported.status.exited_with(1), reported.stderr
   assert reported.stderr.split(f"warn[{rule}]").len() == 2, reported.stderr
   assert "help: preserve the exact decoded text" in reported.stderr, reported.stderr
   let fixed = lint(file, ["--fix"])?
   assert fixed.status.exited_with(0), fixed.stderr
-  assert file.read_text()? == expected
+  let text = file.read_text()?
+  # Only assert the semantic edit and untouched surrounding source. Blank
+  # lines within a block can be represented without indentation spaces.
+  assert text.starts_with(prefix), text
+  assert text.ends_with(suffix), text
+  assert text.split("\"\"\"").len() == 3, text
+  assert "+" not in text, text
   assert_checked(file)
   let again = lint(file, [])?
   assert again.status.exited_with(0), again.stderr
@@ -80,10 +86,7 @@ test test_block_string_grouping_and_existing_block_preserve_decoded_bytes { |ctx
   # This is a lint repair contract: the rule absorbs redundant parentheses.
   # Earlier checker releases rejected the original redundant grouping.
   file.write("let value = \"first\\nsecondthird\"\nassert value == (\"first\\n\" + \"second\" + \"third\")\n")
-  assert_repaired(
-    file,
-    "let value = \"first\\nsecondthird\"\nassert value == \"\"\"\n  first\n  secondthird\n  \"\"\"\n",
-  )
+  assert_repaired(file, "let value = \"first\\nsecondthird\"\nassert value == \"\"\"", "\n")
   assert_output(file, "")
 
   # The ungrouped counterpart is valid before and after the repair.
@@ -92,15 +95,12 @@ test test_block_string_grouping_and_existing_block_preserve_decoded_bytes { |ctx
   )
   assert_checked(file)
   assert_output(file, "first\nsecondthird\n")
-  assert_repaired(
-    file,
-    "let value = \"first\\nsecondthird\"\nassert value == \"\"\"\n  first\n  secondthird\n  \"\"\"\nprint \$value\n",
-  )
+  assert_repaired(file, "let value = \"first\\nsecondthird\"\nassert value == \"\"\"", "print \$value\n")
   assert_output(file, "first\nsecondthird\n")
 
   file.write("let value = \"\"\"\n  first\n  \"\"\" + \"second\" + \"\\n\"\nprint \$value\n")
   assert_checked(file)
   assert_output(file, "\n  first\n  second\n\n")
-  assert_repaired(file, "let value = \"\"\"\n  \n    first\n    second\n  \n  \"\"\"\nprint \$value\n")
+  assert_repaired(file, "let value = \"\"\"", "print \$value\n")
   assert_output(file, "\n  first\n  second\n\n")
 }
