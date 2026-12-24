@@ -2,6 +2,7 @@
 
 XSH is a standalone statically checked systems language, toolchain, and core command collection. Its broader purpose is to unify programmable userspace: builds, configuration, services, system operations, developer tools and agent integrations around typed values and legible effects. Read [the stack and vision](docs/stack.md) for the architecture, real consumers and boundaries.
 
+Agents using XSH in another project can start with the [XSH skill](skills/xsh/SKILL.md).
 Read the [XSH Charter](docs/charter.md) before design or priority decisions.
 
 For fleet-owned work, read the [Fleet Creed](https://github.com/laputa-systems/stuff/blob/main/docs/charter.md):

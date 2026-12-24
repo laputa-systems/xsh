@@ -37,6 +37,7 @@ export const policy = Policy(
     "formal/SPEC-PLAN.md",
     "docs/ARCHITECTURE.md",
     "docs/DESIGN.md",
+    "docs/demos.md",
     "docs/DEVELOPMENT.md",
     "docs/PERFORMANCE-INFERENCE.md",
     "docs/RELENG.md",
