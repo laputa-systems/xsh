@@ -569,3 +569,66 @@ let observed = receiver()?.replace(...options())
 """, status: 2)?
   assert "check.named-spread" in output.stderr
 }
+
+test test_guarded_result_receiver_of_every_kind_precedes_named_arguments { |ctx|
+  let root = test.temp_dir(ctx, name: "guarded-receiver-kinds")?
+  fp"{root}/plug.xsh".write("""##! Plugin.
+## Unary callable.
+export type Run = pure(value: Int) -> Int
+## Returns its argument.
+export pure keep(value: Int) -> Int { value }
+## Holds a callable value.
+export let hold: Run = keep
+""")
+  let template = r"""use plug
+type Row = {name: Str}
+type Run = pure(value: Int) -> Int
+type Pair = pure(value: Int, extra: Int) -> Int
+type Actions = {run: Run, pair: Pair}
+type Plugin = module { export pure keep(value: Int) -> Int }
+type Valued = module { export let hold: Run }
+error Local = Bad(message: Str)
+var trace = ""
+pure twice(value: Int) -> Int { value * 2 }
+pure both(value: Int, extra: Int) -> Int { value + extra }
+proc arg() -> ARGUMENT { trace = trace + "a"; VALUE }
+proc source(ok: Bool) -> Result[PAYLOAD] {
+  trace = trace + "r"
+  if !ok { return Err(Local.Bad("base failed")) }
+  PRESENT
+}
+proc selected(ok: Bool) -> Result[Str] { let _ = source(ok)?.CALL; "done" }
+let _ = selected(true)
+print $trace
+trace = ""
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""
+  let cases = [
+    {name: "list-join", payload: "List[Str]", present: "[\"x\", \"y\"]", call: "join(separator: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "list-push", payload: "List[Str]", present: "[\"x\", \"y\"]", call: "push(item: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "nonempty", payload: "NonEmpty[Str]", present: "let some: NonEmpty[Str] = [\"x\"]\n  some", call: "push(item: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "map-get", payload: "Map[Str, Int]", present: "{[\"k\"]: 1}", call: "get(key: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "map-remove", payload: "Map[Str, Int]", present: "{[\"k\"]: 1}", call: "remove(key: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "set-add", payload: "Set[Str]", present: "[\"x\"].to_set()", call: "add(item: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "record-get", payload: "Row", present: "{name: \"x\"}", call: "get(field: arg())", argument: "Str", value: "\"name\"", trace: "ra"},
+    {name: "record-callable", payload: "Actions", present: "{run: twice, pair: both}", call: "run(value: arg())", argument: "Int", value: "4", trace: "ra"},
+    {name: "callable-field-typed", payload: "Actions", present: "{run: twice, pair: both}", call: "pair(value: arg(), extra: 1)", argument: "Int", value: "4", trace: "ra"},
+    {name: "fs-root", payload: "FsRoot", present: "fs.tempdir()?", call: "exists(path: arg())", argument: "RelPath", value: "p\"data\"", trace: "ra"},
+    {name: "fs-tree", payload: "FsTree", present: "fs.scan(p\"ROOT\")?", call: "children(id: 0, by: arg())", argument: "Str", value: "\"name\"", trace: "ra"},
+    {name: "sqlite", payload: "SqliteDb", present: "sqlite.open(p\"ROOT/rows.db\")?", call: "query(sql: arg())", argument: "Str", value: "\"select 1\"", trace: "ra"},
+    {name: "udp", payload: "UdpSocket", present: "net.udp_bind(\"127.0.0.1\", 0)?", call: "recv_from(timeout: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "tcp-listener", payload: "TcpListener", present: "net.listen(\"127.0.0.1\", 0)?", call: "accept(timeout: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "tcp", payload: "TcpConnection", present: "Err(Local.Bad(\"not reachable here\"))", call: "recv(max_bytes: arg())", argument: "Int", value: "1", trace: "r"},
+    {name: "http", payload: "HttpStream", present: "Err(Local.Bad(\"not reachable here\"))", call: "read(max_bytes: arg())", argument: "Int", value: "1", trace: "r"},
+    {name: "process", payload: "ProcessHandle", present: "spawn run \"sleep\" \"5\"", call: "cancel(kill_after: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "status", payload: "Status", present: "run.status \"true\"", call: "exited_with(code: arg())", argument: "Int", value: "0", trace: "ra"},
+    {name: "module", payload: "Plugin", present: "plug", call: "keep(value: arg())", argument: "Int", value: "4", trace: "ra"},
+    {name: "module-value", payload: "Valued", present: "plug", call: "hold(value: arg())", argument: "Int", value: "4", trace: "ra"},
+  ]
+  for {name, payload, present, call, argument, value, trace} in cases {
+    let source = template.replace(from: "PAYLOAD", with: payload).replace(from: "PRESENT", with: present).replace(from: "CALL", with: call).replace(from: "ARGUMENT", with: argument).replace(from: "VALUE", with: value).replace(from: "ROOT", with: f"{root}")
+    let output = test.expect(ctx, source, status: 0, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+    assert output.stdout == f"{trace}\nr\n", f"{name}: {output.stdout}"
+  }
+}

@@ -44,7 +44,11 @@ pub(super) fn verify(
             if caller.is_some() || checked_expression_type_id(store, value.raw()).is_some()
                 || checked_expression_type_id(store, instruction as u32).is_some()
             { return Err(invalid()); }
-            Some(producer_proof.static_module_initializer_contract(instruction)?.ok_or_else(invalid)?)
+            let contract = match producer_proof.static_module_initializer_contract(instruction)? {
+                Some(contract) => Some(contract),
+                None => producer_proof.static_module_argument_contract(instruction)?,
+            };
+            Some(contract.ok_or_else(invalid)?)
         } else {
             if !body_types_equal(&actual(value.raw(), &mut budget)?, &source)
                 || !body_types_equal(&actual(instruction as u32, &mut budget)?, &destination)

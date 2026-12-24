@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 620
+Next: 623
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -109,6 +109,28 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Reject a `try` block whose last expression is an unpropagated Result, and offer two exact forms: `try { failing()? }` or `failing()`. Check the repository for deliberate uses first. Cover it in `tests/xsh/mistakes.xsh`.
 - **Fix with:** design
 - **Effort:** S
+
+### XSH-620 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
+
+- **Area:** Checker
+- **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
+- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
+
+  ```xsh
+  export pure text(entry, key)  {
+    let value = entry.get(key)?.require(Str)?
+    guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
+    value
+  }
+  export pure optional_text(entry, key)  {
+    return Ok(text(entry, key)?) when key in entry
+    null
+  }
+  ```
+
+- **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
+- **Fix with:** root-cause
+- **Effort:** M
 
 ### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
 
@@ -521,13 +543,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** direct
 - **Effort:** S
 
-### XSH-619 · P3 · A command plan cannot be captured or bounded
+### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
 - **Area:** Processes, stdlib
-- **Where:** `run.capture` and `process.command_argv`, `process.run` in `src/runtime/process.rs` and `src/runtime/stdlib/module_process.rs`
-- **Problem:** `run.capture` returns a child's output but fixes the limit at 16 MiB per stream and cannot start the child from an empty environment. A plan can (`env_clear: true`), but `process.run` only sends its output to a file. The caller who needs both, `tools/swarm/src/host_git.xsh` in usr, runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. That glue is why its Git calls stay out of `stdlib.git`.
-- **Recommendation:** Add `process.capture(plan: Command, max_output: Int = 16 MiB, address_space: Int? = null)`, which returns `Result[{status: Status, stdout: Bytes, stderr: Bytes}, ProcessError]`. The limit is per stream. A stream over it kills the child's process group, reaps the child and fails with `CaptureLimit`. `address_space` sets `RLIMIT_AS` in the child before it starts the program; macOS does not enforce that limit, so a value there is refused rather than ignored. State the remaining hole in the documentation: a descendant that leaves the process group is not killed. Then give `stdlib.git` a call for untrusted repositories and move `host_git.xsh` to it. Starts after the `fix/fifo-waits` branch (XSH-461) merges, because that branch rewrites the same files.
-- **Fix with:** lifecycle-concurrency
+- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
+- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
+- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
+- **Fix with:** direct
 - **Effort:** M
 
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
@@ -706,20 +728,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-612 · P3 · Four calls through a stored function or a module contract are refused at load
+### XSH-612 · P3 · Three calls through a stored function are refused at load
 
 - **Area:** Verifier, checker
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
-- **Problem:** In the first program, `wg.xsh` holds `export pure wrap(x) { x }`. The last form is limited to `main`, whose arguments a splice may supply.
-
-  Refused with `ground producer value disagrees with its checked contract`:
-
-  ```xsh
-  use wg
-  type C = module { export pure wrap(x: Int) -> Int }
-  pure need(m: C) -> Int { m.wrap(1) }
-  print ${need(wg)}
-  ```
+- **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
 
   Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
 
@@ -752,30 +765,9 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   start(@names)
   ```
 
-- **Recommendation:** Materialize a generic export for a module contract passed as an argument, as an annotated `let` does. Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-615 · P3 · `json.write_lines` of a typed list as the last line of a `tempdir` block is refused at load
-
-- **Area:** Verifier
-- **Where:** native calls in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** The loader reports `ground native operation arguments have no matching contract`. `core/tests/data/findutils/regen.xsh` does not load for this reason. The call loads outside the block.
-
-  ```xsh
-  type Row = {name: Str}
-  proc go() {
-    tempdir work {
-      let records: List[Row] = []
-      json.write_lines(p"/dev/null", records)?
-    }
-  }
-  go()
-  ```
-
-- **Recommendation:** Check the arguments of a block's tail call as those of a call statement. Keep a forged-IR test beside each fix so the verifier does not get weaker.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
 
@@ -785,6 +777,39 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-621 · P3 · Six forms in an unannotated body are refused at load
+
+- **Area:** Lowering
+- **Where:** `lower_scheme_*` in `src/runtime/eval/lower.rs`
+- **Problem:** The checker accepts these bodies and the loader refuses them. The same bodies load when the parameters are annotated.
+
+  ```xsh
+  proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+  ```
+
+  ```xsh
+  enum Choice { Text(Str), Count(Int) }
+  pure make(value) { let _ = value; Text("a") }
+  ```
+
+  ```xsh
+  proc inspect(tag, closed) -> Result[Unit] { closed }
+  ```
+
+  The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
+- **Recommendation:** Lower each form as the annotated body does. Refuse one in the checker, with the missing annotation named, only where that is not possible.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-622 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
+
+- **Area:** Checker, verifier
+- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`, `materializations.rs` in `src/runtime/eval/indexed/full/verify_schemes`
+- **Problem:** With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts each of these and the loader refuses it with `ground producer value disagrees with its checked contract` or `value materialization has incomplete or inconsistent owned evidence`: `let r: List[C] = [wg]`, `var m: C = wg`, `pure get() -> C { wg }`, a default `m: C = wg`, a branch of `let m: C = if ready { wg } else { wg }`, a `C?` parameter, named arguments out of order (`need(k: 5, m: wg)`), and an argument inside an unannotated function. A contract whose entry names a type with a default or a refinement, such as `kinds.Port` with `port: Int = 80`, is refused in every position.
+- **Recommendation:** Decide which positions convert a module for its contract, and refuse the rest in the checker with a message that names the generic export. Take the expected contract in the verifier from the declaration that receives the value, as for an argument.
+- **Fix with:** architect
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
@@ -1058,4 +1083,3 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
 - **Fix with:** design
 - **Effort:** S
-

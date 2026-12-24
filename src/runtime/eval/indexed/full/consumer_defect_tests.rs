@@ -76,6 +76,26 @@ fn a_named_argument_passed_without_a_slot_still_needs_its_contract() {
     assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "ground list producer has no item contract");
 }
 
+#[test]
+fn json_write_lines_at_the_end_of_a_block_reads_a_typed_list_only() {
+    let program = checked_program(
+        "typed-lines-tail.xsh",
+        "proc save(rows: List[Int]) {\n\
+           tempdir work { json.write_lines(p\"/dev/null\", rows)? }\n\
+         }\nsave([1, 2])\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "save");
+    for forged_type in [Type::Str, Type::Map(Box::new(Type::Str), Box::new(Type::Int))] {
+        let forged = reissued(&program, owner, |callable| callable.params[0].ty = forged_type.clone());
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "ground native operation arguments have no matching contract",
+            "{forged_type}",
+        );
+    }
+}
+
 fn instruction_with_tag(program: &FullProgram, owner: usize, tag: FullTag, nth: usize) -> usize {
     function_view_decoder(&program.store, owner)
         .instruction_range

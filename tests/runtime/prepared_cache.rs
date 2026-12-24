@@ -211,6 +211,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("create fixture directory");
+        std::fs::write(root.path().join("xsht-config.ini"), "module_path = .\n").expect("write project config");
         std::fs::write(root.path().join("helper.xsh"), HELPER).expect("write helper module");
         std::fs::write(root.path().join("plugin.xsh"), PLUGIN).expect("write plugin module");
         Self { root }

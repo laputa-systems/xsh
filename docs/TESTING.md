@@ -494,6 +494,11 @@ Start `cargo dev test macos --ci` from a session that does not ignore SIGINT
 or SIGTERM (not under `nohup … &`): XSH keeps an inherited ignored signal, so
 the signal-cancellation tests then cannot cancel and leak their fixtures.
 
+A gate run has a fixed runtime budget per tier, so it needs a quiet host: at a load
+average of 90 one run finished 17 of 52 cases before the budget expired.
+Before handing off a runtime change, run the whole library suite rather than
+name filters, and `xsht lint`; filtered runs let failures reach master.
+
 ### Native macOS qualification
 
 Run the native corpus on a macOS arm64 host with `cargo dev test xsh`, and the
@@ -520,7 +525,10 @@ SQLite's native gate passed all 20 cases with zero skips on macOS arm64 at
 [settings example](../examples/sqlite-settings.xsh) exercises commit and
 rollback against a database opened by the bundled engine.
 
-The latest complete run on m1-max (2026-11-19, `9b52f44ee`) ran 15,805
+The latest complete run (2026-12-22, macOS 27.2.1 arm64, `04a817cfc`) passed
+every Rust lane and 16,588 native tests, with 1,410 skipped and none failed.
+
+The complete run on m1-max of 2026-11-19 (`9b52f44ee`) ran 15,805
 tests: 14,479 passed, 1,320 skipped with named limitations, and 6 failed. The
 host was shared, with a load average above 20 throughout. The tty, sparse-copy,
 numfmt and sort cases were fixed or pass when rerun alone; rerun alone, the dhcp-client renewal
@@ -1217,10 +1225,15 @@ when a recorded file is stale. To add a section, add its cases, a checker in
 soundness` runs the fixed seed set. `make fuzz` explores fresh seeds and saves
 reproducers under `target/fuzz/`. A failure prints a minimized program.
 
+A seed picks its corpus file by index, so adding or removing a small `.xsh` file
+can move a seed onto another file and expose a defect that is older than the change.
+
 The fixed-seed run is the Scenario case `test-soundness`. No path selects it
 automatically. `cargo dev gate --plan PATH...` lists it as an available scenario
 for checker, lowering, runtime and syntax changes, and
-`cargo dev gate --case test-soundness` runs it.
+`cargo dev gate --case test-soundness` runs it. Run it for each integration batch
+that changes the checker, lowering or runtime: the Change tier alone let such a
+failure reach master.
 
 ## Route differential
 
@@ -1685,6 +1698,13 @@ For the core text workloads, `xsh dev/performance/cli/core_bench.xsh -- --compar
 
 For profile overhead, `xsh dev/performance/profile_bench.xsh -- --xsh XSH --xsht XSHT --repeats 5 --json RESULTS` runs the frozen registry and core cases. Add `--laputa ROOT` for the PM cases. Use a clean Laputa worktree so effect checks do not scan unrelated build outputs. `--list` lists cases, and repeat `--case NAME` to select them. Reports contain the first pair, measured pairs, medians, ranges and attribution status. Both commands validate output and working-directory effects for every run. Comparator reports record executable paths, Python version and locale. A native command whose output differs from the frozen oracle fails the run.
 
+Instruction counts from the verification build are not shipping results: link-time
+optimization already removes part of what an inlining change saves (one measured
+2.55% there and 0.63% on the shipping build). Measure every frozen row, not a
+selection: a 13-row subset hid a 2.3% JSON regression. Compare allocator peaks
+rather than peak RSS for retention probes, since RSS moves with the binary's
+page-cache state.
+
 ### Benchmark coverage and limitations
 
 | Outcome | Workload and oracle | Metric and attribution |
@@ -1938,5 +1958,8 @@ publishes that layout, replaces the placeholder with the published index digest,
 and updates the second line with `sha256sum Dockerfile.test`. Do not repin
 the Dockerfile hash to an image built from different contents. The image digest
 fixes the installed Alpine packages. A rebuild can resolve newer package revisions.
+A rootless executor on the VFS storage driver ran out of space unpacking this
+image. Use a host that already has the image rather than retry the pull or replace
+the pin.
 For local troubleshooting, `XSH_TEST_IMAGE` selects an already loaded image;
 `XSH_TEST_IMAGE_BUILD=1` explicitly builds a local image.
