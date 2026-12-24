@@ -821,15 +821,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-324 · P4 · The module image tail still stores tag variants and error families nothing reads
-
-- **Area:** Prepared cache
-- **Where:** `ModuleImageTail` in `src/runtime/eval/indexed/full/program_image/module_tail.rs`
-- **Problem:** Since lane 87 a warm hit derives the interface from the verified program and the parsed source; the tail's two remaining fields, `tag_variants` and `error_families`, are written and decoded but have no reader that affects a result (lane 87's report, 2026-12-06).
-- **Recommendation:** Confirm there is no reader, delete the tail and its codec, and bump the module image magic. Cache bytes and decode instructions should fall slightly; the oracle sweeps cold and warm must stay clean.
-- **Fix with:** delete
-- **Effort:** S
-
 ### XSH-329 · P4 · A main program image's schema content identities are checked only against the same image, not against source
 
 - **Area:** Prepared cache, IR verifier

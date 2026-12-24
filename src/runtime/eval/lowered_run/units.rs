@@ -293,7 +293,7 @@ impl<'a> Units<'a> {
             .collect::<Option<Vec<_>>>()?;
         let entry = self.cache.map(|cache| cache.unit_entry(&key, digests.clone()));
         if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_unit_image().ok())
-            && let Ok((program, _)) = decode_verified_module_image(&bytes, Arc::clone(&unit_sources), &digests, self.owner.clone(), &layout)
+            && let Ok(program) = decode_verified_module_image(&bytes, Arc::clone(&unit_sources), &digests, self.owner.clone(), &layout)
             && let Some((unit, true)) = self.finish(key, module, program, Origin::Image, self.resolver(self.module_imports(module), checked))
         {
             self.lookups.borrow_mut().push(UnitLookup::Hit);
@@ -329,7 +329,7 @@ impl<'a> Units<'a> {
         };
         let store = match &entry {
             Some(_) if !held => Store::Declined,
-            Some(entry) => match encode_module_image(&unit.program, &digests, Arc::clone(&layout), None) {
+            Some(entry) => match encode_module_image(&unit.program, &digests, Arc::clone(&layout)) {
                 Ok(bytes) if entry.store_unit_image(&bytes) => Store::Stored,
                 Ok(_) => Store::Failed,
                 Err(_) => Store::Declined,
