@@ -247,9 +247,9 @@ objects with distinct owners and modes. Running only as root does not execute
 these cases.
 
 The coordinator owns private namespaces, mounts, and the shared keeper process
-API. This lane's `keeper.py` uses Python ctypes to create the six resource
-classes, seed activity, set ownership and modes, hold the creator alive, and
-remove only registered IDs and names. It performs permission-checked
+API. The `ipc-keeper` mode of `xsh-test-helper` creates the six resource
+classes, seeds activity, sets ownership and modes, holds the creator alive, and
+removes only registered IDs and names. It performs permission-checked
 operations, snapshots, and removal under each resource owner's effective UID.
 It reads each System V status and applies `IPC_SET` under the creator UID,
 preserving fields such as the queue byte limit while it changes owner and mode.
