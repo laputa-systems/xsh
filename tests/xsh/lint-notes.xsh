@@ -81,3 +81,111 @@ print describe({draft: ""}, "draft")
   assert quiet.status.exited_with(0), quiet.stderr
   assert "lint.empty-sentinel" not in quiet.stderr, quiet.stderr
 }
+
+
+proc assert_poll_fixture_output(ctx: TestContext, file: Path, expected: Str) [process, env, error] {
+  let xsh = ctx.xsh_bin
+  for forced in [false, true] {
+    let output = if forced {
+      run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $file
+    } else {
+      run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $file
+    }
+    assert output.status.exited_with(0), output.stderr
+    assert output.stdout == expected and output.stderr == "", output.stdout
+  }
+}
+
+test test_wait_until_note_requires_a_counter_limit_test { |ctx|
+  let dir = test.temp_dir(ctx, name: "polling-limits")?
+  let file = fp"{dir}/case.xsh"
+  let rule = "lint.prefer-wait-until"
+  for fixture in [
+    {source: r"""var active = true
+var ticks = 0
+while active {
+  time.sleep(1ms)
+  ticks += 1
+  active = false
+}
+print $ticks
+""", expected: "1\n"},
+    {source: r"""var active = true
+var ticks = 1
+while active {
+  time.sleep(1ms)
+  ticks -= 1
+  active = false
+}
+print $ticks
+""", expected: "0\n"},
+    {source: r"""var active = true
+var ticks = 0
+while active {
+  if ticks == 0 { print "first" }
+  time.sleep(1ms)
+  ticks += 1
+  active = false
+}
+print $ticks
+""", expected: "first\n1\n"},
+  ] {
+    file.write(fixture.source)
+    assert_poll_fixture_output(ctx, file, fixture.expected)
+    let linted = run.capture --text "xsht" lint --only $rule --deny-notes $file
+    assert linted.status.exited_with(0), linted.stderr
+    assert rule not in linted.stderr, linted.stderr
+  }
+
+  for fixture in [
+    {source: r"""proc settle(ready: Bool) {
+  var tries = 2
+  while tries > 0 {
+    return when ready
+    time.sleep(1ms)
+    tries -= 1
+  }
+  fail "missing"
+}
+settle(true)
+""", expected: "", hint: true},
+    {source: r"""proc settle(ready: Bool) {
+  var waited = 0
+  while ! ready {
+    if waited >= 2 { fail "missing" }
+    time.sleep(1ms)
+    waited += 1
+  }
+  print "up"
+}
+settle(true)
+""", expected: "up\n", hint: true},
+    {source: r"""var active = true
+var tries = 2
+while active and tries > 0 {
+  time.sleep(1ms)
+  tries -= 1
+}
+print $tries
+""", expected: "0\n", hint: false},
+    {source: r"""var ticks = 0
+while true {
+  break when ticks >= 2
+  time.sleep(1ms)
+  ticks += 1
+}
+print $ticks
+""", expected: "2\n", hint: false},
+  ] {
+    file.write(fixture.source)
+    assert_poll_fixture_output(ctx, file, fixture.expected)
+    let linted = run.capture --text "xsht" lint --only $rule --deny-notes $file
+    assert linted.status.exited_with(1), linted.stderr
+    assert rule in linted.stderr, linted.stderr
+    let has_hint = "help: rewrite as" in linted.stderr
+    assert has_hint == fixture.hint, linted.stderr
+    let fixed = run.capture --text "xsht" lint --fix --only $rule $file
+    assert fixed.status.exited_with(0), fixed.stderr
+    assert file.read_text()? == fixture.source
+  }
+}
