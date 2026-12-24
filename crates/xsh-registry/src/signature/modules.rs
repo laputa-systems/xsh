@@ -1417,6 +1417,10 @@ pub(in crate::signature) fn sqlite_table() -> Type {
     ]))
 }
 
+fn sqlite_steps() -> Type {
+    Type::List(Box::new(Type::List(Box::new(Type::Str))))
+}
+
 fn sqlite_module() -> ModuleSig {
     module_sig(vec![
         ("open", sig(vec![
@@ -1427,6 +1431,22 @@ fn sqlite_module() -> ModuleSig {
         ("memory", sig(vec![
             default_param("busy_timeout", Type::Duration),
         ], sqlite_result(Type::SqliteDb), false, RuntimeOp::SqliteMemory)),
+        ("rows", script_sig(vec![
+            param("db", Type::SqliteDb),
+            param("sql", Type::Str),
+            default_param("params", Type::List(Box::new(sqlite_cell(true)))),
+        ], sqlite_result(Type::List(Box::new(Type::Map(Box::new(Type::Str), Box::new(Type::Any))))), false, RuntimeOp::SqliteRows, "sqlite", "rows")),
+        ("migrate", script_sig(vec![
+            param("db", Type::SqliteDb),
+            param("steps", sqlite_steps()),
+        ], sqlite_result(Type::Unit), false, RuntimeOp::SqliteMigrate, "sqlite", "migrate")),
+        ("check", script_sig(vec![
+            param("steps", sqlite_steps()),
+            param("statements", Type::List(Box::new(Type::Record(BTreeMap::from([
+                ("sql".to_owned(), Type::Str),
+                ("params".to_owned(), Type::Int),
+            ]))))),
+        ], sqlite_result(Type::List(Box::new(Type::Str))), false, RuntimeOp::SqliteCheck, "sqlite", "check")),
     ])
 }
 

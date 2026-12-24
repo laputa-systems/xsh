@@ -1,3 +1,8 @@
+const SQLITE_STEPS = [
+  ["CREATE TABLE task (id TEXT NOT NULL, state TEXT NOT NULL)", "INSERT INTO task VALUES ('a', 'open')"],
+  ["ALTER TABLE task ADD COLUMN ended INTEGER", "INSERT INTO task VALUES ('b', 'done', 5)"],
+]
+
 type SqlTestCell = Union[Int, Float, Str, Bytes]?
 
 pure sqlite_rows(actual: List[List[SqlTestCell]], expected: List[List[SqlTestCell]]) -> Bool {
@@ -328,4 +333,184 @@ test test_sqlite_database_cannot_be_built_from_a_record { |ctx|
   assert ! forged.success
   assert "`SqliteDb` is an opaque runtime capability" in forged.stderr
   assert forged.stderr.split("err[").len() == 2, forged.stderr
+}
+
+enum SqliteTaskState: Str { Open = "open", Done = "done" }
+type SqliteTask = {id: Str, state: SqliteTaskState, ended: Int?}
+
+proc sqlite_version(db: SqliteDb) -> Result[Int] {
+  db.query("PRAGMA user_version")?.rows[0][0].require()
+}
+
+test test_sqlite_rows_become_typed_records {
+  with db = sqlite.memory()? {
+    sqlite.migrate(db, SQLITE_STEPS)
+    let tasks = sqlite.rows(db, "SELECT ended, state, id FROM task ORDER BY id")?.require(List[SqliteTask])?
+    assert tasks == [SqliteTask("a", Open, null), SqliteTask("b", Done, 5)]
+    assert sqlite.rows(db, "SELECT id FROM task WHERE id = ?", ["b"])?.len() == 1
+    assert sqlite.rows(db, "SELECT id FROM task WHERE id = ?", ["none"])?.is_empty()
+    let _ = db.execute("UPDATE task SET state = 'bogus' WHERE id = 'b'")?
+    assert sqlite.rows(db, "SELECT * FROM task")?.require(List[SqliteTask]) is Err(_)
+    assert sqlite.rows(db, "SELECT nope FROM task") is Err(.Engine {..})
+  }
+}
+
+test test_sqlite_rows_refuses_two_columns_with_one_name {
+  with db = sqlite.memory()? {
+    if let Err(.InvalidArgument {message, operation, ..}) = sqlite.rows(db, "SELECT 1 AS id, 2 AS other, 3 AS id WHERE 0") {
+      assert "\"id\"" in message
+      assert operation == "rows"
+    } else {
+      test.fail("expected SqliteError.InvalidArgument for a repeated column")
+    }
+  }
+}
+
+test test_sqlite_migrate_applies_only_the_missing_steps { |ctx|
+  let file = test.temp_dir(ctx)? / "state.sqlite"
+  with db = sqlite.open(file)? {
+    sqlite.migrate(db, SQLITE_STEPS[..1])
+    assert sqlite_version(db)? == 1
+    sqlite.migrate(db, SQLITE_STEPS)
+    assert sqlite_version(db)? == 2
+    assert ! db.in_transaction()?
+    assert db.query("SELECT id FROM task")?.rows.len() == 2
+  }
+}
+
+test test_sqlite_migrate_only_reads_a_current_database { |ctx|
+  let file = test.temp_dir(ctx)? / "state.sqlite"
+  with db = sqlite.open(file)? { sqlite.migrate(db, SQLITE_STEPS) }
+  with writer = sqlite.open(file)? {
+    writer.begin(mode: .Immediate)
+    with db = sqlite.open(file, busy_timeout: 0ms)? {
+      sqlite.migrate(db, SQLITE_STEPS)
+      assert sqlite.migrate(db, [@SQLITE_STEPS, ["CREATE TABLE later (id)"]]) is Err(.Busy {..})
+      assert ! db.in_transaction()?
+    }
+  }
+  with db = sqlite.open(file, mode: .ReadOnly)? { sqlite.migrate(db, SQLITE_STEPS) }
+}
+
+test test_sqlite_migrate_refuses_a_newer_database {
+  with db = sqlite.memory()? {
+    sqlite.migrate(db, SQLITE_STEPS)
+    if let Err(.Newer {message, operation, ..}) = sqlite.migrate(db, SQLITE_STEPS[..1]) {
+      assert "version 2" in message
+      assert operation == "migrate"
+    } else {
+      test.fail("expected SqliteError.Newer")
+    }
+    assert sqlite_version(db)? == 2
+    let _ = db.execute("PRAGMA user_version = -1")?
+    assert sqlite.migrate(db, SQLITE_STEPS) is Err(.InvalidData {..})
+  }
+}
+
+test test_sqlite_failed_migration_changes_nothing {
+  with db = sqlite.memory()? {
+    sqlite.migrate(db, SQLITE_STEPS[..1])
+    let broken = [@SQLITE_STEPS, ["CREATE TABLE extra (id)", "INSERT INTO missing VALUES (1)"]]
+    if let Err(.Engine {message, ..}) = sqlite.migrate(db, broken) {
+      assert "no such table: missing" in message
+    } else {
+      test.fail("expected SqliteError.Engine")
+    }
+    assert ! db.in_transaction()?
+    assert sqlite_version(db)? == 1
+    assert db.query("SELECT name FROM sqlite_schema WHERE type = 'table'")?.rows.len() == 1
+  }
+}
+
+test test_sqlite_migrate_joins_the_transaction_of_its_caller {
+  with db = sqlite.memory()? {
+    db.begin(mode: .Immediate)
+    sqlite.migrate(db, SQLITE_STEPS)
+    assert db.in_transaction()?
+    assert sqlite_version(db)? == 2
+    db.rollback()
+    assert sqlite_version(db)? == 0
+  }
+}
+
+# Starts a program that migrates FILE and waits until it is about to.
+proc sqlite_upgrader(ctx: TestContext, dir: Path, name: Str, steps: List[List[Str]]) [fs, process, time, error] -> Result[ProcessHandle] {
+  let script = dir / f"{name}.xsh"
+  script.write(r"""proc main(...args: List[Str]) {
+  with db = sqlite.open(Path(args[0]))? {
+    let steps = json.decode(args[2])?.require(List[List[Str]])?
+    Path(args[1]).write("")
+    sqlite.migrate(db, steps)?
+  }?
+}
+""")
+  let ready = dir / f"{name}.ready"
+  let program = ctx.xsh_bin
+  let file = dir / "state.sqlite"
+  let encoded = json.encode(steps)?
+  let child = spawn run $program $script -- $file $ready $encoded ?
+  while !ready.exists() { time.sleep(5ms) }
+  Ok(child)
+}
+
+test test_sqlite_two_processes_can_upgrade_at_once { |ctx|
+  let dir = test.temp_dir(ctx)?
+  with db = sqlite.open(dir / "state.sqlite")? {
+    db.begin(mode: .Immediate)
+    let first = sqlite_upgrader(ctx, dir, "first", SQLITE_STEPS)?
+    let second = sqlite_upgrader(ctx, dir, "second", SQLITE_STEPS)?
+    # Long enough for both to read the old version and wait for the lock.
+    time.sleep(300ms)
+    db.rollback()
+    let one = wait first?
+    let two = wait second?
+    assert one.ok and two.ok
+    assert sqlite_version(db)? == 2
+    assert db.query("SELECT id FROM task")?.rows.len() == 2
+  }
+}
+
+test test_sqlite_killed_upgrade_leaves_the_old_version { |ctx|
+  let dir = test.temp_dir(ctx)?
+  with db = sqlite.open(dir / "state.sqlite", busy_timeout: 0ms)? {
+    sqlite.migrate(db, SQLITE_STEPS[..1])
+    let endless = "INSERT INTO task WITH RECURSIVE n(x) AS (VALUES (0) UNION ALL SELECT x + 1 FROM n) SELECT 'x', 'open', x FROM n WHERE x < 0"
+    let child = sqlite_upgrader(ctx, dir, "killed", [@SQLITE_STEPS, [endless]])?
+    while db.begin(mode: .Immediate) is Ok(_) {
+      db.rollback()
+      time.sleep(5ms)
+    }
+    child.cancel(signal: "KILL")
+    assert sqlite_version(db)? == 1
+    sqlite.migrate(db, SQLITE_STEPS)
+    assert db.query("SELECT id FROM task")?.rows.len() == 2
+  }
+}
+
+test test_sqlite_check_reports_every_bad_statement {
+  assert sqlite.check(SQLITE_STEPS, [
+    {sql: "SELECT id, ended FROM task WHERE id = ?", params: 1},
+    {sql: "DELETE FROM task", params: 0},
+    {sql: "INSERT INTO task (id, state) VALUES (?, ?)", params: 2},
+  ])? == []
+  let problems = sqlite.check(SQLITE_STEPS, [
+    {sql: "SELECT idd FROM task", params: 0},
+    {sql: "SELECT id FROM task", params: 0},
+    {sql: "DELETE FROM tasks", params: 0},
+    {sql: "UPDATE task SET ended = ? WHERE id = ?", params: 1},
+    {sql: "SELEC 1", params: 0},
+  ])?
+  let expected = ["no such column: idd", "no such table: tasks", "parameter count", "syntax error"]
+  assert problems.len() == expected.len()
+  for i in range(expected.len()) { assert expected[i] in problems[i] }
+  assert "UPDATE task SET ended = ? WHERE id = ?" in problems[2]
+  assert sqlite.check([["CREATE TABL task (id)"]], []) is Err(.Engine {..})
+}
+
+test test_sqlite_library_calls_need_the_fs_effect { |ctx|
+  for call in ["sqlite.rows(db, \"SELECT 1\")", "sqlite.migrate(db, [])", "sqlite.check([], [])"] {
+    let refused = test.run_script(ctx, "proc probe(db: SqliteDb) [error] { let _ = " + call + " }\n")?
+    assert ! refused.success
+    assert "requires the `fs` effect" in refused.stderr
+  }
 }

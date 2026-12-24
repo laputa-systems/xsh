@@ -346,6 +346,7 @@ def builtinErrorFamilies : List ErrorFamily := [
       { name := "InvalidData", facets := [.invalidData] },
       { name := "Canceled", facets := [.canceled] },
       { name := "Limit", facets := [.captureLimit] },
-      { name := "Engine", facets := [.hostIo] }] }]
+      { name := "Engine", facets := [.hostIo] },
+      { name := "Newer", facets := [] }] }]
 
 end Xsh.Runtime
