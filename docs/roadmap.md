@@ -1429,6 +1429,10 @@ Whole-core expansion is paused again as of 2026-12-02. The accepted inventory at
 
 The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Resume broad work only when campaign priority changes. The L2 item in **Sequence** covers obligations needed by performance work.
 
+### Deferred pilot: one contract, two byte searches
+
+Owner decision, 2026-12-24: deferred until XSH is stable. The question is whether one Lean contract can let an implementation be replaced without a change to its users. Byte search is the candidate, because the fleet already has two: `find_bytes` in [`text_bytes.rs`](../src/runtime/text_bytes.rs) uses the `memchr` crate, and Crabc has its own `memmem`. [`Search.lean`](../formal/Xsh/Strings/Search.lean) defines `findByteOffset` and proves that it returns the first match, but nothing links it to either implementation. The pilot holds both to that contract with one shared corpus, exchanges one, and stops if the contract finds nothing that the two test suites miss. No package resolver, new language feature or proof of machine code belongs to it.
+
 ### Needs environment, execution boundary and non-goals
 
 Use the proof and host-boundary requirements in the kept plan and formal README. Do not claim universal refinement from finite differential agreement. Preserve the existing language and host contracts; a proof or functional-core extraction does not authorize new syntax or a replacement runtime.
