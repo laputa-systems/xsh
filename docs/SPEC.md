@@ -1658,9 +1658,21 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; `xsht api method:FsRoot` lists its
   methods.
-- `FsLock` is an opaque filesystem lock capability returned by `fs.lock`
-  (see 10.4 and 11.8). Existing directories are locked directly; missing lock
-  paths are created as files. Final symlinks are refused.
+- `FsLock` is an opaque filesystem lock capability returned by `fs.lock` or
+  `fs.open_ranges` (see 10.4 and 11.8). `fs.lock` takes a pathname `flock`:
+  existing directories are locked directly, missing lock paths are created as
+  files, and final symlinks are refused. `fs.open_ranges` opens an existing
+  regular file for advisory byte-range locks. `fs.set_range(lock, offset,
+  length, mode)` sets, changes or clears one range with a `fs.RangeMode`
+  (`Shared`, `Exclusive` or `Unlocked`), where length zero reaches the end of
+  the file, and is nonblocking with the `WouldBlock` facet on conflict.
+  `fs.range_blocked(lock, offset, length, mode)` asks whether another lock
+  would block that range without changing any lock. Range locks belong to the
+  open file description and conflict with POSIX `fcntl` record locks held by
+  other processes; do not combine them with `fs.lock` on the same file, because
+  on macOS `flock` and `fcntl` locks conflict with each other. Range operations
+  on a handle from `fs.lock`, and `fs.rewrite_locked` on a range handle, fail
+  with `fs-lock`.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
 - `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
@@ -5156,12 +5168,19 @@ let size = with root = fs.open_root(site)? { root.read_text(p"index.html")?.byte
 | Type | From | Released as |
 |---|---|---|
 | `FsRoot` | `fs.open_root`, `fs.tempdir`, `FsRoot.open_root` | `root.close()` |
-| `FsLock` | `fs.lock` | `fs.unlock(lock)` |
+| `FsLock` | `fs.lock`, `fs.open_ranges` | `fs.unlock(lock)` |
 | `SshSession` | `ssh.connect`, `ssh.connect_all` | `ssh.close(session)` |
 
 `FsLock` is an opaque handle. Its `path` and `shared` fields are readable and
 immutable; it has no public identifier, cannot be constructed from a record,
-and is not JSON-compatible. `SshSession` is opaque in the same way and has no
+and is not JSON-compatible. A handle from `fs.open_ranges` keeps one descriptor
+open for its advisory byte-range locks; `shared` is false because each range
+carries its own mode. Those ranges belong to the open file description, so
+closing or unlocking the handle releases every range and closing another
+descriptor of the same file does not. Range locks conflict with POSIX `fcntl`
+record locks held by other processes; do not combine them with `fs.lock` on the
+same file, because on macOS `flock` and `fcntl` locks conflict with each other.
+`SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
 evaluator that receives a session, as a `par-map` worker does, can use it. Resource handles belong to the evaluator that
