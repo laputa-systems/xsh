@@ -332,6 +332,12 @@ struct LintWorkspaceRootPending {
     modules: Vec<(String, crate::xsht::lint::LintOutput)>,
 }
 
+/// A library XSH ships, such as `stdlib.git`. The program that imports it
+/// cannot edit it, so its own findings are not that program's.
+fn is_embedded_library(key: &str) -> bool {
+    xsh::frontend::load::library_by_key(key).is_some()
+}
+
 enum ImportedModuleOwnership<'a> {
     Claimed(&'a Mutex<FxHashSet<String>>),
     Planned(&'a FxHashSet<String>),
@@ -919,7 +925,7 @@ fn lint_checked_workspace_root(
             continue;
         };
         let collect_callable_edges = callable_edge_facts.claim(module.source_id);
-        if key != root && !imported_module_ownership.includes(&key) {
+        if key != root && (is_embedded_library(&key) || !imported_module_ownership.includes(&key)) {
             if collect_callable_edges {
                 let view = workspace.module_view(&key);
                 let facts = collect_workspace_module_callable_edges(
@@ -1568,6 +1574,7 @@ impl LintWorkspace {
                     test_file: options.native_test_file,
                     public_api: module.config.public_api,
                     enabled: options.dead_code
+                        && !is_embedded_library(key)
                         && !options
                             .excluded_rules
                             .contains(&DiagnosticCode::LintUnusedExport),
