@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 628
+Next: 630
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -100,6 +100,26 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-628 · P2 · A recursive pair of procs without return types loses the type of a caught error
+
+- **Area:** Checker
+- **Where:** inference of unannotated `proc` results in a call cycle; `check.pattern-type` for `problem is NotFound`
+- **Problem:** On e48e6c54, when `contents` is declared before `entry`, each calls the other and neither declares a return type, `let attempt = try { entry(n)? }` followed by `if let Err(problem) = attempt { fail problem.message unless problem is NotFound }` in `contents` fails with `error facet patterns require an error value`. The message names neither the type found nor the missing annotation. Declaring `-> Result[Unit, Error]` on both, declaring `entry` first, or breaking the cycle makes it check. This was the largest cause of checker rejections in the lab's fleet ticket run: 9 of 22, all on Stuff's `clean.xsh`, where an agent repeated the right fix until its attempts ran out.
+- **Recommendation:** Give the error of a `proc` in a call cycle the type `Error` when nothing narrower is known. If that is unsound, report the missing return type at the declaration, with the annotation as the fix.
+- **Acceptance:** The program above checks, or fails with an error that names the proc and the annotation to add.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
+
+- **Area:** Compiler, indexed program verifier
+- **Where:** `verify_uint_index_return_contract` in `src/runtime/eval/indexed/full/verify_effects.rs`
+- **Problem:** On e48e6c54, `error E = Bad` with `pure f(record: Str) -> Result[Str, E] { let mode = record[..1].split(" ")[0]; Ok(mode) }` fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground UInt index receiver has no checked type`, reported at line 1. The verifier derives no type for a method call whose receiver is a slice and refuses it, although only a map with UInt keys matters to this rule. The same body checks when the function returns `Result[Str]`, without the slice, or with the `split` result bound to a name first.
+- **Recommendation:** Derive the type of a method call on a slice in `derive_checked_expression_type`, or accept a receiver that cannot be a map. Add the reproduction as a conformance test.
+- **Acceptance:** The reproduction checks and runs.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
