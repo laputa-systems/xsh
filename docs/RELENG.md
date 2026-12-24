@@ -16,7 +16,7 @@ profile each test and gate uses.
 `cargo dev dist` builds `dist` products under `target/$TARGET/dist`. It also
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
-`dev/targets.xsh`: `x86-64-v3` for x86_64 and `neoverse-n2` without SVE for
+`dev/targets.xsh`: `x86-64-v3` for x86_64 and Armv8-A with the crypto extension for
 aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
@@ -239,7 +239,7 @@ differs from that run as follows.
 | C dependencies | the Crabc image's GCC with Crabc headers | the XSH image's clang 23 with Crabc headers | no |
 | XSH features | one build with `native-tests` in `xsh` and `xsht` | shipped `xsh` and `xshi` without `native-tests`, `xsht` built alone | `xsht` yes; `xsh` without test seams no |
 | Rustix backend, panic, location detail, `build-std`, allocator, Rust nightly | libc backend, `immediate-abort`, none, `std`, `xsh-allocator`, 2026-11-09 | the same | yes |
-| Target CPU | `x86-64-v3`; `neoverse-n2` without SVE | the same, as the musl release | yes |
+| Target CPU | `x86-64-v3`; `neoverse-n2` without SVE | `x86-64-v3`; Armv8-A with crypto, as the musl release | x86-64 yes; aarch64 no |
 
 The joint guest gate is incomplete: run 50409147603 could not provision the
 x86-64 reflink guest, and the ARM reflink case ran outside a guest. The owner
@@ -385,7 +385,7 @@ module, `TestContext`, test fakes or fixture environment overrides run a
 verification `xsh` built from source by the split build; the suite itself and
 every other child run the shipped files. The native suite therefore exercises
 the shipped LLVM build, fat LTO, `immediate-abort`, `build-std`, target CPU
-(`x86-64-v3` or `neoverse-n2` without SVE) and the selected C library (Crabc or
+(`x86-64-v3` or Armv8-A with crypto) and the selected C library (Crabc or
 stock musl).
 
 The Linux release keeps only the Rust test the native suite and CI do not

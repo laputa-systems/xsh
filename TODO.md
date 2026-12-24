@@ -281,15 +281,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
-
-- **Area:** Release targets
-- **Where:** `dev/targets.xsh` (`aarch64-unknown-linux-musl`: `target-cpu=neoverse-n2`, `-sve,-sve2`); Graviola's `low/aarch64/cpu.rs` `dit::maybe_enable`
-- **Problem:** The aarch64 Linux release is compiled for Neoverse N2, so `is_aarch64_feature_detected!("dit")` and other N2 features are compile-time true. The released `xsht` executes `mrs`/`msr DIT` (offset 0x5475c0) with no runtime check, and the compiler may emit other Armv8.2+ instructions anywhere. An Armv8-A CPU with AES, PMULL and SHA2 but no DIT (Neoverse N1/Graviton2, Cortex-A72-class boards) gets SIGILL at the first TLS handshake or earlier, with no message. The arm64emu-user fork hit this and implemented FEAT_DIT; its guest profile is the fleet's Armv8-A-with-crypto floor. Unproven on real N1 hardware.
-- **Recommendation:** Build for the [fleet's CPU floor](https://github.com/laputa-systems/stuff/blob/main/docs/platform-floor.md), which is Armv8-A with the crypto extension, and keep faster paths behind runtime detection. Record the cost of the lower target on the performance rows; if it is large, raise the fleet's floor on purpose instead of in one product. Prove it by running the release under arm64emu-user without FEAT_DIT.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
 
 - **Area:** Checker · lowering

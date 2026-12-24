@@ -138,12 +138,12 @@ export pure resolve(triple: Str) -> Result[Target, Error] {
       elf_machine: "AArch64",
       cpu_rustflags: [
         "-C",
-        "target-cpu=neoverse-n2",
+        "target-cpu=generic",
         "-C",
-        "target-feature=-sve,-sve2",
+        "target-feature=+aes,+sha2",
       ],
       cpu_cflags: [
-        "-mcpu=neoverse-n2+nosve+nosve2",
+        "-march=armv8-a+crypto",
       ],
       static_musl: true,
     }

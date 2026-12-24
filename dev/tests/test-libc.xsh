@@ -68,7 +68,7 @@ test test_crabc_environment_moves_the_target_link_and_c_headers_to_the_product {
   let arm_base = targets.distribution_env(arm.triple, "", "", "27.0")?
   let arm_selected = libc.crabc_environment(arm, arm_base, "/opt/crabc", "/work", "rust-lld")?.require(Map[Str])?
   assert arm_selected["CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"].ends_with("-C link-self-contained=no -C link-arg=-static-pie")
-  assert arm_selected["CFLAGS_aarch64_unknown_linux_musl"] == "-mcpu=neoverse-n2+nosve+nosve2"
+  assert arm_selected["CFLAGS_aarch64_unknown_linux_musl"] == "-march=armv8-a+crypto"
 }
 
 test test_trace_admits_only_cargo_outputs_and_the_crabc_product {
