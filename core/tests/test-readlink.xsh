@@ -101,3 +101,20 @@ test test_readlink_canonical_modes_keep_raw_components { |ctx|
   assert stdout.read_bytes()? == b""
   assert stderr.read_bytes()? == b"readlink: dangling: No such file or directory\n"
 }
+
+test test_readlink_last_abbreviated_mode_wins { |ctx|
+  let root = test.temp_dir(ctx, name: "readlink-abbreviated-mode")?.resolve()?
+  fp"{root}/file".write("contents")
+  let missing = run_applet(ctx, root, ["--canonicalize-existing", "--canonicalize-miss", "not/here"])?
+  assert missing.status == 0 and missing.stderr == ""
+  assert missing.stdout == root.display() + "/not/here\n"
+
+  let existing = run_applet(ctx, root, ["-m", "--canonicalize-exist", "not/here"])?
+  assert existing.status == 1 and existing.stdout == "" and existing.stderr == ""
+
+  let verbose = run_applet(ctx, root, ["-q", "--verb", "file"])?
+  assert verbose.status == 1 and verbose.stdout == ""
+  assert verbose.stderr == "readlink: file: Invalid argument\n"
+  let quiet = run_applet(ctx, root, ["-v", "--qui", "file"])?
+  assert quiet.status == 1 and quiet.stdout == "" and quiet.stderr == ""
+}

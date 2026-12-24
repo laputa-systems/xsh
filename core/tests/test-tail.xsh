@@ -834,3 +834,13 @@ test test_tail_write_error_is_reported_and_fails { |ctx|
   assert status.exit_code()? == 1
   assert err.read_text()? == "tail: write error: No space left on device\n", err.read_text()?
 }
+
+test test_tail_rejects_multiline_counts_without_internal_error { |ctx|
+  let root = test.temp_dir(ctx, name: "tail-count-multiline")?
+  fp"{root}/file".write(b"a\nb\nc")
+  for row in [{count: "1\n2", message: "1\\n2"}, {count: "1\n", message: "1\\n"}] {
+    let result = tail_run(ctx, root, ["-n", row.count, "file"])?
+    assert result.status == 1 and result.stdout == b""
+    assert result.stderr == f"tail: invalid number of lines: '{row.message}'\n", result.stderr
+  }
+}
