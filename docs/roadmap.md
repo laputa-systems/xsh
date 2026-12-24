@@ -35,11 +35,11 @@ fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
 the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. Still to
 write: a shell-to-XSH porting guide beside [the TypeScript guide](typescript-porting-guide.md).
-Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first:
+Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-273, XSH-235 |
+| Runtime integrity | XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
 | Tooling and formal verification | XSH-443, XSH-149 |
@@ -1601,7 +1601,6 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-273: execution routes disagree | Backend-independent observable semantics |
 | XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
 | XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
@@ -1609,9 +1608,9 @@ The stabilization tickets are compiler groundwork, not chores before it:
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |
 
-XSH-273 shows the risk: routes already disagree on tracebacks, resource
-lifetimes, method observations and call-depth limits, and a further backend
-would multiply that. The binding store owns every script variable, so
+Execution routes have disagreed on method observations and call-depth limits,
+and a further backend would multiply that risk; `tests/xsh/effect-replay.xsh`
+compares the default route with forced frames. The binding store owns every script variable, so
 compiled code has one place to read and write it. The interpreter and the
 compiler may use different physical
 representations, but they must agree on value identity, mutation, aliasing,
