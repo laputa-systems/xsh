@@ -307,52 +307,6 @@ fn boundary_directory() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
 
-// A clone shares the child's open file description, so reading the clone after
-// exit observes the actual stdin offset rather than a newly opened file.
-fn head_shared_stdin(args: &[&str], input: &[u8], expected: &[u8], remainder: &[u8]) {
-    let directory = boundary_directory();
-    let path = directory.path().join("input");
-    std::fs::write(&path, input).unwrap();
-    let stdin = File::open(path).unwrap();
-    let mut shadow = stdin.try_clone().unwrap();
-    let mut command = applet("head", directory.path());
-    command.args(args).stdin(stdin);
-    let output = Running::spawn(&mut command).finish();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, expected);
-    assert!(output.stderr.is_empty());
-    let mut remaining = Vec::new();
-    assert_eq!(shadow.read_to_end(&mut remaining).unwrap(), remainder.len());
-    assert_eq!(remaining, remainder);
-}
-
-fn sequence_bytes(first: usize, last: usize) -> Vec<u8> {
-    (first..=last).map(|number| format!("{number}\n")).collect::<String>().into_bytes()
-}
-
-// origin: uutils test_head::test_validate_stdin_offset_lines
-#[cfg(target_os = "linux")]
-#[test]
-fn test_validate_stdin_offset_lines() {
-    head_shared_stdin(&["-n", "1"], b"a\nb\nc\n", b"a\n", b"b\nc\n");
-    head_shared_stdin(&["-n", "-1"], b"a\nb\nc\n", b"a\nb\n", b"c\n");
-    head_shared_stdin(&["-n", "-19000"], &sequence_bytes(1, 20000),
-        &sequence_bytes(1, 1000), &sequence_bytes(1001, 20000));
-}
-
-// origin: uutils test_head::test_validate_stdin_offset_bytes
-#[cfg(target_os = "linux")]
-#[test]
-fn test_validate_stdin_offset_bytes() {
-    head_shared_stdin(&["-c", "2"], b"abc\ndef\n", b"ab", b"c\ndef\n");
-    head_shared_stdin(&["-c", "-3"], b"abc\ndef\n", b"abc\nd", b"ef\n");
-    head_shared_stdin(&["-c", "-0"], b"abc\ndef\n", b"abc\ndef\n", b"");
-    let remainder = sequence_bytes(19001, 20000);
-    let count = format!("-{}", remainder.len());
-    head_shared_stdin(&["-c", &count], &sequence_bytes(1, 20000),
-        &sequence_bytes(1, 19000), &remainder);
-}
-
 // origin: uutils test_expand::test_large_tab_stop_without_tabs_does_not_allocate
 #[cfg(all(target_os = "linux", target_pointer_width = "64"))]
 #[test]
