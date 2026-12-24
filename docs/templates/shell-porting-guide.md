@@ -22,9 +22,11 @@ hides the commands from the checker.
 
 ## What changes meaning
 
-- **Every failure stops the script.** There is no `set -e` to forget and no
-  context that turns it off. A pipeline fails when any part fails, as with
-  `pipefail`. A line that ended in `|| true` needs an explicit choice: read
+- **A failed command statement stops the script,** as with `set -e`, and also
+  inside a function that a condition calls. Bound to a name it does not:
+  `let s = run cmd` gives a status for you to check. A pipeline fails when any
+  part fails, as with `pipefail`, except that `cmd | head` may end `cmd`
+  early. A line that ended in `|| true` needs an explicit choice: read
   `run.status cmd` when a nonzero exit is an answer, or write
   `let _ = run.status cmd` when it does not matter.
 - **Exit status.** An unhandled failure exits 3, and a script that does not
@@ -33,11 +35,13 @@ hides the commands from the checker.
   inside a function.
 - **An unset variable is an error,** not an empty string. Give the default
   where you read it.
-- **One value is one argument.** Quotes are not needed around `$name`, and a
-  list never joins into words. `"*.log"` is an asterisk, not a pattern.
+- **Words are never split.** Text in `$name` is one argument without quotes,
+  and each item of a list is one argument. `"*.log"` is an asterisk, not a pattern.
 - **`$name` in a `sh -c` or `awk` argument is XSH's variable,** even inside
   quotes. Write that program text as `r"..."`.
-- **`cd` and variables for a child apply to a block** and end with it.
+- **`cd (dir) { ... }` and `env ({KEY: "v"}) { ... }` end with their block.**
+  There is no `cd` for the rest of the script. For `export`, assign
+  `e"KEY" = "v"`.
 
 ## Translate the idioms
 
@@ -58,7 +62,7 @@ hides the commands from the checker.
 | `while read -r line; do ... done <f` | `for line in file.lines()? { ... }`; `line.fields()` splits on spaces. For standard input, `io.stdin_text()?.lines()`. |
 | `grep`, `sed`, `cut`, `awk '{print $2}'` | `"x" in line`, `rx"^v\d+".matches(line)`, `rx"\.gz$".replace(name, with: "")`, `line.split(":")[1]`, `line.fields()[1]` |
 | `jq` | `json.decode(text)?.require(Row)?`, then ordinary fields |
-| `[ -f f ]`, `[ -d d ]`, `[ -e p ]` | `file.is_file()?`, `dir.is_dir()?`, `path.exists()?` |
+| `[ -f f ]`, `[ -d d ]`, `[ -e p ]` | `f.kind(follow_symlinks: true)? == "file"` or `"dir"`, `p.exists()?`. `is_file()` and `is_dir()` do not follow a symlink. |
 | `basename`, `dirname`, `$dir/$name` | `path.name()`, `path.parent()`, `dir / name` |
 | `mkdir -p`, `rm -rf`, `cp`, `mv -f`, `ln -s`, `chmod` | `dir.mkdir()`, `path.remove()`, `a.copy(to: b)`, `a.rename(to: b, overwrite: true)`, `link.symlink(to: target)`, `file.chmod(0o755)` |
 | `command -v tool` | `process.which("tool") is Ok(_)` |
