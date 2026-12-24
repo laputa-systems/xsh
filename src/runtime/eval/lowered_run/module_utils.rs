@@ -564,14 +564,16 @@ impl Evaluator {
             return Ok(callable.reprepare_with_identity(identity, prepared));
         }
         let Some(scheme) = scheme else { return Ok(callable); };
+        // A call checks an argument of a closed parameter against its own schema.
         if scheme.kind() != expected.kind || scheme.params().len() != expected.sig.params.len()
             || (requirement.is_none() && (scheme.return_schema().is_some_and(|schema| !schema.is_vacuous())
-                || scheme.params().iter().any(|parameter| parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
+                || scheme.params().iter().any(|parameter| parameter.ty.closed_ground_type().is_none()
+                    && parameter.schema_expectation.as_ref().is_some_and(|schema| !schema.is_vacuous()))))
         { return Ok(callable); }
         let mut constraints = TypeConstraints::default();
         let Ok(instance) = constraints.instantiate_callable(scheme.callable(), 1, span, crate::sema::constraints::CallableApplicationScope::Invocation) else { return Ok(callable); };
-        for (actual, expected) in instance.params.iter().zip(&expected.sig.params) {
-            if constraints.constrain_annotation(actual, &expected.ty, span).is_err() { return Ok(callable); }
+        if !crate::sema::check::instance_takes_contract_parameters(&mut constraints, scheme, &instance, expected.sig.params.iter().map(|parameter| &parameter.ty), span) {
+            return Ok(callable);
         }
         if constraints.constrain_annotation(&instance.return_type, &expected.sig.return_ty, span).is_err()
             || constraints.solve_callable_applications().is_err() || constraints.solve_sealed_operations().is_err()

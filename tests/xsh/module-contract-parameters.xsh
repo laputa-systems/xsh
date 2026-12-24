@@ -621,3 +621,43 @@ export pure mix(payload, r: A) -> Int { let _ = payload; r.a }
     assert result.stdout == "3\n", f"{bind}: {result.stdout}"
   }
 }
+
+pure bound_mix(route: Str, contract: Str) -> Str {
+  r"""use mixed
+type Wide = {a: Int, b: Int}
+type W = module { export pure mix(payload: Str, r: Wide) -> Int }
+type O = module { export pure mix(payload: Str, r: Any) -> Int }
+type S = module { export pure mix(payload: Str, r: Str) -> Int }
+""" + f"let m: {contract} = " + route.replace("CONTRACT", with: contract) + "\n"
+}
+
+test test_a_generic_export_widens_its_declared_parameters_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "static-generic-widened")?
+  let mixed = fp"{root}/mixed.xsh"
+  mixed.write("""##! Mixed.
+## A record.
+export type A = {a: Int}
+## Reads the record beside a value of any type.
+export pure mix(payload, r: A) -> Int { let _ = payload; r.a }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  for route in ["mixed", "module.load(Path(args[0]))?.require(CONTRACT)?"] {
+    let wide = test.expect(ctx, bound_mix(route, "W") + "print (m.mix(\"note\", {a: 3, b: 4}))\n", status: 0, env:, args: [f"{mixed}"])?
+    assert wide.stdout == "3\n", f"{route}: {wide.stdout}"
+
+    let open = test.expect(ctx, bound_mix(route, "O") + r"""let held: Any = m
+let again = held.require(O)?
+let mix = m.mix
+print f"{m.mix("note", {a: 5})} {again.mix("note", {a: 6})} {mix("note", {a: 7})}"
+""", status: 0, env:, args: [f"{mixed}"])?
+    assert open.stdout == "5 6 7\n", f"{route}: {open.stdout}"
+
+    let checked = test.expect(ctx, bound_mix(route, "O") + "print (m.mix(\"note\", {b: 2}))\n", status: 3, env:, args: [f"{mixed}"], stderr: ["expected A, found Record"])?
+    assert checked.stdout == "", f"{route}: {checked.stdout}"
+
+    let refusal = if route == "mixed" { 2 } else { 3 }
+    let refused = test.expect(ctx, bound_mix(route, "S") + "print (m.mix(\"note\", \"r\"))\n", status: refusal, env:, args: [f"{mixed}"], stderr: ["mismatched export `mix`"])?
+    assert refused.stdout == "", f"{route}: {refused.stdout}"
+  }
+}
+
