@@ -22,6 +22,12 @@ effect handlers, generational references and a query-based compiler. Approved, i
    transactions and polling and for libraries that describe something: five real programs got
    little or no shorter with them.
 
+**HTML is not a campaign (owner, 2026-12-24).** Typed templates, HTML parsing, selectors and
+reversible templates were considered and not started. A function with typed inputs that returns an
+`f"..."` string is already checked, `template.render` has two users outside tests, and an `Html` type
+found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
+question.
+
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
 and a compiler rewrite. All of it stays within the feature freeze below.
@@ -47,6 +53,17 @@ The phase ends at a qualified revision on which every known Linux-relevant P1 an
 runtime-integrity defect is resolved, each deferred platform issue has an explicit disposition, and
 representative consumer acceptance tests pass. Defects found after that revision do not reopen the
 gate. Profiling and read-only compiler research may proceed during stabilization.
+
+**What is left before the phase ends (owner, 2026-12-24).** Performance, size and macOS tickets
+don't hold it open.
+
+1. Fix XSH-633, an `Err` source of a pipeline that ends the script inside `try`.
+2. Publish a release whose Linux packages all pass, with that fix.
+3. Run the acceptance tests of Stuff, Buildlib and Laputa on that release, and write down what
+   happens to each deferred platform issue.
+
+That release is then the qualified revision, and [native compilation](#campaign-native-compilation)
+starts with its baseline measurement and one small program.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
