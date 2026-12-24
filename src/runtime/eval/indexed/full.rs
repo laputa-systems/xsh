@@ -40428,10 +40428,11 @@ if true {{
         FullVerifier::verify(&program).unwrap();
         let driver = (0..program.store.driver_steps.len())
             .filter_map(|step| program.store.driver_instruction_range(step).ok())
-            .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtLet)).unwrap();
+            .find(|range| program.store.tags[range.clone()].iter().any(|tag| matches!(tag, FullTag::StmtLet | FullTag::StmtLetInt))).unwrap();
         let words = |tag| driver.clone().filter(|&instruction| program.store.tags[instruction] == tag)
             .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
-        let lets = words(FullTag::StmtLet).into_iter().map(|word| program.store.extra[word]).collect::<Vec<_>>();
+        let lets = driver.clone().filter(|&instruction| matches!(program.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt))
+            .map(|instruction| program.store.extra[payload_start(&program, instruction)]).collect::<Vec<_>>();
         let site = words(tag).into_iter().filter(|&word| program.store.extra[word] == lets[from]).nth(nth).unwrap();
         let mut forged = program.clone();
         forged.store.in_place.take();
@@ -40492,7 +40493,7 @@ if true {
                 ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
                 ("write after the test", null_test, FullTag::StmtAssign, 0, 0, 1, "checked optional field receiver has no non-null branch proof"),
                 ("later record writer", record, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
-                ("pushed item", empty_list, FullTag::ExprParam, 0, 1, 0, "ground method has no registered parameter contract"),
+                ("pushed item", empty_list, FullTag::ExprParam, 0, 1, 0, "ground method arguments do not match a registered contract"),
             ] {
                 let message = block_local_forgery(source, tag, nth, from, to);
                 assert!(message.starts_with(expected), "{label}: {message}");
@@ -40505,6 +40506,46 @@ if true {
             forged.store.in_place.take();
             forged.store.data.swap(*filled, *empty);
             assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module slot has no unique local initializer");
+        });
+    }
+
+    #[test]
+    fn inferred_argument_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let built_list = "pure count(items) { items.len() }
+if true {
+  let number = 3
+  let word = \"a\"
+  let _ = word.byte_len()
+  print ${count([].push(number))}
+}
+";
+            let refined = "type Port = Int range 1..=65535
+pure widen(port) { port }
+if true {
+  let number = 8080
+  let other = 70000
+  print $other
+  if number is Port { print ${widen(number)} }
+}
+";
+            let optional_field = "proc label(row) { if row.node == null { print \"none\" } else { print \"some\" } }
+if true {
+  let missing: Str? = null
+  let number = [5]
+  let _ = number.len()
+  label({node: missing})
+}
+";
+            for (label, source, nth, from, to, expected) in [
+                ("pushed item", built_list, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("refined read", refined, 1, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("type test", refined, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("optional field", optional_field, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+            ] {
+                let message = block_local_forgery(source, FullTag::ExprParam, nth, from, to);
+                assert_eq!(message, expected, "{label}");
+            }
         });
     }
 

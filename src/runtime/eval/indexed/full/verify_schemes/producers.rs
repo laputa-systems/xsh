@@ -3771,6 +3771,19 @@ impl<'a> ProducerProof<'a> {
         Ok(true)
     }
 
+    pub(super) fn validated_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
+        if !matches!(expected, Type::Validated(_)) { return Ok(false); }
+        let decoder = self.owner(owner)?;
+        let Some(prefix) = &decoder.producer_prefix else { return Ok(false) };
+        Ok(prefix.validated_read_type(&decoder, instruction, actual)?.as_ref() == Some(expected))
+    }
+
+    pub(super) fn fresh_collection_argument(&mut self, owner: u32, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
+        if expected.contains_any() { return Ok(false); }
+        let decoder = self.owner(owner)?;
+        Ok(self.checked_fresh_collection_method_receiver(&decoder, instruction, expected)?.is_some())
+    }
+
     fn record_spread_field_view(&mut self, decoder: &FullDecoder<'a>, instruction: usize, fields: &Arc<Type>, name: Name, expected: &Type) -> Result<Option<Arc<Type>>, IrVerifyError> {
         let Type::Record(source) = fields.unvalidated() else { return Err(IrVerifyError::new("record spread has no record contract")); };
         let actual = source.get(&name).ok_or_else(|| IrVerifyError::new("record spread omits its projected field"))?;
