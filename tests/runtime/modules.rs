@@ -2446,6 +2446,7 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     std::fs::create_dir_all(&root).unwrap();
     let file = root.join("data");
     std::fs::write(&file, b"0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+    let path_literal = xsh_string_literal(&file.display().to_string());
 
     let setlk = |fd: libc::c_int, kind: libc::c_short, offset: i64, len: i64| -> Result<(), libc::c_int> {
         let request = libc::flock {
@@ -2464,8 +2465,38 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     };
     let conflicts = |errno: libc::c_int| errno == libc::EAGAIN || errno == libc::EACCES;
 
-    // Another process holds a plain POSIX F_SETLK record lock; the XSH range
-    // lock conflicts with it and leaves nonoverlapping ranges free.
+    let spawn_holder = |label: &str, mode: &str, ready: &Path, unlocked: &Path| -> (std::process::Child, std::process::ChildStdin, PathBuf) {
+        let script = write_temp_script(
+            label,
+            &format!(
+                "let path = Path({path_literal})\n\
+                 let lock = fs.open_ranges(path)?\n\
+                 fs.set_range(lock, 10, 20, {mode})?\n\
+                 let _ = bytes.read_at(path, 0, 1)?\n\
+                 Path({ready_literal}).write(\"ready\")\n\
+                 let _ = io.stdin_line()?\n\
+                 fs.unlock(lock)\n\
+                 Path({unlocked_literal}).write(\"unlocked\")\n\
+                 let _ = io.stdin_line()?\n",
+                path_literal = path_literal,
+                mode = mode,
+                ready_literal = xsh_string_literal(&ready.display().to_string()),
+                unlocked_literal = xsh_string_literal(&unlocked.display().to_string()),
+            ),
+        );
+        let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+            .arg(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .expect("spawn range lock holder");
+        let stdin = child.stdin.take().expect("range lock holder stdin");
+        (child, stdin, script)
+    };
+
+    // Another process holds a plain POSIX F_SETLK write record lock; both XSH
+    // range modes conflict with it, and nonoverlapping ranges stay free.
     let held = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -2475,12 +2506,14 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     let source = format!(
         "let path = Path({})\n\
          let lock = fs.open_ranges(path)?\n\
+         assert fs.range_blocked(lock, 10, 20, .Shared)?\n\
          assert fs.range_blocked(lock, 10, 20, .Exclusive)?\n\
          assert ! fs.range_blocked(lock, 40, 10, .Exclusive)?\n\
+         assert fs.set_range(lock, 10, 20, .Shared) is Err(is WouldBlock)\n\
          assert fs.set_range(lock, 10, 20, .Exclusive) is Err(is WouldBlock)\n\
          fs.set_range(lock, 40, 10, .Shared)?\n\
          fs.unlock(lock)\n",
-        xsh_string_literal(&file.display().to_string()),
+        path_literal,
     );
     let output = run_temp_script("fs-range-posix-held", &source);
     assert!(
@@ -2492,30 +2525,17 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
 
     // An XSH child holds an exclusive range while opening and closing another
     // descriptor of the same file (bytes.read_at). The OFD lock survives that
-    // close, and another process's plain F_SETLK conflicts with it.
-    let ready = root.join("ready");
-    let script = write_temp_script(
-        "fs-range-posix-holder",
-        &format!(
-            "let path = Path({})\n\
-             let lock = fs.open_ranges(path)?\n\
-             fs.set_range(lock, 10, 20, .Exclusive)?\n\
-             let _ = bytes.read_at(path, 0, 1)?\n\
-             Path({}).write(\"ready\")\n\
-             let _ = io.stdin_line()?\n\
-             fs.unlock(lock)\n",
-            xsh_string_literal(&file.display().to_string()),
-            xsh_string_literal(&ready.display().to_string()),
-        ),
+    // close; a POSIX read or write conflicts with it, nonoverlapping ranges
+    // stay free, and fs.unlock frees the range while the child stays alive.
+    let exclusive_ready = root.join("ready-exclusive");
+    let exclusive_unlocked = root.join("unlocked-exclusive");
+    let (mut child, mut stdin, exclusive_script) = spawn_holder(
+        "fs-range-posix-exclusive",
+        ".Exclusive",
+        &exclusive_ready,
+        &exclusive_unlocked,
     );
-    let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
-        .arg(&script)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn range lock holder");
-    wait_for_path(&ready, Duration::from_secs(10), &mut child);
+    wait_for_path(&exclusive_ready, Duration::from_secs(10), &mut child);
 
     let probe = std::fs::OpenOptions::new()
         .read(true)
@@ -2523,29 +2543,60 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
         .open(&file)
         .unwrap();
     let errno = setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap_err();
-    assert!(conflicts(errno), "plain F_SETLK errno was {errno}");
+    assert!(conflicts(errno), "plain F_SETLK write errno was {errno}");
+    let errno = setlk(probe.as_raw_fd(), libc::F_RDLCK as libc::c_short, 10, 20).unwrap_err();
+    assert!(conflicts(errno), "plain F_SETLK read errno was {errno}");
     setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 40, 10).unwrap();
     setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 40, 10).unwrap();
+    stdin.write_all(b"\n").expect("unlock exclusive range holder");
+    stdin.flush().expect("flush exclusive range holder input");
+    wait_for_path(&exclusive_unlocked, Duration::from_secs(10), &mut child);
+    setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 10, 20).unwrap();
+    stdin.write_all(b"\n").expect("stop exclusive range holder");
+    drop(stdin);
+    let status = child.wait().expect("wait for exclusive range holder");
+    assert!(status.success(), "exclusive range holder failed: {status}");
+    let _ = std::fs::remove_file(&exclusive_script);
+    let _ = std::fs::remove_file(&exclusive_ready);
+    let _ = std::fs::remove_file(&exclusive_unlocked);
     drop(probe);
 
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(b"\n")
-        .expect("release range lock holder");
-    let status = child.wait().expect("wait for range lock holder");
-    assert!(status.success(), "range lock holder failed: {status}");
-    let _ = std::fs::remove_file(&script);
-    let _ = std::fs::remove_file(&ready);
+    // A shared XSH range blocks a POSIX write but admits a POSIX read.
+    let shared_ready = root.join("ready-shared");
+    let shared_unlocked = root.join("unlocked-shared");
+    let (mut child, mut stdin, shared_script) = spawn_holder(
+        "fs-range-posix-shared",
+        ".Shared",
+        &shared_ready,
+        &shared_unlocked,
+    );
+    wait_for_path(&shared_ready, Duration::from_secs(10), &mut child);
 
-    let after = std::fs::OpenOptions::new()
+    let probe = std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(&file)
         .unwrap();
-    setlk(after.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
-    drop(after);
+    let errno = setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap_err();
+    assert!(conflicts(errno), "plain F_SETLK write errno was {errno}");
+    setlk(probe.as_raw_fd(), libc::F_RDLCK as libc::c_short, 10, 20).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 10, 20).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 40, 10).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 40, 10).unwrap();
+    stdin.write_all(b"\n").expect("unlock shared range holder");
+    stdin.flush().expect("flush shared range holder input");
+    wait_for_path(&shared_unlocked, Duration::from_secs(10), &mut child);
+    setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 10, 20).unwrap();
+    stdin.write_all(b"\n").expect("stop shared range holder");
+    drop(stdin);
+    let status = child.wait().expect("wait for shared range holder");
+    assert!(status.success(), "shared range holder failed: {status}");
+    let _ = std::fs::remove_file(&shared_script);
+    let _ = std::fs::remove_file(&shared_ready);
+    let _ = std::fs::remove_file(&shared_unlocked);
+    drop(probe);
     let _ = std::fs::remove_dir_all(&root);
 }
 
