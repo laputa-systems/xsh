@@ -170,6 +170,26 @@ test test_http2_an_unfinished_send_resets_the_stream {
   }
 }
 
+# The peer takes everything at once, so nothing but the clock ends the call.
+test test_http2_a_send_to_a_quick_peer_ends_at_its_timeout {
+  let listener = net.listen("127.0.0.1", 0)?
+  let outcomes = ["server", "client"] |> par-map(jobs: 2) { |role|
+    if role == "server" {
+      let conn = listener.accept(timeout: 10s)?
+      # The largest windows for a stream and for the connection.
+      conn.send(b"\0\0\x06\x04\0\0\0\0\0\0\x04\x7f\xff\xff\xff\0\0\x04\x08\0\0\0\0\0\x7f\xff\0\0")
+      while let Ok(part) = conn.recv(1048576, timeout: 10s) { break when part.is_empty() }
+      true
+    } else {
+      let conn = net.connect("127.0.0.1", listener.port, timeout: 10s)?
+      let client = conn.http2_client()?
+      let id = client.request("POST", "/", "h", timeout: 10s)?
+      client.send(id, b"x".repeat(536870912)?, timeout: 5ms) is Err(.Timeout {..})
+    }
+  } |> collect()
+  assert outcomes == [true, true]
+}
+
 test test_http2_paused_streams_hold_the_connection_window {
   let pair = ends()?
   let block = b"x".repeat(262144)?

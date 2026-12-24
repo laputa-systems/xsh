@@ -56,6 +56,11 @@ impl Http2Socket {
         self.session.is_ready()
     }
 
+    /// Whether the session stopped before it had read all there is.
+    pub(crate) fn has_more(&self) -> bool {
+        self.session.has_more()
+    }
+
     /// What the session waits for on its socket.
     pub(crate) fn events(&self) -> rustix::event::PollFlags {
         let (read, write) = self.session.wants();
@@ -65,6 +70,7 @@ impl Http2Socket {
     }
 
     fn wait(&self, slice: Duration) -> io::Result<()> {
+        let slice = if self.has_more() { Duration::ZERO } else { slice };
         net_socket::wait_any_ready(&[(self.socket.as_fd(), self.events())], slice).map(drop)
     }
 }
@@ -288,15 +294,17 @@ impl Evaluator {
         let end = lowered_bool_arg_or(values.get(3).cloned(), false, "send", span)?;
         let deadline = deadline(values.get(4), "send", span)?;
         let mut sent = 0;
-        let waited = self.wait_http2(index, deadline, span, |session| {
-            loop {
-                match session.send_some(stream, &data[sent..], end)? {
-                    Http2Step::Done(count) => sent += count,
-                    Http2Step::Blocked => return Ok(Http2Step::Blocked),
+        // One part for each attempt, so that a peer that takes them all at once
+        // does not keep the call from its deadline and signals.
+        let waited = self.wait_socket(deadline, span, |evaluator, slice| {
+            let http2 = evaluator.http2_socket(index)?;
+            match http2.session.send_some(stream, &data[sent..], end) {
+                Ok(Http2Step::Done(count)) => {
+                    sent += count;
+                    Ok((sent == data.len()).then_some(Ok(())))
                 }
-                if sent == data.len() {
-                    return Ok(Http2Step::Done(()));
-                }
+                Ok(Http2Step::Blocked) => http2.wait(slice).map(|()| None),
+                Err(refusal) => Ok(Some(Err(refusal))),
             }
         });
         if !matches!(waited, Ok(Waited::Ready(_))) && let Ok(http2) = self.http2_socket(index) {
