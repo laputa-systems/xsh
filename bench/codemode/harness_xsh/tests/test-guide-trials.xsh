@@ -24,17 +24,17 @@ pure ended(exit: Int?, stderr: Str) -> boundary.Execution {
   boundary.Execution(command: ["xsht"], exit:, stdout: "", stderr:, seconds: 0.1, timed_out: exit == null)
 }
 
-proc accepts(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+proc accepts(program: Path, _toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
   assert fp"{program}/main.xsh".exists()?
   Ok(ended(0, ""))
 }
 
-proc lacks_profile(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+proc lacks_profile(_program: Path, _toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
   Ok(ended(2, "xsht: unknown lint rule 'exact'\n"))
 }
 
 test a_toolchain_without_the_exact_profile_is_refused {
-  guide_trials.require_repair(accepts, TOOLCHAIN)?
+  guide_trials.require_repair(accepts, TOOLCHAIN)
   let refused = guide_trials.require_repair(lacks_profile, TOOLCHAIN)
   match refused {
     Ok(_) => fail "a toolchain without the exact profile was accepted"
