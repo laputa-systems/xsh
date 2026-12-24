@@ -3417,6 +3417,7 @@ impl Checker {
     }
 
     pub(super) fn check_stmt_arena(&mut self, arena: &ArenaProgram, source: &str, id: StmtId) {
+        crate::runtime::process::preparation_checkpoint();
         self.record_guarded_node(arena.arena.stmt_span(id));
         self.stream_origin_inputs.flow_memo.begin();
         self.check_stmt_arena_inner(arena, source, id);
@@ -6150,10 +6151,9 @@ impl Checker {
         target: AssignTargetId,
         selected: &Binding,
     ) {
-        let path = super::loop_back_edge::assign_target_path(arena, target)
-            .map(|(_, path)| path)
-            .unwrap_or_default();
-        self.forget_binding_projection(selected, &path);
+        if let Some((name, path)) = super::loop_back_edge::assign_target_path(arena, target) {
+            self.forget_binding_projection(name, selected, &path);
+        }
     }
 
     pub(super) fn invalidate_mutable_narrowings(&mut self) {

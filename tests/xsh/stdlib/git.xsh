@@ -285,3 +285,64 @@ test test_git_refuses_answers_that_cannot_be_right { |ctx|
     assert git.commit_id(ctx.temp_root, "HEAD") is Err(git.GitError.Malformed {..})
   }?
 }
+
+test test_git_untrusted_gets_only_a_chosen_environment_and_limits { |ctx|
+  let bin = ctx.temp_root / "bin"
+  bin.mkdir()
+  (bin / "git").write(
+    r"""#!/bin/sh
+printf '%s\n' "$@" >&2
+env
+ulimit -v
+cat
+exit ${CODE:-0}
+""",
+    mode: 0o755,
+  )
+  env ({PATH: f"{bin}:{env.get("PATH")?}", SECRET: "leaked", GIT_DIR: "/elsewhere", GIT_CONFIG_GLOBAL: "/mine"}) {
+    let seen = git.untrusted(ctx.temp_root, ["status"], variables: ["TMPDIR=/scratch=1"], input: b"asked")?.utf8()?.lines()
+    for expected in [
+      "TMPDIR=/scratch=1",
+      "GIT_ALLOC_LIMIT=128m",
+      "GIT_CONFIG_GLOBAL=/dev/null",
+      "GIT_CONFIG_NOSYSTEM=1",
+      "GIT_NO_LAZY_FETCH=1",
+      "asked",
+    ] {
+      assert expected in seen, f"{expected} is not in {seen.join(" ")}"
+    }
+    assert [line for line in seen if line.starts_with("SECRET=") or line.starts_with("GIT_DIR=")].is_empty()
+    if system.uname()?.sysname == "Linux" { assert "4194304" in seen }
+
+    let named = git.untrusted(ctx.temp_root, ["status"], variables: ["GIT_CONFIG_GLOBAL=/chosen"])?.utf8()?.lines()
+    assert "GIT_CONFIG_GLOBAL=/chosen" in named
+    if let Err(git.GitError.Failed {code, message}) = git.untrusted(ctx.temp_root, ["status"], variables: ["CODE=7"]) {
+      assert code == 7 and "core.fsmonitor=false" in message, message
+    } else {
+      fail "a failing command was accepted"
+    }
+    assert git.untrusted(ctx.temp_root, ["status"], variables: ["CODE"]) is Err(git.GitError.Malformed {..})
+
+    (bin / "git").write("#!/bin/sh\nhead -c 67108864 /dev/zero\n", mode: 0o755)
+    assert git.untrusted(ctx.temp_root, ["status"])?.len() == 64MiB
+    (bin / "git").write("#!/bin/sh\nhead -c 67108865 /dev/zero\n", mode: 0o755)
+    assert git.untrusted(ctx.temp_root, ["status"]) is Err(ProcessError.CaptureLimit {..})
+    (bin / "git").write("#!/bin/sh\nexec sleep 60\n", mode: 0o755)
+    assert git.untrusted(ctx.temp_root, ["status"], timeout: 100ms) is Err(ProcessError.Timeout {..})
+  }?
+}
+
+test test_git_untrusted_reads_a_repository_without_its_monitor { |ctx|
+  let root = ctx.temp_root / "repository"
+  initialized(root)
+  (root / "file").write("content")
+  let base = committed(root, "base")?
+  let monitor = ctx.temp_root / "monitor"
+  let ran = ctx.temp_root / "ran"
+  monitor.write(f"#!/bin/sh\ntouch '{ran}'\n", mode: 0o755)
+  run git -C $root config core.fsmonitor $monitor
+  assert git.untrusted(root, ["rev-parse", "HEAD"])? == bytes.from_text(base + "\n")
+  assert git.untrusted(root, ["status", "--porcelain"])? == b""
+  assert ! ran.exists()?
+  assert git.untrusted(root, ["cat-file", "--batch-check=%(objecttype)"], input: bytes.from_text(base + "\n"))? == b"commit\n"
+}

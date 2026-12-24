@@ -33,7 +33,6 @@ use std::net::{IpAddr, SocketAddr, ToSocketAddrs, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -1376,14 +1375,13 @@ async fn h12_write_download_response(
     response: Response<Incoming>,
     output: DownloadSink,
     limit: u64,
-    overwrite: bool,
     config: &RequestConfig,
 ) -> NetResult<NetResponse> {
     let status = response.status().as_u16() as i64;
     let reason = response_reason(&response);
     let headers = response_headers(&response);
     let output_to_open = output.clone();
-    runtime.run_file(move || output_to_open.acquire(overwrite)).await?;
+    runtime.run_file(move || output_to_open.acquire()).await?;
     let mut body = response.into_body();
     let mut bytes = 0_u64;
     while let Some(frame) = next_response_frame(&mut body, config).await? {
@@ -1426,26 +1424,14 @@ async fn h12_download_with_redirects(
 ) -> NetResult<NetResponse> {
     let mut request = request;
     let (response, followed) = final_response(client, &mut request, config).await?;
-    let result = h12_write_download_response(
+    let response = h12_write_download_response(
         runtime,
         response,
-        output.clone(),
+        output,
         download.max_body_bytes.unwrap_or(u64::MAX),
-        download.overwrite,
         config,
     )
-    .await;
-    let response = result?;
-    if let DownloadSink::Ambient(output) = &output {
-        if download.atomic {
-            let output = Arc::clone(output);
-            let destination = download.dest.clone();
-            let overwrite = download.overwrite;
-            runtime.run_file(move || output.publish(&destination, overwrite)).await?;
-        } else {
-            output.keep();
-        }
-    }
+    .await?;
     Ok(NetResponse {
         url: download.url.clone(),
         effective_url: request.url.absolute(),
@@ -1673,9 +1659,9 @@ enum DownloadSink {
 }
 
 impl DownloadSink {
-    fn acquire(&self, overwrite: bool) -> NetResult<()> {
+    fn acquire(&self) -> NetResult<()> {
         match self {
-            Self::Ambient(output) => output.acquire(overwrite),
+            Self::Ambient(output) => output.acquire(),
             Self::Rooted(output) => output.prepare(),
         }
     }
@@ -1686,21 +1672,71 @@ impl DownloadSink {
             Self::Rooted(output) => output.append(data),
         }
     }
+
+    fn finish(&self, result: NetResult<NetResponse>) -> NetResult<NetResponse> {
+        match self {
+            Self::Ambient(output) => output.finish(result),
+            Self::Rooted(output) => output.finish(result),
+        }
+    }
 }
 
+/// The destination of one download into an ambient path. File commands that
+/// run after `finish` have no effect on the file system.
 struct DownloadOutput {
-    path: PathBuf,
-    file: Mutex<Option<File>>,
+    dest: PathBuf,
+    overwrite: bool,
     atomic: bool,
-    removable: AtomicBool,
-    published: AtomicBool,
+    state: Mutex<OutputState>,
+}
+
+#[derive(Default)]
+struct OutputState {
+    file: Option<File>,
+    partial: Option<PathBuf>,
+    finished: bool,
 }
 
 impl DownloadOutput {
-    fn acquire(&self, overwrite: bool) -> NetResult<()> {
+    fn new(download: &NetDownload) -> Self {
+        Self {
+            dest: download.dest.clone(), overwrite: download.overwrite, atomic: download.atomic,
+            state: Mutex::default(),
+        }
+    }
+
+    fn open_state(&self) -> NetResult<std::sync::MutexGuard<'_, OutputState>> {
+        let state = self.state.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))?;
+        if state.finished {
+            return Err(NetError::new("net-canceled", "download already finished"));
+        }
+        Ok(state)
+    }
+
+    fn prepare(&self) -> NetResult<()> {
+        let mut state = self.open_state()?;
+        if !self.overwrite && self.dest.exists() {
+            return Err(NetError::new("net-dest", "destination exists"));
+        }
+        if let Some(parent) = self.dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|error| NetError::from_io("net-dest", error))?;
+        }
+        if self.atomic {
+            let (path, file) = create_download_staging(&self.dest)
+                .map_err(|error| NetError::from_io("net-write", error))?;
+            state.partial = Some(path);
+            state.file = Some(file);
+        }
+        Ok(())
+    }
+
+    fn acquire(&self) -> NetResult<()> {
+        let mut state = self.open_state()?;
         if !self.atomic {
-            let file = OpenOptions::new().write(true).create(true).create_new(!overwrite)
-                .custom_flags(libc::O_NONBLOCK).open(&self.path)
+            let file = OpenOptions::new().write(true).create(true).create_new(!self.overwrite)
+                .custom_flags(libc::O_NONBLOCK).open(&self.dest)
                 .map_err(|error| NetError::from_io("net-write", error))?;
             let file_type = file.metadata().map_err(|error| NetError::from_io("net-write", error))?.file_type();
             if file_type.is_char_device() {
@@ -1708,61 +1744,42 @@ impl DownloadOutput {
             } else if !file_type.is_file() {
                 return Err(NetError::new("net-write", "download destination must be a regular file or character device"));
             } else {
-                if overwrite {
+                if self.overwrite {
                     file.set_len(0).map_err(|error| NetError::from_io("net-write", error))?;
                 }
-                self.removable.store(true, Ordering::Release);
+                state.partial = Some(self.dest.clone());
             }
-            *self.file.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))? = Some(file);
+            state.file = Some(file);
         }
         Ok(())
     }
 
     fn append(&self, data: &[u8]) -> NetResult<()> {
-        self.file.lock().map_err(|_| NetError::new("net-write", "download file lock poisoned"))?
-            .as_mut().ok_or_else(|| NetError::new("net-write", "download output not acquired"))?
+        self.open_state()?
+            .file.as_mut().ok_or_else(|| NetError::new("net-write", "download output not acquired"))?
             .write_all(data).map_err(|error| NetError::from_io("net-write", error))
     }
 
-    fn publish(&self, destination: &Path, overwrite: bool) -> NetResult<()> {
-        finalize_atomic_download(&self.path, destination, overwrite)?;
-        self.keep();
-        Ok(())
-    }
-
-    fn keep(&self) {
-        self.published.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for DownloadOutput {
-    fn drop(&mut self) {
-        if self.removable.load(Ordering::Acquire) && !self.published.load(Ordering::Acquire) {
-            let _ = fs::remove_file(&self.path);
+    /// Publishes a completed download or removes a partial one before the
+    /// result reaches the caller.
+    fn finish(&self, result: NetResult<NetResponse>) -> NetResult<NetResponse> {
+        let mut state = self.state.lock().unwrap_or_else(|error| error.into_inner());
+        state.finished = true;
+        state.file = None;
+        let Some(partial) = state.partial.take() else {
+            return result;
+        };
+        let result = result.and_then(|response| {
+            if self.atomic {
+                finalize_atomic_download(&partial, &self.dest, self.overwrite)?;
+            }
+            Ok(response)
+        });
+        if result.is_err() {
+            let _ = fs::remove_file(&partial);
         }
+        result
     }
-}
-
-fn prepare_download_destination(download: &NetDownload) -> NetResult<Arc<DownloadOutput>> {
-    if !download.overwrite && download.dest.exists() {
-        return Err(NetError::new("net-dest", "destination exists"));
-    }
-    if let Some(parent) = download.dest.parent()
-        && !parent.as_os_str().is_empty()
-    {
-        fs::create_dir_all(parent).map_err(|error| NetError::from_io("net-dest", error))?;
-    }
-    let (path, file) = if download.atomic {
-        let (path, file) = create_download_staging(&download.dest)
-            .map_err(|error| NetError::from_io("net-write", error))?;
-        (path, Some(file))
-    } else {
-        (download.dest.clone(), None)
-    };
-    Ok(Arc::new(DownloadOutput {
-        path, file: Mutex::new(file), atomic: download.atomic,
-        removable: AtomicBool::new(download.atomic), published: AtomicBool::new(false),
-    }))
 }
 
 fn finalize_atomic_download(output: &Path, destination: &Path, overwrite: bool) -> NetResult<()> {

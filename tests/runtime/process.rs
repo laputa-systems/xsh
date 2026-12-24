@@ -362,6 +362,29 @@ fn signal_during_a_slow_preparation_ends_it_with_or_without_a_hook() {
     }
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn signal_while_one_huge_function_is_prepared_ends_it() {
+    let mut entry = String::from("use shared\nproc big() [error] -> Int {\n  var total = 0\n");
+    for step in 0..40_000 {
+        entry.push_str(&format!("  let v{step} = total + {step}\n  total = v{step} * 2 % 1000003\n"));
+    }
+    entry.push_str("  total\n}\nprint f\"{big()}\"\n");
+    for delay in [200, 400] {
+        let mut run = PreparationRun::blocked_on_module(&format!("huge-function-{delay}"), &entry, &[], false);
+        let mut writer = run.module_writer();
+        writer.write_all(SHARED_MODULE).expect("write module");
+        drop(writer);
+        std::thread::sleep(Duration::from_millis(delay));
+        run.signal(libc::SIGTERM);
+        let (status, elapsed, stdout, stderr, _) = run.finish(Duration::from_secs(120));
+        assert_eq!(status.code(), Some(3), "after {delay} ms: {stderr}");
+        assert_eq!(stdout, "", "after {delay} ms");
+        assert_eq!(stderr, "", "after {delay} ms");
+        assert!(elapsed < Duration::from_secs(1), "after {delay} ms: took {elapsed:?} to end preparation");
+    }
+}
+
 #[cfg(all(feature = "net", any(target_os = "linux", target_os = "macos")))]
 #[test]
 fn sigterm_cancels_live_net_jobs_without_a_signal_hook() {

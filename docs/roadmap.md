@@ -500,7 +500,7 @@ git executable, in place of the wrappers that Stuff and usr each keep.
 `use stdlib.git`. It uses plumbing commands and stable machine formats only and
 holds only operations with a caller that moved to it. Done when an XSH release
 contains it, Stuff and usr have moved their pins, and their wrappers are deleted.
-usr's reads of untrusted repositories (`host_git.xsh`) wait for XSH-619.
+usr's reads of untrusted repositories (`host_git.xsh`) move to `git.untrusted`.
 
 **G1, an experiment.** Read-only objects and refs in XSH itself. It starts only
 after G0's consumers have moved. It continues only if it removes a measured cost

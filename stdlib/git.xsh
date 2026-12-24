@@ -5,6 +5,7 @@
 ##! GIT_DIR, are removed first; Git's configuration variables still apply. Git never prompts, reads
 ##! nothing from the caller's standard input and does not fetch what a partial clone lacks unless
 ##! asked to. A stream of more than 16 MiB from Git is an error, as for any captured command.
+##! `untrusted` differs in its environment and limits, for repositories that others can write to.
 ##!
 ##! A name that is not UTF-8 is never dropped: a listing returns it apart from the others, as bytes.
 
@@ -43,6 +44,31 @@ export type Worktree = {
 const OBJECT_ID = rx"^(?:[0-9a-f]{40}|[0-9a-f]{64})$"
 const DIGITS = rx"^[0-9]+$"
 const LOCAL = ["GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_OPTIONAL_LOCKS=0"]
+# Git allocates an object as a whole, by the size that the object claims, so a small pack can ask for any
+# amount. One allocation is limited everywhere, the address space only where process.capture can.
+const UNTRUSTED_ADDRESS_SPACE = 4GiB
+const UNTRUSTED_OUTPUT = 64MiB
+const UNTRUSTED_VARIABLES = [
+  @LOCAL,
+  "LC_ALL=C",
+  "GIT_ALLOC_LIMIT=128m",
+  "GIT_CONFIG_NOSYSTEM=1",
+  "GIT_CONFIG_GLOBAL=/dev/null",
+]
+const UNTRUSTED_SETTINGS = [
+  "-c",
+  "core.fsmonitor=false",
+  "-c",
+  "fetch.fsckObjects=true",
+  "-c",
+  "pack.threads=1",
+  "-c",
+  "core.deltaBaseCacheLimit=16m",
+  "-c",
+  "gc.auto=0",
+  "-c",
+  "maintenance.auto=false",
+]
 const ANOTHER_REPOSITORY = [
   "-u",
   "GIT_DIR",
@@ -121,6 +147,44 @@ export proc text(
   input = b"",
 ) [process, error] -> Result[Str, Error] {
   output(root, args, variables, input)?.utf8()
+}
+
+## Run Git in a repository that others can write to, and return what it printed. Git gets PATH, HOME and
+## the given NAME=VALUE variables from the caller and nothing else, reads no settings of the user or the
+## system unless a variable names them, and may print 64 MiB. One allocation is limited to 128 MiB and, on
+## Linux, the address space of each process to 4 GiB. The repository's own settings still apply, so ask
+## only for commands that run no hook, filter or other program they can name.
+export proc untrusted(
+  root: Path,
+  args: List[Str],
+  variables: List[Str] = [],
+  input = b"",
+  timeout = 120s,
+) [env, process, error] -> Result[Bytes, Error] {
+  var environment: Map[Bytes] = {}
+  for name in ["PATH", "HOME"] {
+    if let Ok(value) = env.get(name) { environment[name] = bytes.from_text(value) }
+  }
+
+  for variable in [@UNTRUSTED_VARIABLES, @variables] {
+    let words = variable.split("=", 1)
+    return Err(GitError.Malformed(f"not a NAME=VALUE variable: {variable}")) unless words.len() == 2
+    environment[words[0]] = bytes.from_text(words[1])
+  }
+
+  let command = process.command_argv(
+    "git",
+    ["git", @UNTRUSTED_SETTINGS, @args],
+    cwd: root,
+    env: environment,
+    env_clear: true,
+    stdin: input,
+    timeout:,
+  )
+  let address_space: Int? = if system.uname()?.sysname == "Linux" { UNTRUSTED_ADDRESS_SPACE } else { null }
+  let ended = Ended(...process.capture(command, max_output: UNTRUSTED_OUTPUT, address_space:)?)
+  return Err(failed(args[..2].join(" "), ended)) unless ended.status.ok
+  Ok(ended.stdout)
 }
 
 ## The full ID of the commit that a revision names.
