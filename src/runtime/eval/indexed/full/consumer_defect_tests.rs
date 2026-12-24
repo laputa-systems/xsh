@@ -1025,6 +1025,7 @@ fn a_value_loop_has_no_bare_exit() {
     FullVerifier::verify(&program).unwrap();
     let owner = function_index(&program, "search");
     let mut forged = program.clone();
+    forged.store.in_place.take();
     forged.store.tags[instruction_with_tag(&program, owner, FullTag::StmtContinue, 0)] = FullTag::StmtBreak;
     assert_eq!(refusal(&forged), "ground value loop has a bare exit incompatible with its result");
 }
