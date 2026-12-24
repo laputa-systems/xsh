@@ -150,19 +150,22 @@ export proc entry(flag = true) {}
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == "\n" + r"""##! Annotation fixture module.
+  assert file.read_text()? == """
 
-let count=1
-var names=["a", "b"]
-let _ = process.command_argv("echo", ["ok"])
-let data: Any = json.decode("{}")?
-let row = {name: "demo"}
-## Exposes a demonstration label.
-export let label: Str ="demo"
-proc local(input: Path = Path(".")) {}
-## Runs the entry.
-export proc entry(flag: Bool = true) -> Result[Unit, Error] {}
-"""
+    ##! Annotation fixture module.
+
+    let count=1
+    var names=[\"a\", \"b\"]
+    let _ = process.command_argv(\"echo\", [\"ok\"])
+    let data: Any = json.decode(\"{}\")?
+    let row = {name: \"demo\"}
+    ## Exposes a demonstration label.
+    export let label: Str =\"demo\"
+    proc local(input: Path = Path(\".\")) {}
+    ## Runs the entry.
+    export proc entry(flag: Bool = true) -> Result[Unit, Error] {}
+
+    """
 }
 
 test test_check_annotate_locals_rewrites_local_shapes { |ctx|
@@ -179,10 +182,13 @@ let command = process.command_argv("echo", names)
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == "\n" + """let count = 1
-let names: List[Str] = ["a", "b"]
-let command: Command = process.command_argv("echo", names)
-"""
+  assert file.read_text()? == """
+
+    let count = 1
+    let names: List[Str] = [\"a\", \"b\"]
+    let command: Command = process.command_argv(\"echo\", names)
+
+    """
 }
 
 test test_check_annotate_preserves_imported_generic_aliases { |ctx|

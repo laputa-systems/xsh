@@ -1,9 +1,7 @@
 # XSHT Formatter Design
 
-`xsht fmt` is for a person who wants their own files laid out. Checks, lint
-fixes, builds and agents do not run it, and nothing depends on layout.
-
-It normalizes source rather than preserving every byte. The AST supplies
+`xsht fmt` is for a person laying out their own files; checks, fixes, builds and
+agents do not run it. It normalizes source, not every byte. The AST supplies
 semantic shape and precedence; the CST supplies spans, comments, and layout
 cues. `crates/xsht/src/format.rs` owns layout. The language contract is in
 `SPEC.md`.

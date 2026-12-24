@@ -1691,7 +1691,7 @@ impl<'a> Linter<'a> {
             .replace('\0', "\\0");
         let content = escaped
             .split('\n')
-            .map(|line| format!("{margin}{line}"))
+            .map(|line| if line.is_empty() { String::new() } else { format!("{margin}{line}") })
             .collect::<Vec<_>>()
             .join("\n");
         let replacement = format!("\"\"\"\n{content}\n{margin}\"\"\"");
