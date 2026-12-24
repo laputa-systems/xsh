@@ -9,7 +9,6 @@ proc project(ctx: TestContext, files: Map[Str, Str]) -> Result[Path] {
   for name in files.keys() {
     fp"{root}/tests/{name}".write(files[name])
   }
-
   root
 }
 
@@ -18,30 +17,17 @@ proc invoke(ctx: TestContext, root: Path, args: List[Str], isolated: Bool) -> Re
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
   let extra = if isolated { ["--isolate-files"] } else { [] }
-  let command = process.command_argv(
-    tool,
-    [tool, "test", @args, @extra],
-    cwd: root,
-    env: {TMPDIR: f"{root}/tmp"},
-    stdout: out,
-    stderr: err,
-    timeout: 10s,
-  )
+  let command = process.command_argv(tool, [tool, "test", @args, @extra], cwd: root, env: {TMPDIR: f"{root}/tmp"}, stdout: out, stderr: err, timeout: 10s)
   let status = process.run(command)?
   {status, stdout: out.read_text()?, stderr: err.read_text()?}
 }
 
 # Match Rust's removal of only the duration suffix on result lines.
 pure untimed(stdout: Str) -> Str {
-  let lines = [
-    if " ... " in line {
-      let words = line.split(" ")
-      words[..words.len() - 1].join(" ")
-    } else {
-      line
-    }
-    for line in stdout.split("\n")
-  ]
+  let lines = [if " ... " in line {
+    let words = line.split(" ")
+    words[..words.len() - 1].join(" ")
+  } else { line } for line in stdout.split("\n")]
   lines.join("\n")
 }
 
@@ -62,28 +48,16 @@ test test_isolation_without_workers_preserves_discovery_results { |ctx|
     let root = project(ctx, {"one.xsh": case.source})?
     let _ = compare_discovery(ctx, root, ["--jobs", "1"], case.status)?
   }
-
-  let root = project(
-    ctx,
-    {
-      "broken.xsh": "test never { let n: Int = \"text\" }\n",
-      "peer.xsh": "test peer { assert true }\n",
-    },
-  )?
+  let root = project(ctx, {
+    "broken.xsh": "test never { let n: Int = \"text\" }\n",
+    "peer.xsh": "test peer { assert true }\n",
+  })?
   let events = fp"{root}/events.jsonl"
-  let output = compare_discovery(
-    ctx,
-    root,
-    [
-      "--exact-id",
-      "tests/broken.xsh::never",
-      "--exact-id",
-      "tests/peer.xsh::peer",
-      "--events-jsonl",
-      events.display(),
-    ],
-    2,
-  )?
+  let output = compare_discovery(ctx, root, [
+    "--exact-id", "tests/broken.xsh::never",
+    "--exact-id", "tests/peer.xsh::peer",
+    "--events-jsonl", events.display(),
+  ], 2)?
   assert "invalid selected native test module tests/broken.xsh" in output.stderr, output.stderr
   assert ! events.exists()?, "invalid exact selection opened the event ledger"
 }

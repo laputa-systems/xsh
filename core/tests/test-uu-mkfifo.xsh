@@ -84,6 +84,7 @@ test test_uu_mkfifo_mkfifo_permission_unchanged_when_failed { |ctx|
   assert uu.mode(s, "test_file")? == 0o600
 }
 
+
 # The child launcher sets its own mask, leaving the native test runner's mask
 # untouched. An explicit mode must override that inherited mask.
 proc check_fifo_mode(ctx: TestContext, mode: Str?, mask: Int, expected: Int) {

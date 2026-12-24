@@ -76,33 +76,16 @@ for name in NAMES {
 """
 
 type Run = {code: Int, stdout: Bytes, stderr: Bytes}
-
 type Modules = {
-  disabled: Int = 0,
-  hit: Int = 0,
-  hit_checked: Int = 0,
-  miss: Int = 0,
-  rejected: Int = 0,
-  none: Int = 0,
-  stored: Int = 0,
-  store_failed: Int = 0,
-  store_declined: Int = 0,
+  disabled: Int = 0, hit: Int = 0, hit_checked: Int = 0, miss: Int = 0, rejected: Int = 0,
+  none: Int = 0, stored: Int = 0, store_failed: Int = 0, store_declined: Int = 0,
 }
-
 type Units = {
-  shared: Int = 0,
-  hit: Int = 0,
-  built: Int = 0,
-  none: Int = 0,
-  stored: Int = 0,
-  store_failed: Int = 0,
-  store_declined: Int = 0,
+  shared: Int = 0, hit: Int = 0, built: Int = 0, none: Int = 0,
+  stored: Int = 0, store_failed: Int = 0, store_declined: Int = 0,
 }
-
 type Row = {pid: Int, phases: Map[Any]}
-
 type Sample = {run: Run, line: Str}
-
 type Image = {name: Str, ino: Int, mtime_ns: Int, data: Bytes}
 
 proc fixture(ctx: TestContext) -> Result[Path] {
@@ -113,12 +96,7 @@ proc fixture(ctx: TestContext) -> Result[Path] {
 
 proc loader(root: Path, ty: Str, value: Str, names: Str) -> Result[Path] {
   let file = fp"{root}/loader.xsh"
-  file.write(
-    LOADER.replace("TYPE", with: ty)
-      .replace("VALUE", with: value)
-      .replace("NAMES", with: names)
-      .replace("ROOT", with: root.display()),
-  )
+  file.write(LOADER.replace("TYPE", with: ty).replace("VALUE", with: value).replace("NAMES", with: names).replace("ROOT", with: root.display()))
   Ok(file)
 }
 
@@ -132,15 +110,8 @@ proc invoke(ctx: TestContext, script: Path, cache: Str, args: List[Str] = []) ->
     XSH_PREPARED_CACHE_RECEIPT: receipt.bytes(),
     XSH_MODULE_PATH: script.parent().bytes(),
   }
-  let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, script, @args],
-    cwd: script.parent(),
-    env: settings,
-    stdin: p"/dev/null",
-    stdout:,
-    stderr:,
-    timeout: 10s,
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, @args],
+    cwd: script.parent(), env: settings, stdin: p"/dev/null", stdout:, stderr:, timeout: 10s,
   )
   let status = process.run(command)?
   let lines = receipt.read_lines()?
@@ -151,9 +122,7 @@ proc invoke(ctx: TestContext, script: Path, cache: Str, args: List[Str] = []) ->
   # trailing phase accounting; compare the remaining serialized receipt.
   let fields = line.replace(f"\"pid\":{row.pid},", with: "").split(",\"phases\":")
   assert fields.len() == 2
-  Ok(
-    {run: {code: status.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?}, line: fields[0] + "}"},
-  )
+  Ok({run: {code: status.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?}, line: fields[0] + "}"})
 }
 
 pure expected_receipt(policy: Str, lookup: Str, store: Str, modules: Modules, units: Units) -> Str {
@@ -164,14 +133,7 @@ pure expected_receipt(policy: Str, lookup: Str, store: Str, modules: Modules, un
 }
 
 proc check_sample(
-  label: Str,
-  sample: Sample,
-  stdout: Bytes,
-  policy: Str,
-  lookup: Str,
-  store: Str,
-  modules: Modules,
-  units: Units,
+  label: Str, sample: Sample, stdout: Bytes, policy: Str, lookup: Str, store: Str, modules: Modules, units: Units,
 ) {
   assert sample.run == {code: 0, stdout, stderr: b""}, f"{label}: {sample.run.stderr.decode_lossy()}"
   assert sample.line == expected_receipt(policy, lookup, store, modules, units), f"{label}: {sample.line}"
@@ -198,75 +160,27 @@ test test_prepared_cache_declines_inferred_schema_unit_without_changing_results 
   let host = loader(root, "Str", "\"hello\"", "[\"first\", \"second\"]")?
   let cache = fp"{root}/units-declined"
   let off = invoke(ctx, host, "off")?
-  check_sample(
-    "off",
-    off,
-    b"1\n1\n",
-    "off",
-    "disabled",
-    "none",
-    Modules(disabled: 2, none: 2),
-    Units(built: 1, shared: 1, none: 1),
-  )
+  check_sample("off", off, b"1\n1\n", "off", "disabled", "none",
+    Modules(disabled: 2, none: 2), Units(built: 1, shared: 1, none: 1))
   let cold = invoke(ctx, host, cache.display())?
-  check_sample(
-    "cold",
-    cold,
-    off.run.stdout,
-    "directory",
-    "miss",
-    "stored",
-    Modules(miss: 2, stored: 2),
-    Units(built: 1, shared: 1, store_declined: 1),
-  )
+  check_sample("cold", cold, off.run.stdout, "directory", "miss", "stored",
+    Modules(miss: 2, stored: 2), Units(built: 1, shared: 1, store_declined: 1))
   assert cold.run == off.run
   let stored = images(cache)?
   let warm = invoke(ctx, host, cache.display())?
-  check_sample(
-    "warm",
-    warm,
-    off.run.stdout,
-    "directory",
-    "hit",
-    "none",
-    Modules(hit_checked: 2, none: 2),
-    Units(),
-  )
+  check_sample("warm", warm, off.run.stdout, "directory", "hit", "none",
+    Modules(hit_checked: 2, none: 2), Units())
   assert warm.run == off.run
   assert images(cache)? == stored, "warm rebuilt the cache"
 }
 
 proc shared_cases(ctx: TestContext, host: Path, cache: Path, args: List[Str], stdout: Bytes) {
-  check_sample(
-    "off",
-    invoke(ctx, host, "off", args)?,
-    stdout,
-    "off",
-    "disabled",
-    "none",
-    Modules(disabled: 2, none: 2),
-    Units(built: 1, shared: 1, none: 1),
-  )
-  check_sample(
-    "cold",
-    invoke(ctx, host, cache.display(), args)?,
-    stdout,
-    "directory",
-    "miss",
-    "stored",
-    Modules(miss: 2, stored: 2),
-    Units(built: 1, shared: 1, stored: 1),
-  )
-  check_sample(
-    "warm",
-    invoke(ctx, host, cache.display(), args)?,
-    stdout,
-    "directory",
-    "hit",
-    "none",
-    Modules(hit: 2, none: 2),
-    Units(hit: 1, shared: 1),
-  )
+  check_sample("off", invoke(ctx, host, "off", args)?, stdout, "off", "disabled", "none",
+    Modules(disabled: 2, none: 2), Units(built: 1, shared: 1, none: 1))
+  check_sample("cold", invoke(ctx, host, cache.display(), args)?, stdout, "directory", "miss", "stored",
+    Modules(miss: 2, stored: 2), Units(built: 1, shared: 1, stored: 1))
+  check_sample("warm", invoke(ctx, host, cache.display(), args)?, stdout, "directory", "hit", "none",
+    Modules(hit: 2, none: 2), Units(hit: 1, shared: 1))
 }
 
 test test_prepared_cache_receipt_counts_units_shared_between_loads { |ctx|
@@ -277,16 +191,8 @@ test test_prepared_cache_receipt_counts_units_shared_between_loads { |ctx|
   let cache = fp"{root}/units"
   shared_cases(ctx, host, cache, [], b"11\n11\n")
   fp"{root}/arith.xsh".write(ARITH.replace("FACTOR", with: "3"))
-  check_sample(
-    "edited",
-    invoke(ctx, host, cache.display())?,
-    b"16\n16\n",
-    "directory",
-    "hit",
-    "none",
-    Modules(miss: 2, stored: 2),
-    Units(built: 1, shared: 1, stored: 1),
-  )
+  check_sample("edited", invoke(ctx, host, cache.display())?, b"16\n16\n", "directory", "hit", "none",
+    Modules(miss: 2, stored: 2), Units(built: 1, shared: 1, stored: 1))
 }
 
 test test_prepared_cache_shares_units_for_qualified_enum_constructors { |ctx|
@@ -301,35 +207,11 @@ test test_prepared_cache_shares_units_for_qualified_enum_constructors { |ctx|
   fp"{root}/shorthand.xsh".write(SHORTHAND)
   for escaped in ["escaped", "shorthand"] {
     let escaped_cache = fp"{root}/{escaped}"
-    check_sample(
-      f"{escaped} off",
-      invoke(ctx, host, "off", [escaped])?,
-      b"5\n",
-      "off",
-      "disabled",
-      "none",
-      Modules(disabled: 1, none: 1),
-      Units(),
-    )
-    check_sample(
-      f"{escaped} cold",
-      invoke(ctx, host, escaped_cache.display(), [escaped])?,
-      b"5\n",
-      "directory",
-      "miss",
-      "stored",
-      Modules(miss: 1, stored: 1),
-      Units(),
-    )
-    check_sample(
-      f"{escaped} warm",
-      invoke(ctx, host, escaped_cache.display(), [escaped])?,
-      b"5\n",
-      "directory",
-      "hit",
-      "none",
-      Modules(hit: 1, none: 1),
-      Units(),
-    )
+    check_sample(f"{escaped} off", invoke(ctx, host, "off", [escaped])?, b"5\n", "off", "disabled", "none",
+      Modules(disabled: 1, none: 1), Units())
+    check_sample(f"{escaped} cold", invoke(ctx, host, escaped_cache.display(), [escaped])?, b"5\n", "directory", "miss", "stored",
+      Modules(miss: 1, stored: 1), Units())
+    check_sample(f"{escaped} warm", invoke(ctx, host, escaped_cache.display(), [escaped])?, b"5\n", "directory", "hit", "none",
+      Modules(hit: 1, none: 1), Units())
   }
 }

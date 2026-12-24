@@ -2,15 +2,7 @@ const rules = "lint.command-signature,lint.command-signature-advisory"
 const flags = "-b\n  -c\n  -t\n  -z\n  --binary\n  --check\n  --tag\n  --text\n  --zero\n  --quiet\n  --status\n  --strict\n  --warn\n  --ignore-missing\n"
 
 type Captured = {status: Status, stdout: Str, stderr: Str}
-
-type SignatureCase = {
-  config: Str,
-  source: Str,
-  status: Int,
-  headers: List[Str],
-  labels: List[Str],
-  locations: List[Str],
-}
+type SignatureCase = {config: Str, source: Str, status: Int, headers: List[Str], labels: List[Str], locations: List[Str]}
 
 pure signature(name: Str, reviewed: Str, pinned: Str, complete: Bool) -> Str {
   f"[command-signature.{name}]\nreviewed-version = {reviewed}\npinned-version = {pinned}\ncomplete = {complete}\nflags = {flags}"
@@ -34,7 +26,7 @@ proc assert_diagnostics(reported: Captured, case: SignatureCase) {
   assert "help: " not in reported.stderr, reported.stderr
 }
 
-proc expect_signature(root: Path, case: SignatureCase) [fs, process, env, error] {
+proc expect_signature(root: Path, case: SignatureCase) [fs, env, process, error] {
   let file = fp"{root}/command.xsh"
   let config = fp"{root}/xsht-config.ini"
   config.write(case.config)
@@ -56,24 +48,15 @@ test test_command_signature_checks_complete_and_incomplete_versions { |ctx|
     SignatureCase(
       config: complete,
       source: "proc main() {\n  run sha256sum -bc --quiet --check -- --not-a-flag\n}\n",
-      status: 0,
-      headers: [],
-      labels: [],
-      locations: [],
+      status: 0, headers: [], labels: [], locations: [],
     ),
     SignatureCase(
       config: complete,
       source: "proc main() {\n  run sha256sum --quite file\n}\n",
       status: 1,
-      headers: [
-        "err[lint.command-signature]: `sha256sum` has no listed flag `--quite`",
-      ],
-      labels: [
-        "^^^^^^^ version 9.5 has no such flag",
-      ],
-      locations: [
-        "command.xsh:2:17",
-      ],
+      headers: ["err[lint.command-signature]: `sha256sum` has no listed flag `--quite`"],
+      labels: ["^^^^^^^ version 9.5 has no such flag"],
+      locations: ["command.xsh:2:17"],
     ),
     SignatureCase(
       config: signature("sha256sum", "9.5", "9.5", false),
@@ -83,28 +66,16 @@ test test_command_signature_checks_complete_and_incomplete_versions { |ctx|
         "warn[lint.command-signature-advisory]: `sha256sum` has no listed flag `--anything`",
         "warn[lint.command-signature-advisory]: `sha256sum` has no listed flag `-q`",
       ],
-      labels: [
-        "^^^^^^^^^^ the signature is partial",
-        "^^ the signature is partial",
-      ],
-      locations: [
-        "command.xsh:2:17",
-        "command.xsh:2:28",
-      ],
+      labels: ["^^^^^^^^^^ the signature is partial", "^^ the signature is partial"],
+      locations: ["command.xsh:2:17", "command.xsh:2:28"],
     ),
     SignatureCase(
       config: signature("sha256sum", "9.5", "9.6", true),
       source: "proc main() {\n  run sha256sum --quite\n}\n",
       status: 1,
-      headers: [
-        "warn[lint.command-signature-advisory]: `sha256sum` has no listed flag `--quite`",
-      ],
-      labels: [
-        "^^^^^^^ the signature was reviewed for version 9.5 but version 9.6 is pinned",
-      ],
-      locations: [
-        "command.xsh:2:17",
-      ],
+      headers: ["warn[lint.command-signature-advisory]: `sha256sum` has no listed flag `--quite`"],
+      labels: ["^^^^^^^ the signature was reviewed for version 9.5 but version 9.6 is pinned"],
+      locations: ["command.xsh:2:17"],
     ),
   ] {
     expect_signature(root, case)
@@ -125,18 +96,12 @@ test test_command_signature_stops_at_dynamic_or_value_arguments { |ctx|
 }
 proc main() {}
 """,
-      status: 0,
-      headers: [],
-      labels: [],
-      locations: [],
+      status: 0, headers: [], labels: [], locations: [],
     ),
     SignatureCase(
       config: complete + "value-flags = -o\n  --output\n",
       source: "proc main() {\n  run sha256sum -o -weird --output=-weird --output -weird -bo -weird file\n}\n",
-      status: 0,
-      headers: [],
-      labels: [],
-      locations: [],
+      status: 0, headers: [], labels: [], locations: [],
     ),
   ] {
     expect_signature(root, case)
@@ -150,23 +115,14 @@ test test_command_signature_handles_absent_tool_and_no_configuration { |ctx|
       config: signature("xsh-46-absent-tool", "1", "1", true),
       source: "proc main() {\n  run xsh-46-absent-tool --bad\n}\n",
       status: 1,
-      headers: [
-        "err[lint.command-signature]: `xsh-46-absent-tool` has no listed flag `--bad`",
-      ],
-      labels: [
-        "^^^^^ version 1 has no such flag",
-      ],
-      locations: [
-        "command.xsh:2:26",
-      ],
+      headers: ["err[lint.command-signature]: `xsh-46-absent-tool` has no listed flag `--bad`"],
+      labels: ["^^^^^ version 1 has no such flag"],
+      locations: ["command.xsh:2:26"],
     ),
     SignatureCase(
       config: "",
       source: "proc main() {\n  run sha256sum --quite\n}\n",
-      status: 0,
-      headers: [],
-      labels: [],
-      locations: [],
+      status: 0, headers: [], labels: [], locations: [],
     ),
   ] {
     expect_signature(root, case)

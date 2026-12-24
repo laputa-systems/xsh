@@ -14,15 +14,10 @@ export proc refuse(name: Str) -> Result[Int, Error] {
   Ok(value)
 }
 """
-
 type Run = {code: Int, stdout: Bytes, stderr: Bytes}
-
 type Entry = {lookup: Str, store: Str, proof: Str}
-
 type Receipt = {receipt: Str, version: Int, entry: Entry}
-
 type Sample = {run: Run, lookup: Str, store: Str}
-
 type Image = {name: Str, ino: Int, mtime_ns: Int, data: Bytes}
 
 proc fixture(ctx: TestContext) -> Result[Path] {
@@ -33,7 +28,9 @@ proc fixture(ctx: TestContext) -> Result[Path] {
   Ok(root)
 }
 
-proc invoke(ctx: TestContext, script: Path, cwd: Path, roots: Str, cache: Str, receipt: Path? = null) -> Result[Run] {
+proc invoke(
+  ctx: TestContext, script: Path, cwd: Path, roots: Str, cache: Str, receipt: Path? = null,
+) -> Result[Run] {
   let stdout = test.temp_path(ctx, name: "cache-resolution-stdout")
   let stderr = test.temp_path(ctx, name: "cache-resolution-stderr")
   var settings: Map[Str, Bytes] = {
@@ -43,15 +40,8 @@ proc invoke(ctx: TestContext, script: Path, cwd: Path, roots: Str, cache: Str, r
     XSH_MODULE_PATH: bytes.from_text(roots),
   }
   if let path = receipt { settings["XSH_PREPARED_CACHE_RECEIPT"] = path.bytes() }
-  let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, script],
-    cwd:,
-    env: settings,
-    stdin: p"/dev/null",
-    stdout:,
-    stderr:,
-    timeout: 10s,
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script],
+    cwd:, env: settings, stdin: p"/dev/null", stdout:, stderr:, timeout: 10s,
   )
   let status = process.run(command)?
   Ok({code: status.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?})
@@ -90,7 +80,6 @@ test test_prepared_cache_reuses_an_absolute_entry_from_another_working_directory
     directory.mkdir()
     fp"{directory}/near".mkdir()
   }
-
   fp"{library}/shared.xsh".write(HELPER)
   fp"{first}/near/local.xsh".write(HELPER)
   fp"{second}/near/local.xsh".write(HELPER.replace("{ 1 }", with: "{ 2 }"))

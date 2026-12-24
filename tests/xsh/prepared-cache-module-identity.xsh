@@ -73,7 +73,6 @@ proc main(...argv: List[Bytes]) {
 """
 
 type Run = {code: Int, stdout: Bytes, stderr: Bytes}
-
 type Image = {name: Str, ino: Int, mtime_ns: Int, data: Bytes}
 
 proc fixture(ctx: TestContext) -> Result[Path] {
@@ -93,15 +92,8 @@ proc invoke(ctx: TestContext, script: Path, cache: Str, args: List[Str] = []) ->
     XSH_PREPARED_CACHE_RECEIPT: b"",
     XSH_MODULE_PATH: script.parent().bytes(),
   }
-  let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, script, @args],
-    cwd: script.parent(),
-    env: settings,
-    stdin: p"/dev/null",
-    stdout:,
-    stderr:,
-    timeout: 10s,
+  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, @args],
+    cwd: script.parent(), env: settings, stdin: p"/dev/null", stdout:, stderr:, timeout: 10s,
   )
   let status = process.run(command)?
   Ok({code: status.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?})
@@ -132,9 +124,7 @@ test test_prepared_cache_initializes_a_module_once_under_every_spelling { |ctx|
   let cache = fp"{root}/spellings"
   var stored: List[Image] = []
   for {label, setting} in [
-    {label: "off", setting: "off"},
-    {label: "cold", setting: cache.display()},
-    {label: "warm", setting: cache.display()},
+    {label: "off", setting: "off"}, {label: "cold", setting: cache.display()}, {label: "warm", setting: cache.display()},
   ] {
     if count.exists() { count.remove() }
     let output = invoke(ctx, loader, setting)?
@@ -142,7 +132,6 @@ test test_prepared_cache_initializes_a_module_once_under_every_spelling { |ctx|
     if label == "cold" { stored = module_images(cache)? }
     if label == "warm" { assert module_images(cache)? == stored, "the warm run rebuilt the module image" }
   }
-
   assert stored.len() == 1, "the cold run should store one module image"
 }
 
@@ -161,9 +150,7 @@ test test_prepared_cache_reuses_a_module_after_its_alternate_path_is_removed { |
   let cache = fp"{root}/removed-spelling"
   var stored: List[Image] = []
   for {label, setting} in [
-    {label: "off", setting: "off"},
-    {label: "cold", setting: cache.display()},
-    {label: "warm", setting: cache.display()},
+    {label: "off", setting: "off"}, {label: "cold", setting: cache.display()}, {label: "warm", setting: cache.display()},
   ] {
     if count.exists() { count.remove() }
     alias.symlink(to: deep)
@@ -174,7 +161,6 @@ test test_prepared_cache_reuses_a_module_after_its_alternate_path_is_removed { |
     if label == "cold" { stored = module_images(cache)? }
     if label == "warm" { assert module_images(cache)? == stored, "the warm run rebuilt a module image" }
   }
-
   assert ! stored.is_empty(), "the cold run did not store a module image"
 }
 
@@ -196,17 +182,14 @@ test test_prepared_cache_keeps_module_images_apart_for_text_and_byte_entries { |
     let off = invoke(ctx, script, "off", args)?
     assert off.stdout == stdout, off.stderr.decode_lossy()
   }
-
   var stored: List[Image] = []
   for state in ["cold", "warm"] {
     for {script, stdout} in expected {
       let output = invoke(ctx, script, cache.display(), args)?
       assert output.code == 0 and output.stdout == stdout, f"{state} {script}: {output.stderr.decode_lossy()}"
     }
-
     if state == "cold" { stored = module_images(cache)? }
     if state == "warm" { assert module_images(cache)? == stored, "a warm run rebuilt a module image" }
   }
-
   assert stored.len() == 2, "text and byte entries should store separate module images"
 }
