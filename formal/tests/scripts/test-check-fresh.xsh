@@ -149,7 +149,7 @@ proc check_with_fake_lake(ctx: TestContext, failing: Str) [fs, process, net, env
   bwrap.write("#!/bin/sh\nexit 1\n", mode: 0o700)
   let search = env.get_or("PATH", "/usr/bin:/bin")?
   let result = run.capture --text /usr/bin/env f"PATH={tools}:{search}" f"FAKE_LAKE_LOG={log}" f"FAKE_LAKE_FAILS={failing}" $ctx.xsh_bin fp"{copy}/formal/scripts/check-fresh.xsh"
-  Ok(Checked(status: result.status, stdout: result.stdout, stderr: result.stderr, copy:, calls: log.read_lines()?))
+  Ok(Checked(...result, copy:, calls: log.read_lines()?))
 }
 
 test test_failed_build_stops_check_and_removes_its_scratch { |ctx|

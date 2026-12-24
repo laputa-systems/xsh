@@ -1960,8 +1960,8 @@ test script_list_without_an_element_type_is_refused_at_every_use { |ctx|
       assert "compact.indexed-build" not in output.stderr, output.stderr
     }
   }
-  let _ = test.expect(ctx, "var x = []\nfor item in x { print $item }\n", status: 2, stderr: ["check.local-inference"])?
-  let _ = test.expect(ctx, "var x = []\nx += [1]\nx += [\"a\"]\n", status: 2, stderr: ["check.type-mismatch", "expected Int, found Str"])?
+  test.expect(ctx, "var x = []\nfor item in x { print $item }\n", status: 2, stderr: ["check.local-inference"])?
+  test.expect(ctx, "var x = []\nx += [1]\nx += [\"a\"]\n", status: 2, stderr: ["check.type-mismatch", "expected Int, found Str"])?
 }
 
 test script_list_inference_leaves_exports_records_and_factories_as_they_are { |ctx|
