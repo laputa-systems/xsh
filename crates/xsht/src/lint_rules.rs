@@ -279,7 +279,11 @@ lint_rules! {
     LintPreferAsConversion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::PathMigrations, lint_path_migrations_expression)]);
     LintPreferArgumentLabel: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::PathMigrations, lint_path_migrations_expression)]);
     LintEmptySentinel: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::EmptyFallbacks, |linter, expr| { let findings = linter.empty_fallbacks.visit_expr(linter.arena, linter.source, expr); linter.diagnostics.extend(findings); }), RuleHook::StatementSequence(StatementSequenceSite::EmptySentinel, super::lint_empty_sentinel::lint_empty_fallback_then_test)]);
-    LintPreferSet: (RuleSetting::AlwaysWithOptInAdvice, [], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::SetLikeBindings, |linter, statement, _| linter.set_like_bindings.visit_stmt(linter.arena, linter.source, statement)), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::SetLikeBindings, |linter, expr| linter.set_like_bindings.visit_expr(linter.arena, linter.source, expr)), RuleHook::Root(RootStage::SetLike, run_set_like_finalizer)]);
+    LintPreferSet: (RuleSetting::AlwaysWithOptInAdvice, [], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::SetLikeBindings, |linter, statement, _| {
+        let scopes = &linter.scopes;
+        linter.set_like_bindings.visit_stmt(linter.arena, linter.source, statement,
+            || scopes.iter().any(|scope| scope.contains_key("set")))
+    }), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::SetLikeBindings, |linter, expr| linter.set_like_bindings.visit_expr(linter.arena, linter.source, expr)), RuleHook::Root(RootStage::SetLike, run_set_like_finalizer)]);
     LintRedundantDiscard: (RuleSetting::Always, [DiscardableBindings], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::RedundantDiscard, |linter, statement, _| super::lint_redundant_discard::lint_redundant_discard(linter, statement))]);
 }
 
