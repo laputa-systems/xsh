@@ -33,10 +33,35 @@ export const ssh_offline_harnesses = [
   "descriptors", "review_probes", "wipe", "private_key_wipe",
 ]
 
-## The library crates whose tests need no XSH product, tested by one command.
-export const library_crates = [
-  "xsh-archive", "xsh-codec", "xsh-fs", "xsh-net", "xsh-registry", "xsh-root",
+## A library crate and its test harnesses.
+export type LibraryCrate = {package: Str, tests: List[Str]}
+
+## The library crates whose tests need no XSH product, with the harnesses under
+## each crate's `tests/`.
+export const library_crates: List[LibraryCrate] = [
+  {package: "xsh-archive", tests: ["create", "extract", "files", "interop", "interrupted", "publication", "reading", "rooted"]},
+  {package: "xsh-codec", tests: ["borrowed_decoder", "gzip_profile"]},
+  {package: "xsh-fs", tests: ["discover", "indexed_scan", "newest", "planned", "remove", "stale"]},
+  {package: "xsh-net", tests: ["explicit_dns"]},
+  {package: "xsh-registry", tests: ["api_reference", "standard_module_contracts"]},
+  {package: "xsh-root", tests: ["mutation", "security"]},
 ]
+
+## A step's stage and the Cargo arguments that select its one test executable.
+export type LibraryTest = {stage: Str, selection: List[Str]}
+
+## One step for each library crate's unit tests and for each of its harnesses,
+## because a Linux test step runs exactly one test executable.
+export pure library_tests() -> List[LibraryTest] {
+  collect {
+    for library in library_crates {
+      yield {stage: f"test-{library.package}-unit", selection: ["-p", library.package, "--lib"]}
+      for name in library.tests {
+        yield {stage: f"test-{library.package}-{name}", selection: ["-p", library.package, "--test", name]}
+      }
+    }
+  }
+}
 
 const products_stage = "test-products"
 
@@ -276,8 +301,8 @@ export pure test_executable_prebuilds(
       [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", "-p", "xshi", @test_selection(targets)], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
       [@build, "-p", "oxish-client", "-p", "xsht", "-p", "xshi", "--lib", @ssh_harness_selection()], ctx.root, environment),
-    stages.command("test-build-libraries", ctx.target.triple, "cargo",
-      [@build, @library_selection(), "--tests"], ctx.root, environment),
+    @[stages.command(f"test-build-{library.package}", ctx.target.triple, "cargo",
+      [@build, "-p", library.package, "--tests"], ctx.root, environment) for library in library_crates],
   ]
 }
 
@@ -292,14 +317,6 @@ export pure rust_prebuilds(
     @xsh_lib_prebuilds(ctx, profile)?,
     @test_executable_prebuilds(ctx, profile, privileged)?,
   ]
-}
-
-pure library_selection() -> List[Str] {
-  collect {
-    for name in library_crates {
-      yield @["-p", name]
-    }
-  }
 }
 
 # `--test NAME` for each offline `oxish-client` harness.
@@ -364,8 +381,8 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xshi", "--test", "parity", "--", "--test-threads=4"], ctx.root, environment),
     stages.command("test-xshi-preparation", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xshi", "--test", "stdlib_preparation"], ctx.root, environment),
-    stages.command("test-libraries", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, @library_selection(), "--tests"], ctx.root, environment),
+    @[stages.command(library.stage, ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, @library.selection], ctx.root, environment) for library in library_tests()],
   ]
   if privileged {
     plan += [

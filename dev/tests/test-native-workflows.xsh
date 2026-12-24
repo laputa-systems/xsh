@@ -364,7 +364,7 @@ test test_ci_build_parts_compile_each_test_build_once {
       @test_workflows.xsh_lib_prebuilds(ctx, verification)?,
       @test_workflows.test_executable_prebuilds(ctx, verification, privileged:)?,
     ]
-    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh", "test-build-libraries"]
+    assert [spec.stage for spec in parts] == ["test-build-xsh-lib", "test-build-executables", "test-build-ssh", @[f"test-build-{library.package}" for library in test_workflows.library_crates]]
     assert parts == test_workflows.rust_prebuilds(ctx, verification, privileged:)?
   }
 }
@@ -393,7 +393,13 @@ test test_ci_test_executables_build_in_one_cargo_command {
   for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global", "cli", "parity", "stdlib_preparation"] {
     assert target in targets, target
   }
-  assert flag_values(builds[2].argv, "-p") == test_workflows.library_crates
+}
+
+test test_library_crates_name_every_harness {
+  for library in test_workflows.library_crates {
+    let harnesses = [entry.name for entry in fs.children(fp"crates/{library.package}/tests")? if entry.name.ends_with(".rs")] |> sort()
+    assert harnesses == [f"{name}.rs" for name in library.tests], library.package
+  }
 }
 
 test test_dist_prebuilt_native_runs_only_on_the_built_products {

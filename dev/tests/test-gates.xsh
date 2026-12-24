@@ -1180,7 +1180,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-xsht-unit", "test-allocator-unit", "test-ssh-unit", "test-xshi-unit"] {
+        if spec.stage == "test-lib" or spec.stage.ends_with("-unit") {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1346,11 +1346,13 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht", "xshi"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
-        let covering = if target.is_empty() {
+        let covering = if package in [library.package for library in tests.library_crates] {
+          [build for build in prebuilds |> where "--tests" in .argv and cargo_flag_values(.argv, "-p") == [package]]
+        } else if target.is_empty() {
           [build for build in prebuilds |> where "--lib" in .argv and package in cargo_flag_values(.argv, "-p")]
         } else {
           [build for build in prebuilds |> where package in cargo_flag_values(.argv, "-p") and target[0] in cargo_flag_values(.argv, "--test")]
@@ -1410,7 +1412,8 @@ p"{observed}".write(args.join("|"))?
     "test-soundness", "test-lib", "test-xsht-unit", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
     @ci_shards.lint_slice_units(), "test-xsht",
     "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
-    "test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", "test-libraries",
+    "test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation",
+    @[library.stage for library in tests.library_tests()],
     "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",
   ]
 
