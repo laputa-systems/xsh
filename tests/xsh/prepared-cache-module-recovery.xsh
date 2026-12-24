@@ -45,9 +45,13 @@ print "entry-end"
 """
 
 type Run = {code: Int, stdout: Bytes, stderr: Bytes}
+
 type Entry = {lookup: Str, store: Str, proof: Str}
+
 type Receipt = {receipt: Str, version: Int, entry: Entry, modules: Map[Int]}
+
 type Image = {name: Str, ino: Int, mtime_ns: Int, data: Bytes}
+
 type PluginRun = {stdout: Str, images: List[Image]}
 
 proc fixture(ctx: TestContext) -> Result[Path] {
@@ -68,8 +72,15 @@ proc invoke(ctx: TestContext, script: Path, cache: Str, receipt: Path? = null) -
     XSH_MODULE_PATH: script.parent().bytes(),
   }
   if let path = receipt { settings["XSH_PREPARED_CACHE_RECEIPT"] = path.bytes() }
-  let command = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script],
-    cwd: script.parent(), env: settings, stdin: p"/dev/null", stdout:, stderr:, timeout: 10s,
+  let command = process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, script],
+    cwd: script.parent(),
+    env: settings,
+    stdin: p"/dev/null",
+    stdout:,
+    stderr:,
+    timeout: 10s,
   )
   let status = process.run(command)?
   Ok({code: status.exit_code()?, stdout: stdout.read_bytes()?, stderr: stderr.read_bytes()?})
@@ -102,6 +113,7 @@ test test_prepared_cache_keeps_module_build_errors_catchable { |ctx|
     assert invoke(ctx, loader, cache.display())? == rejected, label
     assert module_images(cache)?.is_empty(), f"{label}: a module that failed to check stored an image"
   }
+
   source.write(GOOD)
   assert invoke(ctx, loader, "off")? == invoke(ctx, loader, cache.display())?, "repaired"
   assert module_images(cache)?.len() == 1, "the repaired module stored no image"
@@ -118,8 +130,15 @@ pure loaded(value: Int) -> Str {
 }
 
 proc plugin_run(
-  ctx: TestContext, label: Str, source: Path, script: Path, cache: Path,
-  text: Str, lookup: Str, store: Str, wanted: Map[Int],
+  ctx: TestContext,
+  label: Str,
+  source: Path,
+  script: Path,
+  cache: Path,
+  text: Str,
+  lookup: Str,
+  store: Str,
+  wanted: Map[Int],
 ) -> Result[PluginRun] {
   source.write(text)
   let fresh = invoke(ctx, script, "off")?
@@ -134,6 +153,7 @@ proc plugin_run(
   for {key, value} in wanted {
     assert row.modules.get(key)? == value, f"{label}: {key} in {lines[0]}"
   }
+
   Ok({stdout: cached.stdout as Str, images: module_images(cache)?})
 }
 
@@ -143,12 +163,32 @@ test test_prepared_cache_follows_a_dynamic_plugin_through_edits_and_build_errors
   let script = fp"{root}/plugin-loader.xsh"
   script.write(PLUGIN_LOADER.replace("MODULE", with: plugin.display()))
   let cache = fp"{root}/plugin"
-  let first = plugin_run(ctx, "first load", plugin, script, cache, plugin_source(7, "1"), "miss", "stored", {miss: 1, stored: 1})?
+  let first = plugin_run(
+    ctx,
+    "first load",
+    plugin,
+    script,
+    cache,
+    plugin_source(7, "1"),
+    "miss",
+    "stored",
+    {miss: 1, stored: 1},
+  )?
   assert first.stdout == loaded(7)
   assert first.images.len() == 1
   let warm = plugin_run(ctx, "warm", plugin, script, cache, plugin_source(7, "1"), "hit", "none", {hit: 1, none: 1})?
   assert warm == first
-  let edited = plugin_run(ctx, "edited plugin under a warm entry", plugin, script, cache, plugin_source(8, "1"), "hit", "none", {miss: 1, stored: 1})?
+  let edited = plugin_run(
+    ctx,
+    "edited plugin under a warm entry",
+    plugin,
+    script,
+    cache,
+    plugin_source(8, "1"),
+    "hit",
+    "none",
+    {miss: 1, stored: 1},
+  )?
   assert edited.stdout == loaded(8)
   assert edited.images.len() == 2
   for {label, broken, diagnostic} in [
@@ -157,15 +197,48 @@ test test_prepared_cache_follows_a_dynamic_plugin_through_edits_and_build_errors
   ] {
     for state in ["cold", "warm"] {
       let case_label = f"{label} ({state})"
-      let rejected = plugin_run(ctx, case_label, plugin, script, cache, broken, "hit", "none", {hit: 0, miss: 0, stored: 0})?
-      assert rejected.stdout.starts_with("entry-start\nrecovered module ") and rejected.stdout.ends_with("\nentry-end\n"), f"{case_label}: {rejected.stdout}"
+      let rejected = plugin_run(
+        ctx,
+        case_label,
+        plugin,
+        script,
+        cache,
+        broken,
+        "hit",
+        "none",
+        {hit: 0, miss: 0, stored: 0},
+      )?
+      assert rejected.stdout.starts_with("entry-start\nrecovered module ") and rejected.stdout.ends_with(
+        "\nentry-end\n",
+      ), f"{case_label}: {rejected.stdout}"
       assert diagnostic in rejected.stdout and "loaded" not in rejected.stdout, f"{case_label}: {rejected.stdout}"
       assert rejected.images == edited.images, f"{case_label}: a plugin that failed to build changed the stored images"
     }
   }
-  let repaired = plugin_run(ctx, "repaired plugin", plugin, script, cache, plugin_source(8, "1"), "hit", "none", {hit: 1, none: 1})?
+
+  let repaired = plugin_run(
+    ctx,
+    "repaired plugin",
+    plugin,
+    script,
+    cache,
+    plugin_source(8, "1"),
+    "hit",
+    "none",
+    {hit: 1, none: 1},
+  )?
   assert repaired == edited
-  let next = plugin_run(ctx, "plugin edited again", plugin, script, cache, plugin_source(9, "1"), "hit", "none", {miss: 1, stored: 1})?
+  let next = plugin_run(
+    ctx,
+    "plugin edited again",
+    plugin,
+    script,
+    cache,
+    plugin_source(9, "1"),
+    "hit",
+    "none",
+    {miss: 1, stored: 1},
+  )?
   assert next.stdout == loaded(9)
   assert next.images.len() == 3
 }
