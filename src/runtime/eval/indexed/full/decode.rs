@@ -83,7 +83,7 @@ impl<'a> DecodeContext<'a> {
             block_states: None,
             slot_count: self.slots,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),

@@ -4427,7 +4427,7 @@ impl FullProgram {
             block_states: Some(OwnedBlockStates::new(owner, owned_blocks)),
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -8648,7 +8648,7 @@ impl<'p> FullExecution<'p> {
             block_states: None,
             slot_count: self.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -9139,7 +9139,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     block_states: Option<OwnedBlockStates>,
     slot_count: u32,
     pattern_ceiling: Cell<usize>,
-    local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, LocalImmutableLetWriter>>>,
+    local_immutable_lets: RefCell<LocalImmutableLets>,
     binding_identity_stack: OnceCell<Rc<BindingIdentityWalk>>,
     binding_identity_types: OnceCell<Rc<RefCell<BTreeMap<(u32, u32, TypeId), Option<TypeId>>>>>,
     /// Slots for which `verify_callable_slot_initializers` compared a writer's
@@ -9303,6 +9303,12 @@ enum LocalImmutableLetWriter {
     Int,
     Bool,
     Other,
+}
+
+#[derive(Default)]
+struct LocalImmutableLets {
+    writers: Option<FxHashMap<usize, LocalImmutableLetWriter>>,
+    deriving: BTreeSet<usize>,
 }
 
 fn comprehension_target_binds(target: &LoweredCompTarget, slot: usize) -> bool {
@@ -10781,7 +10787,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::from(Rc::clone(self.binding_identity_stack())),
             binding_identity_types: OnceCell::from(Rc::clone(self.binding_identity_types())),
             proven_callable_writers: RefCell::default(),
@@ -11238,15 +11244,25 @@ impl<'a> FullDecoder<'a> {
         &self,
         slot: usize,
     ) -> Result<Option<LocalImmutableLetWriter>, IrVerifyError> {
-        if self.local_immutable_let_initializers.borrow().is_none() {
-            let index = self.local_immutable_let_initializers_uncached()?;
-            *self.local_immutable_let_initializers.borrow_mut() = Some(index);
+        if self.local_immutable_lets.borrow().writers.is_none() {
+            let writers = self.local_immutable_let_initializers_uncached()?;
+            self.local_immutable_lets.borrow_mut().writers = Some(writers);
         }
-        let index = self.local_immutable_let_initializers.borrow();
-        Ok(index
+        let lets = self.local_immutable_lets.borrow();
+        Ok(lets
+            .writers
             .as_ref()
             .and_then(|writers| writers.get(&slot))
             .copied())
+    }
+
+    fn derive_local_initializer_type(&self, slot: usize, initializer: usize) -> Result<Option<Type>, IrVerifyError> {
+        if !self.local_immutable_lets.borrow_mut().deriving.insert(slot) {
+            return Err(IrVerifyError::new("local slot type depends on its own initializer"));
+        }
+        let derived = self.derive_checked_expression_type(initializer);
+        self.local_immutable_lets.borrow_mut().deriving.remove(&slot);
+        derived
     }
 
     fn local_immutable_let_annotation(
@@ -12007,7 +12023,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -15043,7 +15059,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => Ok(None),
                         };
                     }
@@ -15072,7 +15088,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => self.local_immutable_let_scalar_type(slot),
                         };
                     }
@@ -23246,7 +23262,7 @@ impl FullVerifier {
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
                 slot_count: function.slot_count,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -25924,7 +25940,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         block_states: None,
         slot_count: 1,
         pattern_ceiling: Cell::new(usize::MAX),
-        local_immutable_let_initializers: RefCell::default(),
+        local_immutable_lets: RefCell::default(),
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),
@@ -40429,7 +40445,7 @@ if true {{
         let script = root.join("main.xsh");
         fs::write(
             &script,
-            "use first\nfor index in [1, 2] {\n  print first.handler(value: index)\n}\n",
+            "use first\nif true {\n  for index in [1, 2] { print f\"{index}\" }\n  print first.handler(value: 3)\n}\n",
         )
         .unwrap();
         let (sources, parsed) = crate::loader::parse_script(&script.to_string_lossy()).unwrap();
@@ -40472,15 +40488,21 @@ if true {{
         let each = step_instruction(&program, step, FullTag::StmtFor);
         let mut forged = program.clone();
         let slot_word = payload_start(&forged, each);
-        assert_ne!(forged.store.extra[slot_word], receiver);
-        forged.store.extra[slot_word] = receiver;
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("overwrites active lexical slot"),
-            "{}",
-            error.message
+        let index = forged.store.extra[slot_word];
+        assert_ne!(index, receiver);
+        let range = program.store.driver_instruction_range(step).unwrap();
+        let reads = range.filter(|&site| program.store.tags[site] == FullTag::ExprParam)
+            .map(|site| payload_start(&program, site))
+            .filter(|&word| program.store.extra[word] == index)
+            .collect::<Vec<_>>();
+        assert_eq!(reads.len(), 1, "the loop body reads its item once");
+        forged.store.in_place.take();
+        for word in reads.into_iter().chain([slot_word]) {
+            forged.store.extra[word] = receiver;
+        }
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "temporary driver slot has a writer besides its structural initializer",
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -40853,7 +40875,7 @@ if true {{
             block_states: Some(OwnedBlockStates::new(owner, &owned_block_counts(&program.store))),
             slot_count: function.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -46808,7 +46830,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -46877,7 +46899,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -59329,37 +59351,63 @@ match any {
     }
 
     #[test]
-    fn module_pattern_subject_cannot_prove_its_own_slot() {
+    fn module_pattern_slots_cannot_prove_each_other() {
         let program = fixture(
             "module-pattern-subject-cycle.xsh",
             r#"type M = module { export pure v() -> Int }
 let raw = module.load(p"m.xsh")?
-match raw.require(M) {
-  Ok(m) => match m {
-    n => print f"{n.v()}"
+if true {
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
   }
-  Err(e) => print f"err {e.message}"
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
+  }
 }
 "#,
         );
         FullVerifier::verify(&program).unwrap();
-        let (pattern, source, bound) = (0..program.store.driver_steps.len())
+        let (step, slots) = (0..program.store.driver_steps.len())
             .find_map(|step| {
                 let decoder = driver_decoder(&program, step);
-                step_matches(&program, step).into_iter().find_map(|instruction| {
+                let slots = step_matches(&program, step).into_iter().filter_map(|instruction| {
                     let schema::StmtView::Match { value, mut arms, .. } = decoder.statement_view(instruction).ok()? else { return None };
                     let Ok(schema::ExprView::Param(source)) = decoder.expression_view(value.raw() as usize) else { return None };
                     let (pattern, _, _) = arms.next()?.ok()?;
                     let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) else { return None };
-                    Some((pattern.raw() as usize, source, slot))
-                })
+                    Some((source as u32, slot as u32))
+                }).collect::<Vec<_>>();
+                (!slots.is_empty()).then_some((step, slots))
             })
-            .expect("the inner match binds its module subject");
+            .expect("the inner matches bind their module subjects");
+        let [(first, first_inner), (second, second_inner)] = slots.as_slice() else { panic!("two inner matches: {slots:?}") };
         let mut forged = program.clone();
-        let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
-        replace_payload_word(&mut forged, words, bound as u32, source as u32);
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("overwrites active lexical slot"), "{}", error.message);
+        forged.store.in_place.take();
+        let crossed = |slot: u32| if slot == *first_inner { *second } else if slot == *second_inner { *first } else { slot };
+        for site in program.store.driver_instruction_range(step).unwrap().filter(|&site| program.store.tags[site] == FullTag::ExprParam) {
+            let word = payload_start(&program, site);
+            forged.store.extra[word] = crossed(program.store.extra[word]);
+        }
+        let decoder = driver_decoder(&program, step);
+        for instruction in step_matches(&program, step) {
+            let Ok(schema::StmtView::Match { arms, .. }) = decoder.statement_view(instruction) else { panic!("a match statement") };
+            for arm in arms {
+                let pattern = arm.unwrap().0.raw();
+                if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern)
+                    && crossed(slot as u32) != slot as u32
+                {
+                    let words = program.store.pattern_data[pattern as usize].range().bounds(program.store.extra.len()).unwrap();
+                    replace_payload_word(&mut forged, words, slot as u32, crossed(slot as u32));
+                }
+            }
+        }
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module pattern subjects form a cycle");
     }
 
     #[test]

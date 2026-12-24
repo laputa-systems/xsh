@@ -277,15 +277,6 @@ export pure optional_text(entry, key)  {
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-437 · P3 · A consumer defect test expects a stale rejection message
-
-- **Area:** Runtime verifier tests
-- **Where:** `consumer_defect_tests::named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract` (the former `named_populated_map_source_must_stay_a_map_literal` was replaced in `13f41008b`, PR #196)
-- **Problem:** The failing test was replaced rather than repaired: the replacement forges the parameter contract to `List[Any]` and asserts "ground producer value disagrees with its checked contract", so no forged store now passes function ownership to reach the map-literal rule. The rejection itself is covered; the map-literal rule's own message is still untested.
-- **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
 
 - **Area:** Tooling, test runner
@@ -294,15 +285,6 @@ export pure optional_text(entry, key)  {
 - **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
 - **Fix with:** none
 - **Effort:** L
-
-### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
-
-- **Area:** runtime · indexed IR verifier
-- **Where:** src/runtime/eval/indexed/full/verify_schemes
-- **Problem:** For `for k in [0, 1] { let m = k |> identity(_); print f"{m + 1}" }`, forging the pipeline input read (instr 5, slot 0 to 2) to read `m`'s own slot makes the verifier recurse without bound; it aborts even with a 1 GiB stack. Reproduced on 8ca6836 and with e4e63c05. Only forged IR reaches it, but a verifier must reject, not crash.
-- **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
@@ -375,15 +357,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
-
-- **Area:** IR verifier
-- **Where:** `src/runtime/eval/indexed/full.rs` (the `ListPipeline` arm of the binding-path preservation check)
-- **Problem:** The arm covers a write in any stage that can run before a read in another, but nothing covers a pipeline inside a loop body, and no test alters the IR to show that the verifier refuses the unsafe form. Found by review of #1147; no wrong result is known.
-- **Recommendation:** Add an altered-IR test for a stage write that follows a cached read, inside and outside a loop. Add the loop-body check if the first fails.
-- **Fix with:** test-audit
-- **Effort:** S
 
 ### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
 
@@ -703,48 +676,12 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### XSH-304 · P4 · The temporary-writer and module-pattern-cycle guards have no test that reaches them
-
-- **Area:** Runtime, IR verifier, tests
-- **Where:** `typed_callable_driver_module_receiver_rejects_a_second_writer` and `module_pattern_subject_cannot_prove_its_own_slot` in `src/runtime/eval/indexed/full.rs`; the guards "temporary driver slot has a writer besides its structural initializer" and "temporary module pattern subjects form a cycle" in `verify_schemes/producers.rs`
-- **Problem:** Since lane 81 the driver overwrite check refuses both tests' forgeries first ("overwrites active lexical slot"), so the two later guards are no longer exercised.
-- **Recommendation:** Write forgeries that pass the overwrite check and reach each guard, or show the guards are unreachable and delete them.
-- **Fix with:** test-audit
-- **Effort:** S
-
-### XSH-310 · P4 · A refused module hit is profiled as an accepted lower phase, and an entry hit parses the entry
-
-- **Area:** Prepared cache, profile
-- **Where:** `profile_accepted_prepare_phase` and `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; `ProfileState::record_completed` in `src/runtime/profile.rs`; the entry hit in `src/runtime/eval/prepared_image.rs`
-- **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest.
-- **Recommendation:** Give the profile phase an explicit end that names its outcome, and record a refused hit as such. Measure the entry parse on the warm Laputa rows before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-324 · P4 · The module image tail still stores tag variants and error families nothing reads
+### XSH-310 · P4 · An entry hit parses the entry source
 
 - **Area:** Prepared cache
-- **Where:** `ModuleImageTail` in `src/runtime/eval/indexed/full/program_image/module_tail.rs`
-- **Problem:** Since lane 87 a warm hit derives the interface from the verified program and the parsed source; the tail's two remaining fields, `tag_variants` and `error_families`, are written and decoded but have no reader that affects a result (lane 87's report, 2026-12-06).
-- **Recommendation:** Confirm there is no reader, delete the tail and its codec, and bump the module image magic. Cache bytes and decode instructions should fall slightly; the oracle sweeps cold and warm must stay clean.
-- **Fix with:** delete
-- **Effort:** S
-
-### XSH-368 · P4 · Shared module fact rows: later-import-wins and collect-yield removal have no reachable input
-
-- **Area:** Checker, tests
-- **Where:** `BodyFactRows`/`publish_rows` in src/sema/check/compact.rs; `cached_module_rows_replay_against_a_grown_arena_and_match_full_publication` in src/sema/check/module_record.rs
-- **Problem:** XSH-236 asked for two imports that publish facts for the same row. The new test asserts every module record names spans of its own source only, so within one load no two imports name the same row (generic helpers called from two modules do not change that). The later-wins ordering and the `collect_yields` removal in `publish_rows` therefore have no test input and may be dead.
-- **Recommendation:** Decide whether imports can ever overlap (for example one module checked under two args domains in one load). If not, simplify publish_rows to plain insertion and drop the removal; if so, add the input that reaches it.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
-
-- **Area:** Modules, prepared cache
-- **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
-- **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
-- **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
+- **Where:** `verified_script_dispatch` in `src/runtime/eval/indexed/full.rs`, called by `install_prepared_image` in `src/runtime/eval/prepared_image.rs`
+- **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
+- **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
 - **Fix with:** none
 - **Effort:** S
 

@@ -1687,17 +1687,14 @@ fn prepare_dynamic_module(
         let hit = image.and_then(|bytes| {
             let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
-            let (decoded, tail) = super::indexed::full::program_image::decode_verified_module_image(
+            let decoded = super::indexed::full::program_image::decode_verified_module_image(
                 &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
             ).ok()?;
             if !units.link_root(&decoded) { return None; }
-            let tail = match tail.map(|tail| (module_tail_binding(&tail, &decoded, program, &exported_functions), tail)) {
-                Some((ModuleTailBinding::Disagrees, _)) => return None,
-                Some((ModuleTailBinding::Bound(derived), tail)) => Some((tail, derived)),
-                Some((ModuleTailBinding::Unbound, _)) | None => None,
-            };
+            let identities = decoded.function_identities().ok()?;
+            let derived = derived_module_interface(&identities, &decoded, program, &exported_functions);
             hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
-            Some((decoded, tail))
+            Some((decoded, derived))
         });
         let implicit_pure_effects = implicit_pure_effects(program);
         let mut refused_check = None;
@@ -1706,7 +1703,7 @@ fn prepare_dynamic_module(
                 let (checked, contracts) = check(profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
-                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, false);
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
                     receipt::module(Lookup::HitChecked, Store::Unattempted);
                     Some((decoded, interface))
                 } else {
@@ -1714,20 +1711,19 @@ fn prepare_dynamic_module(
                     None
                 }
             }
-            Some((decoded, Some((tail, derived)))) => {
+            Some((decoded, Some(derived))) => {
                 receipt::module(Lookup::Hit, Store::Unattempted);
                 #[cfg(test)]
-                MODULE_TAIL_HITS.with(|hits| hits.set(hits.get() + 1));
+                CHECKLESS_MODULE_HITS.with(|hits| hits.set(hits.get() + 1));
                 let export_signatures = exported_functions.iter().map(|&(name, kind)| {
                     let sig = verified_export_signature(&decoded, &implicit_pure_effects, LoweredFunctionKey::Name(name), kind)
-                        .expect("a bound module tail has a verified signature for every lowered function");
+                        .expect("a bound module has a verified signature for every lowered function");
                     (name, super::ModuleExportSignature { kind, sig })
                 }).collect::<Vec<_>>();
-                if module_tail_oracle() {
+                if module_interface_oracle() {
                     let (checked, contracts) = check(&mut None)?;
                     let declarations = checked.into_runtime_declarations();
-                    let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded, true);
-                    assert!(checked.tail == tail, "module `{display_path}`: the image tail differs from the checked interface\nimage: {tail:#?}\nchecked: {:#?}", checked.tail);
+                    let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
                     fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
                         -> BTreeMap<(Option<Name>, Name, CallableKind), &crate::sema::check::CheckedCallableContract>
                     {
@@ -1751,7 +1747,7 @@ fn prepare_dynamic_module(
                         "module `{display_path}`: the verified export signatures differ from the checked ones\nverified: {export_signatures:#?}\nchecked: {:#?}", checked.export_signatures);
                 }
                 let DerivedModuleInterface { checked_contracts, qualified_schemes } = derived;
-                Some((decoded, CheckedModuleInterface { tail, checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
+                Some((decoded, CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes: Vec::new() }))
             }
             None => None,
         };
@@ -1776,7 +1772,6 @@ fn prepare_dynamic_module(
                 };
                 let mut declarations = checked.into_compact();
                 declarations.loaded_with_byte_arguments = byte_script_arguments;
-                let canonical = publication.is_some();
                 let view = crate::sema::check::CheckBundleView::for_root(program, program.statements, Some(&module_sources), Some(module_source_id));
                 let (built, interface) = profile_prepare_phase(profile, SiteKind::PrepareLower, span, &module, || {
                     let build = |scope: &super::lower::CompactRootScope<'_>| super::indexed::full::FullBuilder::build_compact_with_scope(
@@ -1805,10 +1800,9 @@ fn prepare_dynamic_module(
                         Some(built) => built,
                         None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
                     };
-                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built, canonical);
-                    let tail = interface.local_schemes.is_empty().then_some(&interface.tail);
+                    let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built);
                     let store = if let Some((store, layout)) = publication
-                        && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout, tail)
+                        && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
                     {
                         if store.store_module(&bytes) { Store::Stored } else { Store::Failed }
                     } else if lookup == Lookup::Disabled {
@@ -1840,13 +1834,8 @@ fn prepare_dynamic_module(
         module_program.mark_dynamic_module();
         let module_program = Arc::new(module_program);
 
-        let CheckedModuleInterface {
-            tail: ModuleImageTail { tag_variants, error_families },
-            checked_contracts, qualified_schemes, export_signatures, local_schemes,
-        } = interface;
+        let CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes } = interface;
         let mut child = Evaluator::new_with_sources(Vec::new(), module_sources.clone());
-        child.tag_variants.extend(tag_variants);
-        child.error_families.extend(error_families.into_iter().map(|name| (name, super::RuntimeErrorFamily {})));
         child.indexed_program = Some(Arc::clone(&module_program));
         child.module_roots = Arc::clone(module_roots);
         let harvest = child.lowered_shared_state();
@@ -1868,20 +1857,17 @@ fn prepare_dynamic_module(
     })
 }
 
-use super::indexed::full::program_image::ModuleImageTail;
-
 #[cfg(test)]
 thread_local! {
-    static MODULE_TAIL_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static CHECKLESS_MODULE_HITS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-fn module_tail_oracle() -> bool {
+fn module_interface_oracle() -> bool {
     static ORACLE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *ORACLE.get_or_init(|| cfg!(test) || std::env::var_os("XSH_PREPARED_CACHE_ORACLE").is_some_and(|value| value == "1"))
 }
 
 struct CheckedModuleInterface {
-    tail: ModuleImageTail,
     checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
     qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
     export_signatures: Vec<(Name, super::ModuleExportSignature)>,
@@ -1894,15 +1880,7 @@ fn checked_module_interface(
     checked_contracts: FxHashMap<(Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract>,
     exported_functions: &[(Name, CallableKind)],
     lowered: &super::indexed::full::FullProgram,
-    canonical: bool,
 ) -> CheckedModuleInterface {
-    fn canonical_order<K: Ord, V>(entries: impl IntoIterator<Item = (K, V)>, canonical: bool) -> Vec<(K, V)> {
-        let mut entries = entries.into_iter().collect::<Vec<_>>();
-        if canonical {
-            entries.sort_by(|left, right| left.0.cmp(&right.0));
-        }
-        entries
-    }
     let local_schemes = program.statement_ids().filter_map(|statement| {
         let statement = program.arena.core_stmt_id(statement);
         let statement = match program.arena.stmt_kind(statement) {
@@ -1940,25 +1918,11 @@ fn checked_module_interface(
         Some(namespace) => LoweredFunctionKey::Qualified(QualifiedName::new(namespace, name)),
     }, kind));
     let checked_contracts = checked_contracts.into_iter()
-        .filter(|((namespace, name, kind), _)| lowered_function(*namespace, *name, *kind)).collect::<Vec<_>>();
+        .filter(|((namespace, name, kind), _)| lowered_function(*namespace, *name, *kind)).collect();
     let qualified_schemes = declarations.function_schemes.iter()
         .filter(|(name, scheme)| lowered_function(Some(name.namespace), name.member, scheme.kind()))
         .map(|(name, scheme)| (*name, Arc::clone(scheme))).collect();
-    let (error_families, _, _, _) = super::compact_runtime_error_families(declarations);
-    let mut error_families = error_families.into_keys().collect::<Vec<_>>();
-    if canonical {
-        error_families.sort();
-    }
-    CheckedModuleInterface {
-        tail: ModuleImageTail {
-            tag_variants: canonical_order(super::compact_runtime_tag_arities(declarations), canonical),
-            error_families,
-        },
-        checked_contracts: canonical_order(checked_contracts, canonical),
-        qualified_schemes,
-        export_signatures,
-        local_schemes,
-    }
+    CheckedModuleInterface { checked_contracts, qualified_schemes, export_signatures, local_schemes }
 }
 
 fn same_export_signatures(left: &[(Name, super::ModuleExportSignature)], right: &[(Name, super::ModuleExportSignature)]) -> bool {
@@ -2047,31 +2011,19 @@ fn canonical_error_facets(ty: Type) -> Type {
     }
 }
 
-enum ModuleTailBinding {
-    Bound(DerivedModuleInterface),
-    Unbound,
-    Disagrees,
-}
-
 struct DerivedModuleInterface {
     checked_contracts: Vec<((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)>,
     qualified_schemes: Vec<(QualifiedName, Arc<crate::sema::schemes::TypeScheme>)>,
 }
 
-fn module_tail_binding(
-    tail: &ModuleImageTail,
+fn derived_module_interface(
+    identities: &[(LoweredFunctionKey, CallableKind)],
     program: &super::indexed::full::FullProgram,
     source: &ArenaProgram,
     exported_functions: &[(Name, CallableKind)],
-) -> ModuleTailBinding {
-    if !(tail.tag_variants.windows(2).all(|pair| pair[0].0 < pair[1].0)
-        && tail.error_families.windows(2).all(|pair| pair[0] < pair[1]))
-    {
-        return ModuleTailBinding::Disagrees;
-    }
-    let Ok(identities) = program.function_identities() else { return ModuleTailBinding::Disagrees };
+) -> Option<DerivedModuleInterface> {
     if program.has_scheme_contracts() {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
     let named_identities: std::collections::BTreeSet<_> = identities.iter().filter_map(|&(key, kind)| {
         match key {
@@ -2080,24 +2032,19 @@ fn module_tail_binding(
         }
     }).collect();
     if !exported_functions.iter().all(|identity| named_identities.contains(identity)) {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
     let schemas = SourceSchemas { source, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
     let mut interface = DerivedModuleInterface { checked_contracts: Vec::new(), qualified_schemes: Vec::new() };
     let definitions = source_function_definitions(source);
-    for &(key, kind) in &identities {
+    for &(key, kind) in identities {
         let (namespace, name) = match key {
             LoweredFunctionKey::Name(name) => (None, name),
             LoweredFunctionKey::Qualified(name) => (Some(name.namespace), name.member),
         };
-        let Some((definition, exported)) = definitions.get(&(namespace, name, kind)).copied()
-            .filter(|(definition, _)| !definition.test_declaration)
-        else {
-            return ModuleTailBinding::Unbound;
-        };
-        let Some(contract) = derived_ground_contract(program, &schemas, key, namespace, kind, definition) else {
-            return ModuleTailBinding::Unbound;
-        };
+        let (definition, exported) = definitions.get(&(namespace, name, kind)).copied()
+            .filter(|(definition, _)| !definition.test_declaration)?;
+        let contract = derived_ground_contract(program, &schemas, key, namespace, kind, definition)?;
         if exported && let Some(namespace) = namespace {
             interface.qualified_schemes.push((QualifiedName::new(namespace, name), Arc::clone(contract.scheme())));
         }
@@ -2106,9 +2053,9 @@ fn module_tail_binding(
     interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
     interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
     if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return ModuleTailBinding::Unbound;
+        return None;
     }
-    ModuleTailBinding::Bound(interface)
+    Some(interface)
 }
 
 struct SourceSchemas<'a> {
@@ -10242,7 +10189,7 @@ mod module_image_cache_tests {
             std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 2\n").expect("write shade");
             std::fs::write(
                 modules.join("palette.xsh"),
-                "##! Palette.\nuse shade\n\n## Colors.\nexport enum Palette { RetainedCerulean, RetainedVermilion }\n\n## A count.\nexport let count = shade.depth\n",
+                "##! Palette.\nuse shade\n\n## Colors.\nexport let retained_cerulean = shade.depth\n",
             )
             .expect("write palette");
             std::fs::write(modules.join("other.xsh"), "##! Other.\nuse shade\n\n## Depth.\nexport let depth = shade.depth\n").expect("write other");
@@ -10256,18 +10203,17 @@ mod module_image_cache_tests {
 
             let warm = prepare(&modules.join("palette.xsh"), &roots, &cache);
             assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
-            let (variant, spelling) = warm
-                .harvest
-                .tag_variants
-                .keys()
+            let (exported, spelling) = warm
+                .exported_let_names
+                .iter()
                 .map(|name| (*name, name.with_str(str::to_owned)))
-                .find(|(_, spelling)| spelling.ends_with("RetainedCerulean"))
-                .expect("the warm module declares its enum variants");
+                .find(|(_, spelling)| spelling == "retained_cerulean")
+                .expect("the warm module exports its value");
 
             std::fs::write(modules.join("shade.xsh"), "##! Shade.\n## Depth.\nexport const depth = 3\n").expect("edit shade");
             drop(prepare(&modules.join("other.xsh"), &roots, &cache));
             forget_workspace(&roots);
-            assert_eq!(variant.with_str(str::to_owned), spelling, "the warm module released a name it declared");
+            assert_eq!(exported.with_str(str::to_owned), spelling, "the warm module released a name it declared");
         });
     }
 
@@ -10387,8 +10333,8 @@ mod module_image_cache_tests {
         });
     }
 
-    const TAIL_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## Keeps a value.\nexport pure keep(value) { value }\n";
-    const TAIL_PLUGIN: &str = r#"##! Plugin.
+    const INTERFACE_HELPER: &str = "##! Helper.\n## Renders a value.\nexport pure render(value: Str, prefix: Str = \"label:\") -> Str { prefix + value }\n## Keeps a value.\nexport pure keep(value) { value }\n";
+    const INTERFACE_PLUGIN: &str = r#"##! Plugin.
 use helper
 
 ## A point.
@@ -10467,11 +10413,11 @@ export let tuned = tune
 "#;
     const INFERRED_SCHEMA_PLUGIN: &str = "##! Plugin.\nuse shelper\n\n## Reads a value.\nexport pure read(x: Int) { shelper.reading(x) }\n";
 
-    fn tail_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
+    fn interface_fixture_with(plugin_source: &str) -> (tempfile::TempDir, PathBuf, Arc<[PathBuf]>, PathBuf) {
         let root = tempfile::tempdir().unwrap();
         let modules = root.path().join("modules");
         std::fs::create_dir(&modules).unwrap();
-        std::fs::write(modules.join("helper.xsh"), TAIL_HELPER).unwrap();
+        std::fs::write(modules.join("helper.xsh"), INTERFACE_HELPER).unwrap();
         std::fs::write(modules.join("ground.xsh"), GROUND_HELPER).unwrap();
         std::fs::write(modules.join("ihelper.xsh"), IDENT_HELPER).unwrap();
         std::fs::write(modules.join("shelper.xsh"), SCHEMA_HELPER).unwrap();
@@ -10483,8 +10429,8 @@ export let tuned = tune
         (root, plugin, roots, cache)
     }
 
-    fn tail_hits() -> usize {
-        MODULE_TAIL_HITS.with(std::cell::Cell::get)
+    fn checkless_hits() -> usize {
+        CHECKLESS_MODULE_HITS.with(std::cell::Cell::get)
     }
 
     fn assert_same_interface(label: &str, warm: &PreparedDynamicModule, cold: &PreparedDynamicModule) {
@@ -10496,21 +10442,19 @@ export let tuned = tune
         assert_eq!(warm.local_schemes, cold.local_schemes, "{label}");
         assert_eq!(warm.qualified_schemes, cold.qualified_schemes, "{label}");
         assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
-        assert_eq!(warm.harvest.tag_variants, cold.harvest.tag_variants, "{label}");
-        assert_eq!(warm.harvest.error_families.keys().collect::<std::collections::BTreeSet<_>>(), cold.harvest.error_families.keys().collect(), "{label}");
     }
 
-    fn assert_warm_interface(plugin_source: &str, from_tail: bool) -> PreparedDynamicModule {
-        let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+    fn assert_warm_interface(plugin_source: &str, checkless: bool) -> PreparedDynamicModule {
+        let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
         let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
-        let hits = tail_hits();
+        let hits = checkless_hits();
         let cold = prepare(&plugin, &roots, &cache);
-        assert_eq!(tail_hits(), hits, "the cold preparation used an image tail");
+        assert_eq!(checkless_hits(), hits, "the cold preparation skipped the checker");
         forget_workspace(&roots);
         let stored = stored_images(&cache_directory);
         assert_eq!(stored.len(), 1);
         let warm = prepare(&plugin, &roots, &cache);
-        assert_eq!(tail_hits(), hits + usize::from(from_tail), "the warm preparation installed the image tail: {}", tail_hits() > hits);
+        assert_eq!(checkless_hits(), hits + usize::from(checkless), "the warm preparation skipped the checker: {}", checkless_hits() > hits);
         assert_eq!(stored_images(&cache_directory), stored, "the warm preparation rebuilt the module image");
         assert_same_interface("warm", &warm, &cold);
         forget_workspace(&roots);
@@ -10522,7 +10466,7 @@ export let tuned = tune
         on_large_stack(|| {
             let plugin_source = "##! Plugin.\nuse common\n\n## Returns the settings level.\nexport pure value(x: Str) -> Int { common.reading(x).level }\n";
             for (annotation, links) in [("", false), (" -> Settings", true)] {
-                let (root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let (root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
                 let common = root.path().join("modules/common.xsh");
                 std::fs::write(common, format!("##! Common.\n\n## Settings with a default.\nexport type Settings = {{name: Str, level: Int = 1}}\n\n## Reads settings.\nexport pure reading(x: Str){annotation} {{ Settings(name: x) }}\n")).unwrap();
                 let off = prepare_with_profile(&plugin, &roots, None, &mut None);
@@ -10543,7 +10487,7 @@ export let tuned = tune
     }
 
     #[test]
-    fn a_warm_module_installs_its_checked_interface_from_the_image_tail() {
+    fn a_warm_module_installs_its_checked_interface_from_the_image() {
         on_large_stack(|| {
             let warm = assert_warm_interface(GROUND_PLUGIN, true);
             assert!(!warm.export_signatures.is_empty() && !warm.checked_contracts.is_empty() && !warm.qualified_schemes.is_empty());
@@ -10560,7 +10504,7 @@ export let tuned = tune
     #[test]
     fn a_warm_module_with_unbound_interface_facts_is_checked() {
         on_large_stack(|| {
-            let warm = assert_warm_interface(TAIL_PLUGIN, false);
+            let warm = assert_warm_interface(INTERFACE_PLUGIN, false);
             assert!(!warm.local_schemes.is_empty() && !warm.export_signatures.is_empty());
             let warm = assert_warm_interface(INFERRED_SCHEMA_PLUGIN, false);
             assert!(warm.checked_contracts.values().any(|contract| contract.scheme().return_schema().is_some()));
@@ -10616,17 +10560,17 @@ export let tuned = tune
             assert_warm_interface(&literal, true);
             let constant = plugin("const prefix = \"rea\"\nconst READY = prefix + \"dy\"");
             assert_warm_interface(&constant, false);
-            let (_root, path, roots, cache_directory) = tail_fixture_with(&constant);
+            let (_root, path, roots, cache_directory) = interface_fixture_with(&constant);
             let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
             let cold = prepare(&path, &roots, &cache);
             forget_workspace(&roots);
-            forge_module_image(&path, &constant, &roots, &cache_directory, |program, _| forge_schema_identities(program, |identity| {
+            forge_module_image(&path, &constant, &roots, &cache_directory, |program| forge_schema_identities(program, |identity| {
                 identity.semantics = crate::sema::check::SchemaSemantics::Retained;
             }));
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&path, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits, "the forged wire enum schema semantics were installed");
+            assert_eq!(checkless_hits(), hits, "the forged wire enum schema semantics were installed");
             assert_same_interface("forged wire enum schema semantics", &warm, &cold);
         });
     }
@@ -10634,24 +10578,24 @@ export let tuned = tune
     #[test]
     fn forged_parameter_flags_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 3] = [
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram)); 3] = [
                 ("a defaulted flag without a default", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
-                    |program, _| program.forge_first_parameter_flags(false, true)),
+                    |program| program.forge_first_parameter_flags(false, true)),
                 ("a rest flag on a Str parameter", "##! Plugin.\n\n## Greets a name.\nexport pure greet(name: Str) -> Str { name }\n",
-                    |program, _| program.forge_first_parameter_flags(true, false)),
+                    |program| program.forge_first_parameter_flags(true, false)),
                 ("a rest flag the source does not declare", "##! Plugin.\n\n## Counts items.\nexport pure count(items: List[Int]) -> Int { items.len() }\n",
-                    |program, _| program.forge_first_parameter_flags(true, false)),
+                    |program| program.forge_first_parameter_flags(true, false)),
             ];
             for (label, plugin_source, forge) in forgeries {
-                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
                 let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged parameter flags were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged parameter flags were installed");
                 assert_same_interface(label, &warm, &cold);
             }
         });
@@ -10659,13 +10603,12 @@ export let tuned = tune
 
     fn forge_module_image(
         plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
-        forge: fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail),
+        forge: fn(&mut super::super::indexed::full::FullProgram),
     ) -> (PathBuf, Vec<u8>) {
         let (path, original, forged) = with_stored_module_image(plugin, plugin_source, roots, cache_directory, |decoded, digests, layout| {
-            let (mut program, tail) = decoded.expect("decode the stored image");
-            let mut tail = tail.unwrap_or_else(|| ModuleImageTail { tag_variants: Vec::new(), error_families: Vec::new() });
-            forge(&mut program, &mut tail);
-            super::super::indexed::full::program_image::encode_module_image(&program, digests, layout, Some(&tail)).expect("encode the forged image")
+            let mut program = decoded.expect("decode the stored image");
+            forge(&mut program);
+            super::super::indexed::full::program_image::encode_module_image(&program, digests, layout).expect("encode the forged image")
         });
         let range = sealed_payload(&original);
         let mut sealed = original[..range.start - 8].to_vec();
@@ -10682,7 +10625,7 @@ export let tuned = tune
     fn with_stored_module_image<T>(
         plugin: &std::path::Path, plugin_source: &str, roots: &Arc<[PathBuf]>, cache_directory: &std::path::Path,
         inspect: impl FnOnce(
-            Result<(super::super::indexed::full::FullProgram, Option<ModuleImageTail>), super::super::indexed::full::program_image::ImageError>,
+            Result<super::super::indexed::full::FullProgram, super::super::indexed::full::program_image::ImageError>,
             &super::super::indexed::full::program_image::SourceDigests,
             Arc<super::super::indexed::full::program_image::ModuleImageLayout>,
         ) -> T,
@@ -10718,24 +10661,23 @@ export let tuned = tune
     #[test]
     fn forged_image_facts_the_source_does_not_establish_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 6] = [
-                ("a tail for a generic module", TAIL_PLUGIN, |_, _| {}),
-                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program, _| program.strip_ground_schemas()),
-                ("forged schema module and name", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+            let forgeries: [(&str, &str, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("stripped program schemas", SCHEMA_EXPORT_PLUGIN, |program| program.strip_ground_schemas()),
+                ("forged schema module and name", SCHEMA_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     identity.module = Some(Arc::from("host"));
                     identity.name = Name::intern("Positive");
                 })),
-                ("forged structural schema semantics", SCHEMA_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged structural schema semantics", SCHEMA_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     identity.semantics = crate::sema::check::SchemaSemantics::Retained;
                 })),
-                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged schema defaults", SCHEMA_EXPORT_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     if let crate::sema::check::SchemaSemantics::Content(content) = &identity.semantics {
                         let mut content = (**content).clone();
                         content.defaults = Arc::from("");
                         identity.semantics = crate::sema::check::SchemaSemantics::Content(Arc::new(content));
                     }
                 })),
-                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program, _| forge_schema_identities(program, |identity| {
+                ("forged retained schema semantics", SCHEMA_EXPORT_PLUGIN, |program| forge_schema_identities(program, |identity| {
                     if matches!(identity.semantics, crate::sema::check::SchemaSemantics::Content(_)) {
                         identity.semantics = crate::sema::check::SchemaSemantics::Structural(Arc::new(crate::sema::types::Type::Record(
                             std::collections::BTreeMap::from([(Name::intern("name"), crate::sema::types::Type::Str), (Name::intern("level"), crate::sema::types::Type::Int)]).into())));
@@ -10743,15 +10685,15 @@ export let tuned = tune
                 })),
             ];
             for (label, plugin_source, forge) in forgeries {
-                let (_root, plugin, roots, cache_directory) = tail_fixture_with(plugin_source);
+                let (_root, plugin, roots, cache_directory) = interface_fixture_with(plugin_source);
                 let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, plugin_source, &roots, &cache_directory, forge);
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged image facts were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged image facts were installed");
                 assert_same_interface(label, &warm, &cold);
             }
         });
@@ -10777,38 +10719,12 @@ export let tuned = tune
                 drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
                 forget_prepared(&directory, &roots);
                 std::fs::write(&plugin, honest).unwrap();
-                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
-                let hits = tail_hits();
+                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+                let hits = checkless_hits();
                 let warm = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
                 forget_prepared(&directory, &roots);
-                assert_eq!(tail_hits(), hits, "{label}: the resealed program's schemas were installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the resealed program's schemas were installed");
                 assert_eq!(warm.checked_contracts, cold.checked_contracts, "{label}");
-            }
-        });
-    }
-
-    #[test]
-    fn a_resealed_tail_that_disagrees_with_the_verified_program_is_a_miss() {
-        on_large_stack(|| {
-            let (_root, plugin, roots, cache_directory) = tail_fixture_with(GROUND_PLUGIN);
-            let cache = crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone());
-            drop(prepare(&plugin, &roots, &cache));
-            forget_workspace(&roots);
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 1] = [
-                ("repeated error family", |_, tail| {
-                    let family = tail.error_families[0];
-                    tail.error_families.insert(0, family);
-                }),
-            ];
-            for (label, forge) in forgeries {
-                let (path, original) = forge_module_image(&plugin, GROUND_PLUGIN, &roots, &cache_directory, forge);
-                let forged_inode = std::fs::metadata(&path).unwrap().ino();
-                let hits = tail_hits();
-                drop(prepare(&plugin, &roots, &cache));
-                forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged tail was installed");
-                assert_ne!(std::fs::metadata(&path).unwrap().ino(), forged_inode, "{label}: the forged image was not replaced");
-                assert_eq!(std::fs::read(&path).unwrap(), original, "{label}: the rebuilt image differs from the original");
             }
         });
     }
@@ -10873,7 +10789,6 @@ export let tuned = tune
 
     fn reseal_module_program(
         plugin: &std::path::Path, honest_cache: &std::path::Path, forged_source: &str, roots: &Arc<[PathBuf]>, forged_cache: &std::path::Path,
-        forge_tail: impl FnOnce(ModuleImageTail) -> Option<ModuleImageTail>,
     ) {
         let image = |cache: &std::path::Path| {
             let [(name, ..)] = &stored_images(cache)[..] else { panic!("the preparation stores one module image") };
@@ -10896,12 +10811,10 @@ export let tuned = tune
         let honest_range = sealed_payload(&honest);
         let forged_range = sealed_payload(&forged);
         let resealed = owner.with_current(|| {
-            let decode = |bytes: &[u8], digests| super::super::indexed::full::program_image::decode_verified_module_image(
-                bytes, Arc::clone(&sources), digests, owner.clone(), &layout,
-            ).expect("decode a stored image");
-            let (program, _) = decode(&forged[forged_range], &forged_digests);
-            let (_, tail) = decode(&honest[honest_range.clone()], &honest_digests);
-            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout), forge_tail(tail.expect("the honest image has a tail")).as_ref()).expect("encode the resealed image")
+            let program = super::super::indexed::full::program_image::decode_verified_module_image(
+                &forged[forged_range], Arc::clone(&sources), &forged_digests, owner.clone(), &layout,
+            ).expect("decode the forged image");
+            super::super::indexed::full::program_image::encode_module_image(&program, &honest_digests, Arc::clone(&layout)).expect("encode the resealed image")
         });
         let mut sealed = honest[..honest_range.start - 8].to_vec();
         sealed.extend_from_slice(&(resealed.len() as u64).to_le_bytes());
@@ -10927,7 +10840,7 @@ export let tuned = tune
             drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
             forget_prepared(&directory, &roots);
             std::fs::write(&plugin, honest).unwrap();
-            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, Some);
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
             let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
             let failure = format!("{:?} {:?}", warm.diagnostics, warm.traceback);
             assert!(failure.contains("does not satisfy its contract") && warm.stdout.is_empty(),
@@ -10970,37 +10883,33 @@ export let tuned = tune
         on_large_stack(|| {
             let honest = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
             let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [fs] -> Str { \"s\" }\n";
-            let tails: [(&str, fn(ModuleImageTail) -> Option<ModuleImageTail>); 2] = [
-                ("no tail", |_| None),
-                ("an unbound tail", Some),
-            ];
-            for (label, tail) in tails {
-                let root = tempfile::tempdir().unwrap();
-                let directory = root.path().join("modules");
-                let (plugin, roots) = module_fixture(&directory, honest);
-                let cache = root.path().join("cache");
-                let other_cache = root.path().join("other-cache");
-                let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
-                assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
-                std::fs::write(&plugin, forged).unwrap();
-                drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
-                forget_prepared(&directory, &roots);
-                std::fs::write(&plugin, honest).unwrap();
-                reseal_module_program(&plugin, &cache, forged, &roots, &other_cache, tail);
-                let mut profile = Some(Box::new(ProfileState::default()));
-                let (prepared, receipts) = receipt::capture_module_receipts(|| {
-                    prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile)
-                });
-                assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "{label}: a refused image is not a checked hit");
-                forget_prepared(&directory, &roots);
-                let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
-                assert_eq!(checks, 1, "{label}: the refused hit checked the module again");
-                let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
-                assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "{label}: the resealed program was installed under the source's interface");
-                let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
-                assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
-                    "{label}: the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
-            }
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let cache = root.path().join("cache");
+            let other_cache = root.path().join("other-cache");
+            let cold = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            let mut profile = Some(Box::new(ProfileState::default()));
+            let (prepared, receipts) = receipt::capture_module_receipts(|| {
+                prepare_with_profile(&plugin, &roots, Some(&crate::prepared_cache::PreparedCache::in_directory(cache.clone())), &mut profile)
+            });
+            assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "a refused image is not a checked hit");
+            forget_prepared(&directory, &roots);
+            let profile = profile.expect("the profile");
+            let phases = |kind| profile.sites.iter().filter(|site| site.key.kind == kind).map(|site| site.calls).sum::<u64>();
+            assert_eq!(phases(SiteKind::PrepareCheck), 1, "the refused hit checked the module again");
+            assert_eq!(phases(SiteKind::PrepareLower), 1, "the refused hit was profiled as a completed lower phase");
+            let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
+            assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "the resealed program was installed under the source's interface");
+            let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
+            assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
+                "the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
         });
     }
 
@@ -11031,10 +10940,10 @@ export let tuned = tune
             let cache = root.path().join("cache");
             let cold = run_host(&plugin, &roots, FORMAT_HOST, &cache);
             assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"label:x\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
-            let hits = tail_hits();
+            let hits = checkless_hits();
             drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())));
             forget_prepared(&root.path().join("modules"), &roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm preparation ran the checker");
+            assert_eq!(checkless_hits(), hits + 1, "the warm preparation ran the checker");
             let warm = run_host(&plugin, &roots, FORMAT_HOST, &cache);
             assert_eq!((warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (b"label:x\n".as_slice(), 0, true), "{:?}", warm.traceback);
         });
@@ -11080,10 +10989,10 @@ export let tuned = tune
             assert_eq!(units_verified(), before + 1, "a second importer verified the shared import again");
             assert_eq!(stored_units(&root.path().join("cache")).len(), 1, "one unit image is stored");
             forget_workspace(&roots);
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&first, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(checkless_hits(), hits + 1, "the warm importer image was not installed");
             assert_eq!(units_verified(), before + 2, "a new workspace verifies the stored unit once");
             assert!(warm.module_program.has_links());
             assert_same_interface("warm", &warm, &cold);
@@ -11108,12 +11017,12 @@ export let tuned = tune
     #[test]
     fn forged_link_contracts_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
-                ("a dropped link table", false, |program, _| program.forge_dropped_links()),
-                ("a renamed parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
-                ("another return type", false, |program, _| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
-                ("a proc contract", false, |program, _| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
-                ("a defaulted parameter", true, |program, _| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
+            let forgeries: [(&str, bool, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("a dropped link table", false, |program| program.forge_dropped_links()),
+                ("a renamed parameter", true, |program| program.forge_link_contracts(|_, sig| sig.params[0].name = Name::intern("renamed"))),
+                ("another return type", false, |program| program.forge_link_contracts(|_, sig| *sig.return_ty = crate::sema::types::Type::Str)),
+                ("a proc contract", false, |program| program.forge_link_contracts(|kind, _| *kind = CallableKind::Proc)),
+                ("a defaulted parameter", true, |program| program.forge_link_contracts(|_, sig| sig.params[0].defaulted = true)),
             ];
             for (label, verifies, forge) in forgeries {
                 let root = tempfile::tempdir().unwrap();
@@ -11123,11 +11032,11 @@ export let tuned = tune
                 let cold = prepare(&plugin, &roots, &cache);
                 forget_workspace(&roots);
                 forge_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, forge);
-                let (hits, refused) = (tail_hits(), links_refused());
+                let (hits, refused) = (checkless_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
                 let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + usize::from(verifies), "{label}: the forged image did not reach link installation as expected");
                 assert_eq!(warm.module_program.has_links(), !verifies, "{label}: the rebuilt importer links where the process refused the unit, or does not link where it did not");
                 assert_same_interface(label, &warm, if verifies { &inlined } else { &cold });
@@ -11205,10 +11114,10 @@ export let tuned = tune
             assert_eq!(schemas("jobs"), Some((vec![true], false)), "{requirements:?}");
             assert_eq!(schemas("options"), Some((vec![false], true)), "{requirements:?}");
             assert_eq!(schemas("first"), Some((vec![true], false)), "{requirements:?}");
-            let hits = tail_hits();
+            let hits = checkless_hits();
             let warm = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!(tail_hits(), hits + 1, "the warm importer image was not installed");
+            assert_eq!(checkless_hits(), hits + 1, "the warm importer image was not installed");
             assert_eq!(warm.module_program.link_requirements().unwrap(), requirements);
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&plugin, &roots, LINK_HOST, &cache_directory);
@@ -11219,22 +11128,22 @@ export let tuned = tune
     #[test]
     fn forged_link_schemas_are_never_installed() {
         on_large_stack(|| {
-            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 5] = [
-                ("a narrower parameter schema", |program, _| {
+            let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram)); 5] = [
+                ("a narrower parameter schema", |program| {
                     let strict = forged_schema("lschema.Strict");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], strict) });
                 }),
-                ("a wider return schema", |program, _| {
+                ("a wider return schema", |program| {
                     program.forge_link_schemas(|function, _, result| if function.member.as_str().as_str() == "options" { *result = None });
                 }),
-                ("a dropped default", |program, _| {
+                ("a dropped default", |program| {
                     let bare = forged_schema("lschema.Bare");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], bare) });
                 }),
-                ("a removed refinement", |program, _| {
+                ("a removed refinement", |program| {
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "first" { parameters[0] = None });
                 }),
-                ("a same-named schema from another module", |program, _| {
+                ("a same-named schema from another module", |program| {
                     let other = forged_schema("lother.Opts");
                     program.forge_link_schemas(|function, parameters, _| if function.member.as_str().as_str() == "jobs" { retarget(&mut parameters[0], other) });
                 }),
@@ -11250,11 +11159,11 @@ export let tuned = tune
                 FORGED_SCHEMAS.with(|schemas| *schemas.borrow_mut() = ["lschema.Strict", "lschema.Bare", "lschema.Opts", "lother.Opts"].into_iter()
                     .map(|name| (name, *declared.get(name).unwrap_or_else(|| panic!("{name} in {declared:?}")))).collect());
                 forge_module_image(&plugin, LINK_SCHEMA_PLUGIN, &roots, &cache_directory, forge);
-                let (hits, refused) = (tail_hits(), links_refused());
+                let (hits, refused) = (checkless_hits(), links_refused());
                 let warm = prepare(&plugin, &roots, &cache);
                 let inlined = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(root.path().join("inlined")));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: the forged link table was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: the forged link table was installed");
                 assert_eq!(links_refused(), refused + 1, "{label}: the forged image did not reach link installation");
                 assert!(!warm.module_program.has_links() && !inlined.module_program.has_links(), "{label}: an importer linked the unit the process refused");
                 assert_same_interface(label, &warm, &inlined);
@@ -11421,7 +11330,7 @@ export let tuned = tune
             let entry = cold.module_program.symbol_owner().with_current(|| cold.module_program.verify_as_entry());
             assert!(entry.is_err_and(|error| format!("{error:?}").contains("an entry program carries link rows")), "an entry program verified with link rows");
             let (.., resolved) = with_stored_module_image(&plugin, LINK_PLUGIN, &roots, &cache_directory, |decoded, _, _| {
-                let (program, _) = decoded.expect("decode the stored image");
+                let program = decoded.expect("decode the stored image");
                 let [requirement] = &program.link_requirements().expect("decode the link requirements")[..] else { panic!("one link") };
                 let twice = requirement.function;
                 (program.linked_function(twice).is_err(), matches!(program.linked_function(QualifiedName::new(twice.namespace, Name::intern("absent"))), Ok(None)))
@@ -11444,13 +11353,13 @@ export let tuned = tune
             let cold = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
             assert_eq!(cold.module_program.link_requirements().unwrap().len(), 1, "the importer links one stateless function");
-            forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_links_named_like_own_function());
+            forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program| program.forge_links_named_like_own_function());
             let (.., refusal) = with_stored_module_image(&plugin, plugin_source, &roots, &cache_directory, |decoded, _, _| decoded.err().map(|error| format!("{error:?}")));
             assert!(refusal.as_deref().is_some_and(|error| error.contains("link names a function the program defines")), "the forged link verified: {refusal:?}");
-            let (hits, refused) = (tail_hits(), links_refused());
+            let (hits, refused) = (checkless_hits(), links_refused());
             let warm = prepare(&plugin, &roots, &cache);
             forget_workspace(&roots);
-            assert_eq!((tail_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
+            assert_eq!((checkless_hits(), links_refused()), (hits, refused), "the forged link table was installed or compared");
             assert_same_interface("own-name link", &warm, &cold);
         });
     }
@@ -11482,9 +11391,9 @@ export let tuned = tune
                 let host = format!("type Plugin = module {{ export pure {signature} -> Int }}\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.{call})\n");
                 let output = run_host(&plugin, &roots, &host, &cache_directory);
                 assert_eq!((output.status, output.stdout.as_slice()), (0, b"8\n".as_slice()), "{shape}: {:?} {:?}", output.diagnostics, output.traceback);
-                let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram, &mut ModuleImageTail)); 2] = [
-                    ("a literal outside the parameter's range", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
-                    ("a literal of another type", |program, _| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
+                let forgeries: [(&str, fn(&mut super::super::indexed::full::FullProgram)); 2] = [
+                    ("a literal outside the parameter's range", |program| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Int(12)))),
+                    ("a literal of another type", |program| program.forge_linked_call_arguments(|view| matches!(view, crate::runtime::eval::indexed::full::schema::ExprView::Str(_)))),
                 ];
                 for (label, forge) in forgeries {
                     let (path, original) = forge_module_image(&plugin, &plugin_source, &roots, &cache_directory, forge);
@@ -11526,13 +11435,13 @@ export let tuned = tune
                         "{label} {run}: {:?} {:?} {:?}", String::from_utf8_lossy(&output.stdout), output.diagnostics, output.traceback);
                 }
                 if !links { continue; }
-                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program, _| program.forge_link_contracts(|_, sig| {
+                forge_module_image(&plugin, plugin_source, &roots, &cache_directory, |program| program.forge_link_contracts(|_, sig| {
                     if *sig.return_ty == crate::sema::types::Type::Any { *sig.return_ty = crate::sema::types::Type::Str; }
                 }));
-                let hits = tail_hits();
+                let hits = checkless_hits();
                 drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache_directory.clone())));
                 forget_workspace(&roots);
-                assert_eq!(tail_hits(), hits, "{label}: an importer image whose link narrows an Any result was installed");
+                assert_eq!(checkless_hits(), hits, "{label}: an importer image whose link narrows an Any result was installed");
                 let output = run_host(&plugin, &roots, host, &cache_directory);
                 assert_eq!((output.status, output.stdout.as_slice()), (0, EXPECTED), "{label} forged: {:?} {:?}", output.diagnostics, output.traceback);
             }
@@ -11544,7 +11453,7 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 5] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 7] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
                 ("a qualified enum constructor argument", &[("lib", SPEED)],
@@ -11555,6 +11464,10 @@ export let tuned = tune
                     "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
                 ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
                     "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
+                ("a call only from an uncalled private function", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\npure idle() -> Int { lib.pad(1) }\n\n## Value.\nexport pure value() -> Int { 4 }\n", "4\n", 1),
+                ("a call only after a return", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  return 4\n  lib.pad(1)\n}\n", "4\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {
@@ -11572,6 +11485,7 @@ export let tuned = tune
                 let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
                 forget_prepared(&directory, &roots);
                 assert_eq!(prepared.module_program.has_links(), units > 0, "{label}: the importer's linking");
+                assert_eq!(prepared.module_program.link_requirements().unwrap().len(), units, "{label}: the functions the importer's program links");
                 assert_eq!((units_verified() - before, stored_units(&cache).len()), (units, units),
                     "{label}: a unit was built or stored for an import the importer does not link");
                 for run in ["cold", "warm"] {
