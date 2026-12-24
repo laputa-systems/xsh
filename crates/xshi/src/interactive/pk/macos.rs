@@ -15,6 +15,19 @@ fn bsd(pid: Pid) -> io::Result<libc::proc_bsdinfo> {
     Ok(info)
 }
 
+/// The parent of any process. macOS keeps the full record from other users, and a login shell has
+/// `login` or a terminal daemon of root among its ancestors.
+fn parent(pid: Pid) -> io::Result<i32> {
+    let mut info = MaybeUninit::<libc::proc_bsdshortinfo>::zeroed();
+    // SAFETY: libproc receives aligned writable storage of exactly the declared SDK type.
+    let size = unsafe { libc::proc_pidinfo(pid.raw(), libc::PROC_PIDT_SHORTBSDINFO, 0, info.as_mut_ptr().cast(), size_of::<libc::proc_bsdshortinfo>() as i32) };
+    if size != size_of::<libc::proc_bsdshortinfo>() as i32 { return Err(io::Error::last_os_error()); }
+    // SAFETY: the exact-size return initialized the complete record.
+    let info = unsafe { info.assume_init() };
+    if info.pbsi_pid != pid.raw() as u32 { return Err(io::Error::other("libproc returned a different PID")); }
+    Ok(info.pbsi_ppid as i32)
+}
+
 fn argv(pid: Pid) -> io::Result<Vec<u8>> {
     let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid.raw()];
     let mut data = vec![0u8; 1024 * 1024];
@@ -127,7 +140,7 @@ impl Backend for Native {
         }
         Err(io::Error::other("process list changed repeatedly; retry pk"))
     }
-    fn ancestry(&self, pid: Pid) -> io::Result<i32> { bsd(pid).map(|info| info.pbi_ppid as i32) }
+    fn ancestry(&self, pid: Pid) -> io::Result<i32> { parent(pid) }
     fn metadata(&self, pid: Pid) -> io::Result<Metadata> {
         let first = bsd(pid)?;
         let (executable, argv) = if first.pbi_uid == rustix::process::geteuid().as_raw() {
@@ -202,6 +215,16 @@ mod tests {
     #[test]
     fn missing_process_socket_lookup_is_an_error() {
         assert!(Native.listens(Pid::new(i32::MAX).unwrap(), 8080).is_err());
+    }
+    #[test]
+    fn ancestry_passes_through_a_process_of_another_user() {
+        let hidden = Native.list().unwrap().into_iter()
+            .filter(|&pid| bsd(pid).is_err_and(|error| error.raw_os_error() == Some(libc::EPERM)))
+            .min_by_key(|pid| pid.raw())
+            .expect("a system daemon that this user may not inspect");
+        assert!(Native.ancestry(hidden).unwrap() >= 1);
+        let own = Pid::new(std::process::id() as i32).unwrap();
+        assert_eq!(Native.ancestry(own).unwrap(), bsd(own).unwrap().pbi_ppid as i32);
     }
     struct Sleeper(std::process::Child);
     impl Drop for Sleeper {
