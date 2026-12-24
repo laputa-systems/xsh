@@ -189,3 +189,16 @@ test test_mime_parse_rejects_malformed_parameters {
   # parameter.
   assert parsed_type(mime.parse("text/plain; a=1; bad; b=2")) == "rejected"
 }
+
+test test_mime_parse_normalizes_only_the_validated_token {
+  let parsed = mime.parse(" \tApplication/Vnd.Demo+JSON  ; Charset=UTF-8; NAME=first; name=second ")?
+  assert parsed.type == "application/vnd.demo+json"
+  assert parsed.params.get("charset")? == "UTF-8"
+  assert parsed.params.get("name")? == "second"
+
+  let punctuation = mime.parse(" A!#$&^_.+-/B!#$&^_.+- ")?
+  assert punctuation.type == "a!#$&^_.+-/b!#$&^_.+-"
+  for invalid in ["Text/Plain/Extra", "Text//Plain", "Text/ Plain", "Text /Plain", "Téxt/Plain"] {
+    test.error_kind(mime.parse(invalid), "mime-parse")
+  }
+}
