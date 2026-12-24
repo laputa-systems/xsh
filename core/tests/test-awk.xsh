@@ -72,6 +72,21 @@ test test_awk_regex_substitution_and_printf { |ctx|
   assert output == "aPPle:0004:1.33\n"
 }
 
+test test_awk_printf_dynamic_padding_and_limits { |ctx|
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { printf "[%*s][%*s][%0*d][%0*d][%.*d][%*.*s]\n", 256,"x",-256,"x",12,7,12,-7,8,7,10,3,"abcdef" }"""
+  let spaces = " ".repeat(255)?
+  assert output == f"[{spaces}x][x{spaces}][000000000007][-00000000007][00000007][       abc]\n"
+  let script = fp"{ctx.core_dir}/awk.xsh".read_text()?
+  for program in [
+    r"""BEGIN { printf "%*s",1000001,"x" }""",
+    r"""BEGIN { printf "%.*d",1000001,1 }""",
+  ] {
+    let result = test.expect(ctx, script, status: 2, args: [program], env: {XSH_MODULE_PATH: ctx.core_dir})?
+    assert result.stdout == ""
+    assert result.stderr == "awk: cmd. line:1: fatal: printf width or precision exceeds limit\n"
+  }
+}
+
 test test_awk_record_and_field_mutation { |ctx|
   let input = test.temp_file(ctx, name: "csv", contents: b"a,b,c\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- -F , -v OFS=: r"""{ $2="B"; NF=2; print $0, NF; $0="x,y"; print $2, NF }""" $input
