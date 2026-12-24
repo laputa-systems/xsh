@@ -41347,7 +41347,7 @@ if true {{
             builder.current_owner = None;
             builder.current_slot_count = 0;
             builder
-                .finish(Arc::new(sources), symbols.clone())
+                .finish(Arc::new(sources), symbols.clone(), None)
                 .expect("direct selection artifact verifies")
         })
     }
