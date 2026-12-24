@@ -75,10 +75,14 @@ print (stale.exists()?) (tree.exists()?)
   let rewritten = file.read_text()?
   assert rewritten.starts_with("proc clean(stale: Path, root: Path) [fs, error] {"), rewritten
   assert rewritten.ends_with(tail), rewritten
-  assert "missing_ok:" not in rewritten, rewritten
-  assert rewritten.split("stale.remove()").len() == 2, rewritten
-  assert rewritten.split("root.remove()").len() == 3, rewritten
-  assert "fp\"{root}/cache\".remove()" in rewritten, rewritten
+  # Inspect the four call shapes, not the layout of the emptied argument lists.
+  let body = rewritten.split(tail)[0]
+  let call_shape = body.replace("\n", with: "").replace("\r", with: "").replace("\t", with: "").replace(" ", with: "")
+  assert "missing_ok" not in call_shape, rewritten
+  assert call_shape.split(".remove(").len() == 5, rewritten
+  assert call_shape.split("stale.remove()").len() == 2, rewritten
+  assert call_shape.split("root.remove()").len() == 3, rewritten
+  assert "fp\"{root}/cache\".remove()" in call_shape, rewritten
   assert_checked(file)
   assert_removed(file)
   let again = lint(file, [])?
