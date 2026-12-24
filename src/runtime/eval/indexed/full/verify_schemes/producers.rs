@@ -3672,7 +3672,6 @@ impl<'a> ProducerProof<'a> {
         use super::super::{DecodeContext, FullCodec, FullCursor, FullDriverTag, LoweredType, LoweredTypeCheck};
         self.budget.charge(1)?;
         let owner = self.index.instruction_owner(instruction)?;
-        let Some(step) = super::super::driver_owner_index(owner) else { return Ok(None); };
         let decoder = self.owner(owner)?;
         let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
         prefix.verify_guard_value_owner(&decoder, instruction)?;
@@ -3690,6 +3689,7 @@ impl<'a> ProducerProof<'a> {
             return self.contract_type(annotation.id).map(Some);
         }
 
+        let Some(step) = super::super::driver_owner_index(owner) else { return Ok(None); };
         let driver = decoder.store.driver_steps[step];
         if driver.tag != FullDriverTag::Let { return Ok(None); }
         let mut payload = FullCursor::new(decoder.store.payload(driver.data.range())?);

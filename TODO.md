@@ -501,15 +501,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
-
-- **Area:** Modules, lowering
-- **Where:** module plans in `src/runtime/eval/indexed/full/value_materialization.rs`; `module_node` in `src/runtime/eval/indexed/full/verify_schemes/materializations.rs`
-- **Problem:** With `plugin` exporting the generic `export pure value(payload, number: Int) -> Int` and `type C = module { export pure value(payload: Str, number: Int) -> Int }`, `let m: C = plugin` at top level loads and runs. The checker also accepts two forms that fail: `pure f(m: C) -> Int { m.value("a", 1) }` called as `f(plugin)` stops at load with `ground producer value disagrees with its checked contract`, and `let m: C = plugin` inside a proc stops at load or fails its schema check at run time. Binding the module at top level first and passing the name works. Part of [#376](https://github.com/laputa-systems/xsh/issues/376).
-- **Recommendation:** Plan the instance at call arguments and at function-local bindings as the top-level `let` does, and extend `module_node` to a caller owner. Failing tests first in `tests/xsh/module-contract-parameters.xsh`, plus altered-IR tests.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-596 · P3 · A generic call on a method of a list literal of reassigned top-level locals fails to load
 
 - **Area:** Lowering, IR verifier

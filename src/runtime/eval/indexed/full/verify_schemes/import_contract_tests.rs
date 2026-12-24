@@ -374,6 +374,49 @@ fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
 }
 
 #[test]
+fn a_static_module_bound_in_a_function_needs_the_contract_its_binding_declares() {
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text() -> Int { let m: C = plugin\n m.value(\"note\", 41) }\nproc count() -> Int { let m: D = other\n m.value(7, 42) }\nassert text() == 41\nassert count() == 42\n",
+        &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 2);
+    let forge = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).unwrap_err().message.clone()
+    };
+    let evidence = "value materialization has incomplete or inconsistent owned evidence";
+    assert_eq!(forge(&|forged| {
+        let [first, second] = forged.store.materialization_leaves.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.relationship, &mut second.relationship);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let [first, second] = forged.store.value_materializations.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.destination, &mut second.destination);
+    }), evidence);
+    let words = |name: &str, tag: FullTag| {
+        let owner = program.store.functions.iter()
+            .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+        let instruction = program.store.function_instruction_range(owner).unwrap().find(|&instruction| {
+            program.store.tags[instruction] == tag && (tag != FullTag::ExprCheckedValue
+                || matches!(field_view(&program, instruction), schema::ExprView::CheckedValue { check: ValueCheckView::Ground(_), .. }))
+        }).unwrap();
+        program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap()
+    };
+    let retype = |forged: &mut FullProgram, tag: FullTag, start: usize| {
+        let (text, count) = (words("text", tag), words("count", tag));
+        assert_eq!(text.len(), count.len());
+        assert_ne!(program.store.extra[text.clone()][start..], program.store.extra[count.clone()][start..]);
+        forged.store.extra[text.start + start..text.end].copy_from_slice(&program.store.extra[count.start + start..count.end]);
+    };
+    assert_eq!(forge(&|forged| retype(forged, FullTag::StmtLet, 2)), "local slot type fact disagrees with its declaration annotation");
+    assert_eq!(forge(&|forged| retype(forged, FullTag::ExprCheckedValue, 1)), evidence);
+}
+
+#[test]
 fn a_named_argument_call_through_a_record_field_authenticates_the_stored_generic() {
     let mut program = module_graph_fixture(
         "pure first(a, b) { a }\npure second(a, b) { b }\nlet r = {pick: first}\nlet spare = second\nassert r.pick(5, b: 2) == 5\nassert r.pick(\"x\", b: 2) == \"x\"\n",

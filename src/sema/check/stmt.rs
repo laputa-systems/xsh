@@ -5697,7 +5697,6 @@ impl Checker {
             && self.lookup_value_binding_for_expr(arena, expression).binding().is_some_and(|binding| binding.static_namespace)
         { Some(key) } else { None };
         if let Some(key) = static_contract_source
-            && self.stream_origin_owner.is_none()
             && matches!(arena.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
             && let Some(Type::Module(expected)) = &expected
             && let Type::Module(actual) = &actual

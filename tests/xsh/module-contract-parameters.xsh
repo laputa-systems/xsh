@@ -481,3 +481,48 @@ print (other(plugin))
 """, status: 2, env:, stderr: ["[check.type-mismatch]"])?
   assert wrong.stdout == "", wrong.stdout
 }
+
+test test_a_function_binding_supplies_a_static_module_s_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-local-generic")?
+  fp"{root}/plugin.xsh".write("""##! Static generic export.
+let offset = 2
+## Returns its first argument.
+export pure keep(value, number: Int) { let _ = number + offset; value }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use plugin
+type Ints = module { export pure keep(value: Int, number: Int) -> Int }
+type Texts = module { export pure keep(value: Str, number: Int) -> Str }
+pure number(m: Ints) -> Int { m.keep(40, 0) }
+pure both(count: Int) -> Str {
+  let ints: Ints = plugin
+  let texts: Texts = plugin
+  if count == 0 { texts.keep("kept", 0) } else { both(ints.keep(count, 0) - 1) }
+}
+pure inferred(count: Int) { let m: Ints = plugin
+  m.keep(count, 0) }
+proc show(ready: Bool) {
+  if ready {
+    let m: Ints = plugin
+    let keep = m.keep
+    let again = m
+    print (keep(7, 0))
+    print (number(m))
+    print (again.keep(8, 0))
+  }
+}
+print (both(2))
+print (inferred(5))
+show(true)
+""", status: 0, env:)?
+  assert output.stdout == "kept\n5\n7\n40\n8\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, r"""use plugin
+type Other = module { export pure keep(value: Int, number: Int) -> Str }
+pure other() -> Str { let m: Other = plugin
+  m.keep(1, 0) }
+print (other())
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}
