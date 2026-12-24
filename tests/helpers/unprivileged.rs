@@ -3,6 +3,7 @@
 use std::io;
 
 use crate::keeper::{Control, Stop, checked, conclude, reply};
+use crate::sysv;
 
 const OWNER: u32 = 10002;
 
@@ -51,12 +52,10 @@ fn serve(control: &mut Control, id: i32, sets: &[(String, String)]) -> Result<()
 pub(crate) fn keeper() -> Result<(), String> {
     let sets = capabilities(OWNER)?;
     let mut control = Control::start()?;
-    // SAFETY: shmget takes only integers.
-    let id = unsafe { libc::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600) };
-    let id = checked(id, "shmget")?;
+    let id = checked(sysv::shmget(libc::IPC_PRIVATE, 4096, libc::IPC_CREAT | 0o600), "shmget")?;
     let outcome = serve(&mut control, id, &sets);
     // SAFETY: IPC_RMID ignores the status pointer.
-    let removed = unsafe { libc::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
+    let removed = unsafe { sysv::shmctl(id, libc::IPC_RMID, std::ptr::null_mut()) };
     let removed = if removed == 0 {
         Ok(())
     } else {

@@ -15,7 +15,7 @@ use std::time::{Duration, Instant};
 use rustix::process::{Pid, Signal};
 
 use crate::keeper::{Control, Stop, as_identity, checked, conclude, reply, unblock_signals};
-use crate::unprivileged;
+use crate::{sysv, unprivileged};
 
 const OWNER: u32 = 10001;
 
@@ -26,7 +26,7 @@ pub(crate) fn operate(id: i32, index: u16, change: i16) -> Result<(), String> {
         sem_flg: 0,
     };
     // SAFETY: the count matches the one live operation.
-    checked(unsafe { libc::semop(id, &mut operation, 1) }, "semop").map(drop)
+    checked(unsafe { sysv::semop(id, &mut operation, 1) }, "semop").map(drop)
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,9 +141,7 @@ impl Keeper {
 
     fn serve(&mut self, control: &mut Control) -> Result<(), Stop> {
         let id = as_identity(OWNER, OWNER, || {
-            // SAFETY: semget takes only integers.
-            let id = unsafe { libc::semget(libc::IPC_PRIVATE, 2, libc::IPC_CREAT | 0o600) };
-            checked(id, "semget")
+            checked(sysv::semget(libc::IPC_PRIVATE, 2, libc::IPC_CREAT | 0o600), "semget")
         })?;
         self.id = Some(id);
         self.start_waiters(control, id)?;
