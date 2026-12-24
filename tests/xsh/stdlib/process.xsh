@@ -1127,6 +1127,47 @@ print "after"
   }
 }
 
+test test_waits_for_several_children_end_on_signals_and_deadlines { |ctx|
+  let root = test.temp_dir(ctx, name: "wait-several")?
+  let waits = ["process.wait_ready([child])?", "process.wait_any([child])?", "process.wait_timeout([child], 20s)?"]
+  for index, waiting in waits {
+    let plain = f"""
+defer {{ print "cleanup" }}
+let child = spawn run sleep 20 ?
+ready.write("x")
+let _ = {waiting}
+print "after"
+"""
+    for signal in ["TERM", "INT"] {
+      let ended = launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/{signal}-{index}", plain, signal)?
+      assert ended.code == 3, f"{signal} {waiting}: {ended.stdout}{ended.stderr}"
+      assert ended.stdout == "cleanup\n", f"{signal} {waiting}: {ended.stdout}"
+    }
+
+    let hooked = f"""
+on TERM [io] {{
+  print "hook"
+  exit 7
+}}
+{plain}"""
+    let ended = launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/hook-{index}", hooked, "TERM")?
+    assert ended.code == 7, f"{waiting}: {ended.stdout}{ended.stderr}"
+    assert ended.stdout == "hook\ncleanup\n", f"{waiting}: {ended.stdout}"
+
+    let bounded = f"""
+let result = within 100ms {{
+  let child = spawn run sleep 20 ?
+  let _ = {waiting}
+  0
+}}
+print (if result is Err(is Timeout) {{ "timeout" }} else {{ "other" }})
+"""
+    let stopped = launch_on_idle_fifo(ctx.xsh_bin, fp"{root}/deadline-{index}", bounded, "")?
+    assert stopped.code == 0, f"{waiting}: {stopped.stdout}{stopped.stderr}"
+    assert stopped.stdout == "timeout\n", f"{waiting}: {stopped.stdout}"
+  }
+}
+
 test test_fifo_redirect_wait_ends_when_a_sibling_fails { |ctx|
   if system.uname()?.sysname != "Linux" {
     test.skip("requires Linux FIFO rendezvous")
