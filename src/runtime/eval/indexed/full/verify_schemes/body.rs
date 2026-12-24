@@ -1566,7 +1566,7 @@ pub(super) fn verify_body(
                         if let Some(validation) = BodyTypeRef::Scheme(&claimed).validation()
                             && Some(validation) != mapped_validation
                         { return Err(IrVerifyError::new("generic comprehension cannot establish its claimed validation")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                     }
                     schema::ExprView::MapComp { key, value, qualifiers, .. } => {
@@ -1580,7 +1580,7 @@ pub(super) fn verify_body(
                         let item = item.materialize(budget)?;
                         let (inner, _) = comprehension_scope(store, types, scheme_scope, qualifiers, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut stream_iterations, completion_group, &mut completion_contributions, budget)?;
                         if !body_type_matches(&expression_type(types, key.raw() as usize, budget)?, &expected_key, budget)? { return Err(IrVerifyError::new("generic comprehension key disagrees with its map domain")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                         pending.push(Obligation::Expression(key.raw() as usize, inner));
                     }
@@ -2101,6 +2101,13 @@ pub(super) fn verify_body(
                         budget.charge(statements.len())?;
                         let mut inner = branch_scope(&scope, &mut scopes, budget)?;
                         inner.loop_depth += 1;
+                        nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
+                    }
+                    schema::StmtView::PatternWhile { condition, body, captures, .. } => {
+                        let mut inner = pattern_condition_scope(store, scheme_scope, decoder, condition.raw() as usize, captures, types, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut visited, &mut expression_scopes, budget)?;
+                        inner.loop_depth += 1;
+                        let statements = body.map(|statement| statement.map(|statement| statement.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
+                        budget.charge(statements.len())?;
                         nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
                     }
                     schema::StmtView::Loop { body } => {
@@ -4238,6 +4245,251 @@ pure ordered(files: List[File], other: File) -> List[File] {
             wrong_argument.store.scheme_types[argument.index()].first = ground.first;
         }
         reject(wrong_argument, "returned operand");
+    }
+
+    fn refusal(forged: &mut FullProgram) -> String {
+        forged.store.in_place.take();
+        FullVerifier::verify(forged).unwrap_err().message.to_string()
+    }
+
+    fn param_type_node(program: &FullProgram, scheme: FullSchemeId, position: usize) -> SchemeTypeId {
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        program.store.scheme_params[params.start + position].ty
+    }
+
+    #[test]
+    fn nested_guard_outputs_bind_only_their_checked_branch_types() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "left").unwrap();
+        let FullCallableContract::Scheme(id) = program.store.functions[owner].contract else { panic!("left has a scheme") };
+        let guards = program.store.scheme(id).unwrap().guards.bounds(program.store.scheme_guards.len()).unwrap();
+        let (outer, inner) = (guards.start, guards.start + 1);
+        assert_eq!(program.store.scheme_guards[inner].parent, program.store.scheme_guards[outer].id);
+        let output = program.store.scheme_guards[inner].output.unwrap();
+        let outward = program.store.scheme_types[output.outward.index()];
+        let view = program.store.scheme_types[program.store.scheme_guards[inner].view.index()];
+        assert_eq!((outward.tag, view.tag), (FullSchemeTypeTag::Parameter, FullSchemeTypeTag::Parameter));
+        let argument = |binder| program.store.call_type_arguments.iter().position(|argument| argument.binder == binder).unwrap();
+        let mut result = program.clone();
+        let (joined, selected) = (argument(outward.first), argument(view.first));
+        result.store.call_type_arguments[joined].ty = program.store.call_type_arguments[selected].ty;
+        result.store.call_type_arguments[selected].ty = program.store.call_type_arguments[joined].ty;
+        assert_eq!(refusal(&mut result), "guard output disagrees with its actual selected branch types");
+        let mut circular = program.clone();
+        let changed = circular.store.scheme_guards[inner].output.as_mut().unwrap();
+        (changed.present, changed.outward) = (output.outward, output.present);
+        assert_eq!(refusal(&mut circular), "guarded output has no matching parent body type");
+    }
+
+    #[test]
+    fn a_nested_guard_output_is_no_evidence_for_a_binder_of_its_branches() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let output = program.store.scheme_guards.iter().filter(|guard| guard.parent != super::super::super::IR_NONE).find_map(|guard| guard.output).unwrap();
+        let binder = program.store.scheme_types[output.outward.index()].first as usize;
+        let determined = |output| {
+            let mut evidence = super::super::SchemeBinderEvidence::default();
+            super::super::guards::extend_nested_output_evidence(&program.store, output, &mut evidence, &mut SchemeInstantiationBudget::new(&program.store)).unwrap();
+            evidence.types.contains(&binder)
+        };
+        assert!(determined(output));
+        for circular in [super::super::super::guard_schemes::FullGuardOutput { present: output.outward, ..output }, super::super::super::guard_schemes::FullGuardOutput { absent: output.outward, ..output }] {
+            assert!(!determined(circular));
+        }
+    }
+
+    #[test]
+    fn an_exiting_error_handler_keeps_its_result_relationship() {
+        let program = prepare("pure choose(outcome, other) { let selected = outcome ?? { |_| return other }; let _ = selected; other }");
+        let (owner, _) = generic_owner(&program);
+        let mut relationship = program.clone();
+        let handler = &mut relationship.store.wrapper_handlers[0];
+        (handler.handler, handler.error) = (handler.error, handler.handler);
+        assert_eq!(refusal(&mut relationship), "wrapper handler error or fallback disagrees with its relationship");
+        let returned = program.store.function_instruction_range(owner).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::StmtReturn).unwrap();
+        let mut completes = program.clone();
+        completes.store.tags[returned] = FullTag::StmtValue;
+        assert_eq!(refusal(&mut completes), "generic block value disagrees with its contract");
+    }
+
+    #[test]
+    fn an_optional_comprehension_item_needs_its_assignment_relationship() {
+        for source in [
+            "pure targets(users, wrong: Int) { let targets: List[Str?] = [name for name in users]; targets }",
+            "pure targets(users, wrong: Int) { let targets: Map[Int, Str?] = {[1]: name for name in users}; targets }",
+        ] {
+            let program = prepare(source);
+            let (_, scheme_id) = generic_owner(&program);
+            let wrong = program.store.scheme_types[param_type_node(&program, scheme_id, 1).index()];
+            assert_eq!(wrong.tag, FullSchemeTypeTag::Ground);
+            let arguments = program.store.scheme_applications.iter().filter_map(|application| match application {
+                super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(!arguments.is_empty());
+            let mut forged = program.clone();
+            for argument in arguments {
+                let node = program.store.scheme_application_arguments[argument].ty;
+                forged.store.scheme_types[node.index()] = wrong;
+            }
+            assert_eq!(refusal(&mut forged), "generic comprehension value disagrees with its item domain");
+        }
+    }
+
+    #[test]
+    fn pattern_loop_captures_stay_in_the_body_of_a_matching_condition() {
+        let program = prepare("proc latest(outcome, first) [] { var value = first; while let Ok(found) = outcome { value = found; break }; value }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let captured = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::PatternWhile { mut captures, .. }) => Some(captures.next().unwrap().unwrap()),
+            _ => None,
+        }).unwrap();
+        let tail = program.store.function_instruction_range(owner).unwrap().filter(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(slot)) if slot != captured)).last().unwrap();
+        let mut escaped = program.clone();
+        let words = escaped.store.data[tail].range().bounds(escaped.store.extra.len()).unwrap();
+        escaped.store.extra[words.start] = captured as u32;
+        assert_eq!(refusal(&mut escaped), "generic body reads an uninitialized slot");
+
+        let program = prepare("pure held(item, other) { while let some = item { return some }; other }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let arms = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::MatchExpr { arms, .. }) => Some(arms.map(|arm| arm.unwrap().2.raw() as usize).collect::<Vec<_>>()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(arms.len(), 3);
+        let mut accepts_null = program.clone();
+        accepts_null.store.data.swap(arms[0], arms[1]);
+        accepts_null.store.tags.swap(arms[0], arms[1]);
+        assert_eq!(refusal(&mut accepts_null), "pattern condition holds on an arm that does not capture its slots");
+    }
+
+    #[test]
+    fn an_empty_record_branch_authenticates_the_joined_type() {
+        let program = prepare("pure same(flag: Bool, value, marker) { let _ = marker; if flag { value } else { {} } }");
+        let (_, scheme_id) = generic_owner(&program);
+        let marker = param_type_node(&program, scheme_id, 2);
+        let scheme = program.store.scheme(scheme_id).unwrap();
+        let params = scheme.params.bounds(program.store.scheme_params.len()).unwrap().start;
+        let mut input = program.clone();
+        input.store.scheme_params[params + 1].ty = marker;
+        input.store.scheme_params[params + 2].ty = program.store.scheme_params[params + 1].ty;
+        assert_eq!(refusal(&mut input), "generic body expression disagrees with its checked type");
+    }
+
+    /// The program with two types in each other's place in every contract and fact.
+    fn exchange_types(program: &FullProgram, left: SchemeTypeId, right: SchemeTypeId) -> FullProgram {
+        let (left, right) = (program.store.scheme_types[left.index()], program.store.scheme_types[right.index()]);
+        let mut forged = program.clone();
+        for row in &mut forged.store.scheme_types {
+            if (row.tag, row.first) == (left.tag, left.first) { *row = right; }
+            else if (row.tag, row.first) == (right.tag, right.first) { *row = left; }
+        }
+        forged
+    }
+
+    /// The program with the two operands selected by `read` in each other's place.
+    fn exchange_operands(
+        program: &FullProgram,
+        owner: usize,
+        read: impl Fn(&super::super::super::FullDecoder<'_>) -> Option<[u32; 2]>,
+    ) -> FullProgram {
+        let [left, right] = read(&decoder_for_function(&program.store, owner).unwrap()).unwrap();
+        let words = |value| (0..program.store.extra.len()).filter(move |&word| program.store.extra[word] == value);
+        words(left).flat_map(|left| words(right).map(move |right| (left, right))).find_map(|(first, second)| {
+            let mut forged = program.clone();
+            forged.store.extra.swap(first, second);
+            let exchanged = read(&decoder_for_function(&forged.store, owner).unwrap()) == Some([right, left]);
+            exchanged.then_some(forged)
+        }).expect("each operand is stored in one word")
+    }
+
+    #[test]
+    fn an_environment_assignment_needs_a_value_with_an_env_conversion() {
+        let program = prepare("proc store(value, n: Int) [env] { let _ = value; e\"XSH_GAP\" = n }");
+        let (_, scheme) = generic_owner(&program);
+        let mut forged = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut forged), "generic environment assignment value has no Env conversion");
+    }
+
+    #[test]
+    fn a_declared_variant_payload_authenticates_its_field_type() {
+        let program = prepare("enum Choice { Text(Str) }\npure make(value, text: Str) { let _ = value; Text(text) }");
+        let (_, scheme) = generic_owner(&program);
+        let mut payload = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut payload), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Note(Str?) }\npure make(value, wrong: Int) { let _ = wrong; Note(value) }");
+        let (_, scheme) = generic_owner(&program);
+        let wrong = program.store.scheme_types[param_type_node(&program, scheme, 1).index()];
+        let argument = program.store.scheme_applications.iter().find_map(|application| match application {
+            super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+            _ => None,
+        }).unwrap();
+        let mut optional = program.clone();
+        optional.store.scheme_types[program.store.scheme_application_arguments[argument].ty.index()] = wrong;
+        assert_eq!(refusal(&mut optional), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Count(UInt, Int) }\npure make(value, n: Int) { let _ = value; Count(n, n) }");
+        let (owner, _) = generic_owner(&program);
+        let mut unchecked = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::Tag { mut fields, .. }) => Some([fields.next()?.ok()?.raw(), fields.next()?.ok()?.raw()]),
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut unchecked), "generic tag payload disagrees with its declared field type");
+    }
+
+    #[test]
+    fn a_returned_unit_result_parameter_keeps_its_declared_type() {
+        let program = prepare("proc inspect(tag, closed) -> Result[Unit] { closed }");
+        let (_, scheme) = generic_owner(&program);
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        let mut forged = program.clone();
+        forged.store.scheme_params[params.start].ty = param_type_node(&program, scheme, 1);
+        forged.store.scheme_params[params.start + 1].ty = param_type_node(&program, scheme, 0);
+        assert_eq!(refusal(&mut forged), "generic body expression disagrees with its checked type");
+    }
+
+    #[test]
+    fn a_compacted_cancel_argument_belongs_to_the_slot_of_its_plan() {
+        let program = prepare("proc stop(child, tag) { let _ = tag; child.cancel(kill_after: 0ms) }");
+        let (&call, plan) = program.store.registered_calls.iter().next().unwrap();
+        assert_eq!(*plan.argument_slots, [1]);
+        for (slots, message) in [
+            (&[0][..], "generic host method disagrees with its selected registry signature"),
+            (&[0, 1], "generic host method arguments disagree with its plan"),
+            (&[], "generic host method arguments disagree with its plan"),
+            (&[2], "generic host method arguments disagree with its plan"),
+        ] {
+            let mut forged = program.clone();
+            Arc::make_mut(forged.store.registered_calls.get_mut(&call).unwrap()).argument_slots = Arc::from(slots);
+            assert_eq!(refusal(&mut forged), message, "{slots:?}");
+        }
+        let method = crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::ProcessHandle, "read_stdout").unwrap();
+        let mut other = program.clone();
+        Arc::make_mut(other.store.registered_calls.get_mut(&call).unwrap()).signature = &method[0].sig;
+        assert_eq!(refusal(&mut other), "generic host method disagrees with its selected registry signature");
+    }
+
+    #[test]
+    fn a_local_callable_argument_authenticates_its_parameter() {
+        let program = prepare("pure pad(v: Int, text: Str) -> Str { f\"{v}{text}\" }\npure go(tag, v: Int, text: Str) { let show: pure(v: Int, text: Str) -> Str = pad; let _ = tag; show(v, text) }");
+        let (owner, _) = generic_owner(&program);
+        let mut forged = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::TypedCall { args, .. }) => {
+                    let mut values = args.map(|argument| match argument {
+                        Ok(super::super::super::decode::CallArgView::Single(value)) => Some(value.raw()),
+                        _ => None,
+                    });
+                    Some([values.next()??, values.next()??])
+                }
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut forged), "generic typed argument disagrees with its actual parameter");
     }
 
     #[test]

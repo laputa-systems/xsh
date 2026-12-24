@@ -331,7 +331,9 @@ fn applet_module() -> ModuleSig {
     ])
 }
 
-pub(in crate::signature) fn archive_source_type() -> Type {
+/// The one union with a stream member: a registered operation reads an archive
+/// from any of these sources and never tests a stream's items.
+pub fn archive_source_type() -> Type {
     Type::Union(vec![
         Type::Path,
         Type::Bytes,

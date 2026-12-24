@@ -17705,6 +17705,19 @@ impl<'a> FullDecoder<'a> {
                     )));
                 }
             }
+            FullTag::StmtPatternWhile => {
+                let schema::StmtView::PatternWhile { condition, body, .. } = self.statement_view(parent)? else {
+                    unreachable!("pattern while statement tag and generated view disagree")
+                };
+                charge(body.len().saturating_mul(2))?;
+                let body = self.checked_statement_ids(body)?;
+                if in_roots(child, &body)? {
+                    return Ok(Some((
+                        vec![(condition.raw() as usize, true, false)],
+                        body,
+                    )));
+                }
+            }
             FullTag::StmtWhileBool => {
                 let schema::StmtView::WhileBool { condition, body } =
                     self.statement_view(parent)?

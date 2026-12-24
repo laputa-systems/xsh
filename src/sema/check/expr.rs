@@ -3565,7 +3565,11 @@ impl Checker {
                         let handler = self.fresh_wrapper_type(right_span);
                         self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty.clone(), error: error.clone(), handler: handler.clone(), result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result.clone());
                         self.check_result_fallback_block_arena(arena, source, right, block, &shape, ResultHandlerContext::Relational(&handler), left_span, expected);
-                        let handler = self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid);
+                        let handler = if self.definitely_exiting_block_spans.contains(&arena.arena.span(arena.arena.block(block).span)) {
+                            result.clone()
+                        } else {
+                            self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid)
+                        };
                         return self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty, error, handler, result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result);
                     }
                     let fallback = if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) { Type::Null } else { self.fresh_wrapper_type(right_span) };

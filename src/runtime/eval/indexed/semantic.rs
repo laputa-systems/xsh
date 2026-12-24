@@ -1360,7 +1360,9 @@ impl SemanticPools {
                 // simplify, and the runtime tries members in order, so a
                 // pool whose union has one member, repeats one, or lists a
                 // type that accepts every value, `null`, or another union's
-                // values was not produced by lowering.
+                // values was not produced by lowering. The one stream member is
+                // the archive source of the registry, which a function that
+                // passes its parameter on as that source takes as its type.
                 TypeTag::Union => {
                     let id =
                         TypeId::new(index).map_err(|_| IrVerifyError::new("type id overflows"))?;
@@ -1377,7 +1379,9 @@ impl SemanticPools {
                                 | TypeTag::Optional
                                 | TypeTag::Stream
                                 | TypeTag::Union
-                        ) {
+                        ) && !(self.type_tags[member.index()] == TypeTag::Stream
+                            && self.to_type(id)? == crate::modules::signature::convert_type(&xsh_registry::signature::archive_source_type()))
+                        {
                             return Err(IrVerifyError::new(
                                 "union member type cannot be a member of a union",
                             ));
@@ -2660,6 +2664,26 @@ mod tests {
             let mut bad_member = pools.clone();
             bad_member.type_extra[data.rhs as usize] = member;
             assert!(bad_member.verify().is_err());
+        }
+    }
+
+    #[test]
+    fn only_the_archive_source_union_lists_a_stream() {
+        let bytes = || Type::Stream(Box::new(Type::Bytes));
+        let verifies = |members: Vec<Type>| {
+            let mut pools = SemanticPools::default();
+            SemanticPoolBuilder::default().intern_type(&mut pools, &Type::Union(members)).unwrap();
+            pools.verify()
+        };
+        verifies(vec![Type::Path, Type::Bytes, bytes()]).unwrap();
+        for members in [
+            vec![Type::Path, bytes()],
+            vec![Type::Bytes, Type::Path, bytes()],
+            vec![Type::Path, Type::Bytes, Type::Str, bytes()],
+            vec![Type::Path, Type::Bytes, Type::Stream(Box::new(Type::Str))],
+            vec![Type::Path, Type::Bytes, bytes(), bytes()],
+        ] {
+            assert_eq!(verifies(members).unwrap_err().message, "union member type cannot be a member of a union");
         }
     }
 
