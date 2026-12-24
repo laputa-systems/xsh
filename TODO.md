@@ -534,15 +534,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-607 · P3 · `check.bool-statement` offers `assert` for calls that run effects
-
-- **Area:** Checker, diagnostics
-- **Where:** `bool_statement_assert_fix` in `src/sema/check/stmt.rs`
-- **Problem:** A statement such as `visit(root, dry_run)?`, whose proc returns `Bool`, gets the exact repair `assert visit(root, dry_run)?`. `xsht lint --fix` applies it, and the program then fails whenever the call returns `false`. Agents meet this when they ignore a returned flag: three programs in the lab's mistake corpus do.
-- **Recommendation:** Keep the `assert` edit for comparisons and pure predicates. For a call to a `proc`, offer no automatic edit and show both `let _ = CALL` and `assert CALL` as help.
-- **Fix with:** direct
-- **Effort:** S
-
 ### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
 - **Area:** Processes, stdlib
