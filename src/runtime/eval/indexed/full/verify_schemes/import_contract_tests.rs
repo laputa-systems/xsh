@@ -424,7 +424,7 @@ fn a_static_module_reached_through_a_receiver_needs_the_contract_it_declares() {
     ];
     assert_eq!(refusals, [
         "value materialization has incomplete or inconsistent owned evidence",
-        "callable reference disagrees with its actual scheme instance",
+        "value materialization has incomplete or inconsistent owned evidence",
         "ground producer value disagrees with its checked contract",
         "checked return type disagrees with the function signature",
         "value materialization has incomplete or inconsistent owned evidence",
@@ -509,6 +509,53 @@ fn a_static_module_bound_in_a_function_needs_the_contract_its_binding_declares()
     };
     assert_eq!(forge(&|forged| retype(forged, FullTag::StmtLet, 2)), "local slot type fact disagrees with its declaration annotation");
     assert_eq!(forge(&|forged| retype(forged, FullTag::ExprCheckedValue, 1)), "ground producer value disagrees with its checked contract");
+}
+
+#[test]
+fn a_static_module_plan_follows_a_copy_and_keeps_the_exports_own_parameters() {
+    let narrow = "##! Narrow.\n## A record.\nexport type A = {a: Int}\n## Reads the record.\nexport pure mix(payload, r: A) -> Int { let _ = payload; r.a }\n";
+    let wide = "##! Wide.\n## A record.\nexport type A = {a: Int, b: Int}\n## Reads the record.\nexport pure mix(payload, r: A) -> Int { let _ = payload; r.b }\n";
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype Wide = {a: Int, b: Int}\ntype C = module { export pure mix(payload: Str, r: Wide) -> Int }\ntype O = module { export pure mix(payload: Any, r: Wide) -> Int }\ntype E = exact module { export pure mix(payload: Str, r: Wide) -> Int }\nlet first = plugin\nlet second = other\npure text() -> Int { let m: C = first\n m.mix(\"note\", {a: 1, b: 2}) }\npure count() -> Int { let m: C = second\n m.mix(\"note\", {a: 1, b: 2}) }\npure exact() -> E { second }\npure loose() -> Any { 1 }\npure plain() -> C { first }\npure open() -> O { first }\nassert text() == 1\nassert count() == 2\n",
+        &[("plugin", narrow), ("other", wide)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 5);
+    let refusal = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).err().map_or_else(|| "verified".to_string(), |error| error.message.to_string())
+    };
+    let position = |name: &str| program.store.functions.iter()
+        .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+    let plan = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        program.store.value_materializations.iter().position(|plan| owner.contains(&(plan.instruction as usize))).unwrap()
+    };
+    let leaf = |plan: usize| {
+        let root = program.store.materialization_nodes[program.store.value_materializations[plan].root as usize];
+        let edge = root.children.bounds(program.store.materialization_edges.len()).unwrap().start;
+        program.store.materialization_nodes[program.store.materialization_edges[edge].node as usize].leaf as usize
+    };
+    let (text, count) = (plan("text"), plan("count"));
+    let returning = |function: &str, other: &str| refusal(&|forged| {
+        let other = program.store.functions[position(other)];
+        let function = &mut forged.store.functions[position(function)];
+        (function.contract, function.checked_return_type) = (other.contract, other.checked_return_type);
+    });
+    let refusals = [
+        refusal(&|forged| {
+            let plans = &mut forged.store.value_materializations;
+            (plans[text].destination, plans[count].destination) = (plans[count].destination, plans[text].destination);
+        }),
+        refusal(&|forged| forged.store.materialization_leaves[leaf(text)].relationship = program.store.materialization_leaves[leaf(count)].relationship),
+        returning("exact", "loose"),
+        returning("open", "plain"),
+    ];
+    let evidence = "value materialization has incomplete or inconsistent owned evidence";
+    assert_eq!(refusals, ["callable reference disagrees with its actual scheme instance", evidence, evidence, evidence]);
 }
 
 #[test]

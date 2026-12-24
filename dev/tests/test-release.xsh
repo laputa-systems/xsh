@@ -51,8 +51,11 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
     let members = archive.list(archive_path, .Tar, compression: .Xz)? |> collect()
     assert [member.path.display() for member in members] == ["xsh", "xshi", "xsht"], f"{triple} members"
     for member in members {
-      assert member.kind == .File, f"{member.path} kind"
-      assert member.mode == 0o755, f"{member.path} mode"
+      if member.path == p"xshi" {
+        assert member.kind == .Symlink and member.mode == 0o777, f"{member.path} kind and mode"
+      } else {
+        assert member.kind == .File and member.mode == 0o755, f"{member.path} kind and mode"
+      }
       assert member.uid == 0 and member.gid == 0, f"{member.path} owner"
       assert member.modified == 0, f"{member.path} mtime"
     }
@@ -61,7 +64,8 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
     archive.extract(archive_path, fp"{extracted}/out", .Tar, compression: .Xz)
     for member in members {
       let product = member.path.display()
-      assert fp"{extracted}/out/{product}".read_text()? == f"{product}-{tag}-{suffix}", f"{triple} {product} content"
+      let program = if product == "xshi" { "xsh" } else { product }
+      assert fp"{extracted}/out/{product}".read_text()? == f"{program}-{tag}-{suffix}", f"{triple} {product} content"
     }
 
     expected_sums += f"{hash.sha256(archive_path)?.hex()}  xsh-{tag}-{triple}.tar.xz\n"

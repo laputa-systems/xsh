@@ -22,6 +22,12 @@ effect handlers, generational references and a query-based compiler. Approved, i
    transactions and polling and for libraries that describe something: five real programs got
    little or no shorter with them.
 
+**HTML is not a campaign (owner, 2026-12-24).** Typed templates, HTML parsing, selectors and
+reversible templates were considered and not started. A function with typed inputs that returns an
+`f"..."` string is already checked, `template.render` has two users outside tests, and an `Html` type
+found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
+question.
+
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
 and a compiler rewrite. All of it stays within the feature freeze below.
@@ -47,6 +53,17 @@ The phase ends at a qualified revision on which every known Linux-relevant P1 an
 runtime-integrity defect is resolved, each deferred platform issue has an explicit disposition, and
 representative consumer acceptance tests pass. Defects found after that revision do not reopen the
 gate. Profiling and read-only compiler research may proceed during stabilization.
+
+**What is left before the phase ends (owner, 2026-12-24).** Performance, size and macOS tickets
+don't hold it open.
+
+1. Fix XSH-633, an `Err` source of a pipeline that ends the script inside `try`.
+2. Publish a release whose Linux packages all pass, with that fix.
+3. Run the acceptance tests of Stuff, Buildlib and Laputa on that release, and write down what
+   happens to each deferred platform issue.
+
+That release is then the qualified revision, and [native compilation](#campaign-native-compilation)
+starts with its baseline measurement and one small program.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
@@ -684,7 +701,8 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-**Owner direction, 2026-12-24:** fold `xshi` into `xsh` first (XSH-630). The
+**Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, and
+XSH-639 holds what Laputa still has to change. The
 rest of this section is side work for after stabilization, not part of the next
 performance checkpoint. It has no size target yet; set one from the refreshed size map.
 
@@ -695,10 +713,32 @@ Candidates, best first. The byte estimates are from the
 | --- | --- |
 | Safe identical-code folding in mold | Unknown; one link shows it |
 | `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
-| Fewer `BTreeMap` types on cold paths | 0.8 to 1.5 MB |
-| Name-keyed sorts through one helper | 0.5 to 0.8 MB |
+| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it, or sorted vectors where a map is small or never changes | 0.8 to 1.5 MB |
 | Table-driven host-call errors | 0.2 to 0.4 MB |
 | What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+**The standard library's small algorithms (2026-12-24, `7be068933`).** Shipped by the owner's decision. Two `dist` builds of `xsh` for
+x86-64 musl that differ only in `-Zbuild-std-features=optimize_for_size`: 33,210,440 bytes against
+30,996,552. Sorting code falls from 2.25 to 0.24 MB, and nearly all of the saving is there, because every
+sorted type otherwise carries its own copy of the large stable sort. Output was identical in every
+workload. Instructions are the medians of 7 alternating runs, 3 for the cold ones and 5 for the last
+four rows; the host was busy, and times varied more between runs than between the builds.
+
+| Workload | Instructions |
+| --- | --- |
+| Empty script; `pm --help`; `core/sort` of 200 lines | +0.5% |
+| `core/sort`, `wc` and `uniq` of 200,000 lines | -0.1% to +0.03% |
+| Laputa `pm repo plan --all`, warm; cold | +1.1%; +2.3% |
+| `pm --help`, cold | +4.7%, which is 0.6 million |
+| Building 200,000 integers and `f"k{x}"` texts | +3.4%, from the smaller number formatting |
+| 20 sorts of 200,000 integers, that building included | -5.6% |
+| 20 sorts of 200,000 texts, that building included | -9.5% |
+
+A separate test of 48 key types at the same flags gives the code for each extra type: standard `BTreeMap`
+6.6 KB, `bbtree` 0.2.2 7.1 KB, a shared `u32` map with a vector 1.1 KB; the standard stable sort 7.0 KB,
+the same with `optimize_for_size` 0.8 KB, one shared index sort 0.9 KB. In that test the small sort was
+about 26% faster at 100 items and 22% slower at 20,000. `bbtree` is rejected: it is no smaller or faster
+here and brings its proof crates along. A shared index sort, or a name-keyed sort helper, would add nothing to the flag.
 
 `#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
 feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
@@ -709,8 +749,8 @@ Cargo profile override where a whole crate is cold.
 
 Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
-do not add a size-first build, lower the optimization level for size, or
-remove supported features, verification, or diagnostics to hit a size target.
+the standard library's small algorithms are the one exception. Do not add a
+size-first build, lower the optimization level for size, or remove supported features, verification, or diagnostics to hit a size target.
 
 The [post-cutover Linux x86-64 baseline](RELENG.md#post-cutover-linux-x86-64-size-baseline)
 includes a production linker map matched to both baseline `.text` hashes

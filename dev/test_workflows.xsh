@@ -104,9 +104,10 @@ pure product_name(product: Product) -> Str {
   }
 }
 
-## Returns every executable that a full process-test plan may run.
+## Returns every executable that a full process-test plan may run. `Xshi` is a
+## link to `Xsh`, which only a case that names it needs.
 export pure all_products() -> List[Product] {
-  [Xsh, Xsht, Xshi]
+  [Xsh, Xsht]
 }
 
 ## Packaging and tests have independent defaults; an explicit override must
@@ -205,11 +206,12 @@ pure product_build_arguments(product: Product) -> List[Str] {
   match product {
     Xsh => ["-p", name, "--bins"]
     Xsht => ["-p", name, "--bin", name]
-    Xshi => ["-p", name, "--bin", name]
+    Xshi => []
   }
 }
 
-## Builds the selected products; an empty selection schedules no Cargo command.
+## Builds the selected products, and links `xshi` to `xsh` when it is selected; an
+## empty selection schedules no Cargo command.
 ## The `dist` products come from `cargo dev dist` and are never rebuilt here:
 ## the dist profile with immediate-abort would overwrite them with a test-safe
 ## binary, and its feature and target flags differ from a test build.
@@ -232,7 +234,11 @@ export pure product_builds(
     products_stage, ctx.target.triple, "cargo",
     ["cargo", "build", "--locked", "--profile", profile_name(profile), "--target", ctx.target.triple, @product_arguments],
     ctx.root, cargo_environment(ctx)?,
-  )]
+  ), @if Xshi in products {
+    [stages.shell_link(ctx.target.triple, product_path(ctx, profile, Xshi).parent(), ctx.root)]
+  } else {
+    []
+  }]
 }
 
 pure xsh_test_targets(ctx: context.Context) -> List[Str] {
@@ -282,7 +288,7 @@ export pure test_executable_prebuilds(
   let build = test_build_arguments(ctx, profile)
   var targets = xsh_test_targets(ctx)
   targets += ["linux_priv"] when privileged
-  targets += ["soundness", "allocator", "fork", "global", "cli", "parity", "stdlib_preparation"]
+  targets += ["soundness", "allocator", "fork", "global", "xshi_cli", "xshi_parity", "stdlib_preparation"]
   [
     stages.command("test-build-executables", ctx.target.triple, "cargo",
       [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", "-p", "xshi", @test_selection(targets)], ctx.root, environment),
@@ -376,9 +382,9 @@ export pure rust_plan(
     stages.command("test-xshi-unit", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xshi", "--lib"], ctx.root, environment),
     stages.command("test-xshi-cli", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "cli"], ctx.root, environment),
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "xshi_cli"], ctx.root, environment),
     stages.command("test-xshi-parity", ctx.target.triple, "cargo",
-      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "parity", "--", "--test-threads=4"], ctx.root, environment),
+      ["cargo", "test", @profile_args, "-p", "xsh", "--test", "xshi_parity", "--", "--test-threads=4"], ctx.root, environment),
     stages.command("test-xshi-preparation", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xshi", "--test", "stdlib_preparation"], ctx.root, environment),
     @[stages.command(library.stage, ctx.target.triple, "cargo",

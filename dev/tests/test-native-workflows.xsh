@@ -16,7 +16,7 @@ test test_native_prebuilt_checks_the_plan_and_all_executables { |ctx|
   run git -C $repo init --quiet
   run git -C $repo -c user.name=fixture -c "user.email=fixture@example.invalid" commit --allow-empty --message=fixture --quiet
   json.write(plan / "native-ids.json", ["example.xsh::first"])
-  for name in ["xsh", "xsht", "xshi", "xsh-test-helper"] {
+  for name in ["xsh", "xsht", "xsh-test-helper"] {
     (dir / name).write(f"fixture {name}", mode: 0o755)
   }
   let receipt = plan / "native-products.json"
@@ -24,7 +24,7 @@ test test_native_prebuilt_checks_the_plan_and_all_executables { |ctx|
   let saved = test_workflows.native_product_receipt(workflow, profile)?
   json.write(receipt, saved)
   test_workflows.check_native_products(workflow, profile)
-  assert saved.products.len() == 4
+  assert saved.products.len() == 3
   json.write(receipt, {...saved, target: "wrong-target"})
   assert test_workflows.check_native_products(workflow, profile) is Err(_)
   json.write(receipt, {...saved, profile: "wrong-profile"})
@@ -33,7 +33,7 @@ test test_native_prebuilt_checks_the_plan_and_all_executables { |ctx|
   json.write(plan / "native-ids.json", ["example.xsh::changed"])
   assert test_workflows.check_native_products(workflow, profile) is Err(_)
   json.write(plan / "native-ids.json", ["example.xsh::first"])
-  for name in ["xsh", "xsht", "xshi", "xsh-test-helper"] {
+  for name in ["xsh", "xsht", "xsh-test-helper"] {
     let product = dir / name
     product.write("different bytes")
     assert test_workflows.check_native_products(workflow, profile) is Err(_), name
@@ -390,7 +390,7 @@ test test_ci_test_executables_build_in_one_cargo_command {
   assert flag_values(executables, "-p") == ["xsh", "xsh-allocator", "xsh-fuzz", "xsht", "xshi"]
   assert ! ("--lib" in executables)
   let targets = flag_values(executables, "--test")
-  for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global", "cli", "parity", "stdlib_preparation"] {
+  for target in ["integration", "linux_priv", "soundness", "allocator", "fork", "global", "xshi_cli", "xshi_parity", "stdlib_preparation"] {
     assert target in targets, target
   }
 }
@@ -433,7 +433,7 @@ test test_dist_write_native_plan_binds_the_shipped_files_to_their_inventory { |c
     "#!/bin/sh\necho '[\"tests/example.xsh::one\"]'\n",
     mode: 0o755,
   )
-  for name in ["xsh", "xshi", "xsh-test-helper"] {
+  for name in ["xsh", "xsh-test-helper"] {
     fp"{directory}/{name}".write(f"fixture {name}", mode: 0o755)
   }
   test_workflows.write_native_plan(workflow, test_workflows.Dist)

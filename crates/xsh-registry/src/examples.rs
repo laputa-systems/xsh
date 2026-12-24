@@ -31,6 +31,9 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "language.core.bare-blocks" => include_str!("../../../docs/snippets/api/bare-blocks.xsh"),
         "language.core.bindings" => include_str!("../../../docs/snippets/api/record-bindings.xsh"),
         "module.bytes" => include_str!("../../../docs/snippets/api/bytes-base64.xsh"),
+        "module.sqlite" | "module.sqlite.rows" | "module.sqlite.migrate" | "module.sqlite.check" => {
+            include_str!("../../../docs/snippets/api/sqlite-rows.xsh")
+        }
         "module.ssh" | "module.ssh.connect" | "module.ssh.exec" | "module.ssh.close" => {
             include_str!("../../../docs/snippets/api/ssh-connect.xsh")
         }

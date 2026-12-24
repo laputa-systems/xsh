@@ -253,9 +253,9 @@ test test_tooling_output {
 }
 
 test test_products {
-  assert qualified.products_complete({xsh: 10, xsht: 20, xshi: 30})
-  assert ! qualified.products_complete({xsh: 10, xsht: 20})
-  assert ! qualified.products_complete({xsh: 10, xsht: 20, xshi: 0})
+  assert qualified.products_complete({xsh: 10, xsht: 20})
+  assert ! qualified.products_complete({xsh: 10})
+  assert ! qualified.products_complete({xsh: 10, xsht: 0})
 }
 
 test test_verdict {
@@ -343,15 +343,15 @@ test test_children_get_fresh_source_whatever_the_caller_sets { |ctx|
 test test_artifact_size_sums_elf_products { |ctx|
   let products = fp"{ctx.temp_root}/elf"
   products.mkdir()
-  for product in [{name: "xsh", size: 8}, {name: "xsht", size: 16}, {name: "xshi", size: 32}] {
+  for product in [{name: "xsh", size: 8}, {name: "xsht", size: 16}] {
     let padding = bytes.from_text(["x" for _ in range(product.size - 4)].join(""))
     fp"{products}/{product.name}".write(bytes.concat([b"\x7fELF", padding]))
   }
 
   let measured = qualified.measure("artifact-size", products, repository(ctx)?)?
-  assert measured["value"].require(Int)? == 56
-  let sizes: Map[Int] = {xsh: 8, xsht: 16, xshi: 32}
+  assert measured["value"].require(Int)? == 24
+  let sizes: Map[Int] = {xsh: 8, xsht: 16}
   assert measured["product_bytes"].require(Map[Int])? == sizes
-  fp"{products}/xshi".write("#!/bin/sh\n")
+  fp"{products}/xsht".write("#!/bin/sh\n")
   assert qualified.measure("artifact-size", products, repository(ctx)?) is Err(_)
 }

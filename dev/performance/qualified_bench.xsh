@@ -9,7 +9,7 @@
 ##! driver.
 
 ## The release products whose sizes `artifact-size` sums.
-export const products = ["xsh", "xsht", "xshi"]
+export const products = ["xsh", "xsht"]
 
 ## The fixed corpus that `tooling-check` and `tooling-lint` run over.
 export const corpus = [
@@ -72,7 +72,7 @@ export pure tooling_complete(mode: Str, expected: Int, results: List[ToolRun]) -
   Ok(true)
 }
 
-## Whether `sizes` names exactly the three products, each with a positive size.
+## Whether `sizes` names exactly the two products, each with a positive size.
 export pure products_complete(sizes: Map[Int]) -> Bool {
   return false unless (sizes.keys() |> sort) == (products |> sort)
   for size in sizes.values() {
@@ -288,7 +288,7 @@ proc measure_artifacts(product_dir: Path) -> Result[Map[Any], Error] {
   Ok({
     value: total,
     unit: "bytes",
-    scope: "sum of unstripped release xsh, xsht and xshi ELF files",
+    scope: "sum of unstripped release xsh and xsht ELF files",
     product_bytes: sizes,
   })
 }

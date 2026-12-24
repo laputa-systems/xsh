@@ -628,7 +628,7 @@ fn read_home(sh: &Live, relative: &str) -> Vec<u8> {
 fn shells_to_check() -> Vec<(super::ShellKind, std::path::PathBuf)> {
     let mut shells = vec![(
         super::ShellKind::Xshi,
-        std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi")),
+        super::program::xshi().to_path_buf(),
     )];
     if let Some(ish) = super::ish_binary() {
         shells.push((super::ShellKind::Ish, ish));
@@ -724,7 +724,7 @@ fn stopped_child_in_raw_mode_restores_baseline_then_fg_restores_its_own_mode() {
 
 #[test]
 fn command_mode_matches_the_reference_shell() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let outputs = |binary: &std::path::Path| {
         let run = |args: &[&str], stdin: Option<&[u8]>| {
             let mut command = std::process::Command::new(binary);
@@ -807,7 +807,7 @@ fn command_mode_matches_the_reference_shell() {
 
 #[test]
 fn script_mode_refused() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let output = std::process::Command::new(&xshi)
         .arg("script.sh")
         .env("HOME", std::env::temp_dir())
@@ -836,7 +836,7 @@ fn script_mode_refused() {
 
 #[test]
 fn delegated_ish_c_emits_no_osc133_markers() {
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let output = std::process::Command::new(&xshi)
         .args(["-c", "echo hi"])
         .output()

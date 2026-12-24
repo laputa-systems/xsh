@@ -33,7 +33,7 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
     inherited_cflags,
     ctx.darwin_deployment_target,
   )?
-  let build_std_value = env.get_or("INSTALL_BUILD_STD_FLAGS", "-Z build-std=std")?
+  let build_std_value = env.get_or("INSTALL_BUILD_STD_FLAGS", targets.build_std_flags)?
   var build_std = []
 
   if build_std_value.trim() != "" {
@@ -54,12 +54,8 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
         @build_std,
         "-p",
         "xsh",
-        "-p",
-        "xshi",
         "--bin",
         "xsh",
-        "--bin",
-        "xshi",
         "--no-default-features",
         "--features",
         targets.distribution_features,
@@ -101,7 +97,7 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
     signing_flags += ["--entitlements", entitlements]
   }
 
-  for product in targets.products {
+  for product in targets.programs {
     let source = fp"{ctx.target_dir}/{ctx.target.triple}/release/{product}"
     let destination = fp"{destination_dir}/{product}"
     fs.install(source, destination, 0o755, parents: true, overwrite: true)
@@ -128,6 +124,7 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
       )
     }
   }
+  stages.execute(stages.shell_link(ctx.target.triple, destination_dir, ctx.root))
 }
 
 ## Stages one Linux CRT object after stripping debug metadata with LLVM tooling.
@@ -195,12 +192,8 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
         "--release",
         "-p",
         "xsh",
-        "-p",
-        "xshi",
         "--bin",
         "xsh",
-        "--bin",
-        "xshi",
         "--no-default-features",
         "--features",
         targets.distribution_features,
@@ -232,7 +225,7 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
   )
   let destination_dir = bin_dir()?
 
-  for product in targets.products {
+  for product in targets.programs {
     fs.install(
       fp"{ctx.target_dir}/release/{product}",
       fp"{destination_dir}/{product}",
@@ -241,6 +234,7 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
       overwrite: true,
     )
   }
+  stages.execute(stages.shell_link(ctx.target.triple, destination_dir, ctx.root))
 }
 
 ## Dispatches installation to the current supported host family.

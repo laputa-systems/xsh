@@ -2487,13 +2487,13 @@ impl FullProgram {
         let substitution = if let Some((requirement, declaration)) = contracts {
             if !declaration.schema_identities_match(&self.store.schema_identities) { return Ok(None); }
             let (substitution, actual) = verify_schemes::verify_external_invocation_signature(scopes, &builder.store, target, &encoded)?;
-            if expected.mismatch(actual.ty.kind, &actual.ty.sig, true).is_some()
+            if expected.export_mismatch(actual.ty.kind, &actual.ty.sig).is_some()
                 || !requirement.verified_instance_schemas_match(declaration, &actual.parameters, &actual.result)
             { return Ok(None); }
             substitution
         } else {
             let (substitution, actual) = verify_schemes::verify_external_invocation(scopes, &builder.store, target, &encoded)?;
-            if expected.mismatch(actual.kind, &actual.sig, true).is_some() { return Ok(None); }
+            if expected.export_mismatch(actual.kind, &actual.sig).is_some() { return Ok(None); }
             substitution
         };
         let temporary = FullProgram {

@@ -46,8 +46,10 @@ pub(super) fn verify(
             { return Err(invalid()); }
             let contract = match producer_proof.static_module_initializer_contract(instruction)? {
                 Some(contract) => Some(contract),
-                None => producer_proof.static_module_argument_contract(instruction)?
-                    .and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
+                None => match producer_proof.static_module_argument_contract(instruction)? {
+                    Some(contract) => Some(contract),
+                    None => producer_proof.static_module_return_contract(instruction)?,
+                }.and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
             };
             if contract.is_none() { producer_proof.require_static_module_receiver(instruction); }
             Some(contract)
@@ -230,7 +232,6 @@ impl PlanProof<'_, '_> {
                 else { return Err(invalid()); };
             let Some(ModuleExportType::Callable { kind: CallableKind::Pure, sig, optional: false }) = destination.get(&name)
                 else { return Err(invalid()); };
-            if declared.is_some_and(|declared| declared.get(&name) != destination.get(&name)) { return Err(invalid()); }
             if std::mem::replace(self.nodes.get_mut(child.node as usize).ok_or_else(invalid)?, true) { return Err(invalid()); }
             let node = self.store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
             if node.kind != K::Callable || node.reserved != [0; 3]
@@ -247,6 +248,9 @@ impl PlanProof<'_, '_> {
             let function = self.store.functions.get(target.index()).ok_or_else(invalid)?;
             let FullCallableContract::Scheme(scheme_id) = function.contract else { return Err(invalid()); };
             let scheme = self.store.scheme(scheme_id)?;
+            if let Some(declared) = declared
+                && !declaration_takes_instance(self.store, scheme, destination.get(&name), declared.get(&name), self.budget)?
+            { return Err(invalid()); }
             let scope = self.scopes.get(scheme_id.index()).and_then(Option::as_ref).ok_or_else(invalid)?;
             let mut sig = sig.clone();
             sig.effects = CallableEffects::from_contract(sig.effects.contract().clone().for_invocation(CallableKind::Pure));
@@ -306,6 +310,30 @@ impl PlanProof<'_, '_> {
     }
 }
 
+/// Whether a contract's entry declares the instance that a module plan builds.
+/// The signatures are equal, except that a parameter whose type the target's
+/// scheme closes keeps it where the callable export rule admits the contract's.
+fn declaration_takes_instance(
+    store: &FullStore, scheme: &FullScheme, instance: Option<&crate::sema::types::ModuleExportType>,
+    declared: Option<&crate::sema::types::ModuleExportType>, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    use crate::sema::types::ModuleExportType;
+    if instance == declared { return Ok(instance.is_some()); }
+    let (Some(ModuleExportType::Callable { kind, sig: actual, optional }), Some(ModuleExportType::Callable { kind: declared_kind, sig: declared, optional: declared_optional })) = (instance, declared)
+    else { return Ok(false); };
+    let rows = bounded(scheme.params, &store.scheme_params, "module materialization parameter range is invalid")?;
+    budget.charge(rows.len())?;
+    if kind != declared_kind || optional != declared_optional || declared.params.len() != rows.len() || actual.params.len() != rows.len() { return Ok(false); }
+    let mut admitted = declared.clone();
+    for ((parameter, actual), row) in admitted.params.iter_mut().zip(&actual.params).zip(rows) {
+        if parameter.ty == actual.ty { continue; }
+        let Ok(owned) = instantiate_bound_type(store, row.ty, &CallSubstitution::default(), budget, 0) else { return Ok(false); };
+        if owned != actual.ty || !crate::sema::types::contract_parameter_fits(&owned, &parameter.ty) { return Ok(false); }
+        parameter.ty = owned;
+    }
+    Ok(admitted == *actual)
+}
+
 /// Whether `contract` declares each export this module plan instantiates with
 /// the signature the plan gives it. An exact type cannot serve: the plan's own
 /// destination is exact, so it would vouch for itself.
@@ -320,7 +348,12 @@ pub(super) fn receiver_declares_instances(
     budget.charge(children.len())?;
     for child in children {
         let name = Name::intern(store.string(child.name)?);
-        if declared.get(&name) != destination.get(&name) { return Ok(false); }
+        let node = store.materialization_nodes.get(child.node as usize).ok_or_else(invalid)?;
+        let leaf = store.materialization_leaves.get(node.leaf as usize).ok_or_else(invalid)?;
+        let relationship = store.scheme_callable_values.get(leaf.relationship as usize).ok_or_else(invalid)?;
+        let target = store.functions.get(relationship.canonical.index()).ok_or_else(invalid)?;
+        let FullCallableContract::Scheme(scheme) = target.contract else { return Err(invalid()); };
+        if !declaration_takes_instance(store, store.scheme(scheme)?, destination.get(&name), declared.get(&name), budget)? { return Ok(false); }
     }
     Ok(true)
 }

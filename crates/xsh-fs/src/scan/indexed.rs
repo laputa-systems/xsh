@@ -924,10 +924,11 @@ fn classify_entry(
     let child = match open_directory_at(directory_fd, entry.name()) {
         Ok(child) => child,
         Err(error) => {
-            // Metadata stays readable when the directory itself refuses to open.
-            if expected_identity.is_none()
-                && let Ok(stat) = stat_entry_at(directory_fd, entry.name())
+            // Metadata stays readable when the directory itself refuses to open, and a macOS bulk
+            // record has no link count for a directory.
+            if let Ok(stat) = stat_entry_at(directory_fd, entry.name())
                 && stat.entry_type == EntryType::Directory
+                && expected_identity.is_none_or(|expected| expected == stat.identity)
             {
                 found.identity = stat.identity;
                 found.modified_time = stat.modified_time;

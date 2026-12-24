@@ -110,6 +110,29 @@ for line in fuzz_main()? { print ${line} }
   assert output.stdout == "2\n13\ntrue\n"
 }
 
+test test_map_comprehension_takes_the_wider_value_type_of_its_function { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure by_name(names: List[Str], row: List[Union[Int, Str]?]) -> Map[Any] { {[names[i]]: row[i] for i in range(names.len())} }
+pure returned(count: Int) -> Map[Int?] { return {[f"{i}"]: i for i in range(count)} }
+proc wrapped(count: Int) -> Result[Map[Any]] { {[f"{i}"]: i for i in range(count)} }
+pure nested(rows: List[List[Int?]]) -> List[Map[Any]] { [{[f"{i}"]: row[i] for i in range(row.len())} for row in rows] }
+print (json.encode(by_name(["a", "b", "c"], [1, "x", null]))?)
+print (json.encode(returned(2))?)
+print (json.encode(wrapped(1)?)?)
+print (json.encode(nested([[1, null], []]))?)
+""",
+    status: 0,
+  )?
+  assert output.stdout == """{"a":1,"b":"x","c":null}
+{"0":0,"1":1}
+{"0":0}
+[{"0":1,"1":null},{}]
+"""
+  let refused = test.expect(ctx, "pure wrong(x: Int) -> Map[Str] { {[\"a\"]: x for _ in range(1)} }\nprint (json.encode(wrong(1))?)\n", status: 2)?
+  assert "check.type-mismatch" in refused.stderr
+}
+
 test test_conditional_method_receiver_uses_each_arms_narrowed_type { |ctx|
   let output = test.expect(
     ctx,
