@@ -5854,6 +5854,7 @@ impl<'a> Linter<'a> {
                 self.arena,
                 self.source,
                 &self.expr_types,
+                self.checked_output.as_deref(),
                 expr,
             ));
         }
