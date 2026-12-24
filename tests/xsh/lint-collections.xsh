@@ -235,3 +235,68 @@ test test_join_with_an_empty_separator_becomes_string_concatenation { |ctx|
   assert "warn[lint.prefer-string-concat]" in reported, reported
   assert fixed_by(file, "lint.prefer-string-concat")? == "let x = \"a\" + \"b\"\n"
 }
+
+
+proc assert_set_fixture_output(ctx: TestContext, file: Path, expected: Str) [process, env, error] {
+  let xsh = ctx.xsh_bin
+  for forced in [false, true] {
+    let output = if forced {
+      run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $file
+    } else {
+      run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $file
+    }
+    assert output.status.exited_with(0), output.stderr
+    assert output.stdout == expected, output.stdout
+    assert output.stderr == "", output.stderr
+  }
+}
+
+test test_prefer_set_withholds_fix_under_a_constructor_shadow { |ctx|
+  let dir = test.temp_dir(ctx, name: "prefer-set-shadow")?
+  let file = fp"{dir}/case.xsh"
+  let rule = "lint.prefer-set"
+  for source in [
+    r"""proc probe(set: Int) { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe(7)
+""",
+    r"""proc probe() { let set = 7; var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe()
+""",
+    r"""let set = 7
+proc probe() { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set }
+probe()
+""",
+    r"""proc probe() { for set in [7] { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) $set } }
+probe()
+""",
+  ] {
+    let reported = reported_by(file, rule, source)?
+    assert "warn[lint.prefer-set]" in reported, reported
+    assert "may be a set" in reported, reported
+    assert ! ("help: make" in reported), reported
+    assert fixed_by(file, rule)? == source
+    assert_set_fixture_output(ctx, file, "1 7\n")
+  }
+
+  for fixture in [
+    {source: r"""proc probe() { var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) }
+probe()
+""", expected: "1\n"},
+    {source: r"""proc probe() { var seen: Map[Bool] = {}; let set = 7; seen["a"] = true; print (seen.len()) $set }
+probe()
+""", expected: "1 7\n"},
+    {source: r"""proc probe() { var set: Map[Bool] = {}; set["a"] = true; print (set.len()) }
+probe()
+""", expected: "1\n"},
+    {source: r"""proc probe() { if true { let set = 7; print $set }; var seen: Map[Bool] = {}; seen["a"] = true; print (seen.len()) }
+probe()
+""", expected: "7\n1\n"},
+  ] {
+    let reported = reported_by(file, rule, fixture.source)?
+    assert "help: make" in reported, reported
+    assert_set_fixture_output(ctx, file, fixture.expected)
+    let fixed = fixed_by(file, rule)?
+    assert "Set[Str] = set.empty()" in fixed, fixed
+    assert_set_fixture_output(ctx, file, fixture.expected)
+  }
+}

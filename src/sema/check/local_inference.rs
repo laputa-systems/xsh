@@ -294,6 +294,12 @@ impl Checker {
                 .iter().map(|branch| branch.value).chain([else_value])
                 .all(|value| self.empty_list_query_origin(program, value, remaining).is_some())
                 .then(|| arena.expr_span(expression)),
+            ArenaExprKind::Match { arms, .. } => {
+                let arms = arena.match_expr_arms(arms);
+                (!arms.is_empty() && arms.iter().all(|arm|
+                    self.empty_list_query_origin(program, arm.value, remaining).is_some()))
+                    .then(|| arena.expr_span(expression))
+            }
             ArenaExprKind::ValueBlock(block) => {
                 let statements = arena.block(block).statements;
                 if statements.len() != 1 { return None; }
@@ -315,6 +321,22 @@ impl Checker {
             ArenaExprKind::Index { base, index, guarded: false } => {
                 let producer = self.empty_list_query_container(program, base);
                 let ArenaExprKind::List(items) = arena.expr_kind(producer) else { return None; };
+                // Only a syntactic negative literal indexes from the end.
+                // A negative value obtained through an identifier does not.
+                if let Some(&distance) = self.from_end_indexes.get(&arena.expr_span(expression)) {
+                    let position = items.len().checked_sub(usize::try_from(distance).ok()?)?;
+                    let mut selected = None;
+                    // The entire literal must have a known length: even a
+                    // splice after the selected element changes its distance.
+                    for (index, item) in arena.list_elements(items).enumerate() {
+                        *remaining = remaining.checked_sub(1)?;
+                        if item.splice_span.is_some() { return None; }
+                        if index == position {
+                            selected = Some(item.value);
+                        }
+                    }
+                    return self.empty_list_query_origin(program, selected?, remaining);
+                }
                 let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
                     *remaining = remaining.checked_sub(1)?;
                     let binding = self.resolved_bindings.expressions.get(&index)?;

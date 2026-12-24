@@ -190,3 +190,87 @@ test test_path_constructor_utf8_text_fix_rechecks_and_converges { |ctx|
   assert replacements(file, rules, fixed)? == []
   assert fixed_by(file, rules, fixed)? == fixed
 }
+
+
+proc assert_path_sink_output(ctx: TestContext, file: Path, expected: Str) [process, env, error] {
+  let xsh = ctx.xsh_bin
+  for forced in [false, true] {
+    let output = if forced {
+      run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $file
+    } else {
+      run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $file
+    }
+    assert output.status.exited_with(0), output.stderr
+    assert output.stdout == expected, output.stdout
+    assert output.stderr == "", output.stderr
+  }
+}
+
+proc assert_path_sink_findings(file: Path, expected: Int) [process, env, error] {
+  let reported = lint(file, ["--only", "lint.path-display-sink"])?
+  assert reported.status.exited_with(if expected == 0 { 0 } else { 1 }), reported.stderr
+  assert (reported.stderr.lines() |> where { .starts_with("warn[lint.path-display-sink]") } |> count()) == expected, reported.stderr
+}
+
+test test_path_display_sink_names_the_raw_byte_argument { |ctx|
+  let dir = test.temp_dir(ctx, name: "path-byte-sink")?
+  let file = fp"{dir}/case.xsh"
+  let source = r"""let raw = Path.parse_bytes(b"raw\xff")?
+print (bytes.from_text(text: raw.display()).hex())
+"""
+  file.write(source)
+  assert_path_sink_output(ctx, file, "726177efbfbd\n")
+  assert_path_sink_findings(file, 1)
+  let fixed = fixed_by(file, "lint.path-display-sink", source)?
+  assert fixed == source.replace("bytes.from_text(text: raw.display())", with: "raw.bytes()"), fixed
+  assert_path_sink_output(ctx, file, "726177ff\n")
+  assert_path_sink_findings(file, 0)
+}
+
+test test_path_display_sink_uses_bound_argument_slots { |ctx|
+  let dir = test.temp_dir(ctx, name: "path-bound-sinks")?
+  let file = fp"{dir}/case.xsh"
+  let rule = "lint.path-display-sink"
+  let processes = r"""let tool = p"/bin/sh"
+let same = process.which(name: tool.display())?
+let _ = process.command_argv(target: tool.display(), argv: ["x"])
+let _ = process.command_argv(argv: [tool.display()], tool.display(), env: {TOOL: tool.display()})
+let _ = process.command_argv(target: tool.display(), [tool.display()], env: {TOOL: tool.display()})
+let _ = process.command_argv(env: {TOOL: tool.display()}, tool.display(), [tool.display()])
+print $same
+"""
+  file.write(processes)
+  assert_path_sink_output(ctx, file, "/bin/sh\n")
+  assert_path_sink_findings(file, 11)
+  let fixed = fixed_by(file, rule, processes)?
+  assert fixed == processes.replace(".display()", with: ""), fixed
+  assert_path_sink_output(ctx, file, "/bin/sh\n")
+  assert_path_sink_findings(file, 0)
+
+  let tests = r"""test sinks { |ctx|
+  let tool = p"/bin/sh"
+  let _ = test.run_script(env: {TOOL: tool.display()}, ctx, "print 1", [tool.display()])?
+  let _ = test.expect(args: [tool.display()], ctx, "print 1", status: 0, env: {TOOL: tool.display()})?
+  let _ = test.run_xsh(env: {TOOL: tool.display()}, ctx, "print 1")?
+  let _ = test.run_xsht_trace(env: {TOOL: tool.display()}, ctx, "print 1")?
+}
+"""
+  file.write(tests)
+  assert_path_sink_findings(file, 6)
+  let fixed_tests = fixed_by(file, rule, tests)?
+  assert fixed_tests == tests.replace(".display()", with: ""), fixed_tests
+  let checked = run.capture --text "xsht" check $file
+  assert checked.status.exited_with(0), checked.stderr
+  assert_path_sink_findings(file, 0)
+
+  let outside = r"""let tool = p"/bin/sh"
+let text = tool.display()
+let argv = [tool.display()]
+let overlay = {TOOL: tool.display()}
+let _ = process.command_argv(target: tool, argv: argv, env: overlay)
+let _ = bytes.from_text(text: text)
+"""
+  file.write(outside)
+  assert_path_sink_findings(file, 0)
+  assert fixed_by(file, rule, outside)? == outside
+}
