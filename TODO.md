@@ -902,15 +902,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-386 · P4 · A unit is obtained for an import called only from unreachable code
-
-- **Area:** Modules, prepared cache
-- **Where:** `Units::calls` and `Units::linked` in `src/runtime/eval/lowered_run/units.rs`
-- **Problem:** The calls an importer makes into an import are taken from all of the importer's checked calls, including calls in functions its reachable code never reaches, so a unit is built (and stored) for an import whose only calls are unreachable, although the importer's program then contains no call that uses it (lane 89 review, round four).
-- **Recommendation:** Offer an import only when a call into it lies in a function the importer's reachability pass keeps; the pass that decides linking already computes the unreachable functions.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-401 · P4 · Building a one-byte Bytes value costs 6 to 14 µs
 
 - **Area:** runtime performance

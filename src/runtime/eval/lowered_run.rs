@@ -11451,7 +11451,7 @@ export let tuned = tune
         on_large_stack(|| {
             const PAD: &str = "##! Lib.\n\n## Pad.\nexport pure pad(x: Int, by: Int = 1) -> Int { x + by }\n";
             const SPEED: &str = "##! Lib.\n\n## Speed.\nexport enum Speed { Slow, Fast }\n\n## Enc.\nexport pure enc(s: Speed) -> Int { match s { Slow => 1, Fast => 2 } }\n";
-            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 5] = [
+            let cases: [(&str, &[(&str, &str)], &str, &str, usize); 7] = [
                 ("a named argument", &[("lib", PAD)],
                     "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int { lib.pad(1, by: 10) }\n", "11\n", 1),
                 ("a qualified enum constructor argument", &[("lib", SPEED)],
@@ -11462,6 +11462,10 @@ export let tuned = tune
                     "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { lib.pad(speed.enc(speed.Fast)) }\n", "3\n", 2),
                 ("a linked import beside a function value", &[("lib", PAD), ("speed", SPEED)],
                     "##! P.\nuse lib\nuse speed\n\n## Value.\nexport pure value() -> Int { let f = speed.enc; lib.pad(f(speed.Fast)) }\n", "3\n", 1),
+                ("a call only from an uncalled private function", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\npure idle() -> Int { lib.pad(1) }\n\n## Value.\nexport pure value() -> Int { 4 }\n", "4\n", 1),
+                ("a call only after a return", &[("lib", PAD)],
+                    "##! P.\nuse lib\n\n## Value.\nexport pure value() -> Int {\n  return 4\n  lib.pad(1)\n}\n", "4\n", 1),
             ];
             let host = "type Plugin = module { export pure value() -> Int }\nlet a = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (a.value())\n";
             for (label, libraries, importer, expected, units) in cases {
@@ -11479,6 +11483,7 @@ export let tuned = tune
                 let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
                 forget_prepared(&directory, &roots);
                 assert_eq!(prepared.module_program.has_links(), units > 0, "{label}: the importer's linking");
+                assert_eq!(prepared.module_program.link_requirements().unwrap().len(), units, "{label}: the functions the importer's program links");
                 assert_eq!((units_verified() - before, stored_units(&cache).len()), (units, units),
                     "{label}: a unit was built or stored for an import the importer does not link");
                 for run in ["cold", "warm"] {
