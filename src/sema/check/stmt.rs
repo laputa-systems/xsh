@@ -3079,6 +3079,50 @@ impl Checker {
         self.reject_bool_statement_with_source_fix(Some(source), ty, statement)
     }
 
+    /// A direct proc invocation can deliberately return a flag that its caller
+    /// ignores. Inserting an assertion would choose behavior for the caller.
+    /// Keep the exact comparison and pure-predicate repairs.
+    fn bool_statement_expression_source<'a>(
+        &self,
+        arena: &ArenaProgram,
+        source: &'a str,
+        ty: &Type,
+        mut expression: ExprId,
+    ) -> Option<&'a str> {
+        use crate::sema::types::CallableKind;
+
+        if *ty != Type::Bool {
+            return Some(source);
+        }
+        let callee = loop {
+            match arena.arena.expr_kind(expression) {
+                ArenaExprKind::Try(inner) => expression = inner,
+                ArenaExprKind::ValuePipelineCall { call, .. } => expression = call,
+                ArenaExprKind::Call { callee, .. } => break callee,
+                _ => return Some(source),
+            }
+        };
+        let span = arena.arena.expr_span(expression);
+        let effectful = self.api_calls.get(&span).is_some_and(|call| !call.sig.pure)
+            || self.typed_callable_calls.get(&span).is_some_and(|callable| callable.kind != CallableKind::Pure)
+            || self.static_callable_aliases.get(&arena.arena.expr_span(callee)).is_some_and(|alias| alias.kind != CallableKind::Pure)
+            || self.scheme_callable_calls.get(&crate::sema::schemes::InstantiationSite::call(span))
+                .and_then(|id| self.scheme_callable_relationship(*id).ok())
+                .is_some_and(|relationship| relationship.canonical().scheme().kind() != CallableKind::Pure)
+            || matches!(
+                arena.arena.expr_kind(callee),
+                ArenaExprKind::Ident(name) if self.procs.contains_key(&name)
+                    && matches!(self.lookup_value_binding_for_expr(arena, callee), super::ValueBindingLookup::NoSite)
+            )
+            || self.resolve_callable_alias_target(arena, callee).is_some_and(|alias| alias.kind != CallableKind::Pure)
+            || match self.expr_types.get_expr(arena, callee) {
+                Some(Type::Function(kind)) => *kind != CallableKind::Pure,
+                Some(Type::Callable(callable)) => callable.kind != CallableKind::Pure,
+                _ => false,
+            };
+        (!effectful).then_some(source)
+    }
+
     pub(super) fn reject_bool_statement_without_source_fix(
         &mut self,
         ty: &Type,
@@ -3681,7 +3725,8 @@ impl Checker {
                 };
                 self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
                 let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
-                if !self.reject_bool_statement(source, &ty, stmt.span) {
+                let bool_fix_source = self.bool_statement_expression_source(arena, source, &ty, expr_id);
+                if !self.reject_bool_statement_with_source_fix(bool_fix_source, &ty, stmt.span) {
                     self.record_statement_error(&ty, stmt.span);
                 }
                 if !matches!(arena.arena.expr_kind(expr_id), ArenaExprKind::StructuredPipeline { .. }) || self.stream_expr_may_complete(arena, expr_id) {
@@ -7346,7 +7391,8 @@ impl Checker {
             };
             self.record_inert_expression_discard(arena, ArenaExprOrRun::Expr(expr_id));
             let ty = self.statement_result_with_unit_payload(&ty, arena.arena.expr_span(expr_id));
-            if self.reject_bool_statement(source, &ty, stmt.span) {
+            let bool_fix_source = self.bool_statement_expression_source(arena, source, &ty, expr_id);
+            if self.reject_bool_statement_with_source_fix(bool_fix_source, &ty, stmt.span) {
                 return;
             }
             self.record_statement_error(&ty, stmt.span);
@@ -7508,8 +7554,9 @@ impl Checker {
                     }
                     return actual;
                 }
+                let bool_fix_source = self.bool_statement_expression_source(arena, source, &actual, expr_id);
                 return self.check_unit_statement_value_tail(
-                    Some(source),
+                    bool_fix_source,
                     &actual,
                     stmt.span,
                     arena.arena.expr_span(expr_id),
