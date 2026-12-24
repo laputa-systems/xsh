@@ -74,13 +74,19 @@ export const PI_ISOLATION = [
 ## The muse setting that replaces muse's base instructions with the system prompt.
 export const MUSE_SYSTEM_PROMPT_KEY = "run.system_prompt"
 
-## The per-call author budget.
-export const LUNA_OUTPUT_TOKEN_LIMIT = 8192
 ## The longest an author call may run, in seconds.
 export const LUNA_AUTHOR_TIMEOUT_S = 180
 
 ## Programs per cell.
 export const MAX_PROGRAMS = 3
+
+## The most output tokens one author call of a route may use, reasoning included.
+export pure output_token_limit(route: AuthorRoute) -> Int {
+  match route {
+    Luna => 8192
+    MuseEmber => 32768
+  }
+}
 
 ## The architectures the boundary has pins for.
 export enum Arch: Str { X86_64 = "x86_64", Aarch64 = "aarch64" }

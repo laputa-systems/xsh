@@ -276,7 +276,7 @@ read pre3 after its registered result was known, so they are exploratory.
 `muse-explore-1` ran the explore split through `--route muse-ember` on `e5f24f65` with
 `luna-7.md`: 97 of 100 pairs scored. XSH first shot was 79% [65, 91], TypeScript 95.5%;
 XSH − TS −16.5% [−30.5, −3.5]; XSH static rejections were 14/113. Three XSH cells on
-held-log-rotate exceeded the 8192 output-token cap, which muse cannot enforce. Each call
+held-log-rotate exceeded that run's 8192 output-token cap, which muse cannot enforce. Each call
 took 162 s on average and used about 28k tokens per solved XSH task, of which roughly
 12.5k is run context: muse's own, and the user's rules and skills, which that run did not exclude. muse scored higher than Luna on TypeScript but not on
 XSH; the run was not concurrent with a Luna run.
@@ -383,7 +383,7 @@ written before a harness file changed cannot resume; start a fresh run.
 `luna-plan` and `luna-trials` take `--route muse-ember` with `--split explore` only: each author call
 then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset and the harness
 system prompt (`-c run.system_prompt`), and the plan records the route for resume and `luna-report`.
-muse cannot cap output tokens, so the 8192-token cap is checked after each call, as on the Luna route;
+muse cannot cap output tokens, so the route's 32768-token limit (Luna's is 8192) is checked after each call;
 it reports no reasoning effort, so that effort is requested but not attested; and it adds its own
 run context, which the route cannot remove. The run has its own muse config directory,
 `OUT/muse-config`, which links the login and holds nothing else, because the empty preset still
