@@ -84,6 +84,17 @@ test test_numfmt_padding_and_suffix { |ctx|
   assert numfmt_text(ctx, ["--to=si", "--unit-separator", "-", "1000"])? == "1.0-k\n"
 }
 
+test test_numfmt_ascii_blank_patterns_preserve_field_and_unit_semantics { |ctx|
+  assert numfmt_text(ctx, ["--from=auto", "--field=-"], "1000\t2000\u{b}3000\u{c}4000\r5000\n")? == "1000 2000 3000 4000 5000\n"
+  assert numfmt_text(ctx, ["--from=auto", "--field=-", "--unit-separator= "], "  1 K 2 M 3 G\n 4 Ki 5 Mi 6 Gi\n")? == " 1000 2000000 3000000000\n 4096 5242880 6442450944\n"
+  assert numfmt_text(ctx, ["-d|", "--to=si", "--field=-"], "\t1000|\u{b}2000\r\n")? == "1.0k|2.0k\n"
+  assert numfmt_text(ctx, ["--field=2"], "1\u{a0}2\u{3000}3\n")? == "1\u{a0}2\u{3000}3\n"
+  let blank = numfmt_run(ctx, ["--from=auto"], " \t \n")?
+  assert blank.status == 2
+  assert blank.stdout == ""
+  assert blank.stderr == "numfmt: invalid number: ''\n"
+}
+
 test test_numfmt_fields_and_delimiters { |ctx|
   assert numfmt_text(ctx, ["--from=auto", "--field", "3", "1K 2K 3K"])? == "1K 2K 3000\n"
   assert numfmt_text(ctx, ["--from=auto", "--field", "-2,4", "1K 2K 3K 4K 5K"])? == "1000 2000 3K 4000 5K\n"
