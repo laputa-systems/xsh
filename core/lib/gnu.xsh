@@ -312,6 +312,14 @@ export pure unsigned_decimal(value: Int) -> Str {
   if last < 0 { f"{prefix - 1}{last + 10}" } else { f"{prefix}{last}" }
 }
 
+## Whether the process PID exists, also when its owner is somebody else.
+export proc process_exists(pid: Int) [process] -> Bool {
+  match process.kill(pid, signal: "0") {
+    Ok(_) => true
+    Err(failure) => failure.errno != 3
+  }
+}
+
 ## The OS error number of a failed host operation, or 0 for other errors.
 export pure errno(failure: Error) -> Int {
   let text = failure.message
