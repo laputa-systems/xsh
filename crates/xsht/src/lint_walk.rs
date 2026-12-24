@@ -249,6 +249,7 @@ impl LintExprVisitor<'_, '_> {
                     if let ArenaExprKind::PatternCondition { value, arms } =
                         arena.expr(branch.condition).kind
                     {
+                        rules::binding_condition(self.linter, branch.condition);
                         self.visit_expr(value);
                         self.linter.record_flow_expression(branch.condition);
                         self.linter.push_scope();
@@ -1209,6 +1210,7 @@ impl<'a> Linter<'a> {
             }
             ArenaStmtKind::Assert { condition, message } => {
                 rules::statement(self, stmt_id, rules::StatementSite::TryResultAssertion, exported);
+                self.asserted_condition = Some(condition);
                 self.lint_expr(condition);
                 if let Some(message) = message {
                     self.lint_expr(message);
@@ -1506,6 +1508,7 @@ impl<'a> Linter<'a> {
 
     pub(super) fn lint_pattern_condition_block(&mut self, condition: ExprId, block: BlockId) {
         if let ArenaExprKind::PatternCondition { value, arms } = self.arena.expr(condition).kind {
+            rules::binding_condition(self, condition);
             self.lint_expr(value);
             self.record_flow_expression(condition);
             self.push_scope();

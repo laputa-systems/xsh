@@ -92,17 +92,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-604 · P2 · `try { f() }` around a failing call that returns a Result is never `Err`
-
-- **Area:** Checker, language
-- **Where:** `try` block typing in `src/sema/check`, and the discarded-nested-Result check from #1029
-- **Problem:** When `f` returns a Result, `try { f() }` has type `Result[Result[T]]`. Its outer value is `Ok` even when `f` failed, so the natural test for failure is silently false. With `proc failing() [error] -> Result[Int] { fail "no" }`, `let outcome = try { failing() }` makes `outcome is Err(_)` false, while `let outcome = failing()` makes it true. The checker accepts both, and #1029 does not cover this form.
-- **Recommendation:** Do not reject every unpropagated Result at the end of a `try`. A prototype did, and it forbids nesting that SPEC 8.8, `formal/scripts/AuthoredTailCases.lean` and `tests/xsh/par-map-settle.xsh:103` keep on purpose; most other hits were a harmless `let _ = try { f() }`. Report the test instead: `is Err`, `if let Err` or a `match` on a `Result[Result[T]]` that came from `try`, when no arm looks at the inner Result. Offer `try { failing()? }` or `failing()`. Cover it in `tests/xsh/mistakes.xsh`.
-- **Fix with:** none
-- **Effort:** S
-
-Known lost errors (read, not run): `core/cp.xsh:744` (attributes of parent directories), Stuff `xsh/repomod/clean.xsh:51` (removal), usr `tools/api-launchers/api_job.xsh:376` (writing the key), Laputa `installer/setup-laputa.xsh:361` (flushing the disk) and `system/backup.xsh:571` (final sync). Each tests only the outer Result. Fix them first, with `?` on the last call and a test that makes it fail.
-
 ### XSH-620 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
 
 - **Area:** Checker
@@ -241,15 +230,6 @@ export pure optional_text(entry, key)  {
 - **Fix with:** XSH-320
 - **Effort:** M
 
-### XSH-365 · P3 · Lowering one large module is quadratic in its statement count
-
-- **Area:** lowering, performance
-- **Where:** src/runtime/eval/lower.rs lower_compact_function_units_into (pass_memo: Default per function) and lower/names.rs find_imported_module_owner; src/sema/check/infer_return.rs check_body_before_callers with BTreeMap ExtractIf in publish_function_generalization
-- **Problem:** For one module of 8000 procs (2 MB, generated: each proc a comprehension, a loop and a record), lowering spends most samples in AstArena::stmt_kind under compact_imported_module_owner, because the memo is rebuilt per function and each miss scans every module statement; checking spends most samples in BTreeMap<Span, Type>::extract_if per function. Cold preparation of that module takes 3.6 to 4.4 s; 16 modules of 500 procs take about 2 s.
-- **Recommendation:** Keep the imported-module-owner memo for the whole pass (it depends on namespace and alias only); replace the per-function extract_if over the module-wide fact map with a per-function range.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
 
 - **Area:** sema
@@ -263,7 +243,7 @@ export pure optional_text(entry, key)  {
 
 - **Area:** Modules, performance
 - **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
-- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`.
+- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`. Phase timers in a debug build (cache off, chains of 200 and 800 modules) show every phase that walks the closure growing 12 to 19 times for 4 times the modules: `reachable_linking` 0.08 s to 1.35 s, `compact_function_selection` 0.08 s to 1.29 s, and layout, driver, closure, subset and unit schemas 0.04 s to 0.62 s together. `compact_function_selection`, which this ticket did not name, also scans the operation facts of the whole checked workspace for each unit, so sharing reachability alone leaves the cost quadratic; the fix has to narrow the unit's scope, and with it the image layout and source identity a stored unit is checked against, which is more than Effort M.
 - **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
 - **Fix with:** none
 - **Effort:** M
@@ -692,15 +672,6 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Problem:** These helpers stay in Python because XSH has no call for what they set up: POSIX and open-file-description record locks and leases (`lslocks`), creating and using System V and POSIX IPC objects (`lsipc`), clearing the dumpable flag, and libcrypto and libkmod (the kmod image stage, which also ships no xsh). Only test fixtures need these calls.
 - **Recommendation:** Do not add public library API for fixtures alone. When a shipped program needs one of these calls, add it for that program and port the helper with it. A small compiled test helper is the alternative if Python must leave the tests sooner.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-601 · P4 · Two Code Mode tasks fail their own reference on a case-insensitive disk
-
-- **Area:** Code Mode, bench
-- **Where:** `bench/codemode`, tasks `pre-symlink-audit` and `pre-rename-batch`
-- **Problem:** On a default macOS volume the fixtures of these tasks hold names that differ only by case, so accepted programs are judged wrong. They pass on a case-sensitive volume.
-- **Recommendation:** Refuse to grade these tasks on a case-insensitive scratch directory and say why, or change the fixture names.
-- **Fix with:** direct
 - **Effort:** S
 
 ### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
