@@ -415,7 +415,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     // Required argument labels
     ("method.Path.copy", &["required label to:", "check.named-arg"]),
-    ("method.Path.rename", &["required label to:", "check.named-arg"]),
+    ("method.Path.rename", &["by name with to:", "check.named-arg"]),
     ("method.Path.hardlink", &["required label at:", "check.named-arg"]),
     ("method.Path.symlink", &["required label to:", "check.named-arg"]),
     ("method.Str.replace", &["required label with:", "check.named-arg"]),

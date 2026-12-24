@@ -37,11 +37,15 @@ export const MUSE_MODEL = "muse-ember-1.1"
 ## The reasoning effort every muse-ember call requests.
 export const MUSE_REASONING = "medium"
 
-## muse exec's flags that keep each call a headless author with no tools, web, reminders, user input or session log.
+## muse exec's flags that keep each call one headless answer: no tools, web, reminders, user input, session log, skills or
+## contributed data.
 export const MUSE_ISOLATION = [
   "--preset", "empty", "--disable-web-tools", "--disable-reminders", "--disable-request-user-input", "--disable-shell",
   "--disable-write", "--no-session-log", "--no-foreign-personal-context",
+  "--contributor-mode", "off", "--max-model-steps", "1", "-c", "skills.activation.default=\"off\"",
 ]
+## The files of muse's config directory that an author call keeps: the login and the lock that guards its refresh.
+export const MUSE_LOGIN_FILES = ["auth.json", ".auth.json.lock"]
 
 ## The pilot route of the HY4 trials, sessions and context measurements: one model through pi, which takes the
 ## provider from the model name.
@@ -70,13 +74,19 @@ export const PI_ISOLATION = [
 ## The muse setting that replaces muse's base instructions with the system prompt.
 export const MUSE_SYSTEM_PROMPT_KEY = "run.system_prompt"
 
-## The per-call author budget.
-export const LUNA_OUTPUT_TOKEN_LIMIT = 8192
 ## The longest an author call may run, in seconds.
 export const LUNA_AUTHOR_TIMEOUT_S = 180
 
 ## Programs per cell.
 export const MAX_PROGRAMS = 3
+
+## The most output tokens one author call of a route may use, reasoning included.
+export pure output_token_limit(route: AuthorRoute) -> Int {
+  match route {
+    Luna => 8192
+    MuseEmber => 32768
+  }
+}
 
 ## The architectures the boundary has pins for.
 export enum Arch: Str { X86_64 = "x86_64", Aarch64 = "aarch64" }

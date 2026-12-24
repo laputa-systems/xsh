@@ -179,6 +179,10 @@ fn an_unreadable_directory_is_reported_and_the_rest_is_indexed() {
     fs::set_permissions(&locked, fs::Permissions::from_mode(0o700)).unwrap();
     let found = indexed(&scanned.tree);
     assert_eq!(found.len(), 2);
+    let metadata = fs::symlink_metadata(&locked).unwrap();
+    let (id, facts) = found[Path::new("locked")];
+    assert_eq!(facts, (EntryType::Directory, metadata.ino(), 0, 0, metadata.mtime()));
+    assert_eq!(u64::from(scanned.tree.record(id).unwrap().link_count), metadata.nlink());
     assert_eq!(scanned.failures.len(), 1);
     let (directory, message) = &scanned.failures[0];
     assert_eq!(*directory, found[Path::new("locked")].0);

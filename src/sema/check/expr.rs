@@ -808,10 +808,17 @@ impl Checker {
         } else { actual };
         let actual = self.name_typed_callable(arena, id, actual, expected);
         self.boundary.in_control_position = outer_control;
-        let actual = self.propagate_condition_arena(arena, id, control, actual);
+        let mut actual = self.propagate_condition_arena(arena, id, control, actual);
         self.boundary.expected_schema = previous;
         if actual == Type::Any {
             self.record_dynamic_require_receiver(arena, source, id, expected);
+        }
+        if let Some(super::types::TypeExpectation::Required(expected)) = expectation {
+            if matches!(arena.arena.expr_kind(id), ArenaExprKind::Ident(_))
+                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(|binding| binding.static_namespace)
+            {
+                actual = self.materialize_static_contract_value(arena, arena.arena.expr_span(id), expected, &actual).unwrap_or(actual);
+            }
         }
         self.record_checked_expression_origins(arena, id, &actual);
         actual
@@ -2299,7 +2306,7 @@ impl Checker {
         if matches!(
             expected,
             Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream)
+                | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
         ) {
             for field in fields {
                 match &field.kind {
@@ -3558,7 +3565,11 @@ impl Checker {
                         let handler = self.fresh_wrapper_type(right_span);
                         self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty.clone(), error: error.clone(), handler: handler.clone(), result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result.clone());
                         self.check_result_fallback_block_arena(arena, source, right, block, &shape, ResultHandlerContext::Relational(&handler), left_span, expected);
-                        let handler = self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid);
+                        let handler = if self.definitely_exiting_block_spans.contains(&arena.arena.span(arena.arena.block(block).span)) {
+                            result.clone()
+                        } else {
+                            self.expr_types.get(&right_span).cloned().unwrap_or(Type::Invalid)
+                        };
                         return self.check_wrapper_requirement(WrapperRequirementKind::Handler { source: left_ty, error, handler, result: result.clone() }, span, DiagnosticCode::CheckFallbackBlockResult, result);
                     }
                     let fallback = if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) { Type::Null } else { self.fresh_wrapper_type(right_span) };
@@ -4401,7 +4412,7 @@ impl Checker {
             },
             Type::TcpListener => xsh_registry::records::tcp_listener_fields().get(name)
                 .map(crate::modules::signature::convert_type),
-            Type::TcpConnection => xsh_registry::records::tcp_connection_fields().get(name)
+            Type::TcpConnection | Type::Http2Connection => xsh_registry::records::tcp_connection_fields().get(name)
                 .map(crate::modules::signature::convert_type),
             Type::UdpSocket => xsh_registry::records::udp_socket_fields().get(name)
                 .map(crate::modules::signature::convert_type),

@@ -364,28 +364,30 @@ impl Checker {
         Some((signature.definition_target()?, instantiation))
     }
 
-    pub(super) fn materialize_static_contract_argument(
-        &mut self, program: &ArenaProgram, expression: crate::syntax::arena::ExprId, expected: &Type, actual: &Type,
-    ) {
+    /// Prepare the import named at `span` where its declared receiver requires
+    /// a module contract, directly or as the payload of an optional. The
+    /// result is the import's type with the instances the contract names.
+    pub(super) fn materialize_static_contract_value(
+        &mut self, program: &ArenaProgram, span: crate::source::Span, expected: &Type, actual: &Type,
+    ) -> Option<Type> {
         use crate::sema::types::ModuleOrigin;
-        let Type::Module(module) = actual else { return };
-        let ModuleOrigin::Static(key) = module.origin else { return };
-        if let Type::Module(contract) = expected.unvalidated()
-            && matches!(program.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::Ident(_))
-            && self.lookup_value_binding_for_expr(program, expression).binding().is_some_and(|binding| binding.static_namespace)
-        {
-            let _ = self.materialize_static_contract_binding(program, expression, contract, module, key);
-        }
+        let Type::Module(module) = actual else { return None };
+        let ModuleOrigin::Static(key) = module.origin else { return None };
+        let expected = match expected.unvalidated() {
+            Type::Optional(payload) => payload.unvalidated(),
+            expected => expected,
+        };
+        let Type::Module(contract) = expected else { return None };
+        self.materialize_static_contract_binding(program, span, contract, module, key)
     }
 
-    /// Prepare the generalized fields of a static module that flows to an
-    /// annotated immutable binding or a call argument. Preserve its other
-    /// exports and specialize only fully checked exact pure instances, not
-    /// widened or schema-bearing entries.
-    pub(super) fn materialize_static_contract_binding(
-        &mut self, program: &ArenaProgram, expression: crate::syntax::arena::ExprId,
+    /// Prepare the generalized fields of a static module that flows to a module
+    /// contract. Preserve its other exports and specialize only fully checked
+    /// exact pure instances, not widened or schema-bearing entries.
+    fn materialize_static_contract_binding(
+        &mut self, program: &ArenaProgram, span: crate::source::Span,
         expected: &crate::sema::types::ModuleType, actual: &crate::sema::types::ModuleType, key: Name,
-    ) -> Option<()> {
+    ) -> Option<Type> {
         use crate::sema::types::{CallableKind, Composite, ModuleExportType, ModuleOrigin, TypedCallable};
         use crate::sema::value_materialization::{InstantiationEvidence, Materialization, ValueMaterialization};
         let ModuleOrigin::Contract(definition) = expected.origin else { return None; };
@@ -424,14 +426,15 @@ impl Checker {
             });
             destination.exports.insert(name, ModuleExportType::Callable { kind, sig, optional: false });
         }
+        let destination = Type::Module(Composite::new(destination));
         let plan = ValueMaterialization {
             source: SchemeType::Ground(Type::Module(Composite::new(actual.clone()))),
-            destination: SchemeType::Ground(Type::Module(Composite::new(destination))),
+            destination: SchemeType::Ground(destination.clone()),
             shape: Materialization::Module(fields),
         };
-        let site = crate::sema::schemes::InstantiationSite::value(program.arena.expr_span(expression));
+        let site = crate::sema::schemes::InstantiationSite::value(span);
         self.call_instantiations.insert(site, InstantiationEvidence::Value(Box::new(plan)));
-        Some(())
+        Some(destination)
     }
 
     fn static_module_contract_reasons(&self, program: &ArenaProgram, definition: TypeDefId, met: ContractMet) -> Option<(Vec<(Vec<SchemaComponent>, String)>, Vec<(TypeDefId, ContractMet, Vec<SchemaComponent>)>)> {

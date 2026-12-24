@@ -389,6 +389,7 @@ diagnostic_codes! {
         CheckMatchValueExhaustive = "check.match-value-exhaustive", error, "Reject a value-producing `match` that does not cover every case";
         CheckMembershipType = "check.membership-type", error, "Reject an `in` test whose container or element type does not support membership";
         CheckMigrationError = "check.migration-error", warning, "Warn that `ProcessError(...)` is produced by process APIs, not a source constructor";
+        CheckMissingImport = "check.missing-import", error, exact, "Import the module a qualified name belongs to";
         CheckMissingModuleDoc = "check.missing-module-doc", error, "Reject an exported module that has no preceding `##!` module doc comment";
         CheckMissingPublicDoc = "check.missing-public-doc", error, "Reject an exported declaration that has no preceding `##` doc comment";
         CheckMissingReturn = "check.missing-return", error, "Reject a function that can fall through without returning its declared type";
@@ -503,7 +504,7 @@ diagnostic_codes! {
         CheckUnknownMethod = "check.unknown-method", error, "Reject a method call the receiver type does not have";
         CheckUnknownModule = "check.unknown-module", error, "Reject `use` of an unknown module or a module path that is not a standard module";
         CheckUnknownModuleApi = "check.unknown-module-api", error, "Reject a call to a function the standard module does not provide";
-        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type qualified by a name that is not an imported module";
+        CheckUnknownNamespace = "check.unknown-namespace", error, "Reject a type or error variant qualified by a name that is not an imported module";
         CheckUnknownType = "check.unknown-type", error, "Reject a type name or exported type that does not exist";
         CheckUnreachableMatchArm = "check.unreachable-match-arm", warning, "Warn about a `match` arm already covered by earlier unguarded patterns";
         CheckUnresolvedCall = "check.unresolved-call", error, "Reject a call to a pure function that does not resolve";
@@ -678,7 +679,7 @@ diagnostic_codes! {
         LintStringlyTypedMatch = "lint.stringly-typed-match", warning, "Suggest a tag union type for a match with three or more string-literal arms";
         LintUnsortedImports = "lint.unsorted-imports", warning, "Sort a contiguous import block by module path and alias";
         LintTryResultAssertion = "lint.try-result-assertion", note, "Explain nested Result data when an assertion tests the outer try result";
-        LintTryResultMatch = "lint.try-result-match", note, "Explain when a match on try discards the final call's Result";
+        LintTryResultMatch = "lint.try-result-match", note, "Explain when a match or pattern test on try discards the final call's Result";
         LintUnusedCallable = "lint.unused-callable", warning, "Flag an unexported callable not reachable from a bundle entry point";
         LintUnusedConst = "lint.unused-const", warning, "Flag a private constant that is never read";
         LintUnusedExport = "lint.unused-export", mixed, "Flag an exported declaration no module references; note one only tests or its own module use";

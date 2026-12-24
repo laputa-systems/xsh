@@ -1239,6 +1239,7 @@ pub struct NetSocketValue {
 pub enum NetEndpoint {
     TcpListener { local: std::net::SocketAddr, listener: std::sync::Weak<crate::modules::net_socket::SharedListener> },
     TcpConnection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
+    Http2Connection { local: std::net::SocketAddr, peer: std::net::SocketAddr },
     UdpSocket { local: std::net::SocketAddr },
     HttpStream { head: Arc<RecordMap> },
 }
@@ -1250,6 +1251,7 @@ impl NetEndpoint {
             Self::TcpConnection { .. } => "TcpConnection",
             Self::UdpSocket { .. } => "UdpSocket",
             Self::HttpStream { .. } => "HttpStream",
+            Self::Http2Connection { .. } => "Http2Connection",
         }
     }
 
@@ -1259,6 +1261,7 @@ impl NetEndpoint {
             Self::TcpConnection { .. } => crate::sema::types::Type::TcpConnection,
             Self::UdpSocket { .. } => crate::sema::types::Type::UdpSocket,
             Self::HttpStream { .. } => crate::sema::types::Type::HttpStream,
+            Self::Http2Connection { .. } => crate::sema::types::Type::Http2Connection,
         }
     }
 }

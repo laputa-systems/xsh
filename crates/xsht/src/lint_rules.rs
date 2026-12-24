@@ -3,7 +3,7 @@ use super::{
     ArenaStmtKind,
     AstArena, BinaryOp, Binding, BlockId, Diagnostic, DiagnosticCode, ExprId, FixHint, Label, Linter,
     LintOptions, Name,
-    PatternArm, PatternId, Severity, Span, StmtId, Type, command_name, is_module_call, is_predeclared_script_args, list_splice_element_type_is_precise,
+    PatternArm, PatternId, Severity, Span, StmtId, Type, UnaryOp, command_name, is_module_call, is_predeclared_script_args, list_splice_element_type_is_precise,
     lint_code_selected, pipeline_argument_expr, span_may_contain_comment,
     widen_over_grouping,
 };
@@ -90,6 +90,8 @@ enum RuleHook {
     Parameter(for<'source> fn(&mut Linter<'source>, &xsh::frontend::syntax::arena::ArenaParam)),
     Expression(ExpressionHook),
     EveryExpression(ExpressionHook),
+    /// A pattern condition whose bindings scope over a branch or loop body.
+    BindingCondition(ExpressionHook),
     ExpressionSite(ExpressionSite, ExpressionSiteHook),
     CommandArgument(CommandArgumentHook),
     CallArgument(for<'source> fn(&mut Linter<'source>, &xsh::frontend::syntax::arena::ArenaCallArg)),
@@ -156,7 +158,7 @@ lint_rules! {
     LintPreferTempdir: (RuleSetting::Always, [ExpressionTypes, FunctionReturns, StatementPositions], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_tempdir::lint_scratch_directories), RuleHook::Sequence(SequenceSite::Block, super::prefer_tempdir::lint_scratch_directories)]);
     LintPreferAtomicallyReplace: (RuleSetting::Always, [ExpressionTypes, DefinitelyExitingBlocks, PropagatingStatements], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_atomically::lint_published_files), RuleHook::Sequence(SequenceSite::Block, super::prefer_atomically::lint_published_files)]);
     LintPreferForIndex: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Block, super::lint_prefer_for_index::lint_counter_loops)]);
-    LintPreferTextPattern: (RuleSetting::OptIn(RuleOption::TextPattern), [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::lint_prefer_text_pattern::lint_positional_text(linter, statements))]);
+    LintPreferTextPattern: (RuleSetting::OptIn(RuleOption::TextPattern), [ExpressionTypes, ResolvedBindings], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::lint_prefer_text_pattern::lint_positional_text(linter, statements))]);
     LintPreferWithin: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements))]);
     LintPreferCollect: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_collect::lint_built_lists(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_collect::lint_built_lists(linter, statements))]);
     LintPreferWaitUntil: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_wait_until::lint_polling_loops(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_wait_until::lint_polling_loops(linter, statements))]);
@@ -259,7 +261,7 @@ lint_rules! {
     LintStringlyTypedMatch: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::StringlyMatch, lint_statement_stringly_match)]);
     LintUnsortedImports: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::ImportBlock, run_import_block_hook)]);
     LintTryResultAssertion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::TryResultAssertion, lint_try_result_assertion)]);
-    LintTryResultMatch: (RuleSetting::Always, [ExpressionTypes, ResolvedBindings], FixPolicy::NoFix, [RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::BindingUses, super::redundant_close::record_binding_use), RuleHook::Statement(StatementSite::TryResultMatch, lint_try_result_match), RuleHook::StatementPair(lint_bound_try_result_match)]);
+    LintTryResultMatch: (RuleSetting::Always, [ExpressionTypes, ResolvedBindings], FixPolicy::NoFix, [RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::BindingUses, super::redundant_close::record_binding_use), RuleHook::Statement(StatementSite::TryResultMatch, lint_try_result_match), RuleHook::EveryExpression(lint_try_result_test), RuleHook::BindingCondition(lint_try_result_test), RuleHook::StatementPair(lint_bound_try_result_match)]);
     LintUnusedCallable: (RuleSetting::DeadCode, [], FixPolicy::NoFix, [RuleHook::Root(RootStage::DeclarationReachability, run_unused_callable_hook)]);
     LintUnusedConst: (RuleSetting::Always, [ResolvedBindings], FixPolicy::NoFix, [RuleHook::Root(RootStage::UnusedTypes, run_unused_const_hook)]);
     LintUnusedExport: (RuleSetting::DeadCode, [], FixPolicy::NoFix, []);
@@ -278,8 +280,12 @@ lint_rules! {
     LintPreferNonEmptyArgv: (RuleSetting::Always, [UnvalidatedCommandVectors], FixPolicy::NoFix, [RuleHook::RunCheck(RunCheckSite::SegmentChecks, run_segment_checks)]);
     LintPreferAsConversion: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::PathMigrations, lint_path_migrations_expression)]);
     LintPreferArgumentLabel: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::PathMigrations, lint_path_migrations_expression)]);
-    LintEmptySentinel: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::EmptyFallbacks, |linter, expr| { let findings = linter.empty_fallbacks.visit_expr(linter.arena, linter.source, expr); linter.diagnostics.extend(findings); }), RuleHook::StatementSequence(StatementSequenceSite::EmptySentinel, super::lint_empty_sentinel::lint_empty_fallback_then_test)]);
-    LintPreferSet: (RuleSetting::AlwaysWithOptInAdvice, [], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::SetLikeBindings, |linter, statement, _| linter.set_like_bindings.visit_stmt(linter.arena, linter.source, statement)), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::SetLikeBindings, |linter, expr| linter.set_like_bindings.visit_expr(linter.arena, linter.source, expr)), RuleHook::Root(RootStage::SetLike, run_set_like_finalizer)]);
+    LintEmptySentinel: (RuleSetting::Always, [ExpressionTypes, ResolvedBindings], FixPolicy::NoFix, [RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::EmptyFallbacks, |linter, expr| { if let Some(checked) = linter.checked_output.as_deref() { let findings = linter.empty_fallbacks.visit_expr(linter.arena, linter.source, &checked.resolved_bindings, expr); linter.diagnostics.extend(findings); } }), RuleHook::StatementSequence(StatementSequenceSite::EmptySentinel, super::lint_empty_sentinel::lint_empty_fallback_then_test)]);
+    LintPreferSet: (RuleSetting::AlwaysWithOptInAdvice, [], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::SetLikeBindings, |linter, statement, _| {
+        let scopes = &linter.scopes;
+        linter.set_like_bindings.visit_stmt(linter.arena, linter.source, statement,
+            || scopes.iter().any(|scope| scope.contains_key("set")))
+    }), RuleHook::ExpressionAnalysis(ExpressionAnalysisSite::SetLikeBindings, |linter, expr| linter.set_like_bindings.visit_expr(linter.arena, linter.source, expr)), RuleHook::Root(RootStage::SetLike, run_set_like_finalizer)]);
     LintRedundantDiscard: (RuleSetting::Always, [DiscardableBindings], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::RedundantDiscard, |linter, statement, _| super::lint_redundant_discard::lint_redundant_discard(linter, statement))]);
 }
 
@@ -447,7 +453,19 @@ fn lint_try_result_match(linter: &mut Linter<'_>, statement: StmtId, _: bool) {
 
 fn lint_bound_try_result_match(linter: &mut Linter<'_>, previous: StmtId, current: StmtId, _: &[StmtId]) {
     let arena = linter.arena;
-    let ArenaStmtKind::Match { value, arms } = arena.stmt(current).kind else { return };
+    let (value, dispatch) = match arena.stmt(current).kind {
+        ArenaStmtKind::Match { value, arms } => (value, TryResultDispatch::Arms(arms)),
+        ArenaStmtKind::If { branches, .. } => {
+            let Some(branch) = arena.if_branches(branches).first() else { return };
+            let Some((value, pattern)) = pattern_test(arena, branch.condition) else { return };
+            (value, TryResultDispatch::Test(pattern))
+        }
+        ArenaStmtKind::Assert { condition, .. } => {
+            let Some((value, pattern)) = pattern_test(arena, condition) else { return };
+            (value, TryResultDispatch::Test(pattern))
+        }
+        _ => return,
+    };
     let ArenaExprKind::Ident(_) = arena.expr(value).kind else { return };
     let ArenaStmtKind::Let { target, ty: None, initializer: ArenaExprOrRun::Expr(capture) } =
         arena.stmt(previous).kind else { return };
@@ -456,18 +474,70 @@ fn lint_bound_try_result_match(linter: &mut Linter<'_>, previous: StmtId, curren
     let Some(binding) = checked.resolved_bindings.target(target) else { return };
     let Some(uses) = linter.checked_binding_uses.get(&binding) else { return };
     if uses.len() == 1 && uses.contains(&value) && !linter.non_expression_binding_uses.contains_key(&binding) {
-        lint_discarded_try_result(linter, capture, arena.match_arms(arms));
+        match dispatch {
+            TryResultDispatch::Arms(arms) => lint_discarded_try_result(linter, capture, arena.match_arms(arms)),
+            TryResultDispatch::Test(pattern) => lint_outer_try_result_test(linter, capture, pattern),
+        }
     }
+}
+
+enum TryResultDispatch {
+    Arms(super::ArenaRange),
+    Test(PatternId),
+}
+
+fn pattern_test(arena: &AstArena, mut condition: ExprId) -> Option<(ExprId, PatternId)> {
+    while let ArenaExprKind::Unary { op: UnaryOp::Not, expr } = arena.expr(condition).kind {
+        condition = expr;
+    }
+    let (ArenaExprKind::PatternTest { value, arms } | ArenaExprKind::PatternCondition { value, arms }) =
+        arena.expr(condition).kind else { return None };
+    Some((value, arena.match_expr_arms(arms).first()?.pattern))
+}
+
+fn lint_try_result_test(linter: &mut Linter<'_>, expr: ExprId) {
+    if linter.asserted_condition == Some(expr)
+        || !matches!(linter.arena.expr(expr).kind, ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. })
+    {
+        return;
+    }
+    if let Some((value, pattern)) = pattern_test(linter.arena, expr) {
+        lint_outer_try_result_test(linter, value, pattern);
+    }
+}
+
+fn lint_outer_try_result_test(linter: &mut Linter<'_>, value: ExprId, pattern: PatternId) {
+    let arena = linter.arena;
+    let constructor = match arena.pattern(pattern).kind {
+        ArenaPatternKind::Constructor { name, arg } => {
+            let ignores_value = arg.is_none_or(|arg| matches!(arena.pattern(arg).kind, ArenaPatternKind::Wildcard));
+            (name == "Err" || name == "Ok" && ignores_value).then_some(name)
+        }
+        ArenaPatternKind::TestName { name, .. } => (name == "Err" || name == "Ok").then_some(name),
+        _ => None,
+    };
+    let Some(constructor) = constructor else { return };
+    let Some(call) = returned_result_call(linter, value) else { return };
+    linter.diagnostics.push(
+        Diagnostic::note(format!("this `{constructor}` test reads the outer Result, not the final call's Result"))
+            .with_code(DiagnosticCode::LintTryResultMatch)
+            .with_label(Label::primary(call, "a returned Err reaches this test inside Ok"))
+            .with_note("to test the call's error, add `?` to the call inside `try`, or test the call without `try`"),
+    );
+}
+
+fn returned_result_call(linter: &Linter<'_>, value: ExprId) -> Option<Span> {
+    let arena = linter.arena;
+    let (_, tail) = nested_try_tail(linter, value)?;
+    let call = arena.expr(tail);
+    let ArenaExprKind::Call { callee, .. } = call.kind else { return None };
+    (!matches!(arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "Ok" || name == "Err"))
+        .then_some(call.span)
 }
 
 fn lint_discarded_try_result(linter: &mut Linter<'_>, value: ExprId, arms: &[ArenaMatchArm]) {
     let arena = linter.arena;
-    let Some((_, tail)) = nested_try_tail(linter, value) else { return };
-    let call = arena.expr(tail);
-    let ArenaExprKind::Call { callee, .. } = call.kind else { return };
-    if matches!(arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "Ok" || name == "Err") {
-        return;
-    }
+    let Some(call) = returned_result_call(linter, value) else { return };
     if arms.len() != 2 || arms.iter().any(|arm| arm.guard.is_some()) {
         return;
     }
@@ -483,7 +553,7 @@ fn lint_discarded_try_result(linter: &mut Linter<'_>, value: ExprId, arms: &[Are
         linter.diagnostics.push(
             Diagnostic::note("this `Ok(_)` arm discards the final call's Result")
                 .with_code(DiagnosticCode::LintTryResultMatch)
-                .with_label(Label::primary(call.span, "a returned Err reaches this match inside Ok"))
+                .with_label(Label::primary(call, "a returned Err reaches this match inside Ok"))
                 .with_note("to send the call's error to the `Err` arm, add `?` to the call inside `try`"),
         );
     }
@@ -1398,6 +1468,18 @@ pub(super) fn binding(
         }
     }
 }
+pub(super) fn binding_condition(linter: &mut Linter<'_>, condition: ExprId) {
+    for rule in LINT_RULES {
+        if !linter.rule_selection.enabled(rule.code) {
+            continue;
+        }
+        for hook in rule.hooks {
+            if let RuleHook::BindingCondition(callback) = hook {
+                callback(linter, condition);
+            }
+        }
+    }
+}
 pub(super) fn scalar_iteration(linter: &mut Linter<'_>, expr: ExprId) {
     for rule in LINT_RULES {
         if !linter.rule_selection.enabled(rule.code) {
@@ -1613,7 +1695,7 @@ impl<'a> Linter<'a> {
             .replace('\0', "\\0");
         let content = escaped
             .split('\n')
-            .map(|line| format!("{margin}{line}"))
+            .map(|line| if line.is_empty() { String::new() } else { format!("{margin}{line}") })
             .collect::<Vec<_>>()
             .join("\n");
         let replacement = format!("\"\"\"\n{content}\n{margin}\"\"\"");

@@ -7,7 +7,6 @@ use crate::xsht::cli::{
     load_config, text_bytes,
 };
 use crate::xsht::config::config_for_file;
-use crate::xsht::format::Formatter;
 use std::cmp::Reverse;
 use std::collections::BTreeMap;
 use std::fs;
@@ -605,7 +604,6 @@ fn check_entry(
             }
         }
     };
-    let line_width = file_config.line_width();
     let module_roots = file_config.module_roots();
 
     let load_started = Instant::now();
@@ -672,6 +670,7 @@ fn check_entry(
         Checker::check_public_module_docs_for(view.program(), view.root_statements())
     }));
     if !checked.diagnostics.is_empty() {
+        loader::offer_missing_imports(&mut checked.diagnostics, &report.sources, &module_roots);
         return report.failed(2, EntryOutput::Diagnostics(checked.diagnostics));
     }
 
@@ -714,30 +713,16 @@ fn check_entry(
                 annotated.replace_range(start..end, &replacement);
             }
 
-            let mut fmt_sources = SourceMap::new();
-            let fmt_id = fmt_sources.add_file(path_str, annotated.clone());
-            let reformatted = Formatter::new()
-                .with_line_width(line_width)
-                .format_source(fmt_id, &annotated);
-            if !reformatted.diagnostics.is_empty() {
-                let rendered =
-                    DiagnosticRenderer::new().render(&reformatted.diagnostics, &fmt_sources);
-                return report.failed(2, EntryOutput::Text(rendered));
+            if let Err(diagnostics) =
+                validate_annotation_candidate(path_str, annotated.clone(), module_roots)
+            {
+                return report.failed(2, EntryOutput::Text(diagnostics));
             }
-            if reformatted.formatted != original {
-                if let Err(diagnostics) = validate_annotation_candidate(
-                    path_str,
-                    reformatted.formatted.clone(),
-                    module_roots,
-                ) {
-                    return report.failed(2, EntryOutput::Text(diagnostics));
-                }
-                if let Err(err) = fs::write(path_str, &reformatted.formatted) {
-                    return report.failed(
-                        4,
-                        EntryOutput::Text(format!("xsht: failed to write '{path_str}': {err}\n")),
-                    );
-                }
+            if let Err(err) = fs::write(path_str, &annotated) {
+                return report.failed(
+                    4,
+                    EntryOutput::Text(format!("xsht: failed to write '{path_str}': {err}\n")),
+                );
             }
         }
     } else {
@@ -926,7 +911,7 @@ fn annotation_edits(
                 let end = initializer.start().min(source.len());
                 let start = span.start().min(end);
                 if let Some(offset) = source[start..end].rfind('=').map(|offset| start + offset) {
-                    edits.push((offset, offset, format!(": {ty} ")));
+                    edits.push(clause_edit(source, offset, &format!(": {ty}")));
                 }
             }
             AnnotationFactKind::DefaultedParam { span, default } => {
@@ -939,13 +924,13 @@ fn annotation_edits(
                 let end = default.start().min(source.len());
                 let start = span.start().min(end);
                 if let Some(offset) = source[start..end].rfind('=').map(|offset| start + offset) {
-                    edits.push((offset, offset, format!(": {ty} ")));
+                    edits.push(clause_edit(source, offset, &format!(": {ty}")));
                 }
             }
             AnnotationFactKind::InferredPureReturn { body }
             | AnnotationFactKind::ExportedProcReturn { body } => {
                 if policy.returns && body.source_id == target_source {
-                    edits.push((body.start(), body.start(), format!(" -> {ty} ")));
+                    edits.push(clause_edit(source, body.start(), &format!(" -> {ty}")));
                 }
             }
         }
@@ -953,6 +938,14 @@ fn annotation_edits(
     edits.sort_unstable_by_key(|(start, end, _)| Reverse((*start, *end)));
     edits.dedup_by_key(|(start, end, _)| (*start, *end));
     edits
+}
+
+/// Inserts `clause` after the text before `offset` on its line, with one space
+/// between the clause and what follows.
+fn clause_edit(source: &str, offset: usize, clause: &str) -> (usize, usize, String) {
+    let at = source[..offset].trim_end_matches([' ', '\t']).len();
+    let text = if at == offset { format!("{clause} ") } else { clause.to_owned() };
+    (at, at, text)
 }
 
 #[allow(clippy::single_call_fn)]

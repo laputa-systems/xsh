@@ -38,7 +38,7 @@ pub(in crate::signature) use builders::command_callable;
 pub use docs::{associated_module_functions, method_api_id, module_api_id, receiver_name};
 pub(in crate::signature) use methods::value_methods;
 pub(in crate::signature) use modules::build_api_spec;
-pub use modules::record_docs;
+pub use modules::{archive_source_type, record_docs};
 
 pub struct ApiSpec {
     pub modules: Vec<ModuleEntry>,
@@ -666,6 +666,7 @@ pub enum MethodReceiver {
     TcpConnection,
     UdpSocket,
     HttpStream,
+    Http2Connection,
 }
 
 #[derive(Clone, Debug)]

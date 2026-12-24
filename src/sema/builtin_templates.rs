@@ -457,6 +457,12 @@ pub(crate) fn registered_record_get(plan: &super::schemes::RegisteredCallPlan) -
         && plan.signature.return_ty == Type::Result(Box::new(Type::Any), Box::new(Type::Error))
 }
 
+/// `cancel` tells its two optional arguments apart by type, so a call that
+/// omits the first one passes the second alone.
+pub(crate) fn compacts_omitted_arguments(plan: &super::schemes::RegisteredCallPlan) -> bool {
+    plan.receiver == Some(crate::modules::signature::MethodReceiver::ProcessHandle) && plan.signature.op == crate::modules::RuntimeOp::ProcessHandleCancel
+}
+
 pub(crate) fn registered_call_is_executable(plan: &super::schemes::RegisteredCallPlan) -> bool {
     use crate::modules::signature::{ApiArgCheck, ImplBinding, MethodReceiver, SemanticRule};
     let signature = plan.signature;
@@ -469,7 +475,7 @@ pub(crate) fn registered_call_is_executable(plan: &super::schemes::RegisteredCal
     if slots.len() != plan.argument_slots.len()
         || slots.iter().any(|slot| *slot >= signature.params.len())
         || signature.params.iter().enumerate().any(|(slot, parameter)| !parameter.defaulted && !slots.contains(&slot))
-        || plan.receiver.is_some_and(|receiver| !matches!(receiver, MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream)) && slots.iter().copied().ne(0..slots.len())
+        || plan.receiver.is_some_and(|receiver| !matches!(receiver, MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream | MethodReceiver::Http2Connection)) && !compacts_omitted_arguments(plan) && slots.iter().copied().ne(0..slots.len())
     { return false; }
     match plan.receiver {
         Some(domain) => crate::runtime::eval::registered_method_receiver_executes(domain)
@@ -860,7 +866,7 @@ mod tests {
                 }
             }
         }
-        let expected = [MethodReceiver::Path, MethodReceiver::Int, MethodReceiver::Float, MethodReceiver::List, MethodReceiver::Map, MethodReceiver::Record, MethodReceiver::Str, MethodReceiver::Bytes, MethodReceiver::Status, MethodReceiver::Digest, MethodReceiver::FsTree, MethodReceiver::Regex, MethodReceiver::NonEmpty, MethodReceiver::RelPath, MethodReceiver::Set, MethodReceiver::FsRoot, MethodReceiver::SqliteDb, MethodReceiver::Result, MethodReceiver::Stream, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket, MethodReceiver::HttpStream];
+        let expected = [MethodReceiver::Path, MethodReceiver::Int, MethodReceiver::Float, MethodReceiver::List, MethodReceiver::Map, MethodReceiver::Record, MethodReceiver::Str, MethodReceiver::Bytes, MethodReceiver::Status, MethodReceiver::Digest, MethodReceiver::FsTree, MethodReceiver::Regex, MethodReceiver::NonEmpty, MethodReceiver::RelPath, MethodReceiver::Set, MethodReceiver::FsRoot, MethodReceiver::SqliteDb, MethodReceiver::Result, MethodReceiver::Stream, MethodReceiver::TcpListener, MethodReceiver::TcpConnection, MethodReceiver::UdpSocket, MethodReceiver::HttpStream, MethodReceiver::Http2Connection, MethodReceiver::ProcessHandle];
         assert_eq!(domains.len(), expected.len());
         assert!(expected.iter().all(|domain| domains.contains(domain)));
     }

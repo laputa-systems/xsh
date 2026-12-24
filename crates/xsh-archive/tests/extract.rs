@@ -330,9 +330,9 @@ fn created_fifos_get_their_archived_mode_whatever_the_process_umask() {
 #[test]
 fn unsupported_entry_types_are_reported_not_skipped() {
     let sandbox = Sandbox::new();
-    let sparse = tar_of(&[Spec { name: b"s", flag: b'S', body: b"", link: b"", mode: 0o644 }]);
+    let volume_label = tar_of(&[Spec { name: b"s", flag: b'V', body: b"", link: b"", mode: 0o644 }]);
     assert_eq!(
-        run(sparse, &sandbox.path("dest"), &Policy::default()).unwrap_err().kind(),
+        run(volume_label, &sandbox.path("dest"), &Policy::default()).unwrap_err().kind(),
         ErrorKind::Unsupported
     );
 }

@@ -48,6 +48,8 @@ pub struct ApiError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ApiVariant {
     name: String,
+    /// The record an enum variant carries, or empty.
+    payload: String,
     summary: String,
 }
 
@@ -357,7 +359,7 @@ const INTRO_SCRIPT: &str = include_str!("../../../docs/snippets/api/hello.xsh");
 
 fn intro_text() -> String {
     format!(
-        "XSH API getting started\n\nWrite this as hello.xsh:\n\n{}\n\nBasic development loop:\n  xsht check hello.xsh\n  xsht fmt hello.xsh\n  xsht lint hello.xsh\n  xsh hello.xsh\n\nAsk for language rules, a module or receiver overview, or one exact API item:\n  xsht api language:core\n  xsht api module:fs\n  xsht api method:Str\n  xsht api api:fs.files\n  xsht api method:Path.read_text\n  xsht api record:FsEntry\n  xsht api enum:archive.Format\n  xsht api error:SshError\n  xsht api search:rooted extraction\n\n`method:Str` lists every method on the Str receiver by purpose; append a member name (method:Str.lower) to read one exact item. Exact API items include purpose, contract, effects, signatures, tags, and a small example when one is useful. Use `xsht api summary` for the complete index and `--format jsonl` for machine-readable output.\n",
+        "XSH API getting started\n\nWrite this as hello.xsh:\n\n{}\n\nBasic development loop:\n  xsht check hello.xsh\n  xsht lint hello.xsh\n  xsh hello.xsh\n\nAsk for language rules, a module or receiver overview, or one exact API item:\n  xsht api language:core\n  xsht api module:fs\n  xsht api method:Str\n  xsht api api:fs.files\n  xsht api method:Path.read_text\n  xsht api record:FsEntry\n  xsht api enum:archive.Format\n  xsht api error:SshError\n  xsht api search:rooted extraction\n\n`method:Str` lists every method on the Str receiver by purpose; append a member name (method:Str.lower) to read one exact item. Exact API items include purpose, contract, effects, signatures, tags, and a small example when one is useful. Use `xsht api summary` for the complete index and `--format jsonl` for machine-readable output.\n",
         INTRO_SCRIPT.trim_end(),
     )
 }
@@ -372,7 +374,6 @@ fn intro_jsonl() -> String {
         "loop",
         &[
             "xsht check hello.xsh".to_string(),
-            "xsht fmt hello.xsh".to_string(),
             "xsht lint hello.xsh".to_string(),
             "xsh hello.xsh".to_string(),
         ],
@@ -742,6 +743,7 @@ fn enum_items() -> Vec<ApiItem> {
                 .iter()
                 .map(|variant| ApiVariant {
                     name: variant.name.to_string(),
+                    payload: xsh::api::enum_payload_type(variant).as_ref().map(render_type).unwrap_or_default(),
                     summary: variant.summary.to_string(),
                 })
                 .collect(),
@@ -776,6 +778,7 @@ fn error_items() -> Vec<ApiItem> {
                 .iter()
                 .map(|variant| ApiVariant {
                     name: variant.name.to_string(),
+                    payload: String::new(),
                     summary: error_variant_summary(family.name, variant.name)
                         .unwrap_or_default()
                         .to_string(),
@@ -991,6 +994,7 @@ fn render_type(ty: &Type) -> String {
         Type::TcpConnection => "TcpConnection".to_string(),
         Type::UdpSocket => "UdpSocket".to_string(),
         Type::HttpStream => "HttpStream".to_string(),
+        Type::Http2Connection => "Http2Connection".to_string(),
         Type::Unit => "Unit".to_string(),
         Type::Tag(name) => name.to_string(),
         Type::Optional(inner) => format!("{}?", render_type(inner)),
@@ -1228,6 +1232,11 @@ fn write_full_text_item(output: &mut String, item: &ApiItem) {
             output.push_str("variant: ");
             output.push_str(&variant.name);
             output.push('\n');
+            if !variant.payload.is_empty() {
+                output.push_str("variant-payload: ");
+                output.push_str(&variant.payload);
+                output.push('\n');
+            }
             if !variant.summary.is_empty() {
                 output.push_str("variant-purpose: ");
                 output.push_str(&variant.summary);
@@ -1292,6 +1301,10 @@ fn push_json_item(output: &mut String, item: &ApiItem) {
             }
             output.push_str("{\"name\":");
             push_json_string(output, &variant.name);
+            if !variant.payload.is_empty() {
+                output.push_str(",\"payload\":");
+                push_json_string(output, &variant.payload);
+            }
             output.push_str(",\"summary\":");
             push_json_string(output, &variant.summary);
             output.push('}');

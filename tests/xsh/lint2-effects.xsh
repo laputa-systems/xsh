@@ -330,3 +330,42 @@ test test_try_result_match_follows_only_a_single_immutable_use { |ctx|
     assert f"[{code}]" not in alone.stderr, alone.stderr
   }
 }
+
+test test_try_result_pattern_tests_report_the_unread_inner_result { |ctx|
+  let code = "lint.try-result-match"
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+proc sync() { failing()? }
+"""
+  for source in [
+    "if let Err(failure) = try { failing() } { print \${failure.message} }\n",
+    "if let Err(failure) = try { sync() } { print \${failure.message} }\n",
+    "if try { failing() } is Err(_) { print lost }\n",
+    "if ! (try { failing() } is Ok(_)) { print lost }\n",
+    "let lost = try { failing() } is Err(_)\nprint \$lost\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost }\n",
+    "let outcome = try { failing() }\nif let Err(failure) = outcome { print \${failure.message} }\n",
+    "let outcome = try { failing() }\nassert outcome is Err(_)\n",
+  ] {
+    let candidate = script(ctx, setup + source)?
+    let checked = lint(candidate, ["--only", code])?
+    assert checked.status.exited_with(0), checked.stderr
+    assert findings(candidate, code)? == 1, source + checked.stderr
+    assert "a returned Err reaches this test inside Ok" in checked.stderr, checked.stderr
+    assert "add `?` to the call inside `try`" in checked.stderr, checked.stderr
+    let repaired = script(ctx, setup + source.replace("failing() }", with: "failing()? }").replace("sync() }", with: "sync()? }"))?
+    assert findings(repaired, code)? == 0, source
+  }
+
+  for source in [
+    "if let Ok(Err(failure)) = try { failing() } { print \${failure.message} }\n",
+    "if let Ok(inner) = try { failing() } { assert inner is Err(_) }\n",
+    "if let Err(failure) = failing() { print \${failure.message} }\n",
+    "if let Err(failure) = try { Ok(1) } { print \${failure.message} }\n",
+    "if let Err(failure) = try { 1 } { print \${failure.message} }\n",
+    "let _ = try { failing() }\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost } else if outcome is Ok(Err(_)) { print kept }\n",
+    "let outcome = try { failing() }\nif outcome is Ok(_) { assert outcome? is Err(_) }\n",
+  ] {
+    assert findings(script(ctx, setup + source)?, code)? == 0, source
+  }
+}

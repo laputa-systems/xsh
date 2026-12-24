@@ -1023,10 +1023,19 @@ impl Checker {
                         ok => Type::Result(Box::new(ok), Box::new(error)),
                     };
                 }
+                // An empty record settles a variable only as the expected type,
+                // so it takes that side whichever branch comes first.
+                let (expected, actual) = if matches!(&right, Type::Record(fields) if fields.is_empty())
+                    && matches!(self.type_constraints.resolve(&left), Ok(Type::Inference(_)))
+                {
+                    (&right, &left)
+                } else {
+                    (&left, &right)
+                };
                 let diagnostics = self.diagnostics.len();
-                self.expect_type(&left, &right, span);
+                self.expect_type(expected, actual, span);
                 if self.diagnostics.len() != diagnostics { return Type::Invalid; }
-                self.type_constraints.resolve(&left).unwrap_or(Type::Invalid)
+                self.type_constraints.resolve(expected).unwrap_or(Type::Invalid)
             }
             None if matches!((&left, &right), (Type::Result(left_ok, _), Type::Result(right_ok, _)) if unify_return_shapes(left_ok, right_ok, completion).is_some()) => {
                 self.expect_type(&left, &right, span);
@@ -1225,7 +1234,7 @@ fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHas
     (components, cyclic)
 }
 
-fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
+pub(crate) fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
     let mut names = Vec::new();
     let mut work = vec![target];
     while let Some(target) = work.pop() {

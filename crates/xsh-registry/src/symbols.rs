@@ -87,6 +87,9 @@ fn collect_enum_symbols(output: &mut BTreeSet<String>) {
         for variant in entry.variants {
             output.insert(variant.name.to_string());
             output.insert(format!("{}.{}", entry.name, variant.name));
+            if let Some(payload) = variant.payload {
+                collect_type_symbols(&payload(), output);
+            }
         }
     }
 }
@@ -133,6 +136,9 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         }
         Type::HttpStream => {
             output.insert("HttpStream".to_string());
+        }
+        Type::Http2Connection => {
+            output.insert("Http2Connection".to_string());
         }
         Type::BuiltinParameter(_)
         | Type::Any
@@ -359,7 +365,7 @@ mod tests {
             | Type::TcpListener
             | Type::TcpConnection
             | Type::UdpSocket
-            | Type::HttpStream
+            | Type::HttpStream| Type::Http2Connection
             | Type::RelPath
             | Type::Unit => {}
         }

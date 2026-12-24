@@ -383,6 +383,7 @@ mod effect_solver_conformance;
 mod infer_param;
 #[path = "check/infer_return.rs"]
 mod infer_return;
+pub(crate) use infer_return::binding_names;
 
 pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
     if left.contains_inference() || right.contains_inference() || left.contains_recovery() || right.contains_recovery() { return None; }
@@ -396,6 +397,7 @@ mod local_inference;
 #[path = "check/module_driver.rs"]
 mod module_driver;
 pub use module_driver::CheckSession;
+pub(crate) use module_driver::UndeclaredNamespace;
 #[path = "check/module_record.rs"]
 mod module_record;
 pub(crate) use module_record::SharedModuleRecords;
@@ -1698,7 +1700,8 @@ impl BuiltinCheckTables {
             let type_name = Name::intern(entry.name);
             for variant in entry.variants {
                 let variant_name = Name::intern(variant.name);
-                let info = TagVariantInfo { type_name, field_count: 0, field_types: Vec::new() };
+                let field_types: Vec<_> = variant.payload.iter().map(|payload| crate::modules::signature::convert_type(&payload())).collect();
+                let info = TagVariantInfo { type_name, field_count: field_types.len(), field_types };
                 enum_variants.push((Name::dotted(type_name, variant_name), QualifiedName::new(type_name, variant_name), info));
             }
         }

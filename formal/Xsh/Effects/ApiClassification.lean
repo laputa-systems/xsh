@@ -82,6 +82,7 @@ inductive MethodReceiver where
   | tcpConnection
   | udpSocket
   | httpStream
+  | http2Connection
   deriving DecidableEq, Repr
 
 /-- One row of the method-call table. -/
@@ -153,7 +154,7 @@ def methodRows : List MethodRow := [
   { receivers := [.path], impureOnly := true, effects := [.fs] },
   { receivers := [.envPathList], impureOnly := false, effects := [.env] },
   { receivers := [.processHandle], impureOnly := false, effects := [.process] },
-  { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket, .httpStream], impureOnly := false, effects := [.net] },
+  { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket, .httpStream, .http2Connection], impureOnly := false, effects := [.net] },
   { receivers := [.fsRoot, .sqliteDb], impureOnly := false, effects := [.fs] }
 ]
 
@@ -287,6 +288,7 @@ theorem method_effects_follow_the_receiver :
       methodEffects .fsRoot true = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
       methodEffects .tcpListener true = some [.net] ∧ methodEffects .tcpConnection true = some [.net] ∧
       methodEffects .udpSocket true = some [.net] ∧ methodEffects .httpStream true = some [.net] ∧
+      methodEffects .http2Connection true = some [.net] ∧
       methodEffects .str false = none := by
   decide +kernel
 

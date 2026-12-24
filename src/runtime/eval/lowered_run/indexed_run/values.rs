@@ -320,6 +320,9 @@ impl Evaluator {
         values: Vec<LoweredValue>,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        if plan.receiver == Some(crate::modules::MethodReceiver::ProcessHandle) {
+            return self.eval_indexed_method_dispatch(receiver, &plan.name, values, span);
+        }
         if self.profile.is_some() && !self.trace_enabled {
             let kind = crate::runtime::eval::SiteKind::named_method(&plan.name);
             self.profile_enter(kind, None, Some(span));
@@ -363,7 +366,7 @@ impl Evaluator {
         }
         if !signature.sig.pure
             && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::SqliteDb
-                | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream)
+                | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)
         {
             if values.len() > signature.sig.params.len()
                 || signature.sig.params[values.len()..].iter().any(|parameter| !parameter.defaulted)

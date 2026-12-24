@@ -51,6 +51,12 @@ enum StreamOrigin {
     OpaqueFormal { owner: EffectDeclarationId, parameter: usize, projection: ProjectionPath },
 }
 
+impl StreamOrigin {
+    fn occupied(&self) -> Self {
+        match self { Self::Pending(target) => Self::Pending(*target), _ => Self::Opaque }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(super) struct OriginTransferId(u32);
 
@@ -527,8 +533,11 @@ impl StreamOrigins {
                     let argument = arguments.get(parameter).cloned().unwrap_or_else(Self::opaque);
                     let mut value = argument.project(&projection.0)?;
                     if matches!(source, StreamOrigin::OpaqueFormal { .. }) {
-                        if !value.0.is_empty() { value = Self::opaque(); }
-                        else if !value.1.is_empty() { value = Self::transferred(transfers.record(OriginTransfer::Occupied(value))); }
+                        let mut occupied = value.occupied();
+                        if !occupied.0.iter().any(|(_, origin)| *origin == StreamOrigin::Opaque) && !value.1.is_empty() {
+                            occupied.join(&Self::transferred(transfers.record(OriginTransfer::Occupied(value))));
+                        }
+                        value = occupied;
                     }
                     for step in path.0.iter().rev() { value = value.prefix(step.clone())?; }
                     output.join(&value);
@@ -549,6 +558,10 @@ impl StreamOrigins {
         self.0.iter().any(|(path, source)| path.0.is_empty() && matches!(source, StreamOrigin::Error | StreamOrigin::Opaque | StreamOrigin::Formal { .. } | StreamOrigin::OpaqueFormal { .. } | StreamOrigin::OriginalApplication { .. } | StreamOrigin::BinderApplication { .. } | StreamOrigin::DeferredApplication { .. }))
     }
 
+    fn occupied(&self) -> Self {
+        Self(self.0.iter().map(|(_, origin)| (ProjectionPath::default(), origin.occupied())).collect(), TransferSet::default())
+    }
+
     fn has_pending(&self) -> bool {
         self.0.iter().any(|(_, origin)| matches!(origin, StreamOrigin::Pending(_)))
     }
@@ -565,7 +578,7 @@ impl StreamOrigins {
         let mut output = Self::default();
         for (path, origin) in &self.0 {
             match domain.boundary(path)? {
-                Some(prefix) => { output.0.insert((prefix, StreamOrigin::Opaque)); }
+                Some(prefix) => { output.0.insert((prefix, origin.occupied())); }
                 None => {
                     // Store projected Any formals at their opaque source root,
                     // rather than growing the source path on every backedge.
@@ -593,7 +606,7 @@ impl StreamOrigins {
         let mut output = Self::default();
         for (path, source) in &self.0 {
             if let Some(prefix) = output_domain.boundary(path)? {
-                output.0.insert((prefix, StreamOrigin::Opaque));
+                output.0.insert((prefix, source.occupied()));
                 continue;
             }
             let source = match source {
@@ -928,7 +941,7 @@ impl StreamOriginTransferClosure {
                 let resolved = resolved.as_ref().map_err(|error| *error)?;
                 Ok(Self::resolve_use(source, values)?.substitute(resolved, inert)?)
             }
-            OriginTransfer::Occupied(origin) => Ok(if Self::resolve_transfers(origin, values)?.0.is_empty() { StreamOrigins::default() } else { StreamOrigins::opaque() }),
+            OriginTransfer::Occupied(origin) => Ok(Self::resolve_transfers(origin, values)?.occupied()),
             OriginTransfer::Union(uses) => {
                 let mut output = StreamOrigins::default();
                 for transfer in uses { output.join(&Self::resolve_use(transfer, values)?); }
@@ -1930,7 +1943,7 @@ fn type_may_carry_stream_origin(ty: &Type) -> bool {
         Type::Null | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes
         | Type::Digest | Type::FsTree | Type::Regex | Type::Path | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
         | Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Command | Type::ProcessHandle
-        | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Unit => false,
+        | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection | Type::Unit => false,
         Type::List(item) | Type::Set(item) | Type::Optional(item) => type_may_carry_stream_origin(item),
         Type::Map(_, item) => type_may_carry_stream_origin(item),
         Type::Result(ok, error) => type_may_carry_stream_origin(ok) || type_may_carry_stream_origin(error),

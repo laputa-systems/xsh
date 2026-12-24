@@ -1491,6 +1491,28 @@ fn normalize_ls_row(row: &str) -> String {
     format!("{mode} {nlink} <USER> <GROUP> {size} {remainder}")
 }
 
+/// `ll` ages a directory by the newest change below it, and a starting shell writes its
+/// history below `~/.local`, so that row counts the seconds the machine took to get there.
+fn normalize_fresh_directory_age(row: &str) -> String {
+    let mut fields = row.split_whitespace();
+    let (Some(name), Some(age), None) = (fields.next(), fields.next(), fields.next()) else {
+        return row.to_owned();
+    };
+    let seconds = age.strip_suffix('s').is_some_and(|count| count.parse::<u8>().is_ok());
+    if !name.ends_with('/') || !seconds {
+        return row.to_owned();
+    }
+    format!("{}<N>s", &row[..row.len() - age.len()])
+}
+
+#[test]
+fn only_a_directory_age_in_seconds_is_normalized() {
+    assert_eq!(normalize_fresh_directory_age(".local/          1s"), ".local/          <N>s");
+    for row in [".config/         2y", "sub/  1m", "notes  3s", "sub/  4B  3s", "~ $ sleep 1s"] {
+        assert_eq!(normalize_fresh_directory_age(row), row);
+    }
+}
+
 fn normalize_completion_entry_offsets(row: &str) -> String {
     if !row.starts_with("completion.entries: [CompletionEntry {") { return row.to_string(); }
     let mut packed = String::new();
@@ -1529,7 +1551,7 @@ fn normalize_listing_transcript(transcript: &str) -> String {
             .map_or((chunk, ""), |line| (line, "\n"));
         if let Some(row) = line.strip_prefix('|') {
             out.push('|');
-            out.push_str(&normalize_completion_entry_offsets(&normalize_ls_row(row)));
+            out.push_str(&normalize_completion_entry_offsets(&normalize_ls_row(&normalize_fresh_directory_age(row))));
         } else {
             out.push_str(line);
         }

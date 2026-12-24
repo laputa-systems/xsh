@@ -596,6 +596,7 @@ pub struct Linter<'a> {
     scopes: Vec<FxHashMap<String, Binding>>,
     module_callable_names: FxHashSet<String>,
     diagnostics: Vec<Diagnostic>,
+    asserted_condition: Option<ExprId>,
     checked_binding_uses: BTreeMap<BindingId, BTreeSet<ExprId>>,
     borrowed_root_receivers: BTreeMap<BindingId, BTreeSet<ExprId>>,
     non_expression_binding_uses: BTreeMap<BindingId, Vec<Span>>,
@@ -1047,6 +1048,7 @@ impl<'a> Linter<'a> {
             scopes: vec![FxHashMap::default()],
             module_callable_names: FxHashSet::default(),
             diagnostics: Vec::new(),
+            asserted_condition: None,
             checked_binding_uses: BTreeMap::new(),
             borrowed_root_receivers: BTreeMap::new(),
             non_expression_binding_uses: if rule_selection.enabled(DiagnosticCode::LintRedundantClose)
@@ -5854,6 +5856,7 @@ impl<'a> Linter<'a> {
                 self.arena,
                 self.source,
                 &self.expr_types,
+                self.checked_output.as_deref(),
                 expr,
             ));
         }

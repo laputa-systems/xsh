@@ -28,12 +28,6 @@ proc assert_checks(file: Path) [process, env, error] {
   assert checked.status.exited_with(0), checked.stderr
 }
 
-# Requires `file` to be laid out as `xsht fmt` lays it out.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
 # How many updates the report holds.
 pure updates(report: Str) -> Int {
   report.split(f"warn[{rule}]").len() - 1
@@ -46,7 +40,6 @@ test test_list_compound_assignment_is_checked_and_converges { |ctx|
   let report = reported(file, source)?
   assert updates(report) == 2, report
   assert_checks(file)
-  assert_formatted(file)
 
   let rewritten = fixed(file)?
   assert rewritten == source.replace("names = names.push(item) # Keep", with: "names += [item] # Keep").replace(
@@ -54,7 +47,6 @@ test test_list_compound_assignment_is_checked_and_converges { |ctx|
     with: "names += more",
   ), rewritten
   assert_checks(file)
-  assert_formatted(file)
   let again = lint(file, [])?
   assert rule not in again.stderr, again.stderr
 }
@@ -130,7 +122,6 @@ proc collect_names(items: List[Str], row: Row) [] -> List[Str] {
   let report = reported(file, source)?
   assert updates(report) == 8, report
   assert_checks(file)
-  assert_formatted(file)
 
   let rewritten = fixed(file)?
   assert rewritten == source.replace(
@@ -154,7 +145,6 @@ proc collect_names(items: List[Str], row: Row) [] -> List[Str] {
 """,
   ), rewritten
   assert_checks(file)
-  assert_formatted(file)
 }
 
 # Evaluating the callback overwrites `names` after `push` has already read
@@ -290,7 +280,6 @@ test test_list_compound_assignment_wraps_an_update_that_overflows_the_line { |ct
   let report = reported(file, source)?
   assert updates(report) == 2, report
   assert_checks(file)
-  assert_formatted(file)
   assert fixed(file)? == r"""proc build(items: List[Str]) [] -> List[Str] {
   var lines: List[Str] = []
   for item in items {
@@ -304,7 +293,6 @@ test test_list_compound_assignment_wraps_an_update_that_overflows_the_line { |ct
 }
 """
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_list_compound_assignment_uses_project_format_width { |ctx|

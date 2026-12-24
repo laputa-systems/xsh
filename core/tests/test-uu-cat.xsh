@@ -458,3 +458,56 @@ test test_uu_cat_fifo_symlink { |ctx|
   uu.stdout_only_bytes(r, copy)
   assert (wait writer?).exited_with(0)
 }
+
+
+# A regular stdout redirection normally truncates or appends. The two
+# remaining Rust cases specifically use an O_RDWR descriptor at offset zero,
+# without O_TRUNC or O_APPEND. Install it in a private launcher process
+# rather than altering the native runner's own descriptor table.
+type CapturedCat = {status: Status, stdout: Bytes, stderr: Bytes}
+
+proc cat_with_read_write_stdout(s: uu.Scene, name: Str, args: List[Str]) -> Result[CapturedCat] {
+  let source = r"""proc main(...words: List[Bytes]) {
+  let root = words[0] as Path
+  let output = words[1] as Path
+  let command = [word as Path for word in words[2..]]
+  let fd = unix.open_fd(output, write: true, nonblock: false)?
+  unix.dup_fd(fd, 1)
+  unix.close_fd(fd)
+  unix.exec(process.command_argv(command[0], command, cwd: root))
+}
+"""
+  uu.write(s, "read-write-stdout.xsh", source)
+  let words = uu.argv(s, "cat", [fp"{arg}" for arg in args])?
+  let command = [s.ctx.xsh_bin, uu.at(s, "read-write-stdout.xsh"), s.root, uu.at(s, name)].extend(words)
+  let argv = command.require(NonEmpty[Path])?
+  let result = run.capture --bytes @argv
+  {status: result.status, stdout: result.stdout, stderr: result.stderr}
+}
+
+# origin: uutils test_cat::test_cat_rw_self_succeeds
+test test_cat_rw_self_succeeds { |ctx|
+  test.timeout(ctx, 10s)
+  let s = uu.scene(ctx)?
+  uu.write(s, "combined", "hello")
+  uu.write(s, "extra", "world")
+  let result = cat_with_read_write_stdout(s, "combined", ["combined", "extra"])?
+  assert result.status.exited_with(0), result.stderr.utf8() ?? ""
+  assert uu.read(s, "combined")? == b"helloworld"
+}
+
+# GNU cat's offset conflict check uses Linux procfs fdinfo; the Rust
+# original is also Linux-only.
+# origin: uutils test_cat::test_cat_rw_self_conflict_fails
+test test_cat_rw_self_conflict_fails { |ctx|
+  requires.linux_kernel("the self-output offset conflict check uses Linux procfs")
+  test.timeout(ctx, 10s)
+  let s = uu.scene(ctx)?
+  uu.write(s, "dest", "bcde")
+  uu.write(s, "source", "a")
+  let result = cat_with_read_write_stdout(s, "dest", ["source", "dest"])?
+  assert result.status.exited_with(1), result.stderr.utf8() ?? ""
+  assert result.stdout == b""
+  assert result.stderr == b"cat: dest: input file is output file\n"
+  assert uu.read(s, "dest")? == b"acde"
+}

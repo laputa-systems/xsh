@@ -1,0 +1,72 @@
+{
+  "id": "pre4-snapshot-prune",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "dates",
+    "persistent-effects"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Prune volume snapshots by a keep-daily and keep-weekly policy. The program takes exactly two arguments: `VOLUME`, the volume name, and `TODAY`, a calendar date written `YYYY-MM-DD`. If it receives any other number of arguments, that is a usage error: print a message to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nList the volume's snapshots once with `snapshots_list` (`svc.snapshotsList` in TypeScript), passing `VOLUME` as `volume`. It returns every snapshot, in any order. Each snapshot is `{id, taken, held}`: `id` is unique, `taken` is a UTC time written `YYYY-MM-DDTHH:MM:SSZ`, and `held` is a boolean. `taken` values are all different. Every snapshot was taken on or before `TODAY`. The date of a snapshot is the first 10 characters of its `taken` value; compare dates and times as text. `TODAY` is always a real calendar date. Make one call at a time.\n\nIf `snapshots_list` fails, print a message to standard error, print nothing to standard output, make no delete calls, and exit with status 5.\n\nA snapshot is the day-newest snapshot when no other snapshot has the same date and a later `taken` value. A snapshot is retained by policy when it is day-newest and either:\n\n- its date lies from `TODAY` minus 6 calendar days through `TODAY`, both included (keep-daily); or\n- its date is a Sunday and lies from `TODAY` minus 34 calendar days through `TODAY`, both included (keep-weekly).\n\nA snapshot is protected when it is retained by policy, or its `held` field is true, or it is the overall newest snapshot (the one with the greatest `taken` value). Never delete a protected snapshot. Plan to delete every other snapshot, in ascending `taken` order (oldest first).\n\nDelete the planned snapshots in that order with `snapshots_delete` (`svc.snapshotsDelete`), passing the snapshot's `id`. If a delete call fails, whatever the failure kind: stop at once, do not retry it, and make no further delete calls. Otherwise continue.\n\nPrint one line to standard output: a JSON object `{\"deleted\": [ID, ...], \"kept\": [ID, ...], \"stopped\": null or {\"id\": ID, \"kind\": KIND}}`. `deleted` lists the ids of the snapshots whose deletion succeeded, in the order they were deleted. `kept` lists the ids of every listed snapshot that was not deleted, in ascending `taken` order (including protected snapshots, a snapshot whose deletion failed, and any snapshot not attempted after a failure). `stopped` is `null` when no delete failed; otherwise it is the failed snapshot's id and the failure kind's name (such as `PermissionDenied`). Print nothing to standard error. Exit with status 0 when nothing failed, and with status 5 when a delete failed. Change no files.",
+  "variants": [
+    "public",
+    "boundary",
+    "held",
+    "newest",
+    "fail",
+    "usage-extra",
+    "list-fail"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Snapshot": {
+      "type": "{id: Str, taken: Str, held: Bool}",
+      "doc": "One volume snapshot. `taken` is a UTC time written YYYY-MM-DDTHH:MM:SSZ."
+    },
+    "Removed": {
+      "type": "{id: Str}",
+      "doc": "The id of a snapshot that was deleted."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "snapshots.list",
+      "effect": "read",
+      "input": {
+        "volume": "Str"
+      },
+      "output": "List[Snapshot]",
+      "description": "Lists every snapshot of a volume."
+    },
+    {
+      "id": "snapshots.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "id": "Str"
+      },
+      "output": "Removed",
+      "description": "Deletes one snapshot."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "api:time.from_calendar",
+    "method:Str.split",
+    "method:Str.parse_int",
+    "language:core.slicing",
+    "language:stream.sort-by",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.membership",
+    "language:core.results",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

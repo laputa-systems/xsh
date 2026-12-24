@@ -1239,8 +1239,8 @@ impl Checker {
             || api_spec().is_standard_module(&name.as_str())
     }
 
-    /// Reports a name qualified by `module`, and says so when nothing in this
-    /// file has that name.
+    /// Reports a name qualified by `module` as `code`, or as an unknown
+    /// namespace when nothing in this file has that name.
     pub(super) fn report_in_module(&mut self, module: &str, span: Span, message: &str, code: DiagnosticCode) {
         if self.is_known_qualifier(Name::from(module)) {
             self.error(span, message, code);
@@ -1249,7 +1249,7 @@ impl Checker {
         self.error_with_note(
             span,
             message,
-            code,
+            DiagnosticCode::CheckUnknownNamespace,
             format!(
                 "no module is loaded as `{module}`; add `use {module}` at the top of the file, or write the name that its `use` gives it"
             ),
@@ -1293,12 +1293,7 @@ impl Checker {
             return Type::ErrorFacet(qualified);
         }
         let Some(types) = self.type_namespaces.get(&namespace) else {
-            let code = if self.is_known_qualifier(namespace) {
-                DiagnosticCode::CheckUnknownType
-            } else {
-                DiagnosticCode::CheckUnknownNamespace
-            };
-            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", code);
+            self.report_in_module(&namespace.as_str(), span, "unknown type namespace", DiagnosticCode::CheckUnknownType);
             return Type::Invalid;
         };
         let Some(ty) = types.get(&name).cloned() else {

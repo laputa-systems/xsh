@@ -994,6 +994,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.lower_run_binding_value(run, slots, current_function, item_slot)?
             }
         };
+        let (_, call) = self.environment_assignment_call(name, value, span);
+        Some(push_build_row!(
+            self,
+            stmt,
+            BuildStmtRow::Expr { value: call, span }
+        ))
+    }
+
+    /// The name operand and the call that stores `value` in the environment.
+    pub(super) fn environment_assignment_call(&mut self, name: Name, value: BuildExprId, span: Span) -> (BuildExprId, BuildExprId) {
         let name = push_build_row!(self, expr, BuildExprRow::Str(name.to_string().into()));
         let call = push_build_row!(
             self,
@@ -1005,10 +1015,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 span,
             }
         );
-        Some(push_build_row!(
-            self,
-            stmt,
-            BuildStmtRow::Expr { value: call, span }
-        ))
+        (name, call)
     }
 }

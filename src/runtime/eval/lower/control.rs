@@ -289,6 +289,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         };
         let saved = slots.enter();
         let slot = slots.reserve("collect list");
+        // The verifier proves a top-level slot's type against its writers, but
+        // takes a function slot's type as given.
+        if current_function.is_none()
+            && matches!(domain, CollectLoweringDomain::Ordinary)
+            && let Some(ty) = self.concrete_checked_type(expression)
+            && !slots.record_checked_slot_type(slot, self.canonicalize_checked_type(ty))
+        {
+            slots.exit(saved);
+            return None;
+        }
         let storage = match &storage_type {
             Some(ty) => CollectSlot::Generalized { slot, ty: ty.clone() },
             None => CollectSlot::Ordinary(slot),

@@ -17,6 +17,8 @@ pub(crate) enum NetSocket {
     Udp(UdpSocket),
     #[cfg(feature = "net")]
     HttpStream(xsh_net::ResponseStream),
+    #[cfg(feature = "net")]
+    Http2(Box<crate::runtime::eval::Http2Socket>),
 }
 
 /// A listening socket that several evaluators can accept on. The evaluator that

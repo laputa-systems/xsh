@@ -301,6 +301,19 @@ test test_lint_only_restricts_diagnostics_and_fixes_to_named_codes { |ctx|
   assert warning_codes(remaining.stderr) == ["lint.prefer-const", "lint.redundant-command-interpolation"]
 }
 
+test test_lint_fix_keeps_the_layout_of_the_file { |ctx|
+  let source = """let  xs   =   [ 1,2 ]
+
+
+xs == [ 1,2 ]   # kept
+if   xs.len()==2   {   print   "two"   }
+"""
+  let root = project(ctx, {"xsht-config.ini": "[format]\nline-width = 20\n", "main.xsh": source})?
+  let fixed = xsht(root, ["lint", "--fix", "main.xsh"])?
+  assert fixed.status.exited_with(0), fixed.stderr
+  assert fp"{root}/main.xsh".read_text()? == source.replace("let  xs", with: "const  xs").replace("\nxs ==", with: "\nassert xs ==")
+}
+
 test test_lint_fix_applies_the_bool_statement_assert_fix { |ctx|
   let source = r"""let xs = [1, 2]
 xs == [1, 2] # comment stays
@@ -329,7 +342,7 @@ check(5)?
   let migrated = fp"{root}/main.xsh".read_text()?
   for statement in [
     "assert xs == [1, 2] # comment stays",
-    "1 => assert note(0) < note(n)",
+    "1 => { assert note(0) < note(n) },",
     "  assert note(0) < note(n) and note(n) < note(3)",
   ] {
     assert statement in migrated, migrated

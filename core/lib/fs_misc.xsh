@@ -300,20 +300,6 @@ pure components(name: Str) -> List[Str] {
   parts
 }
 
-## Select the final canonicalization option in command line order.
-export pure canonical_mode(args: List[Str], initial: Str) -> Str {
-  var mode = initial
-  for arg in args {
-    break when arg == "--"
-    if arg == "--canonicalize" { mode = "normal" } else if arg == "--canonicalize-existing" { mode = "existing" } else if arg == "--canonicalize-missing" { mode = "missing" } else if arg.starts_with("-") and ! arg.starts_with("--") {
-      for flag in arg {
-        if flag == "e" { mode = "existing" } else if flag == "m" { mode = "missing" } else if flag == "f" or flag == "E" { mode = "normal" }
-      }
-    }
-  }
-  mode
-}
-
 pure remaining_component(parts: List[Bytes]) -> Bool {
   for part in parts { return true when part != b"" }
   false

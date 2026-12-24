@@ -5,7 +5,7 @@ use crate::xsht::cli::{
 };
 use crate::xsht::config::FileToolConfig;
 use crate::xsht::edit::{
-    SourceEdit, apply_cst_guarded_edits, apply_cst_guarded_migration_edits, migration_lint_code,
+    SourceEdit, apply_cst_guarded_edits, migration_lint_code,
     repair_rejected_spelling,
 };
 use crate::xsht::export_analysis::{self, ExportModule};
@@ -24,7 +24,7 @@ use xsh::diagnostic::{
 };
 use xsh::frontend::check::{CheckBundleView, CheckOptions};
 use xsh::frontend::load::{
-    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key,
+    LoadedImport as WorkspaceImport, LoadedModule, ModuleLoader, module_key, offer_missing_imports,
 };
 use xsh::frontend::source::{SourceId, SourceMap};
 use xsh::frontend::symbols::SymbolOwner;
@@ -330,6 +330,12 @@ struct LintWorkspaceRootPending {
     source_ids: Vec<SourceId>,
     checked_diagnostics: Vec<Diagnostic>,
     modules: Vec<(String, crate::xsht::lint::LintOutput)>,
+}
+
+/// A library XSH ships, such as `stdlib.git`. The program that imports it
+/// cannot edit it, so its own findings are not that program's.
+fn is_embedded_library(key: &str) -> bool {
+    xsh::frontend::load::library_by_key(key).is_some()
 }
 
 enum ImportedModuleOwnership<'a> {
@@ -854,6 +860,7 @@ fn check_lint_workspace_root(
         })
     });
     offer_module_record_require_fixes(&mut checked, &workspace.sources);
+    offer_missing_imports(&mut checked.diagnostics, &workspace.sources, &root_module.config.module_roots);
     // A check error leaves the checked facts incomplete, so the file is not
     // linted. A check warning does not: it is reported beside the lints.
     let unrelated_check_error = checked.diagnostics.iter().any(|diagnostic| {
@@ -918,7 +925,7 @@ fn lint_checked_workspace_root(
             continue;
         };
         let collect_callable_edges = callable_edge_facts.claim(module.source_id);
-        if key != root && !imported_module_ownership.includes(&key) {
+        if key != root && (is_embedded_library(&key) || !imported_module_ownership.includes(&key)) {
             if collect_callable_edges {
                 let view = workspace.module_view(&key);
                 let facts = collect_workspace_module_callable_edges(
@@ -1235,7 +1242,7 @@ fn migrate_workspace_syntax(
                     replacement,
                 })
                 .collect::<Vec<_>>();
-            match apply_cst_guarded_migration_edits(
+            match apply_cst_guarded_edits(
                 &module.path.to_string_lossy(),
                 &module.text,
                 &edits,
@@ -1567,6 +1574,7 @@ impl LintWorkspace {
                     test_file: options.native_test_file,
                     public_api: module.config.public_api,
                     enabled: options.dead_code
+                        && !is_embedded_library(key)
                         && !options
                             .excluded_rules
                             .contains(&DiagnosticCode::LintUnusedExport),
@@ -2124,11 +2132,22 @@ fn apply_cst_fixes(
         .diagnostics
         .iter()
         .any(|diagnostic| migration_lint_code(diagnostic.code).is_some());
-    // An `--only` selection applies exactly the selected edits; formatting the
-    // whole file would rewrite unrelated code.
     let only = config.lint_options.only.as_deref();
     let mut candidate = text.to_owned();
-    let mut fixes = fixes.to_vec();
+    let mut original_check_diagnostics = original_check_diagnostics.to_vec();
+    // The checker cannot judge the uses of a module the file does not import.
+    // The import is added alone, and the later rounds answer to what the
+    // checker then finds.
+    let imports = original_check_diagnostics
+        .iter()
+        .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckMissingImport))
+        .flat_map(|diagnostic| &diagnostic.fix_hints)
+        .filter_map(|hint| Some((hint.span?.start(), hint.span?.end(), hint.replacement.clone()?)))
+        .filter(|import| fixes.contains(import))
+        .collect::<Vec<_>>();
+    let mut importing = !imports.is_empty();
+    let before_import = importing.then(|| original_check_diagnostics.clone());
+    let mut fixes = if importing { imports } else { fixes.to_vec() };
     let mut seen = FxHashSet::default();
     seen.insert(candidate.clone());
     let mut remaining_diagnostics = None;
@@ -2147,11 +2166,7 @@ fn apply_cst_fixes(
                 replacement: replacement.clone(),
             })
             .collect::<Vec<_>>();
-        let next = if only.is_some() {
-            apply_cst_guarded_migration_edits(file, &candidate, &edits)?
-        } else {
-            apply_cst_guarded_edits(file, &candidate, &edits, config.line_width)?
-        };
+        let next = apply_cst_guarded_edits(file, &candidate, &edits)?;
         let Some(next) = next else {
             return Ok(None);
         };
@@ -2159,7 +2174,7 @@ fn apply_cst_fixes(
             let diagnostics = match remaining_diagnostics {
                 Some(diagnostics) => diagnostics,
                 None => {
-                    match validate_fixed_text(file, &candidate, config, original_check_diagnostics)
+                    match validate_fixed_text(file, &candidate, config, &original_check_diagnostics)
                     {
                         Ok(diagnostics) => diagnostics,
                         Err(FixedTextValidationError::Diagnostics(diagnostics)) => {
@@ -2201,21 +2216,22 @@ fn apply_cst_fixes(
                 .take()
                 .expect("checked program after clean parse"),
         );
-        if !check_diagnostics_are_preserved(original_check_diagnostics, &checked.diagnostics) {
+        if std::mem::take(&mut importing) {
+            original_check_diagnostics.clone_from(&checked.diagnostics);
+        } else if !check_diagnostics_are_preserved(&original_check_diagnostics, &checked.diagnostics) {
             return Err(DiagnosticRenderer::new().render(&checked.diagnostics, &sources));
         }
-        // Only the selected codes are reported; the rest of the file's check
-        // diagnostics were there before and are not this run's subject.
-        let selected_checks = checked
-            .diagnostics
-            .iter()
-            .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
-            .cloned()
-            .collect::<Vec<_>>();
-        remaining_diagnostics = Some(render_diagnostics_with_keys(
-            &selected_checks,
-            &sources,
-        ));
+        // Only the selected codes are reported, and what an added import let the
+        // checker find; the rest of the file's check diagnostics were there
+        // before and are not this run's subject.
+        let mut known = before_import.as_deref().map(check_diagnostic_counts);
+        let mut selected_checks = checked.diagnostics.clone();
+        selected_checks.retain(|diagnostic| {
+            let revealed = known.as_mut().is_some_and(|known| !take_known_check_diagnostic(known, diagnostic));
+            revealed || lint_code_selected(only, diagnostic.code)
+        });
+        remaining_diagnostics = Some(render_diagnostics_with_keys(&selected_checks, &sources));
+        selected_checks.retain(|diagnostic| lint_code_selected(only, diagnostic.code));
         if migrating_syntax {
             return Ok(Some(ValidatedFixedText {
                 text: candidate,
@@ -2356,22 +2372,29 @@ fn check_diagnostic_signature(diagnostic: &Diagnostic) -> String {
 }
 
 fn check_diagnostics_are_preserved(original: &[Diagnostic], current: &[Diagnostic]) -> bool {
-    let mut remaining = FxHashMap::default();
-    for diagnostic in original {
-        *remaining
-            .entry(check_diagnostic_signature(diagnostic))
-            .or_insert(0usize) += 1;
+    let mut known = check_diagnostic_counts(original);
+    current
+        .iter()
+        .all(|diagnostic| take_known_check_diagnostic(&mut known, diagnostic))
+}
+
+fn check_diagnostic_counts(diagnostics: &[Diagnostic]) -> FxHashMap<String, usize> {
+    let mut counts = FxHashMap::default();
+    for diagnostic in diagnostics {
+        *counts.entry(check_diagnostic_signature(diagnostic)).or_insert(0) += 1;
     }
-    for diagnostic in current {
-        let Some(count) = remaining.get_mut(&check_diagnostic_signature(diagnostic)) else {
-            return false;
-        };
-        if *count == 0 {
-            return false;
+    counts
+}
+
+/// Uses up one counted diagnostic like this one, if any is left.
+fn take_known_check_diagnostic(known: &mut FxHashMap<String, usize>, diagnostic: &Diagnostic) -> bool {
+    match known.get_mut(&check_diagnostic_signature(diagnostic)) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            true
         }
-        *count -= 1;
+        _ => false,
     }
-    true
 }
 
 #[allow(clippy::single_call_fn)]

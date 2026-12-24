@@ -11,7 +11,7 @@ type FoldState = {held: Bytes, column: Int, last_width: Int, at: Int, blank: Int
 const LINE_BUFFER_BYTES = 262144
 
 pure advance(column: Int, byte: Int, by_bytes: Bool, width: Int, last_width: Int) -> Int {
-  return column + 1 when by_bytes
+  return column + width when by_bytes
   return if column != 0 { column - last_width } else { 0 } when byte == 8
   return 0 when byte == 13
   if byte == 9 {
@@ -50,7 +50,7 @@ proc fold_chunk(data: Bytes, opts: Options, width: Int, eof: Bool, byte_columns:
     } else {
       unit.width
     }
-    let next = advance(column, byte, opts.bytes, width_here, last_width)
+    let next = advance(column, byte, opts.bytes, if opts.bytes { unit.size } else { width_here }, last_width)
     if byte != 8 and byte != 9 and byte != 13 { last_width = width_here }
     # Negative columns stand for GNU's wrapped unsigned values. A retained
     # word is recounted without output before the overflowing unit is retried.
@@ -92,7 +92,7 @@ proc main(...argv: List[Bytes]) {
   if opts.version { gnu.version("fold"); return }
   let width = opts.width.parse_int() ?? 0
   if width <= 0 { gnu.error(f"invalid number of columns: {gnu.quote_value_bytes(gnu.argument_bytes(opts.width, prepared.raw))}{if rx"^[0-9]+$".matches(opts.width) { ": Numerical result out of range" } else { "" }}"); exit 1 }
-  let byte_columns = opts.bytes or text.byte_columns()
+  let byte_columns = text.byte_columns()
   var failed = false
   var last_width = 0
   let paths = if opts.paths.is_empty() { [b"-"] } else { [gnu.argument_bytes(path, prepared.raw) for path in opts.paths] }

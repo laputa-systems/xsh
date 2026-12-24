@@ -2883,7 +2883,8 @@ fn verify_body_expression(
             for (declared, value) in layout.fields.iter().zip(&mut fields) {
                 let expected = store.semantic.to_type_with_budget(declared.type_id, &mut budget.semantic_types)?;
                 let actual = child(value?, budget)?;
-                if !body_type_matches_ground(&actual, &expected) { return Err(IrVerifyError::new("generic tag payload disagrees with its declared field type")); }
+                if expected.has_unsigned_constraint() && actual.closed_ground_type().as_ref() != Some(&expected)
+                    || !applications::known_argument_assignment_matches_ground(store, decoder.owner, scheme_scope, &actual, &expected, budget)? { return Err(IrVerifyError::new("generic tag payload disagrees with its declared field type")); }
             }
             SchemeType::Ground(Type::Tag(type_name))
         }
@@ -3307,6 +3308,34 @@ fn verify_body_expression(
                 }
             }
         }
+        schema::ExprView::ExternalCall { function, args, .. } if store.link_contract(function)?.is_none() => {
+            let implementation = crate::stdlib::find_by_namespace(&function.namespace.as_str()).and_then(|module| {
+                let member = function.member.as_str();
+                Some((crate::modules::signature::script_implementation_parameters(module.identity, &member)?,
+                    crate::modules::signature::script_implementation_return_type(module.identity, &member)?))
+            });
+            let (parameters, result) = implementation.ok_or_else(|| IrVerifyError::new("generic embedded call has no registered contract"))?;
+            budget.charge(parameters.len().saturating_add(1))?;
+            let mut supplied = 0;
+            for argument in args {
+                budget.charge(1)?;
+                let parameter = parameters.get(supplied).ok_or_else(|| IrVerifyError::new("generic embedded call has too many arguments"))?;
+                match argument? {
+                    super::decode::CallArgView::Single(value) => {
+                        let actual = child(value, budget)?;
+                        if !applications::known_argument_assignment_matches_ground(store, decoder.owner, scheme_scope, &actual, &parameter.ty, budget)? {
+                            return Err(IrVerifyError::new("generic embedded call argument disagrees with its registered parameter"));
+                        }
+                    }
+                    super::decode::CallArgView::Default(slot) if slot == supplied && parameter.defaulted => {}
+                    _ => return Err(IrVerifyError::new("generic embedded call argument has no registered parameter")),
+                }
+                supplied += 1;
+            }
+            if parameters[supplied..].iter().any(|parameter| !parameter.defaulted) { return Err(IrVerifyError::new("generic embedded call is missing a required argument")); }
+            budget.charge_clone(&result)?;
+            SchemeType::Ground(result)
+        }
         schema::ExprView::CheckedValue { value, check: ValueCheckView::RecordConstructor(schema), .. } => {
             let root = store.scheme_schema_expectations.get(schema.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
             if root.constructor_instruction as usize != instruction { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
@@ -3526,7 +3555,16 @@ fn verify_body_expression(
             } else {
                 if let Some(plan) = store.registered_calls.get(&(instruction as u32)) {
                     if plan.name.as_ref() != name || plan.receiver.is_none() { return Err(IrVerifyError::new("generic host method identity disagrees with its plan")); }
-                    let references = arguments.iter().map(Option::as_ref).collect::<Vec<_>>();
+                    let mut references = arguments.iter().map(Option::as_ref).collect::<Vec<_>>();
+                    if crate::sema::builtin_templates::compacts_omitted_arguments(plan) {
+                        let supplied = plan.argument_slots.iter().copied().collect::<BTreeSet<_>>();
+                        if supplied.len() != references.len() { return Err(IrVerifyError::new("generic host method arguments disagree with its plan")); }
+                        let mut placed = vec![None; supplied.last().map_or(0, |slot| slot + 1).min(plan.signature.params.len())];
+                        for (slot, argument) in supplied.into_iter().zip(references) {
+                            *placed.get_mut(slot).ok_or_else(|| IrVerifyError::new("generic host method arguments disagree with its plan"))? = argument;
+                        }
+                        references = placed;
+                    }
                     if crate::sema::builtin_templates::registered_record_get(plan) {
                         budget.charge_clone(&plan.signature.return_ty)?;
                         let unrefined = SchemeType::Ground(plan.signature.return_ty.clone());
@@ -3676,6 +3714,9 @@ fn verify_body_expression(
                 if call_plan.is_some() || plan.receiver.is_some() || plan.signature.op != op || !crate::sema::builtin_templates::verify_registered_call(plan, None, &references, ty, &|name| wire_types.contains(&name)) { return Err(IrVerifyError::new("generic module call disagrees with its selected registry signature")); }
                 registered_coverage.insert(instruction as u32);
                 ty.clone()
+            } else if call_plan.is_none() && op == crate::modules::RuntimeOp::EnvSet {
+                commands::environment_assignment(&arguments, scheme_scope, budget)?;
+                SchemeType::Ground(Type::Unit)
             } else if call_plan.is_none() && op == crate::modules::RuntimeOp::PathParseSource {
                 let [Some(operand)] = arguments.as_slice() else { return Err(IrVerifyError::new("generic Path conversion has no single operand")); };
                 if !scheme_conversion(operand, ValueConversion::PathOperand, scheme_scope, budget)? { return Err(IrVerifyError::new("generic Path conversion operand is not required to be Str or Bytes")); }
@@ -5220,6 +5261,10 @@ fn verify_instantiated_call_arguments(
                     Some(actual) => actual,
                     None => match annotated_local_argument_type(store, &decoder, value.raw() as usize, materialization)? {
                         Some(actual) => actual,
+                        None if producer_proof.fresh_collection_argument(decoder.owner, value.raw() as usize, &expected)? => {
+                            materialization.charge_clone(&expected)?;
+                            expected.clone()
+                        }
                         None => checked_record_argument_type(store, &decoder, value.raw() as usize, &expected, materialization, &mut |field| producer_proof.derived_argument_type(decoder.owner, field))?
                             .ok_or_else(|| IrVerifyError::new("generic call argument has no closed checked type"))?,
                     },
@@ -5241,7 +5286,8 @@ fn verify_instantiated_call_arguments(
         }
         if let CheckedArgumentType::Known(stored) = &actual
             && !stored.matches_expected(&expected)
-            && producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
+            && (producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
+                || producer_proof.validated_argument(decoder.owner, value.raw() as usize, stored, &expected)?)
         {
             materialization.charge_clone(&expected)?;
             producer_contract = Some(expected.clone());
@@ -5958,6 +6004,20 @@ fn checked_argument_type_inner<'store>(
             }).transpose();
         }
 
+        schema::ExprView::Record(entries) if super::driver_owner_index(decoder.owner).is_some() => {
+            for entry in entries {
+                materialization.charge(1)?;
+                let (super::decode::RecordEntryView::Field(_, value) | super::decode::RecordEntryView::Spread(value)) = entry?;
+                let value = value.raw() as usize;
+                let unproven = match decoder.expression_view(value)? {
+                    schema::ExprView::Param(slot) => decoder.is_driver_block_local(slot, &mut |amount| materialization.charge(amount))?,
+                    schema::ExprView::Record(_) | schema::ExprView::List(_) =>
+                        checked_argument_type(store, decoder, use_instruction, value, materialization, depth + 1)?.is_none(),
+                    _ => false,
+                };
+                if unproven { return Ok(None); }
+            }
+        }
         schema::ExprView::EmptyMap => return Ok(Some(CheckedArgumentType::EmptyMap)),
         schema::ExprView::MapLiteral(mut entries) => {
             let mut key_type = None;
@@ -6555,7 +6615,7 @@ fn runtime_complete_check_type(
         | Type::TcpListener
         | Type::TcpConnection
         | Type::UdpSocket
-        | Type::HttpStream
+        | Type::HttpStream| Type::Http2Connection
         | Type::Unit
         => true,
         Type::Optional(_) if source == Some(&Type::Null) => true,
@@ -7643,7 +7703,7 @@ pub(super) fn decoder_for_driver_step(
         block_states: None,
         slot_count: step.slot_count,
         pattern_ceiling: Cell::new(usize::MAX),
-        local_immutable_let_initializers: RefCell::default(),
+        local_immutable_lets: RefCell::default(),
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),
@@ -7675,7 +7735,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
         block_states: None,
         slot_count: function.slot_count,
         pattern_ceiling: Cell::new(usize::MAX),
-        local_immutable_let_initializers: RefCell::default(),
+        local_immutable_lets: RefCell::default(),
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),

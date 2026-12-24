@@ -150,22 +150,22 @@ export proc entry(flag = true) {}
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == r"""##! Annotation fixture module.
+  assert file.read_text()? == """
 
-let count = 1
-var names = ["a", "b"]
-let _ = process.command_argv("echo", ["ok"])
-let data: Any = json.decode("{}")?
-let row = {name: "demo"}
+    ##! Annotation fixture module.
 
-## Exposes a demonstration label.
-export let label: Str = "demo"
+    let count=1
+    var names=[\"a\", \"b\"]
+    let _ = process.command_argv(\"echo\", [\"ok\"])
+    let data: Any = json.decode(\"{}\")?
+    let row = {name: \"demo\"}
+    ## Exposes a demonstration label.
+    export let label: Str =\"demo\"
+    proc local(input: Path = Path(\".\")) {}
+    ## Runs the entry.
+    export proc entry(flag: Bool = true) -> Result[Unit, Error] {}
 
-proc local(input: Path = Path(".")) {}
-
-## Runs the entry.
-export proc entry(flag: Bool = true) -> Result[Unit, Error] {}
-"""
+    """
 }
 
 test test_check_annotate_locals_rewrites_local_shapes { |ctx|
@@ -182,10 +182,13 @@ let command = process.command_argv("echo", names)
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == """let count = 1
-let names: List[Str] = ["a", "b"]
-let command: Command = process.command_argv("echo", names)
-"""
+  assert file.read_text()? == """
+
+    let count = 1
+    let names: List[Str] = [\"a\", \"b\"]
+    let command: Command = process.command_argv(\"echo\", names)
+
+    """
 }
 
 test test_check_annotate_preserves_imported_generic_aliases { |ctx|
@@ -285,13 +288,12 @@ proc local(input = Path(".")) {}
     assert diagnostics(annotated.stderr) == "", annotated.stderr
   }
 
-  assert fp"{root}/main.xsh".read_text()? == """##! Configured annotation fixture module.
+  assert fp"{root}/main.xsh".read_text()? == """
+##! Configured annotation fixture module.
 
 let names: List[Str] = ["a", "b"]
-
 ## Exposes a demonstration label.
 export let label: Str = "demo"
-
 proc local(input = Path(".")) {}
 """
 }
@@ -320,7 +322,7 @@ test test_check_annotate_rewrites_only_requested_script { |ctx|
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
   assert fp"{root}/helper.xsh".read_text()? == helper
-  assert fp"{root}/main.xsh".read_text()? == "use helper\n\nproc local(input: Path = Path(\".\")) {}\n\nlet names = [\"a\"]\n"
+  assert fp"{root}/main.xsh".read_text()? == "use helper\nproc local(input: Path = Path(\".\")) {}\nlet names = [\"a\"]\n"
 }
 
 test test_check_annotate_does_not_write_on_dynamic_boundary_errors { |ctx|
@@ -331,24 +333,24 @@ test test_check_annotate_does_not_write_on_dynamic_boundary_errors { |ctx|
   assert file.read_text()? == unchecked_boundary
 }
 
-test test_check_annotate_uses_xsht_config_line_width { |ctx|
-  let root = project(
-    ctx,
-    {
-      "xsht-config.ini": "[format]\nline-width = 60\n",
-      "main.xsh": "proc local(input = Path(\".\"), source = Path(\".\"), destination = Path(\".\")) {}\n",
-    },
-  )?
+test test_check_annotate_keeps_the_layout_of_the_file { |ctx|
+  let source = """proc  local(input  = Path("."),
+     source= Path(".") ) {   }
+
+
+let names   =   [ "a" ]   # kept
+"""
+  let root = project(ctx, {"xsht-config.ini": "[check]\nannotate = locals\n  params\n\n[format]\nline-width = 20\n", "main.xsh": source})?
   cd (root) {
     let annotated = run.capture --text "xsht" check --annotate main.xsh
     assert annotated.status.exited_with(0), annotated.stderr
   }
 
-  assert fp"{root}/main.xsh".read_text()? == """proc local(
-  input: Path = Path("."),
-  source: Path = Path("."),
-  destination: Path = Path("."),
-) {}
+  assert fp"{root}/main.xsh".read_text()? == """proc  local(input: Path  = Path("."),
+     source: Path = Path(".") ) {   }
+
+
+let names: List[Str]   =   [ "a" ]   # kept
 """
 }
 

@@ -219,7 +219,7 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
   )
 }
 
-## Runs the repository-owner-only formatting and autofix workflow.
+## Runs the repository-owner-only Rust formatting and autofix workflow.
 export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Result[Unit, Error] {
   stages.execute(
     stages.command(
@@ -268,16 +268,6 @@ export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Resu
       ctx.target.triple,
       xsht.display(),
       [xsht.display(), "lint", "--fix"],
-      ctx.root,
-      {},
-    ),
-  )
-  stages.execute(
-    stages.command(
-      "format-xsh",
-      ctx.target.triple,
-      xsht.display(),
-      [xsht.display(), "fmt"],
       ctx.root,
       {},
     ),

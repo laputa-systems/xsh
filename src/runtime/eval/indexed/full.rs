@@ -1364,7 +1364,7 @@ fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream) || ty.contains_inference() || ty.contains_recovery() {
+        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
     let mut plain = true;
@@ -4427,7 +4427,7 @@ impl FullProgram {
             block_states: Some(OwnedBlockStates::new(owner, owned_blocks)),
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -5596,7 +5596,6 @@ pub(in crate::runtime::eval) struct FullBuilder {
     source_scheme_callables: Option<Arc<crate::sema::scheme_callable::SchemeCallableTable>>,
     scheme_callable_ids: BTreeMap<crate::sema::types::SchemeCallableId, u32>,
     pending_scheme_callable_values: Vec<Arc<crate::sema::scheme_callable::SchemeCallableRelationship>>,
-    source_function_bodies: Vec<Span>,
     lowered_function_bodies: Vec<Span>,
     strings: FxHashMap<String, IrStringId>,
     bytes: FxHashMap<Vec<u8>, super::IrBytesId>,
@@ -5823,15 +5822,16 @@ impl FullBuilder {
                 return Err(error);
             }
         }
-        builder.finish(sources, crate::symbol::SymbolOwner::new())
+        builder.finish(sources, crate::symbol::SymbolOwner::new(), None)
     }
 
     fn finish(
         mut self,
         sources: Arc<SourceMap>,
         symbols: crate::symbol::SymbolOwner,
+        source_program: Option<&ArenaProgram>,
     ) -> Result<FullProgram, IrBuildError> {
-        self.finish_scheme_callable_values()?;
+        self.finish_scheme_callable_values(source_program)?;
         self.store.shrink_to_fit();
         let mut statement_spans = self.statement_spans;
         statement_spans.resize(self.store.tags.len(), None);
@@ -6018,7 +6018,6 @@ impl FullBuilder {
     ) -> Result<FullProgram, IrBuildError> {
         let mut builder = Self::new(source_id);
         builder.source_scheme_callables = Some(Arc::clone(&declarations.scheme_callables));
-        builder.source_function_bodies = program.arena.function_defs.iter().map(|definition| program.arena.span(program.arena.block(definition.body).span)).collect();
         let selection = super::super::lower::compact_function_selection(program, declarations, scope);
         builder.producer_demand = selection.producer_demand;
         builder.reserve_function_keys(selection.keys)?;
@@ -6145,7 +6144,7 @@ impl FullBuilder {
                 return Err(IrBuildError::format("schema_identity_conflict", None, 0, 0));
             }
         }
-        builder.finish(sources, symbols)
+        builder.finish(sources, symbols, Some(program))
     }
 
     /// Records the contract of every other-unit function an external call of
@@ -7762,6 +7761,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::TcpConnection => Type::TcpConnection,
         LoweredType::UdpSocket => Type::UdpSocket,
         LoweredType::HttpStream => Type::HttpStream,
+        LoweredType::Http2Connection => Type::Http2Connection,
         LoweredType::Stream => Type::Stream(Box::new(Type::Any)),
         LoweredType::Function(kind) => Type::Function(kind),
         LoweredType::SchemeCallable => return None,
@@ -7902,6 +7902,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::TcpConnection => LoweredType::TcpConnection,
         Type::UdpSocket => LoweredType::UdpSocket,
         Type::HttpStream => LoweredType::HttpStream,
+        Type::Http2Connection => LoweredType::Http2Connection,
         Type::Stream(_) => LoweredType::Stream,
         Type::Set(_) => LoweredType::Set,
         Type::Function(kind) => LoweredType::Function(*kind),
@@ -8649,7 +8650,7 @@ impl<'p> FullExecution<'p> {
             block_states: None,
             slot_count: self.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -9140,7 +9141,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     block_states: Option<OwnedBlockStates>,
     slot_count: u32,
     pattern_ceiling: Cell<usize>,
-    local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, LocalImmutableLetWriter>>>,
+    local_immutable_lets: RefCell<LocalImmutableLets>,
     binding_identity_stack: OnceCell<Rc<BindingIdentityWalk>>,
     binding_identity_types: OnceCell<Rc<RefCell<BTreeMap<(u32, u32, TypeId), Option<TypeId>>>>>,
     /// Slots for which `verify_callable_slot_initializers` compared a writer's
@@ -9304,6 +9305,12 @@ enum LocalImmutableLetWriter {
     Int,
     Bool,
     Other,
+}
+
+#[derive(Default)]
+struct LocalImmutableLets {
+    writers: Option<FxHashMap<usize, LocalImmutableLetWriter>>,
+    deriving: BTreeSet<usize>,
 }
 
 fn comprehension_target_binds(target: &LoweredCompTarget, slot: usize) -> bool {
@@ -10782,7 +10789,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::from(Rc::clone(self.binding_identity_stack())),
             binding_identity_types: OnceCell::from(Rc::clone(self.binding_identity_types())),
             proven_callable_writers: RefCell::default(),
@@ -10872,7 +10879,11 @@ impl<'a> FullDecoder<'a> {
                 let Some(actual_type) = actual_type else {
                     return Ok(CheckedBindingWriterType::Resolved(None));
                 };
-                if self.semantic_type(expected_type_id)? == actual_type {
+                let expected_type = self.semantic_type(expected_type_id)?;
+                let widens = matches!(expected_type, Type::Callable(_))
+                    && annotation.as_ref() == Some(&expected_type)
+                    && self.checked_type_fits(&actual_type, &expected_type);
+                if expected_type == actual_type || widens {
                     Ok(CheckedBindingWriterType::Resolved(Some(expected_type_id)))
                 } else {
                     Ok(CheckedBindingWriterType::Resolved(None))
@@ -11239,15 +11250,25 @@ impl<'a> FullDecoder<'a> {
         &self,
         slot: usize,
     ) -> Result<Option<LocalImmutableLetWriter>, IrVerifyError> {
-        if self.local_immutable_let_initializers.borrow().is_none() {
-            let index = self.local_immutable_let_initializers_uncached()?;
-            *self.local_immutable_let_initializers.borrow_mut() = Some(index);
+        if self.local_immutable_lets.borrow().writers.is_none() {
+            let writers = self.local_immutable_let_initializers_uncached()?;
+            self.local_immutable_lets.borrow_mut().writers = Some(writers);
         }
-        let index = self.local_immutable_let_initializers.borrow();
-        Ok(index
+        let lets = self.local_immutable_lets.borrow();
+        Ok(lets
+            .writers
             .as_ref()
             .and_then(|writers| writers.get(&slot))
             .copied())
+    }
+
+    fn derive_local_initializer_type(&self, slot: usize, initializer: usize) -> Result<Option<Type>, IrVerifyError> {
+        if !self.local_immutable_lets.borrow_mut().deriving.insert(slot) {
+            return Err(IrVerifyError::new("local slot type depends on its own initializer"));
+        }
+        let derived = self.derive_checked_expression_type(initializer);
+        self.local_immutable_lets.borrow_mut().deriving.remove(&slot);
+        derived
     }
 
     fn local_immutable_let_annotation(
@@ -11371,10 +11392,13 @@ impl<'a> FullDecoder<'a> {
         }
         for instruction in self.instruction_range.clone() {
             charge(1)?;
-            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool) { continue; }
-            let (schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
-                | schema::StmtView::LetBool { slot: bound, .. }) = self.statement_view(instruction)? else { continue };
-            if bound == slot { return Ok(true); }
+            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtLetRecord) { continue; }
+            let bound = match self.statement_view(instruction)? {
+                schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. } | schema::StmtView::LetBool { slot: bound, .. } => bound == slot,
+                schema::StmtView::LetRecord { target, .. } => comprehension_target_binds(&target.materialize()?, slot),
+                _ => false,
+            };
+            if bound { return Ok(true); }
         }
         Ok(false)
     }
@@ -12008,7 +12032,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -12445,6 +12469,12 @@ impl<'a> FullDecoder<'a> {
                     }
                     let Some(initializer) = self.local_immutable_let_initializer(source)?.1 else { return Ok(None) };
                     iterable = initializer;
+                }
+                schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. }
+                    if check.schema.is_none()
+                        && matches!(self.expression_view(value.raw() as usize)?, schema::ExprView::List(values) if values.len() == 0) =>
+                {
+                    return check.ty.materialize().map(Some);
                 }
                 schema::ExprView::List(_) => return self.derive_checked_expression_type(iterable),
                 schema::ExprView::ListBuild(_) => return self.derive_driver_module_list_build_type(iterable),
@@ -15044,7 +15074,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => Ok(None),
                         };
                     }
@@ -15073,7 +15103,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => self.local_immutable_let_scalar_type(slot),
                         };
                     }
@@ -17683,6 +17713,19 @@ impl<'a> FullDecoder<'a> {
             FullTag::StmtWhile => {
                 let schema::StmtView::While { condition, body } = self.statement_view(parent)? else {
                     unreachable!("while statement tag and generated view disagree")
+                };
+                charge(body.len().saturating_mul(2))?;
+                let body = self.checked_statement_ids(body)?;
+                if in_roots(child, &body)? {
+                    return Ok(Some((
+                        vec![(condition.raw() as usize, true, false)],
+                        body,
+                    )));
+                }
+            }
+            FullTag::StmtPatternWhile => {
+                let schema::StmtView::PatternWhile { condition, body, .. } = self.statement_view(parent)? else {
+                    unreachable!("pattern while statement tag and generated view disagree")
                 };
                 charge(body.len().saturating_mul(2))?;
                 let body = self.checked_statement_ids(body)?;
@@ -23250,7 +23293,7 @@ impl FullVerifier {
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
                 slot_count: function.slot_count,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -25928,7 +25971,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         block_states: None,
         slot_count: 1,
         pattern_ceiling: Cell::new(usize::MAX),
-        local_immutable_let_initializers: RefCell::default(),
+        local_immutable_lets: RefCell::default(),
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),
@@ -26888,6 +26931,28 @@ run true
 
     fn fixture(name: &str, source: &str) -> FullProgram {
         fixture_result(name, source).unwrap()
+    }
+
+    #[test]
+    fn compact_finalization_only_reads_source_spans_for_scheme_targets() {
+        run_with_large_stack(|| {
+            use std::fmt::Write as _;
+            let mut source = String::new();
+            for index in 0..32 {
+                writeln!(source, "pure unused_{index}(value: Int) -> Int {{ value }}").unwrap();
+            }
+            source.push_str("assert unused_0(1) == 1\n");
+            let ground = fixture("scheme-span-ground.xsh", &source);
+            assert!(ground.store.scheme_callable_targets.is_empty());
+            scheme_values::SOURCE_SCHEME_TARGET_SPAN_LOOKUPS.with(|count| assert_eq!(count.get(), 0));
+
+            source.push_str("pure preserve(value) { value }\npure echo(value) { value }\n");
+            source.push_str("let operations = [preserve, echo]\nassert operations[0](42) == 42\n");
+            let quantified = fixture("scheme-span-quantified.xsh", &source);
+            let targets = quantified.store.scheme_callable_targets.len();
+            assert!(targets > 0 && targets < 32);
+            scheme_values::SOURCE_SCHEME_TARGET_SPAN_LOOKUPS.with(|count| assert_eq!(count.get(), targets));
+        });
     }
 
     #[test]
@@ -32090,7 +32155,7 @@ assert order == "LU123"
             let native = program.store.extra[payload_start(&program, operation)] as usize;
             let mut wrong_arity = program.clone();
             wrong_arity.store.runtime_ops[native] = RuntimeOp::EnvSet;
-            assert_eq!(FullVerifier::verify(&wrong_arity).unwrap_err().message, "generic native operation disagrees with its canonical contract");
+            assert_eq!(FullVerifier::verify(&wrong_arity).unwrap_err().message, "generic environment assignment has no name and value");
             let mut wrong_operation = program.clone();
             wrong_operation.store.runtime_ops[native] = RuntimeOp::BytesFromText;
             assert_eq!(FullVerifier::verify(&wrong_operation).unwrap_err().message, "generic body expression disagrees with its checked type");
@@ -40354,17 +40419,17 @@ if true {
     #[test]
     fn generic_arguments_prove_every_writer_of_a_driver_block_local() {
         run_with_large_stack(|| {
-            for argument in [
+            for (argument, declaration) in [
                 "identity(local).len()", "identity(local[0])", "identity(local[-1])", "identity(local[0..1]).len()",
                 "identity(local.len())", "pair(1, b: local)", "local |> identity(_)",
                 "[identity(item) for item in local].len()", "[identity(item.len()) for item in [local]].len()",
-            ] {
+            ].into_iter().flat_map(|argument| [(argument, "var local = [1]"), (argument, "var {local} = {local: [1]}")]) {
                 let program = fixture("driver-local-writers.xsh", &format!(r#"pure identity(value) {{ value }}
 pure pair(a, b) {{ a }}
 if true {{
   let numbers = [5]
   let words = ["a"]
-  var local = [1]
+  {declaration}
   local = numbers
   let _ = {argument}
   let _ = words.len()
@@ -40390,6 +40455,199 @@ if true {{
         });
     }
 
+    /// Verifies `source`, whose block binds its locals in order, then once more
+    /// with one read or write of local `from` moved to local `to`.
+    fn block_local_forgery(source: &str, tag: FullTag, nth: usize, from: usize, to: usize) -> String {
+        let program = fixture("block-local-forgery.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let driver = (0..program.store.driver_steps.len())
+            .filter_map(|step| program.store.driver_instruction_range(step).ok())
+            .find(|range| program.store.tags[range.clone()].iter().any(|tag| matches!(tag, FullTag::StmtLet | FullTag::StmtLetInt))).unwrap();
+        let words = |tag| driver.clone().filter(|&instruction| program.store.tags[instruction] == tag)
+            .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
+        let lets = driver.clone().filter(|&instruction| matches!(program.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt))
+            .map(|instruction| program.store.extra[payload_start(&program, instruction)]).collect::<Vec<_>>();
+        let site = words(tag).into_iter().filter(|&word| program.store.extra[word] == lets[from]).nth(nth).unwrap();
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        forged.store.extra[site] = lets[to];
+        FullVerifier::verify(&forged).expect_err(source).message.clone()
+    }
+
+    #[test]
+    fn driver_block_local_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let module_loop = "type C = module { export pure item() -> Int }
+if true {
+  let numbers = [1]
+  let modules: List[C] = []
+  let _ = numbers.len()
+  for item in modules { print \"unreachable\" }
+}
+";
+            let stream = "stream values(value, count) { for _ in range(count) { yield value } }
+if true {
+  let word = \"row\"
+  let number = [5]
+  let _ = number.len()
+  let producer = values(word, 2)
+  for item in producer { print ${item.byte_len()} }
+}
+";
+            let null_test = "pure accept(s: Str) -> Bool { s != \"\" }
+if true {
+  var other: Str? = null
+  let x: Str? = \"ready\"
+  let _ = other
+  let missing = x == null
+  other = null
+  print ${missing or accept(x)}
+}
+";
+            let record = "if true {
+  let numbers = {inert: [], typed: [1, 2]}
+  let words = {inert: [], typed: [\"a\"]}
+  let _ = words
+  var changed = {inert: [], typed: [1]}
+  changed = numbers
+  print ${changed.typed.len()}
+}
+";
+            let empty_list = "if true {
+  let input: Any = 1
+  let number = 2
+  let _ = input
+  let opaque: List[Int] = [].push(number)
+  print ${opaque.len()}
+}
+";
+            for (label, source, tag, nth, from, to, expected) in [
+                ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
+                ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
+                ("write after the test", null_test, FullTag::StmtAssign, 0, 0, 1, "checked optional field receiver has no non-null branch proof"),
+                ("later record writer", record, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("pushed item", empty_list, FullTag::ExprParam, 0, 1, 0, "ground method arguments do not match a registered contract"),
+            ] {
+                let message = block_local_forgery(source, tag, nth, from, to);
+                assert!(message.starts_with(expected), "{label}: {message}");
+            }
+
+            let program = fixture("block-local-forgery.xsh", module_loop);
+            let lists = (0..program.store.tags.len()).filter(|&instruction| program.store.tags[instruction] == FullTag::ExprList).collect::<Vec<_>>();
+            let [filled, empty] = lists.as_slice() else { panic!("the block has two list literals: {lists:?}") };
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            forged.store.data.swap(*filled, *empty);
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module slot has no unique local initializer");
+        });
+    }
+
+    #[test]
+    fn inferred_argument_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let built_list = "pure count(items) { items.len() }
+if true {
+  let number = 3
+  let word = \"a\"
+  let _ = word.byte_len()
+  print ${count([].push(number))}
+}
+";
+            let refined = "type Port = Int range 1..=65535
+pure widen(port) { port }
+if true {
+  let number = 8080
+  let other = 70000
+  print $other
+  if number is Port { print ${widen(number)} }
+}
+";
+            let optional_field = "proc label(row) { if row.node == null { print \"none\" } else { print \"some\" } }
+if true {
+  let missing: Str? = null
+  let number = [5]
+  let _ = number.len()
+  label({node: missing})
+}
+";
+            let list_literal = "pure identity(v) { v }
+if true {
+  let number = [5]
+  let text = \"b\"
+  var s = \"a\"
+  s = text
+  let _ = number.len()
+  let _ = identity([s, \"x\"].join(s))
+}
+";
+            let map_literal = list_literal.replace("[s, \"x\"].join(s)", "{[s]: 1}.len()");
+            let map_literal = map_literal.as_str();
+            for (label, source, nth, from, to, expected) in [
+                ("pushed item", built_list, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("refined read", refined, 1, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("type test", refined, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("optional field", optional_field, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("list element", list_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key", map_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key writer", map_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
+                ("list element writer", list_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
+            ] {
+                let message = block_local_forgery(source, FullTag::ExprParam, nth, from, to);
+                assert_eq!(message, expected, "{label}");
+            }
+        });
+    }
+
+    #[test]
+    fn stored_callable_proofs_refuse_another_target() {
+        run_with_large_stack(|| {
+            let generic_alias = "pure twice(value: Int) -> Int { value * 2 }
+pure shout(value: Str) -> Str { value }
+pure keep(f, value) { let _ = f(value); f }
+let alias = keep
+let doubled = alias(twice, 1)
+let other = shout
+print ${doubled(...{value: 7})}
+";
+            let widened = "type Wide = proc(n: Int) [fs, error] -> Int
+type Narrow = proc(n: Int) [error] -> Int
+type Loud = proc(n: Int) [process, error] -> Int
+type Box = {step: Narrow, loud: Loud}
+proc same(n: Int) [error] -> Int { n }
+let box: Box = {step: same, loud: same}
+let wide: Wide = box.step
+let loud: Loud = box.loud
+print ${wide(1)}
+";
+            for (label, source, tag, expected) in [
+                ("generic alias argument", generic_alias, FullTag::ExprFunctionRef, "generic call argument does not match its checked parameter slot"),
+                ("widened field", widened, FullTag::ExprField, "materialized callable has no immutable function reference source"),
+            ] {
+                let program = fixture("stored-callable-forgery.xsh", source);
+                FullVerifier::verify(&program).unwrap();
+                let sites = (0..program.store.driver_steps.len())
+                    .flat_map(|step| program.store.driver_instruction_range(step).unwrap())
+                    .filter(|&instruction| program.store.tags[instruction] == tag).collect::<Vec<_>>();
+                let [.., from, to] = sites[..] else { panic!("{label}: {sites:?}") };
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                forged.store.extra[payload_start(&program, from) + 1] = program.store.extra[payload_start(&program, to) + 1];
+                let targets = &mut forged.store.checked_call_targets;
+                let position = |instruction: usize| targets.iter().position(|target| target.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) { targets[from].function = targets[to].function; }
+                let facts = &mut forged.store.checked_expr_types;
+                let position = |instruction: usize| facts.iter().position(|fact| fact.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) {
+                    let instruction = facts[from].instruction;
+                    facts[from] = facts[to];
+                    facts[from].instruction = instruction;
+                }
+                assert_eq!(FullVerifier::verify(&forged).expect_err(label).message, expected, "{label}");
+            }
+        });
+    }
+
     #[test]
     fn typed_callable_driver_module_receiver_rejects_a_second_writer() {
         let stamp = SystemTime::now()
@@ -40411,7 +40669,7 @@ if true {{
         let script = root.join("main.xsh");
         fs::write(
             &script,
-            "use first\nfor index in [1, 2] {\n  print first.handler(value: index)\n}\n",
+            "use first\nif true {\n  for index in [1, 2] { print f\"{index}\" }\n  print first.handler(value: 3)\n}\n",
         )
         .unwrap();
         let (sources, parsed) = crate::loader::parse_script(&script.to_string_lossy()).unwrap();
@@ -40454,15 +40712,21 @@ if true {{
         let each = step_instruction(&program, step, FullTag::StmtFor);
         let mut forged = program.clone();
         let slot_word = payload_start(&forged, each);
-        assert_ne!(forged.store.extra[slot_word], receiver);
-        forged.store.extra[slot_word] = receiver;
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("overwrites active lexical slot"),
-            "{}",
-            error.message
+        let index = forged.store.extra[slot_word];
+        assert_ne!(index, receiver);
+        let range = program.store.driver_instruction_range(step).unwrap();
+        let reads = range.filter(|&site| program.store.tags[site] == FullTag::ExprParam)
+            .map(|site| payload_start(&program, site))
+            .filter(|&word| program.store.extra[word] == index)
+            .collect::<Vec<_>>();
+        assert_eq!(reads.len(), 1, "the loop body reads its item once");
+        forged.store.in_place.take();
+        for word in reads.into_iter().chain([slot_word]) {
+            forged.store.extra[word] = receiver;
+        }
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "temporary driver slot has a writer besides its structural initializer",
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -40835,7 +41099,7 @@ if true {{
             block_states: Some(OwnedBlockStates::new(owner, &owned_block_counts(&program.store))),
             slot_count: function.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -41327,7 +41591,7 @@ if true {{
             builder.current_owner = None;
             builder.current_slot_count = 0;
             builder
-                .finish(Arc::new(sources), symbols.clone())
+                .finish(Arc::new(sources), symbols.clone(), None)
                 .expect("direct selection artifact verifies")
         })
     }
@@ -46790,7 +47054,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -46859,7 +47123,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -51259,6 +51523,44 @@ proc configured() [] -> Int {
             .unwrap_err()
             .message
             .contains("filesystem list operation is not `fs.children`"));
+    }
+
+    #[test]
+    fn fs_list_operands_are_proven_against_the_registered_signature() {
+        for source in [
+            "for entry in fs.children(p\".\")? { print ${entry.name} }\nlet count = 1\n",
+            "let found = try { for entry in fs.children(p\".\")? { print ${entry.name} } }\nlet count = 1\n",
+        ] {
+            let program = fixture("fs-list-operands.xsh", source);
+            FullVerifier::verify(&program).unwrap();
+            let first = |tag: FullTag| program.store.tags.iter().position(|found| *found == tag).unwrap();
+            let (path, integer) = (first(FullTag::ExprPath), first(FullTag::ExprInt));
+            let mut forged = program.clone();
+            forged.store.tags[path] = FullTag::ExprInt;
+            forged.store.data[path] = program.store.data[integer];
+            let error = FullVerifier::verify(&forged).unwrap_err();
+            assert!(error.message.contains("contract"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn collected_list_slot_type_is_proven_against_every_yield() {
+        let program = fixture("collected-list-slot.xsh", r#"let roots = collect { yield p"." }
+let names = ["a"]
+for root in roots { print ${[root].len()} }
+print ${names.len()}
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let slot_of = |item: Type, temporary: bool| program.store.driver_slots.iter().position(|slot| {
+            (slot.flags & DRIVER_SLOT_TEMPORARY != 0) == temporary
+                && program.store.semantic.to_type(slot.type_id).unwrap() == Type::List(Box::new(item.clone()))
+        }).unwrap();
+        let collected = slot_of(Type::Path, true);
+        let names = program.store.driver_slots[slot_of(Type::Str, false)].type_id;
+        let mut forged = program.clone();
+        forged.store.driver_slots[collected].type_id = names;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("ground producer value disagrees with its checked contract"), "{}", error.message);
     }
 
     #[test]
@@ -59273,37 +59575,63 @@ match any {
     }
 
     #[test]
-    fn module_pattern_subject_cannot_prove_its_own_slot() {
+    fn module_pattern_slots_cannot_prove_each_other() {
         let program = fixture(
             "module-pattern-subject-cycle.xsh",
             r#"type M = module { export pure v() -> Int }
 let raw = module.load(p"m.xsh")?
-match raw.require(M) {
-  Ok(m) => match m {
-    n => print f"{n.v()}"
+if true {
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
   }
-  Err(e) => print f"err {e.message}"
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
+  }
 }
 "#,
         );
         FullVerifier::verify(&program).unwrap();
-        let (pattern, source, bound) = (0..program.store.driver_steps.len())
+        let (step, slots) = (0..program.store.driver_steps.len())
             .find_map(|step| {
                 let decoder = driver_decoder(&program, step);
-                step_matches(&program, step).into_iter().find_map(|instruction| {
+                let slots = step_matches(&program, step).into_iter().filter_map(|instruction| {
                     let schema::StmtView::Match { value, mut arms, .. } = decoder.statement_view(instruction).ok()? else { return None };
                     let Ok(schema::ExprView::Param(source)) = decoder.expression_view(value.raw() as usize) else { return None };
                     let (pattern, _, _) = arms.next()?.ok()?;
                     let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) else { return None };
-                    Some((pattern.raw() as usize, source, slot))
-                })
+                    Some((source as u32, slot as u32))
+                }).collect::<Vec<_>>();
+                (!slots.is_empty()).then_some((step, slots))
             })
-            .expect("the inner match binds its module subject");
+            .expect("the inner matches bind their module subjects");
+        let [(first, first_inner), (second, second_inner)] = slots.as_slice() else { panic!("two inner matches: {slots:?}") };
         let mut forged = program.clone();
-        let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
-        replace_payload_word(&mut forged, words, bound as u32, source as u32);
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("overwrites active lexical slot"), "{}", error.message);
+        forged.store.in_place.take();
+        let crossed = |slot: u32| if slot == *first_inner { *second } else if slot == *second_inner { *first } else { slot };
+        for site in program.store.driver_instruction_range(step).unwrap().filter(|&site| program.store.tags[site] == FullTag::ExprParam) {
+            let word = payload_start(&program, site);
+            forged.store.extra[word] = crossed(program.store.extra[word]);
+        }
+        let decoder = driver_decoder(&program, step);
+        for instruction in step_matches(&program, step) {
+            let Ok(schema::StmtView::Match { arms, .. }) = decoder.statement_view(instruction) else { panic!("a match statement") };
+            for arm in arms {
+                let pattern = arm.unwrap().0.raw();
+                if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern)
+                    && crossed(slot as u32) != slot as u32
+                {
+                    let words = program.store.pattern_data[pattern as usize].range().bounds(program.store.extra.len()).unwrap();
+                    replace_payload_word(&mut forged, words, slot as u32, crossed(slot as u32));
+                }
+            }
+        }
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module pattern subjects form a cycle");
     }
 
     #[test]

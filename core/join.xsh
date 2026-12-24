@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text
 use lib.textio_a1 as tio
 
 const USAGE = """Usage: join [OPTION]... FILE1 FILE2
@@ -87,8 +88,11 @@ proc collates_in_c() [env] -> Bool {
   true
 }
 
-pure is_blank(value: Int) -> Bool {
-  value == 32 or value == 9 or value == 10
+pure field_separator_size(line: Bytes, at: Int, utf8: Bool) -> Int {
+  let value = line.byte_at(at) ?? 0
+  return 1 when value == 32 or value == 9 or value == 10
+  return 0 when ! utf8 or value < 128
+  text.blank_size(line, at)
 }
 
 pure alphanumeric_key(text: Str) -> Str {
@@ -131,21 +135,30 @@ proc utf8_locale() [env] -> Bool {
 }
 
 # The fields of one line, following GNU join's `xfields`.
-pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
+pure split_fields(line: Bytes, layout: Layout, utf8: Bool) -> List[Bytes] {
   let total = line.len()
 
   return [] when total == 0
   return [line] when layout.mode == "line"
   return line.split(layout.sep) when layout.mode == "sep"
 
-  if let Ok(text) = line.utf8() {
-    return [bytes.from_text(hit.text) for hit in rx"[^ \t\n]+".find(text)]
+  if let Ok(decoded) = line.utf8() {
+    # Keep the valid-string regex path; the multibyte class is the same
+    # locale blank set as text.blank_size, plus the embedded record newline.
+    let fields = if utf8 {
+      rx"[^ \t\n\x{1680}\x{2000}-\x{2006}\x{2008}-\x{200a}\x{205f}\x{3000}]+".find(decoded)
+    } else {
+      rx"[^ \t\n]+".find(decoded)
+    }
+    return [bytes.from_text(hit.text) for hit in fields]
   }
 
   var first = 0
 
-  while first < total and is_blank(line.byte_at(first) ?? 0) {
-    first += 1
+  while first < total {
+    let size = field_separator_size(line, first, utf8)
+    break when size == 0
+    first += size
   }
 
   return [] when first == total
@@ -157,7 +170,7 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
     while more {
       let start = at
 
-      while at < total and ! is_blank(line.byte_at(at) ?? 0) {
+      while at < total and field_separator_size(line, at, utf8) == 0 {
         at += 1
       }
 
@@ -166,8 +179,10 @@ pure split_fields(line: Bytes, layout: Layout) -> List[Bytes] {
       if at == total {
         more = false
       } else {
-        while at < total and is_blank(line.byte_at(at) ?? 0) {
-          at += 1
+        while at < total {
+          let size = field_separator_size(line, at, utf8)
+          break when size == 0
+          at += size
         }
 
         if at == total {
@@ -583,11 +598,12 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
   let eol_value = if opts.zero { 0 } else { 10 }
   let eol = bytes.from_ints([eol_value])?
+  let utf8 = utf8_locale()
   let inputs: List[Input] = collect {
     for side in [0, 1] {
       let raw_name = gnu.argument_bytes(opts.files[side], prepared.raw)
       let texts = read_input(raw_name) |> split_records(_, eol_value)
-      let fields = [split_fields(text, layout) for text in texts]
+      let fields = [split_fields(text, layout, utf8) for text in texts]
       let keys = [
         field_value(row, layout.keys[side], b"")
         for row in fields

@@ -924,6 +924,15 @@ fn classify_entry(
     let child = match open_directory_at(directory_fd, entry.name()) {
         Ok(child) => child,
         Err(error) => {
+            // Metadata stays readable when the directory itself refuses to open.
+            if expected_identity.is_none()
+                && let Ok(stat) = stat_entry_at(directory_fd, entry.name())
+                && stat.entry_type == EntryType::Directory
+            {
+                found.identity = stat.identity;
+                found.modified_time = stat.modified_time;
+                found.link_count = stat.link_count;
+            }
             found.incomplete(error);
             return found;
         }

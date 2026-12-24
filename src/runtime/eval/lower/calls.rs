@@ -686,10 +686,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     /// bind to a script, and when the implementation module was not prepared —
     /// the latter is a preparation defect that surfaces as a missing-target
     /// diagnostic rather than as a silent fallback to a deleted native body.
-    fn lower_script_module_call(
+    pub(super) fn lower_script_module_call<T: Clone>(
         &mut self,
         call: ExprId,
-        args: &[CallArgument],
+        args: &[CallArgument<T>],
         span: Span,
         slots: &mut SlotScope,
         current_function: Option<Name>,
@@ -956,9 +956,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } = self.program.arena.expr_kind(callee)
             && self.checked_expr_type(base)
                 .or_else(|| self.concrete_checked_type(base)).is_some_and(|ty| {
-                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream)
-                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream))
-                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream) && slots.postfix_receivers.contains_key(&base))
+                matches!(ty, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
+                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection))
+                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) && slots.postfix_receivers.contains_key(&base))
             })
         {
             let plan = self.bodies.api_calls.get(&id).filter(|plan| plan.receiver.is_some())?;

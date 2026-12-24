@@ -1,11 +1,17 @@
 type Ran = {status: Int, stdout: Bytes, stderr: Str}
 
 # Runs core/tac.xsh by its real path inside `root`, capturing both streams.
-proc tac_run(ctx: TestContext, root: Path, args: List[Str], input = b"") [fs, process, error] -> Result[Ran] {
+proc tac_run(
+  ctx: TestContext,
+  root: Path,
+  args: List[Str],
+  input = b"",
+  vars: Record = {LC_ALL: "C", XSH_EXECUTION_PHRASE: ""},
+) [fs, process, error] -> Result[Ran] {
   let out = fp"{root}/.out"
   let err = fp"{root}/.err"
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/tac.xsh".display()].extend(args)
-  let plan = process.command_argv(ctx.xsh_bin, argv, root, {XSH_EXECUTION_PHRASE: "", LC_ALL: "C"}, input, out, err)
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, vars, input, out, err)
   let status = process.run(plan)?
   Ok({status: status.exit_code()?, stdout: out.read_bytes()?, stderr: err.read_text()?})
 }
@@ -58,6 +64,19 @@ test test_tac_regex_separator { |ctx|
   assert raw.status == 0
   assert raw.stdout == b"\xff"
   assert raw.stderr == ""
+}
+
+test test_tac_regex_separator_follows_character_locale { |ctx|
+  let root = test.temp_dir(ctx, name: "tac-regex-locale")?
+  let input = b"a\xc3\xa9b"
+  for vars in [{LC_ALL: "C"}, {LC_ALL: "POSIX"}, {LC_ALL: "", LC_CTYPE: "C", LANG: "C.UTF-8"}] {
+    assert tac_run(ctx, root, ["-r", "-s", "."], input, vars)? == {status: 0, stdout: b"b\xa9\xc3a", stderr: ""}
+    assert tac_run(ctx, root, ["-rb", "-s", "."], input, vars)? == {status: 0, stdout: b"b\xa9\xc3a", stderr: ""}
+    assert tac_run(ctx, root, ["-r", "-s", ".."], input, vars)? == {status: 0, stdout: b"\xa9ba\xc3", stderr: ""}
+  }
+
+  let utf8 = tac_run(ctx, root, ["-r", "-s", "."], input, {LC_ALL: "C.UTF-8", LC_CTYPE: "C", LANG: "C"})?
+  assert utf8 == {status: 0, stdout: b"b\xc3\xa9a", stderr: ""}
 }
 
 test test_tac_regex_anchors_only_apply_at_expression_edges { |ctx|

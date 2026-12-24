@@ -184,11 +184,7 @@ fn parse_media_type(value: &str) -> Option<ParsedMediaType> {
         params.insert(name, value);
     }
     Some(ParsedMediaType {
-        mime: format!(
-            "{}/{}",
-            ty.to_ascii_lowercase(),
-            subtype.to_ascii_lowercase()
-        ),
+        mime: mime.to_ascii_lowercase(),
         params,
     })
 }

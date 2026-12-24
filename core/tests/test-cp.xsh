@@ -546,6 +546,25 @@ test test_cp_force_backup_same_named_source { |ctx|
   assert fs.stat(source)?.ino != fs.stat(fp"{source}~")?.ino
 }
 
+test test_cp_preserve_ignores_an_owner_only_root_may_set { |ctx|
+  if applet.current_euid() == 0 { test.skip("root may set any owner"); return }
+  let shared = fs.stat(p"/tmp", follow_symlinks: true)?
+  if shared.uid == applet.current_euid() { test.skip("/tmp belongs to this user"); return }
+  let root = test.temp_dir(ctx, name: "cp-foreign-owner")?
+  let copied = fp"{root}/copied"
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- --preserve=mode,ownership -r --no-dereference /etc/passwd $copied
+  let source = fs.stat(p"/etc/passwd")?
+  let meta = fs.stat(copied)?
+  assert meta.uid == applet.current_euid()
+  assert meta.mode.bit_and(0o7777) == source.mode.bit_and(0o777)
+  let parents = fp"{root}/parents"
+  parents.mkdir()
+  let file = fp"{root}/file"
+  file.write("contents")
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -p --parents $file $parents
+  assert fp"{parents}/{file.display().byte_slice(1)}".read_text()? == "contents"
+}
+
 test test_cp_parents_preserves_new_parent_modes { |ctx|
   let root = test.temp_dir(ctx, name: "cp-parents")?
   let source = fp"{root}/source"
@@ -588,6 +607,26 @@ test test_cp_parents_preserves_existing_parent_modes { |ctx|
   run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -p --parents $second $dest
   assert fs.stat(copied_p1)?.mode.bit_and(0o7777) == 0o755
   assert fs.stat(copied_p2)?.mode.bit_and(0o7777) == 0o711
+}
+
+# An ordinary user cannot give a file to root: the copy succeeds without the
+# owner, and a set-user-ID program must not become one that runs as its copier.
+test test_cp_preserve_drops_set_id_bits_when_the_owner_is_refused { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root may assign any owner") }
+  let sources = collect {
+    for path in [p"/usr/bin/su", p"/bin/su", p"/usr/bin/mount", p"/bin/mount"] {
+      if let Ok(meta) = fs.stat(path, follow_symlinks: true) {
+        yield path when meta.uid == 0 and meta.mode.bit_and(0o4004) == 0o4004
+      }
+    }
+  }
+  if sources.is_empty() { test.skip("needs a readable set-user-ID file owned by root") }
+  let source = sources[0]
+  let dest = fp"{test.temp_dir(ctx, name: "cp-refused-owner")?}/dest"
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -p $source $dest
+  let meta = fs.stat(dest)?
+  assert meta.uid == unix.id()?.euid
+  assert meta.mode.bit_and(0o7777) == fs.stat(source, follow_symlinks: true)?.mode.bit_and(0o777)
 }
 
 test test_cp_xattr_preservation_is_selected_and_binary { |ctx|
@@ -1029,4 +1068,63 @@ test test_cp_preserves_symlink_timestamp_before_followed_lookup { |ctx|
   let meta = fs.stat(uu.at(s, "target"))?
   assert meta.atime_ns == 1400000000123456789
   assert meta.mtime_ns == 1500000000987654321
+}
+
+test test_cp_parents_preserves_readable_parent_xattr { |ctx|
+  let root = test.temp_dir(ctx, name: "cp-parents-xattr")?
+  let source = fp"{root}/src"
+  let dest = fp"{root}/dst"
+  source.mkdir()
+  dest.mkdir()
+  fp"{source}/file".write("contents")
+  fs.xattr_set(source, "user.cp_parent", b"value")
+  let out = fp"{root}/out"
+  let err = fp"{root}/err"
+  let argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"--preserve=xattr", p"src/file", p"dst"]
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+  assert out.read_bytes()? == b"" and err.read_bytes()? == b""
+  assert fp"{dest}/src/file".read_text()? == "contents"
+  assert fs.xattr_get(fp"{dest}/src", "user.cp_parent")? == b"value"
+}
+
+test test_cp_parents_reports_required_parent_xattr_failure { |ctx|
+  let root = test.temp_dir(ctx, name: "cp-parents-xattr-error")?
+  let source = fp"{root}/src"
+  let dest = fp"{root}/dst"
+  source.mkdir()
+  dest.mkdir()
+  fp"{source}/file".write("contents")
+  fs.xattr_set(source, "user.cp_parent", b"value")
+  source.chmod(0o111)
+  defer source.chmod(0o700)
+  # Only exercise this failure on a host that actually refuses the xattr read
+  # while allowing the child file to be copied. No identity change is needed.
+  match fs.xattr_get(source, "user.cp_parent") {
+    Ok(_) => { test.skip("the filesystem permits reading extended attributes of a search-only directory"); return }
+    Err(failure) => { assert failure.errno == 13, failure.message }
+  }
+  assert fp"{source}/file".read_text()? == "contents"
+  let out = fp"{root}/out"
+  let err = fp"{root}/err"
+  let argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"--preserve=xattr", p"src/file", p"dst"]
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", out, err)
+  let status = process.run(plan)?
+  let copied = fp"{dest}/src"
+  defer copied.chmod(0o700)
+  assert status.exited_with(1), err.read_text()?
+  assert out.read_bytes()? == b""
+  assert err.read_text()? == "cp: setting attributes for 'dst/src': Permission denied\n"
+  assert fp"{copied}/file".read_text()? == "contents"
+
+  # Without required attributes the same readable child may be copied.
+  let plain = fp"{root}/plain"
+  plain.mkdir()
+  let plain_argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"src/file", p"plain"]
+  let plain_plan = process.command_argv(ctx.xsh_bin, plain_argv, root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(plain_plan)?.exited_with(0), err.read_text()?
+  let plain_parent = fp"{plain}/src"
+  defer plain_parent.chmod(0o700)
+  assert out.read_bytes()? == b"" and err.read_bytes()? == b""
+  assert fp"{plain_parent}/file".read_text()? == "contents"
 }
