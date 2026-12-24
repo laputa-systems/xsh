@@ -18,14 +18,8 @@ effect handlers, generational references and a query-based compiler. Approved, i
    they take 0.7% of test time.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
-4. **Trailing blocks on paper first.** Done 2026-12-23 and rejected. Three real programs were written
-   three ways: as they are, in the best XSH available today, and with a block passed to a library
-   function. Against today's best, blocks changed Buildlib's `tool_install.xsh` by +13 lines, Laputa's
-   `backup_quiesce.xsh` by 0 and the Boxes engine with its receipts by +17. Cleanup, transactions and
-   polling are only 3 to 4% of each program. A `return Ok(x)` inside a transaction block would roll
-   back silently. A library can already close the forgotten-cleanup case: keep `acquire` private and
-   export one function that takes a named callback and a context value. `defer` and `with` cover the
-   rest. Reopen only for a program where that form fails.
+4. **Trailing blocks on paper first.** Done and [rejected](rfc/trailing-blocks.md): three real
+   programs got no shorter with them.
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
