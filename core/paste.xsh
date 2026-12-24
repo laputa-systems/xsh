@@ -20,9 +20,10 @@ proc delimiter_encoding() [env] -> DelimiterEncoding {
   for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
     guard let value = env.get(name) else { continue }
     continue when value == ""
-    return SingleByte when value in ["C", "POSIX"]
-    return Gb18030 when "gb18030" in value.lower()
-    return Utf8
+    let locale = value.lower()
+    return Gb18030 when "gb18030" in locale
+    return Utf8 when "utf-8" in locale or "utf8" in locale
+    return SingleByte
   }
   SingleByte
 }
