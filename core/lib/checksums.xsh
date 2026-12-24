@@ -166,12 +166,26 @@ pure valid_base64(value: Str, digest_bytes: Int) -> Bool {
   body.translate("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/", "") == ""
 }
 
-pure escaped(name: Str) -> Str {
-  name.replace("\\", with: "\\\\").replace("\n", with: "\\n").replace("\r", with: "\\r")
+# Escape GNU checksum record separators without decoding Unix file-name bytes.
+pure escaped(name: Bytes) -> Bytes {
+  let pieces: List[Bytes] = collect {
+    var start = 0
+    for at in range(name.len()) {
+      let byte = name.byte_at(at) ?? 0
+      if byte in [10, 13, 92] {
+        yield name[start..at]
+        yield if byte == 10 { b"\\n" } else if byte == 13 { b"\\r" } else { b"\\\\" }
+        start = at + 1
+      }
+    }
+    yield name[start..]
+  }
+  bytes.concat(pieces)
 }
 
-pure needs_escape(name: Str) -> Bool {
-  name.find("\\") != null or name.find("\n") != null or name.find("\r") != null
+pure needs_escape(name: Bytes) -> Bool {
+  for byte in name { return true when byte in [10, 13, 92] }
+  false
 }
 
 pure unescape(name: Str) -> Str? {
@@ -191,6 +205,33 @@ pure unescape(name: Str) -> Str? {
     at += 1
   }
   result
+}
+
+# The same finite escape grammar is used when a name is not valid UTF-8.
+pure unescape_bytes(name: Bytes) -> Bytes? {
+  var start = 0
+  var at = 0
+  let pieces: List[Bytes] = collect {
+    while at < name.len() {
+      if name.byte_at(at) == 92 {
+        yield name[start..at]
+        at += 1
+        if name.byte_at(at) == 110 {
+          yield b"\n"
+        } else if name.byte_at(at) == 114 {
+          yield b"\r"
+        } else if name.byte_at(at) == 92 {
+          yield b"\\"
+        } else {
+          return null
+        }
+        start = at + 1
+      }
+      at += 1
+    }
+    yield name[start..]
+  }
+  bytes.concat(pieces)
 }
 
 pure last_separator(line: Str) -> Separator? {
@@ -438,7 +479,10 @@ pure parse_byte_line(original: Bytes, algorithm: Str, length: Int, infer: Bool, 
     guard let item = parsed else {
       return null
     }
-    return {...item, path: content[open + 1..separator.close], alternate_path: null}
+    let raw = content[open + 1..separator.close]
+    let name = if escape { unescape_bytes(raw) } else { raw }
+    guard let decoded = name else { return null }
+    return {...item, path: decoded, alternate_path: null}
   }
 
   let separator = byte_index(content, 32, 0) ?? -1
@@ -456,12 +500,14 @@ pure parse_byte_line(original: Bytes, algorithm: Str, length: Int, infer: Bool, 
   guard let item = parsed else {
     return null
   }
-  let alternate: Bytes? = if !alternate_format and marker == 32 and content.byte_at(name_start) != 42 { content[separator + 1..] } else if !alternate_format and marker == 42 { content[separator + 2..] } else { null }
-  {...item, path: content[name_start..], alternate_path: alternate}
-}
-
-proc digest(name: Str, algorithm: Str, length: Int) [fs, io] -> Result[Digest] {
-  if name == "-" { hash.digest_stdin(algorithm, length:) } else { hash.digest_file(fp"{name}", algorithm, length:) }
+  let raw = content[name_start..]
+  let name = if escape { unescape_bytes(raw) } else { raw }
+  guard let decoded = name else { return null }
+  var alternate: Bytes? = if !alternate_format and marker == 32 and content.byte_at(name_start) != 42 { content[separator + 1..] } else if !alternate_format and marker == 42 { content[separator + 2..] } else { null }
+  if escape {
+    if let value = alternate { alternate = unescape_bytes(value) }
+  }
+  {...item, path: decoded, alternate_path: alternate}
 }
 
 proc digest_path(name: Bytes, algorithm: Str, length: Int) [fs, io, error] -> Result[Digest] {
@@ -472,8 +518,8 @@ proc name_error_bytes(name: Bytes, failure: Error) [process, env] -> Unit {
   gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}")
 }
 
-proc numeric(name: Str, algorithm: Str) [fs, io] -> Result[Numeric] {
-  if name == "-" { hash.checksum_stdin(algorithm) } else { hash.checksum(fp"{name}", algorithm) }
+proc numeric(name: Bytes, algorithm: Str) [fs, io, error] -> Result[Numeric] {
+  if name == b"-" { hash.checksum_stdin(algorithm) } else { hash.checksum(name as Path, algorithm) }
 }
 
 pure raw_digest(hex: Str) -> Result[Bytes] {
@@ -488,9 +534,10 @@ pure raw_digest(hex: Str) -> Result[Bytes] {
   bytes.from_ints(values)
 }
 
-proc verify_list(source: Str, opts: Options, algorithm: Str, length: Int, infer: Bool) [fs, io, error, process, env] -> Bool {
-  let content = if source == "-" { io.stdin_bytes() } else { fp"{source}".read_bytes() }
-  let data = content ?? { |failure| gnu.name_error(source, failure); return false }
+proc verify_list(source: Bytes, opts: Options, algorithm: Str, length: Int, infer: Bool) [fs, io, error, process, env] -> Bool {
+  let content = if source == b"-" { io.stdin_bytes() } else { (source as Path).read_bytes() }
+  let data = content ?? { |failure| name_error_bytes(source, failure); return false }
+  let source_name = if let Ok(text) = source.utf8() { text } else { gnu.quote_bytes(source, always: false) }
   var malformed = 0
   var mismatched = 0
   var unreadable = 0
@@ -523,7 +570,7 @@ proc verify_list(source: Str, opts: Options, algorithm: Str, length: Int, infer:
     if entry == null {
       malformed += 1
       if opts.warn {
-        gnu.error(f"{source}: {line_number}: improperly formatted {malformed_label(line, previous_label)} checksum line")
+        gnu.error(f"{source_name}: {line_number}: improperly formatted {malformed_label(line, previous_label)} checksum line")
       }
       continue
     }
@@ -564,7 +611,7 @@ proc verify_list(source: Str, opts: Options, algorithm: Str, length: Int, infer:
     }
   }
   if valid == 0 {
-    gnu.error(f"{if source == "-" { "'standard input'" } else { source }}: no properly formatted checksum lines found")
+    gnu.error(f"{if source == b"-" { "'standard input'" } else { source_name }}: no properly formatted checksum lines found")
     return false
   }
   if !opts.status or opts.warn {
@@ -572,13 +619,15 @@ proc verify_list(source: Str, opts: Options, algorithm: Str, length: Int, infer:
     if unreadable > 0 { gnu.error(f"WARNING: {unreadable} listed {if unreadable == 1 { "file could" } else { "files could" }} not be read") }
     if mismatched > 0 { gnu.error(f"WARNING: {mismatched} computed {if mismatched == 1 { "checksum did" } else { "checksums did" }} NOT match") }
   }
-  if checked == 0 and unreadable == 0 { gnu.error(f"{if source == "-" { "'standard input'" } else { source }}: no file was verified") }
+  if checked == 0 and unreadable == 0 { gnu.error(f"{if source == b"-" { "'standard input'" } else { source_name }}: no file was verified") }
   checked > 0 and unreadable == 0 and mismatched == 0 and (!opts.strict or malformed == 0)
 }
 
 ## Parse conventional checksum options, hash files or stdin, and verify lists.
-export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs, io, error, process, env] -> Unit {
-  let parsed = cli.applet(argv, {
+export proc execute(argv: List[Bytes], default_algorithm: Str, cksum = false) [fs, io, error, process, env] -> Unit {
+  let prepared = gnu.prepare_arguments(argv)
+  let text_args = prepared.text
+  let parsed = cli.applet(text_args, {
     gnu: {status: 1},
     binary: {form: "-b --binary", default: false},
     text: {form: "-t --text", default: false},
@@ -606,7 +655,7 @@ export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs,
     gnu.error(diagnostic)
     exit 1
   }
-  opts = {...opts, warn: warning_mode(argv)}
+  opts = {...opts, warn: warning_mode(text_args)}
   if opts.help {
     let digest_help = if cksum { "\nDIGEST determines the digest algorithm and default output format:\n  - sysv:     (equivalent to sum -s)\n  - bsd:      (equivalent to sum -r)\n  - crc:      (equivalent to cksum)\n  - crc32b:   (only available through cksum)\n  - md5:      (equivalent to md5sum)\n  - sha1:     (equivalent to sha1sum)\n  - sha2:     (equivalent to sha{224,256,384,512}sum)\n  - sha3:     (only available through cksum)\n  - blake2b:  (equivalent to b2sum)\n  - sm3:      (only available through cksum)" } else { "" }
     gnu.help(f"Usage: {gnu.prog()} [OPTION]... [FILE]...\nPrint or check checksums. With no FILE, or when FILE is -, read standard input.\n  -b, --binary       read in binary mode\n  -c, --check        read checksums and verify files\n  -t, --text         read in text mode\n      --tag          create a BSD-style checksum\n  -z, --zero         end each output line with NUL\n      --quiet        omit OK when checking\n      --status       suppress check output\n      --strict       fail on malformed check lines\n  -w, --warn         warn about malformed check lines\n      --ignore-missing  ignore missing files when checking\n      --help         display this help\n      --version      display version{digest_help}")
@@ -616,8 +665,8 @@ export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs,
   if opts.debug and !cksum { gnu.error("unrecognized option '--debug'"); exit 1 }
   if !cksum and opts.algorithm != "" { gnu.usage_error("the --algorithm option is supported only by cksum") }
   if !cksum and (opts.untagged or opts.base64 or opts.raw) { gnu.usage_error("--untagged, --base64 and --raw are supported only by cksum") }
-  let binary = binary_mode(argv)
-  let tagged = tagged_mode(argv, cksum)
+  let binary = binary_mode(text_args)
+  let tagged = tagged_mode(text_args, cksum)
   var algorithm = if opts.algorithm == "" { default_algorithm } else { opts.algorithm }
   if algorithm not in ["bsd", "sysv", "crc", "crc32b", "md5", "sha1", "sha224", "sha256", "sha384", "sha512", "sha2", "sha3", "blake2b", "sm3", "blake3", "shake128", "shake256"] {
     gnu.error(f"invalid argument {gnu.quote(algorithm)} for '--algorithm'")
@@ -627,7 +676,7 @@ export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs,
     exit 1
   }
   var length = opts.length.parse_int() ?? -1
-  let length_given = has_length_option(argv)
+  let length_given = has_length_option(text_args)
   if algorithm == "sha2" or algorithm == "sha3" {
     if !length_given {
       if !opts.check { gnu.usage_error(f"--algorithm={algorithm} requires specifying --length 224, 256, 384, or 512") }
@@ -689,7 +738,7 @@ export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs,
     gnu.error("--check is not supported with --algorithm={bsd,sysv,crc,crc32b}")
     exit 1
   }
-  let files = if opts.files.is_empty() { ["-"] } else { opts.files }
+  let files = if opts.files.is_empty() { [b"-"] } else { [gnu.argument_bytes(name, prepared.raw) for name in opts.files] }
   if opts.raw and files.len() > 1 { gnu.usage_error("the --raw option is not supported with multiple files") }
   if opts.raw and opts.base64 { gnu.usage_error("--base64 and --raw are mutually exclusive") }
   if opts.debug and algorithm == "crc" and !opts.check { cpu_feature_debug() }
@@ -708,28 +757,29 @@ export proc execute(argv: List[Str], default_algorithm: Str, cksum = false) [fs,
             gnu.write_bytes(bytes.from_ints(octets)?)
             continue
           }
-          let suffix = if name == "-" and opts.files.is_empty() { "" } else { f" {name}" }
-          let ending = if opts.zero { "\0" } else { "\n" }
+          let suffix = if name == b"-" and opts.files.is_empty() { b"" } else { bytes.concat([b" ", name]) }
+          let ending = if opts.zero { b"\0" } else { b"\n" }
           let size = if algorithm == "bsd" { (value.size + 1023) / 1024 } else if algorithm == "sysv" { (value.size + 511) / 512 } else { value.size }
           let checksum = if algorithm == "bsd" { padded(value.checksum, 5, "0") } else { f"{value.checksum}" }
           let blocks = if algorithm == "bsd" { padded(size, 5, " ") } else { f"{size}" }
-          gnu.write_text(f"{checksum} {blocks}{suffix}{ending}")
+          gnu.write_bytes(bytes.concat([bytes.from_text(f"{checksum} {blocks}"), suffix, ending]))
         }
-        Err(failure) => { gnu.name_error(name, failure); failed = true }
+        Err(failure) => { name_error_bytes(name, failure); failed = true }
       }
     } else {
-      match digest(name, algorithm, length) {
+      match digest_path(name, algorithm, length) {
         Ok(value) => {
           if opts.raw { gnu.write_bytes(raw_digest(value.hex())?); continue }
           let text = if opts.base64 { value.base64() } else { value.hex() }
           let escape = !opts.zero and needs_escape(name)
           let shown = if escape { escaped(name) } else { name }
-          let prefix = if escape { "\\" } else { "" }
-          let ending = if opts.zero { "\0" } else { "\n" }
-          let output = if tagged { f"{prefix}{label(algorithm, length)} ({shown}) = {text}{ending}" } else { f"{prefix}{text} {if binary { "*" } else { " " }}{shown}{ending}" }
-          gnu.write_text(output)
+          let prefix = if escape { b"\\" } else { b"" }
+          let ending = if opts.zero { b"\0" } else { b"\n" }
+          let head = if tagged { bytes.from_text(f"{label(algorithm, length)} (") } else { bytes.from_text(f"{text} {if binary { "*" } else { " " }}") }
+          let tail = if tagged { bytes.from_text(f") = {text}") } else { b"" }
+          gnu.write_bytes(bytes.concat([prefix, head, shown, tail, ending]))
         }
-        Err(failure) => { gnu.name_error(name, failure); failed = true }
+        Err(failure) => { name_error_bytes(name, failure); failed = true }
       }
     }
   }
