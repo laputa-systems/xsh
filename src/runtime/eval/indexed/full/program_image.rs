@@ -2212,7 +2212,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
     })
 }
 
-pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG07";
+pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG08";
 const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD07";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
@@ -2290,8 +2290,6 @@ pub(in crate::runtime::eval) struct ImageSignatureCli {
 
 #[derive(Clone, Debug)]
 pub(in crate::runtime::eval) struct ImageRunState {
-    pub(in crate::runtime::eval) tag_variants: Vec<(Name, usize)>,
-    pub(in crate::runtime::eval) error_families: Vec<Name>,
     pub(in crate::runtime::eval) signature_cli: Option<ImageSignatureCli>,
     pub(in crate::runtime::eval) byte_arguments: bool,
     pub(in crate::runtime::eval) auto_main_required: bool,
@@ -2305,7 +2303,7 @@ image_enums! {
 image_structs! {
     ScriptDriver { main_declaration, tail }
     ImageSignatureCli { commands, functions, statements, preparation }
-    ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
+    ImageRunState { signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
 
 pub(crate) struct ModuleImageLayout {

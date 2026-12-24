@@ -592,49 +592,18 @@ pub fn probe_compact_lower_constructed_bodies(
 pub fn probe_compact_runtime_declarations(
     declarations: &CompactDeclOutput,
 ) -> CompactRuntimeDeclProbeOutput {
-    let tag_arities = compact_runtime_tag_arities(declarations);
-    let (error_families, error_variants, error_fields, error_facets) =
-        compact_runtime_error_families(declarations);
+    let variants = || declarations.error_families_by_name.values().flat_map(|family| family.variants.values());
     CompactRuntimeDeclProbeOutput {
         type_defs: declarations.types.len(),
-        tag_arities: tag_arities.len(),
-        error_families: error_families.len(),
-        error_variants,
-        error_fields,
-        error_facets,
+        tag_arities: declarations.tag_variants_by_name.len(),
+        error_families: declarations.error_families_by_name.len(),
+        error_variants: variants().count(),
+        error_fields: variants().map(|variant| variant.fields.len()).sum(),
+        error_facets: variants().map(|variant| variant.facets.len()).sum(),
         procs: declarations.procs.len(),
         pures: declarations.pures.len(),
         streams: declarations.streams.len(),
     }
-}
-
-fn compact_runtime_tag_arities(declarations: &CompactDeclOutput) -> FxHashMap<Name, usize> {
-    declarations
-        .tag_variants_by_name
-        .iter()
-        .map(|(name, variant)| (*name, variant.field_count))
-        .collect()
-}
-
-fn compact_runtime_error_families(
-    declarations: &CompactDeclOutput,
-) -> (FxHashMap<Name, RuntimeErrorFamily>, usize, usize, usize) {
-    let mut error_variants = 0usize;
-    let mut error_fields = 0usize;
-    let mut error_facets = 0usize;
-    let error_families = declarations
-        .error_families_by_name
-        .iter()
-        .map(|(name, family)| {
-            for variant in family.variants.values() {
-                error_variants += 1;
-                error_fields += variant.fields.len();
-                error_facets += variant.facets.len();
-            }
-            (*name, RuntimeErrorFamily {})
-        })
-        .collect();
-    (error_families, error_variants, error_fields, error_facets)
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -876,9 +845,6 @@ impl Drop for BindingNamespaceLease {
         }
     }
 }
-
-#[derive(Clone, Debug)]
-pub(super) struct RuntimeErrorFamily {}
 
 #[derive(Clone, Debug)]
 struct RegisteredSignalHook {
@@ -4014,8 +3980,6 @@ pub struct Evaluator {
     root_refresh_pending: bool,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
     module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
@@ -4441,8 +4405,6 @@ struct LoweredSharedState {
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
     module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
@@ -4803,8 +4765,6 @@ impl Evaluator {
             root_refresh_pending: false,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
             lowered_slot_pool: Vec::new(),
-            tag_variants: FxHashMap::default(),
-            error_families: FxHashMap::default(),
             module_value_cache: Arc::new(FxHashMap::default()),
             function_modules: Arc::new(FxHashMap::default()),
             qualified_function_modules: Arc::new(FxHashMap::default()),
@@ -5317,8 +5277,6 @@ impl Evaluator {
             module_export_signatures: self.module_export_signatures.clone(),
             indexed_program: self.indexed_program.clone(),
             indexed_dynamic_functions: self.indexed_dynamic_functions.clone(),
-            tag_variants: self.tag_variants.clone(),
-            error_families: self.error_families.clone(),
             module_value_cache: self.module_value_cache.clone(),
             function_modules: self.function_modules.clone(),
             qualified_function_modules: self.qualified_function_modules.clone(),
@@ -5367,8 +5325,6 @@ impl Evaluator {
             root_refresh_pending: false,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
             lowered_slot_pool: Vec::new(),
-            tag_variants: shared.tag_variants.clone(),
-            error_families: shared.error_families.clone(),
             module_value_cache: shared.module_value_cache.clone(),
             function_modules: shared.function_modules.clone(),
             qualified_function_modules: shared.qualified_function_modules.clone(),
@@ -6563,7 +6519,6 @@ impl Evaluator {
             )
             .expect("embedded module lowers");
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-            evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::new(program));
             let namespace = Name::intern(crate::stdlib::namespace_text(module.identity));
             let name = Name::intern(function);
@@ -6710,7 +6665,6 @@ impl Evaluator {
         {
             self.expose_byte_script_arguments()?;
         }
-        self.install_compact_runtime_declarations(&declarations);
         let entry_source_id = source_id;
         let source_id = program.source_text_source_id().unwrap_or(source_id);
         let Some(source) = self.sources.get(source_id).map(|source| source.text()) else {
@@ -8133,12 +8087,6 @@ impl Evaluator {
         Ok(())
     }
 
-    fn install_compact_runtime_declarations(&mut self, declarations: &CompactDeclOutput) {
-        self.tag_variants
-            .extend(compact_runtime_tag_arities(declarations));
-        let (error_families, _, _, _) = compact_runtime_error_families(declarations);
-        self.error_families.extend(error_families);
-    }
 }
 
 impl Evaluator {
@@ -11241,7 +11189,6 @@ mod capture_transfer_tests {
         let name = parsed.arena.symbol_owner().with_current(|| Name::intern("outer"));
         let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let namespace = u64::MAX;
         let lease = evaluator.retain_binding_namespace(namespace);
@@ -11356,7 +11303,6 @@ mod capture_transfer_tests {
         )
         .expect("stream function lowers");
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let owner_scope = evaluator.enter_owned_host_scope();
         (
@@ -11872,7 +11818,6 @@ assert total > 0\n";
             );
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
                 .with_coverage_tracing();
-            evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::clone(&program));
             for step in 0..program.driver_step_count().unwrap() {
                 evaluator

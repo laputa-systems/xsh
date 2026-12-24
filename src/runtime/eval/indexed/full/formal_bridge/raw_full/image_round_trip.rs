@@ -1124,7 +1124,7 @@ fn an_image_that_runs_a_generic_main_automatically_is_not_installed() {
         let program = entry.evaluator.indexed_program.as_ref().unwrap();
         let main = program.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc).unwrap().expect("main is lowered");
         assert!(program.function_requires_invocation(main.index).unwrap(), "main is generic");
-        let state = ImageRunState { tag_variants: Vec::new(), error_families: Vec::new(), signature_cli: None, byte_arguments: false, auto_main_required: true, skip_final_main: false };
+        let state = ImageRunState { signature_cli: None, byte_arguments: false, auto_main_required: true, skip_final_main: false };
         let image = encode_image(program, &state).unwrap().bytes;
         let sources = Arc::new(load_entry(&path).sources);
         let (mut program, state) = decode_image(&image, Arc::clone(&sources), &source_digests(&sources)).unwrap();

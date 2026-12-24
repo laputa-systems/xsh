@@ -449,6 +449,15 @@ impl CheckedDynamicRoot {
 }
 
 impl SharedModuleRecords {
+    /// A copy whose checks publish nothing to the workspace.
+    pub(crate) fn detached(&self) -> Self {
+        let records = self.records.lock().expect("module record cache poisoned").clone();
+        Self { records: Arc::new(Mutex::new(records)), prefix: self.prefix.clone() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize { self.records.lock().expect("module record cache poisoned").len() }
+
     /// The loader resumes this exact arena when adding the next dynamic root.
     /// In-flight checks retain the index for the prefix they were parsed with.
     pub(crate) fn retain_arena_prefix(&mut self, program: &ArenaProgram) {

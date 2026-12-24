@@ -1451,7 +1451,7 @@ fn module_load_failure(
 struct ModuleSearchContext {
     roots: Arc<[PathBuf]>,
     byte_script_arguments: bool,
-    importer_directory: Option<PathBuf>,
+    importer_directory: Option<crate::loader::FileIdentity>,
     working_directory: Option<PathBuf>,
     module_path: Option<OsString>,
 }
@@ -1459,13 +1459,14 @@ struct ModuleSearchContext {
 impl ModuleSearchContext {
     fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
         Self {
-            roots, byte_script_arguments, importer_directory: operand.resolved_path().parent().and_then(|directory| directory.canonicalize().ok()),
+            roots, byte_script_arguments, importer_directory: operand.directory(),
             working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
         }
     }
 }
 
 struct PreparedDynamicModule {
+    file: Option<crate::loader::FileIdentity>,
     search: ModuleSearchContext,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
@@ -1506,6 +1507,19 @@ fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
 fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>> {
     static WORKSPACES: std::sync::OnceLock<std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>>> = std::sync::OnceLock::new();
     WORKSPACES.get_or_init(Default::default)
+}
+
+/// The key of a loaded module: the path of the module already loaded from this
+/// file, whatever its spelling, or else the exact bytes of the resolved path.
+fn dynamic_module_key(operand: &crate::loader::EntryOperand<'_>) -> OsString {
+    let path = operand.resolved_path().as_os_str();
+    let modules = prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same_file = |module: &PreparedDynamicModule| module.file.is_some() && module.file == operand.file();
+    if modules.get(path).is_some_and(|module| same_file(module)) {
+        return path.to_os_string();
+    }
+    modules.iter().find(|(spelling, module)| same_file(module) && operand.is_spelled(Path::new(spelling)))
+        .map_or_else(|| path.to_os_string(), |(spelling, _)| spelling.clone())
 }
 
 fn lookup_prepared_dynamic_module(
@@ -1555,7 +1569,7 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_path;
 
-    let key = operand.resolved_path().to_string_lossy();
+    let key = crate::loader::path_key(operand.resolved_path());
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
@@ -1622,7 +1636,7 @@ fn prepare_dynamic_module(
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
         let mut parsed = parsed;
-        parsed.arena.root_nominal_namespace = Some(Name::intern(key.as_ref()));
+        parsed.arena.root_nominal_namespace = Some(Name::intern(&key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
@@ -1658,7 +1672,7 @@ fn prepare_dynamic_module(
         if image.is_some() {
             lookup = Lookup::Rejected;
         }
-        let check = |profile: &mut Option<Box<ProfileState>>| {
+        let check = |records: &crate::sema::check::SharedModuleRecords, profile: &mut Option<Box<ProfileState>>| {
             let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
                 let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
                 let contracts = checked.declarations().functions.values().filter_map(|declaration| {
@@ -1702,7 +1716,7 @@ fn prepare_dynamic_module(
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                let (checked, contracts) = check(profile)?;
+                let (checked, contracts) = check(&records, profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
@@ -1723,7 +1737,8 @@ fn prepare_dynamic_module(
                     (name, super::ModuleExportSignature { kind, sig })
                 }).collect::<Vec<_>>();
                 if module_interface_oracle() {
-                    let (checked, contracts) = check(&mut None)?;
+                    let (checked, contracts) = check(&records.detached(), &mut None)
+                        .unwrap_or_else(|error| panic!("module `{display_path}`: the checker refuses a module its image runs: {error:?}"));
                     let declarations = checked.into_runtime_declarations();
                     let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
                     fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
@@ -1770,7 +1785,7 @@ fn prepare_dynamic_module(
             None => {
                 let (checked, contracts) = match refused_check {
                     Some(checked) => checked,
-                    None => check(profile)?,
+                    None => check(&records, profile)?,
                 };
                 let mut declarations = checked.into_compact();
                 declarations.loaded_with_byte_arguments = byte_script_arguments;
@@ -1843,6 +1858,7 @@ fn prepare_dynamic_module(
         let harvest = child.lowered_shared_state();
         units.record();
         Ok(PreparedDynamicModule {
+            file: operand.file(),
             local_schemes: local_schemes.into_iter().collect(),
             checked_contracts: checked_contracts.into_iter().collect(),
             search,
@@ -8791,9 +8807,8 @@ impl Evaluator {
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        // A lossy diagnostic spelling is not an identity. Preserve the exact
-        // resolved path bytes (including the original spelling on fallback).
-        let key = operand.resolved_path().as_os_str();
+        let key = dynamic_module_key(operand);
+        let key = key.as_os_str();
         let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
         let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
@@ -10461,6 +10476,24 @@ export let tuned = tune
         assert_same_interface("warm", &warm, &cold);
         forget_workspace(&roots);
         warm
+    }
+
+    #[test]
+    fn the_interface_oracle_leaves_the_workspace_as_a_checkless_hit_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let records = || dynamic_workspaces().lock().unwrap()[&roots].module_records().len();
+            drop(prepare(&plugin, &roots, &cache));
+            assert!(records() > 0, "a checked preparation publishes its imports");
+            forget_workspace(&roots);
+            let hits = checkless_hits();
+            drop(prepare(&plugin, &roots, &cache));
+            assert_eq!(checkless_hits(), hits + 1);
+            assert_eq!(records(), 0, "the oracle published records a production hit never checks");
+            forget_workspace(&roots);
+        });
     }
 
     #[test]

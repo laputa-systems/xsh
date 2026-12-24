@@ -2029,11 +2029,8 @@ fn assert_forged_entry_misses(label: &str, script: &Path, cache: &Path, forge: i
 
 fn script_tail_offset(bytes: &[u8]) -> usize {
     let end = envelope(bytes).payload.end;
-    let word = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().unwrap()) as usize;
     assert_eq!(bytes[end - 4], 0, "the image carries no command line");
-    let families = (0..64).map(|count| end - 8 - 4 * count).find(|&at| word(at) == (end - 8 - at) / 4).expect("the error family table");
-    assert_eq!(word(families - 4), 0, "the image declares no tags");
-    families - 5
+    end - 5
 }
 
 #[test]
@@ -2079,9 +2076,14 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
         "##! Counted.\n\nproc bump() [fs, error] -> Result[Int] {{\n  let file = p{count:?}\n  let count = if file.exists() {{ file.read_text()? as Int }} else {{ 0 }}\n  file.write(f\"{{count + 1}}\")?\n  Ok(count + 1)\n}}\n\n## Times initialized.\nexport let value: Int = bump()?\n",
     ));
     std::os::unix::fs::symlink(root.join("counted.xsh"), root.join("alias.xsh")).expect("link the module");
+    // Two names of one file, as a case-folding file system resolves them.
+    std::fs::hard_link(root.join("counted.xsh"), root.join("Counted.xsh")).or_else(|error| match error.kind() {
+        std::io::ErrorKind::AlreadyExists => Ok(()),
+        _ => Err(error),
+    }).expect("name the module twice");
     std::fs::create_dir(root.join("nested")).expect("create a nested directory");
     let loader = fixture.script("spellings.xsh", &format!(
-        "type Counted = module {{ export let value: Int }}\nfor file in [p\"{0}/counted.xsh\", p\"{0}/./counted.xsh\", p\"{0}/alias.xsh\", p\"{0}/nested/../counted.xsh\", p\"{0}/counted.xsh\"] {{\n  print module.load(file)?.require(Counted)?.value\n}}\n",
+        "type Counted = module {{ export let value: Int }}\nfor file in [p\"{0}/counted.xsh\", p\"{0}/./counted.xsh\", p\"{0}/alias.xsh\", p\"{0}/Counted.xsh\", p\"{0}/nested/../counted.xsh\", p\"{0}/counted.xsh\"] {{\n  print module.load(file)?.require(Counted)?.value\n}}\n",
         root.display(),
     ));
     let cache = fixture.cache("spellings");
@@ -2089,7 +2091,7 @@ fn prepared_cache_initializes_a_module_once_under_every_spelling() {
     for (label, setting) in [("off", None), ("cold", Some(&cache)), ("warm", Some(&cache))] {
         let _ = std::fs::remove_file(&count);
         let run = xsh(&loader, &[], setting.map(PathBuf::as_path));
-        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n1\n1\n1\n", "{label}: the module initialized more than once: {run:?}");
+        assert_eq!(String::from_utf8_lossy(&run.stdout), "1\n1\n1\n1\n1\n1\n", "{label}: the module initialized more than once: {run:?}");
         assert!(run.status.success(), "{label}: {run:?}");
         match label {
             "cold" => stored = module_images(&cache),

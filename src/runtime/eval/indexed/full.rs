@@ -63251,7 +63251,6 @@ let rejected = captured(stopped)
 
         let program = Arc::new(program);
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::clone(&program));
         for index in 0..program.driver_step_count().unwrap() {
             evaluator

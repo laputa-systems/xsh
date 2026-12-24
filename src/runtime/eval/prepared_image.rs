@@ -2,7 +2,7 @@ use super::indexed::full::program_image::{
     self, ImageCliPreparation, ImageRunState, ImageSignatureCli,
 };
 use super::indexed::full::{PreparedInvocationBindings, VerifiedProgram};
-use super::{CliPreparationScope, CompactIndexedRunPlan, Evaluator, RuntimeErrorFamily, SignatureCliRunPlan};
+use super::{CliPreparationScope, CompactIndexedRunPlan, Evaluator, SignatureCliRunPlan};
 use crate::source::SourceMap;
 use super::{CompactIndexedDriverStepPlan, compact_main_functions_lowered, zero_span};
 use std::sync::Arc;
@@ -131,10 +131,6 @@ impl Evaluator {
         if !matches!(&plan.compact_auto_main_invocation, Ok(bindings) if *bindings == PreparedInvocationBindings::default()) {
             return None;
         }
-        let mut tag_variants = self.tag_variants.iter().map(|(name, arity)| (*name, *arity)).collect::<Vec<_>>();
-        tag_variants.sort_unstable();
-        let mut error_families = self.error_families.keys().copied().collect::<Vec<_>>();
-        error_families.sort_unstable();
         let signature_cli = plan.signature_cli.as_ref().map(|cli| ImageSignatureCli {
             commands: cli.commands.clone(),
             functions: cli.functions.clone(),
@@ -145,7 +141,7 @@ impl Evaluator {
             },
         });
         Some(ImageRunState {
-            tag_variants, error_families, signature_cli, byte_arguments,
+            signature_cli, byte_arguments,
             auto_main_required: plan.auto_main_required,
             skip_final_main: plan.statements.last().is_some_and(|step| step.skip_auto_main),
         })
@@ -180,8 +176,6 @@ impl Evaluator {
         if state.byte_arguments && !self.interactive {
             self.expose_byte_script_arguments().ok()?;
         }
-        self.tag_variants.extend(state.tag_variants);
-        self.error_families.extend(state.error_families.into_iter().map(|name| (name, RuntimeErrorFamily {})));
         let count = program.driver_step_count().ok()?;
         let statements = (0..count).map(|index| {
             Some(CompactIndexedDriverStepPlan {
