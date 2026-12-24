@@ -34,6 +34,7 @@ export const PAIRS = [
   Pair(name: "import-constrained", a_label: "local generic record helper", b_label: "imported generic record helper"),
   Pair(name: "at-limit", a_label: "inline sum", b_label: "helper at the scalar plan limit"),
   Pair(name: "above-limit", a_label: "inline sum", b_label: "helper above the scalar plan limit"),
+  Pair(name: "bytes", a_label: "byte_at per byte", b_label: "one-byte bytes.unpack_signed per byte"),
 ]
 
 ## The live operational contexts a pair can run inside.
@@ -45,7 +46,7 @@ export const FIXTURES = "dev/performance/abstraction"
 ## The command-line usage of `dev/performance/cli/abstraction.xsh`.
 export const USAGE = """usage: abstraction.xsh [-h] [--repeats REPEATS] [--size SIZE] [--xsh XSH]
                        [--xsht XSHT] [--json JSON]
-                       [--case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit}]
+                       [--case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit,bytes}]
                        [--window-lock WINDOW_LOCK] [--routes]
                        [--context {none,hook,deadline,child}] [--instructions]
 """
@@ -53,7 +54,7 @@ export const USAGE = """usage: abstraction.xsh [-h] [--repeats REPEATS] [--size 
 ## The help text of `dev/performance/cli/abstraction.xsh`.
 export const HELP = """usage: abstraction.xsh [-h] [--repeats REPEATS] [--size SIZE] [--xsh XSH]
                        [--xsht XSHT] [--json JSON]
-                       [--case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit}]
+                       [--case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit,bytes}]
                        [--window-lock WINDOW_LOCK] [--routes]
                        [--context {none,hook,deadline,child}] [--instructions]
 
@@ -66,7 +67,7 @@ options:
   --xsh XSH
   --xsht XSHT
   --json JSON
-  --case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit}
+  --case {inline,import,generic,callable,bindings,pipeline,record,stage,local-return,branch,boolean,record-return,nested,higher-order,constrained,import-constrained,at-limit,above-limit,bytes}
   --window-lock WINDOW_LOCK
   --routes              record observed helper routes with xsht profile
   --context {none,hook,deadline,child}
@@ -78,7 +79,7 @@ options:
 const PAIR_NAMES = [
   "inline", "import", "generic", "callable", "bindings", "pipeline", "record", "stage", "local-return",
   "branch", "boolean", "record-return", "nested", "higher-order", "constrained", "import-constrained",
-  "at-limit", "above-limit",
+  "at-limit", "above-limit", "bytes",
 ]
 
 const FLAGS = [
@@ -220,6 +221,7 @@ export proc expected_output(name: Str, size: Int) [error] -> Result[Str, Error] 
     "at-limit" => 16 * size * (size - 1) / 2
     "above-limit" => 17 * size * (size - 1) / 2
     "stage" => size * (size + 1) / 2
+    "bytes" => 10 * (size / 4) + size % 4 * (size % 4 + 1) / 2
     "pipeline" => size * size - 3 * ((size + 1) / 3) * ((size + 1) / 3)
     else => size * size
   }

@@ -509,7 +509,7 @@ impl Evaluator {
             return Err(RuntimeError::new("indexed-ir", "generic callable has no checked invocation instance").with_span(span));
         }
         let empty = PreparedInvocationBindings::default();
-        target.program.invocation_callable_type(target.function, target.invocation.unwrap_or(&empty))
+        target.program.invocation_ground_type(target.function, target.invocation.unwrap_or(&empty))
             .map(Some).map_err(|error| super::indexed_run::indexed_error(error, span))
     }
 

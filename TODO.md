@@ -11,35 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-631 · P2 · Command execution has no native child identity policy
-
-- **Area:** Process execution · Laputa xinit
-- **Where:** `Command`, `process.command_argv`, `process.run`, `process.spawn`, `unix.exec`, and the process-group/logging/notify spawn variants; `core/su.xsh` and `unix.set_credentials` are existing identity primitives.
-- **Problem:** Laputa service modules cannot express the equivalent of OpenRC's command_user on the command itself. They invoke a separate su applet or a launcher. Changing the supervisor's own identity is not an option.
-- **Recommendation:** Design one typed, opt-in child credential policy for Command, shared by the supported launch paths. Reuse existing account/group lookup and credential mechanics; keep name resolution and service defaults in ordinary XSH where possible. Define primary and supplementary groups, environment/cwd behavior, failure reporting and unsupported-platform behavior explicitly. Do not change ambient defaults or silently run as the caller when a requested identity cannot be applied.
-- **Acceptance:** In isolated Linux fixtures, assert the requested real/effective/saved IDs and supplementary groups, unchanged parent credentials, explicit failure for invalid identities, preserved argv/env/cwd and exit/signal behavior, and compatibility with process-group/log/notify spawning. Prove the existing su and default command behavior unchanged. Document platform limits and coordinate adoption with LAP-177.
-- **Fix with:** architect, os-boundaries
-- **Effort:** M
-
-### XSH-632 · P3 · PID1 event waiting cannot observe readiness descriptors directly
-
-- **Area:** Unix process events · Laputa xinit
-- **Where:** `unix.wait_pid1_event` and the process-group notification-fd spawn path; Laputa `xinit/docs/SUPERVISION.md`.
-- **Problem:** xinit's notify readiness uses a 100 ms polling cadence because the wait primitive cannot return events for a set of readiness descriptors alongside child exits, control wakeups, signals and deadlines.
-- **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
-- **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
-### XSH-627 · P1 · An HTTP/2 peer that stops reading can crash XSH
-
-- **Area:** Networking, dependencies
-- **Where:** `laputa-h2-futures-lite` 0.4.20-beta.2 (`proto/ping_pong.rs:100`, and the same assertion in `settings.rs:84`), pinned in `Cargo.toml`; `net.request` uses it, and so do the HTTP/2 connections (`TcpConnection.http2_client`, `http2_server`)
-- **Problem:** When the peer stops reading and our output stalls, two PINGs hit an assertion in the engine. Release builds abort on a panic, so a remote peer can end the process. Reproduced with the HTTP/2 connections, which are on master. The SETTINGS assertion and `net.request` were read, not run.
-- **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
 
 - **Area:** Release, binary size
@@ -56,33 +27,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** After a clean build (298 jobs), the bundled lean4lean paranoid check of all 35,093 project declarations ran past its 1,620-second cap on one 4-CPU Lean slot and was terminated. Several decode certificates take 1-4.5 s each in lean4lean (`actual_scoped_facts_are_checked` 4.0 s, `scoped_fixture_accepted` 4.6 s). The plan requires every production proof root to pass a separate fresh kernel recheck, and G10 runs it over the whole root import, so the fixed gate cannot pass as the project grows. An exceeded cap is inconclusive evidence, not a pass.
 - **Recommendation:** Recheck each closed root's import closure (`leanchecker --fresh <module>`) as the per-closure gate. Size the whole-project paranoid run from a measured baseline: give it its own budget within the plan's 45-minute clean-room cap, or run the paranoid kernel with more threads in a dedicated slot. Record the measured time per run, and treat certificate-heavy modules as the first optimization target.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-188 · P2 · Reprofile remaining dynamic imported-unit preparation
-
-- **Area:** Runtime modules, performance
-- **Where:** `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Historical measurements below predate eligible unit linking. Distinct `module.load` preparations reused unchanged imports' parsed and checked forms but still lowered each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
-- **Recommendation:** Current units share eligible stateless import code once per workspace/process even with persistent cache off; the old blanket repeated-closure diagnosis is historical. Exact current Laputa catalog on fefd5975 loaded 99 recipes, default/forced identical; six repeated requests yielded three preparations with cache off. Historic 126 eligible edges link. Stateful, generic, escaping callable, stream/resource and contract-incompatible closures deliberately fall back. Reprofile actual remaining fallback costs and avoid altering cache identity or proof/admission assumptions without separately qualified work.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
-
-- **Area:** Runtime modules, language contract
-- **Where:** `module.load`, `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; docs/SPEC.md module loading
-- **Problem:** Recipe preparation is 58% of the Laputa catalog's instructions and about 42% of the world plan's. Laputa loads many recipe modules to read their metadata without calling most of their functions, but each load lowers and verifies every reachable function. `perf/neon-s4a-lazy-module` (`6d6975aa5`) lowered functions on first use: catalog -18.6%, world plan -12.5% instructions. It also moved build failures of deferred functions from a catchable `module.load` error to an uncatchable first-call failure. Exact detection at load time costs the whole win.
-- **Recommendation:** Keep the current error contract (owner, 2026-12-05): every build failure of a loaded module stays a catchable `module.load` error, reported at load time. Operational tools such as usr sync depend on precise failure handling and recovery. The lazy-module branch is rejected as designed, and no deferred or data-only preparation mode that moves failure timing is authorized. Reduce repeated preparation through the prepared-program cache, extended to `module.load` preparations, and exact reuse of checked, lowered and verified imports instead. Deferred lowering is acceptable only if a cheap load-time check reports exactly the same failures with the same text.
-- **Fix with:** make-it-fast
-- **Effort:** L
-
-### XSH-273 · P2 · Scalar and inline routes differ from frames in tracebacks, method observation and block scope
-
-- **Area:** Runtime, evaluator, observation
-- **Where:** `src/runtime/eval/indexed/full/scalar_calls.rs` (nested-call markers, `statement_spans`, `StrTrim`); `single_value_block_tail` in `src/runtime/eval/lowered_run/indexed_run/operands.rs` and the value-block shortcut in `explicit_run.rs`
-- **Problem:** From the review of the effect replay fix (`0508484b3`; `.work/evidence/review-lane64-astra.md`), each read against the code, none yet run except where noted. A failure inside a scalar callee inlined into its caller loses the callee's traceback frame. `StrTrim` on the scalar route emits no method trace events and no profiler site. A single-expression value block whose tail acquires a resource and discards the handle (`{ (fs.lock(path, nonblocking: true) is Ok(_)) }`) runs without its block scope, so the resource lives until the enclosing procedure exits; forced frames release it at the block. A method receiver taken out of a local slot is not put back when dispatch fails after the take. A direct scalar call checks room for one call frame, so at the call depth limit a helper that inlines or forwards to another (`outer` calling `leaf` at depth 99,999, `.work/evidence/scalar-route/call-depth-boundary.xsh`) returns its value where forced frames report `stack-overflow`; run and confirmed. The review of the memoized preflight (`.work/evidence/review-lane64b-gemini.md`) lists the tests these routes still lack: a module loaded under the other argument kind with an inline `trim` child after an effectful sibling, typed integer stages at `i64` overflow and with `Bool` or `Status` items, and a profiled `trim` helper. Unproven: the decoder marks an `ExprResultFallback` with a wrapper site in place when both operands are, so an image whose right operand is not the scheduled value block the compiler always emits would evaluate `Result[T]? ?? fallback` without its wrapper mode (`.work/evidence/review-lane58c-gemini.md`, finding 2); three attempts to build such a program were each refused by the verifier (generic declaration disagreement, a child referenced twice, an instruction not owned by the body), so it may be unreachable. The coverage item (hits recorded ahead of execution on the prepared scalar route) was fixed by lane 79 in `8041e2f60` (`scalar_plan_coverage_stops_at_the_failing_statement`, `crates/xsht/tests/fixtures/coverage/routes.xsh`).
-- **Recommendation:** Reproduce each with a default-against-forced-frames test first. Then: keep nested-call markers for error unwinding, record coverage as statements run, route observed runs to dispatch that emits the events, keep the block scope whenever the tail can acquire a scoped resource, and restore a taken receiver on dispatch failure.
-- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
@@ -103,12 +47,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
+### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
-- **Where:** `src/runtime/eval/indexed/full/program_image.rs` (`decode_verified_image`, `decode_verified_module_image`), `src/runtime/eval/lowered_run.rs` (`module.load`), `src/runtime/eval/lowered_run/units.rs` (unit images), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** Stages 0-2 landed in `cd3102f` (PR #263): entry images now run a structural verifier on every hit and trust a persisted, bounds-checked semantic proof. Module and unit images still run the full verifier on every hit, where a warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)).
-- **Recommendation:** Stage 3: the same promote-on-first-hit proof for `module.load` and unit images, with module and unit oracle sweeps cold and warm, after settling the RFC's open question 6 (`derived_ground_contract` binding). Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
+- **Where:** `src/runtime/eval/indexed/full/program_image.rs` (image decode), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** Stages 0-3 of the [RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md) landed: an entry, module or unit image runs the full verifier on its first hit, and every later hit runs the structural verifier and trusts the persisted proof. The full verifier's own cost remains for a cold preparation and a first hit, and decode is now most of a later hit.
+- **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -126,19 +70,10 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Runtime · calls
 - **Where:** the frame machine in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs` (`push_call_in_owner`, `close_call`, result delivery; `run_leaf` for bodies that need no scheduler); `FullProgram::leaf_row` in `src/runtime/eval/indexed/full.rs`; prepared call sites in `src/runtime/eval/indexed/full/static_calls.rs`; regression check `calls_and_record_constructions_allocate_only_their_values` in `tests/runtime/collections.rs`
 - **Problem:** A function whose whole body runs in place on statement rows (`let`, assignment, `if`, `match` and `return` over in-place operands, no call or loop) now runs in one step with a frame that never reaches the scheduler. Guest instructions per iteration (callgrind, profiling profile, x86_64, N=20000 minus N=0) before and after: scalar 1,279 to 1,309; `pure f(m: Map[Any])` 7,634 to 4,973; `proc f(n) -> Result[Int]` with `?` 12,632 to 6,758; the same proc through a local binding 15,271 to 12,164, by name with the result kept 16,909 to 9,326, through a record field 22,227 to 19,860 (measured at #1197). A leaf call inside a larger expression (`total += f(x)?.len()`, `f(x) + 1`, `f(x).field`) now runs in place too when it is the expression's only call: `greet(call)?.len()` 14,462 to 9,311. A record constructor is now one in-place value, and its check answers a record that holds its type's own fields without searching them: five fields with two defaults 13,376 to 7,617, five fields 8,606 to 8,196, a three-field record 6,462 to 6,238. A `let` or `return` of a tree of operands now keeps its body a leaf, so a guard that returns `Err(error.failure(...))` costs 7,565 where it cost 11,325, `if` and `else` that give `Err` and `Ok` 7,627 (11,387), and a body that returns `bytes.unpack_le(d, 1, i)?` in `Ok` 9,702 (17,996). The target of three scalar calls (3,850) is unmet by all of them. A callee that calls or loops still pays the full frame, and a call through a value is resolved, checked and delivered on frames before its body runs.
-- **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
+- **Measured (release build of 2a979eba1, `instructions:u`, busy host, 20,000 calls, loop cost subtracted):** scalar about 120; `proc leaf(n) -> Result[Int]` with `?` 5,200; the same through a local 10,700 and through a record field 11,000; a proc whose body is one leaf call 14,400; a body with a one-item loop 14,200; a three-field record 3,800. A real workload that pays this is the Rust lexer in `dev/source_metrics.xsh`: `dev/ratchets.xsh check` makes 27.1 million pure calls, none on the scalar route, in 1,285 G instructions. 11.3 million of them are `ident_part`, a body that calls the leaf `ident_start`, and the wrapper alone adds 7,500 instructions a call, about 85 G or 7% of the run. No fleet `pure` takes a callable, so calls through a value come last.
+- **Recommendation:** Start with a body that only calls leaves, the `ident_part` shape. Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
-
-- **Area:** Compiler, indexed program verifier
-- **Where:** `verify_uint_index_return_contract` in `src/runtime/eval/indexed/full/verify_effects.rs`
-- **Problem:** On e48e6c54, `error E = Bad` with `pure f(record: Str) -> Result[Str, E] { let mode = record[..1].split(" ")[0]; Ok(mode) }` fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground UInt index receiver has no checked type`, reported at line 1. The verifier derives no type for a method call whose receiver is a slice and refuses it, although only a map with UInt keys matters to this rule. The same body checks when the function returns `Result[Str]`, without the slice, or with the `split` result bound to a name first.
-- **Recommendation:** Derive the type of a method call on a slice in `derive_checked_expression_type`, or accept a receiver that cannot be a map. Add the reproduction as a conformance test.
-- **Acceptance:** The reproduction checks and runs.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -149,24 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-225 · P3 · Three ways of growing a collection still copy it on every step
-
-- **Area:** Runtime, performance
-- **Where:** `only_reader_is_owner` in `src/runtime/eval/indexed/full/hand_over.rs`; `take_root_value` and `update_root_container` in `src/runtime/eval/lowered_run/indexed_run/driver.rs`
-- **Problem:** The binding store owns every script variable and ordinary growth is linear (`tests/xsh/script-variable-ownership.xsh`). Three forms still copy the collection on each step. (1) `s = f(s)` at script level when any function captures `s` or the script has a top-level `defer`: that code could read `s` while `f` holds it (4,000 record appends: 615 M instructions, 102 M without the capture). (2) `S(items: state.items.push(i))`, where the list is read from a field of a record that is still held (597 M). (3) A collection local to a function, grown inside an `env` or `cd` block of that function (891 M). A script list, map or set that holds callables also copies on each write.
-- **Recommendation:** Measure whether fleet scripts use these forms before changing them. For (1), a proof that `f` calls nothing that captures `s` would be enough; do not leave the variable readable without a value.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-234 · P3 · Coverage still refuses some higher-order and prepared scalar routes
-
-- **Area:** Profiler, runtime
-- **Where:** scalar plan coverage eligibility in `src/runtime/eval/indexed/full/scalar_calls.rs`; prepared-input fallback in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** The originally listed regex pattern-if, stream fast-pattern and pipeline value-block routes now have named admitted-route tests. Mixed ordinary ground Int/Bool scalar decisions, static inline calls and bit methods preserve the covered route ([#1431](https://github.com/laputa-systems/xsh/pull/1431)); exact Test 51478367368 passed the named Rust controls and the native CLI profile/fault/count parity plus all 11 forced-frame coverage file cases. Higher-order forwarding still conditionally falls back: `covered_simple_forwarding_checks_the_actual_target_plan` confirms ordinary apply_line 3/3 scalar calls plain versus 2/3 covered, and prefixed forwarding 1/1 plain versus 0/1 covered; forced-frame reports match. The prepared-input scalar fallback still declines when coverage is enabled. Unsupported value-block and nonordinary shape guards intentionally stay in place until their observations are complete.
-- **Recommendation:** Replay the named forwarding source with plain/covered/forced profiles on the first published descendant of #1431, then measure real covered workload cost before changing eligibility. For prepared or decisionful forwarding, establish complete statement/arm/fault attribution before admitting the route; preserve exact trace/count parity, call/error semantics, cleanup and failed-speculation rollback. The accepted ordinary routes need no second implementation.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-235 · P3 · Model which store an unchecked payload read indexes
 
 - **Area:** Formal model, indexed IR, safety
@@ -174,15 +91,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Verified string and span fields are read without bounds checks. Every such read now indexes the payload's own store, and takes its proof flag from that payload, so a payload from another store can no longer index the wrong one. No model states this rule, and no test ties the code to it.
 - **Recommendation:** State in a focused Lean model that an unchecked read decoding a payload indexes that payload's store, and that the proof flag comes only from a verified store. Add a production-correspondence test of that boundary, including the raw-id functions. Broad Lean expansion stays paused.
 - **Fix with:** none
-- **Effort:** M
-
-### XSH-265 · P3 · A record whose field symbol was recycled before a missed boundary loses that field's name
-
-- **Area:** Runtime, symbols
-- **Where:** `RecordMap::from_name_values` and `try_from_name_values` in `src/runtime/value.rs`, `foreign_spellings` in `src/symbol.rs`; the boundary conversions (`own_cross_program_record_keys`) in `explicit_run.rs`, `producer.rs`, `lowered_run.rs` and `module_utils.rs`
-- **Problem:** A vector-backed record whose dynamic field names belong to another program is re-keyed by spelling at each program boundary. A boundary that is missed no longer aborts the process: when the active owner does not hold a name, the record is keyed by spelling if the name's slot is live and has never held another symbol. A name whose slot is vacant or was recycled may have meant another spelling, so `LoweredValue::into_value` keys that field `<invalid-symbol:ID>` (a read reports a missing field, never another field's value) and `lowered_record_arg` returns an `indexed-ir` error. Reaching that case still needs a missed boundary and a reload that recycles the slot; the lane 70 hunt (the crossing cases in `tests/xsh/record-symbol-boundaries.xsh`) found no missed boundary. The owner is still not part of the type, so nothing proves the boundary list complete, and the infallible conversion cannot report the recycled case as an error.
-- **Recommendation:** Make `LoweredValue::RecordVec` carry its producer's owner (or an owner-checked field list built only from a frame's program), so conversion never depends on the active owner and a missed boundary cannot drop a name. Price the owner clone per record against the record rows and both Laputa oracles first.
-- **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
 ### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
@@ -195,39 +103,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
-
-- **Area:** Runtime, lowering, IR verifier
-- **Where:** `records_contract` in `src/runtime/eval/lower.rs` (skips any constructor with `ty.contains_any()` because `authenticates_result_constructor` refuses `Any` in that record); `derived_only_from_uncontracted_success` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** For `proc f() -> Result[List[Any]] { Ok([7]) }` the lowering stores no checked type for the `Ok`, so the verifier derives one from the payload alone and used to refuse the program (CI run 47650124606, the fuzz soundness test). Lane 80 (`bf383e998`) makes the verifier accept a value whose every branch tail is an `Ok` with no checked type, relying on each payload being checked against the declared success type on its own. That helper must walk the same block tails and branch arms as the code that derives the type (`derive_checked_block_tail_expression`, `checked_branch_value_instruction`); if one walk changes, the other must.
-- **Recommendation:** Record a separate contextual type for such constructors that the verifier checks with `ensure_closed_type`, then delete the fallback helper. Keep lane 80's forged-store tests in `consumer_defect_tests.rs` passing.
-- **Fix with:** make-invalid-states-unrepresentable
-- **Effort:** M
-
-### XSH-303 · P3 · Typed-callable containment ignores modules inside records and optionals
+### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
-- **Where:** `checked_type_contains_typed_callable` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** The test sees a module only at the top level of a type. Lane 81 tried widening it to `contains_typed_callable() || reaches_module_callable_export()` for XSH-288 and reverted: it refuses the valid `let box = {m: a}` in a top-level `if` body with "temporary driver slot has no writer", because temporary record slots have no recorded initializer. The driver-step overwrite check (`385cb3758` on the lane, landed with lane 81) closes the forgery XSH-288 showed, so this is defense in depth.
-- **Recommendation:** Record the structural initializer of a temporary record slot, then widen the containment test and keep `driver_step_local_writers_cannot_overwrite_an_active_local_slot` passing.
-- **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-307 · P3 · Module preparation keys follow the path spelling, and the tail oracle differs from production
-
-- **Area:** Prepared cache, modules, test oracle
-- **Where:** `module_key` in `src/loader.rs`; the preparation key and the tail oracle in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
-- **Problem:** Three edges the warm-hit reviews left open, each read against the code. (1) On a case-folding Linux mount (ext4 `casefold`, vfat, CIFS) `canonicalize` keeps the requested casing, so `Plugin.xsh` and `plugin.xsh` get two preparation keys and the module initializes twice, with the cache off as well. (2) `module_key` ends in `to_string_lossy`, so two different files whose canonical paths differ only in bytes that are not UTF-8 share one key. (3) The tail oracle (`XSH_PREPARED_CACHE_ORACLE=1`) is not the production path: it runs the checker, which fills the workspace's shared module records that a production tail hit leaves untouched; a checker error returns a load failure instead of failing the assertion; and it compares tails with structural equality, so tails that bind identically (a vacuous schema expectation against none, `Unknown` against an empty known effect set on a pure function, two scheme spellings of one ground type, any strictly ordered `tag_variants` or `error_families`, which nothing at run time reads) fail the oracle.
-- **Recommendation:** Key module preparations by file identity (device and inode) with the path kept as bytes. Run the oracle's check against a private copy of the module records, make a checker error fail the assertion, and either canonicalize the tail before it is stored or compare what binding compares. Drop `tag_variants` and `error_families` from the image state if they stay unread.
-- **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-313 · P3 · Forged cached IR passes the verifier in four places and is caught only at run time
-
-- **Area:** Runtime, IR verifier
-- **Where:** `slot_type_fact`, `verify_callable_slot_initializer`, `verify_temporary_driver_slot_types` and `verify_local_let_annotation` in `src/runtime/eval/indexed/full.rs`; `GroundProducerIndex::new_with_types` and `verify` in `full/producers.rs`; `slot_holds_plain_data` and `declare_slot` readers
-- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. (1) In a ground function or a driver step, a slot type fact that names no typed callable is not checked against its writers, so a forged fact admits a plain-data `let` of a stream or callable, and a write to a slot outside its scope finds another owner scope on the driver than on frames. (2) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (3) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters. (4) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
-- **Recommendation:** Check every non-callable slot fact of a ground function and of a temporary driver slot against the verified type of each writer, demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing, and refuse a write to a slot outside its declaring block. Measure verification on the Laputa rows first. Add one forged-store test for each case.
+- **Where:** `slot_holds_plain_data` and `verify_slot_writer` in `src/runtime/eval/indexed/full.rs`; `ProducerDemand`, `GroundProducerIndex::new_with_types` and `verify` in `full/verify_schemes/producers.rs`
+- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
+- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
@@ -249,51 +130,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-387 · P3 · Unit preparation is quadratic in import depth
-
-- **Area:** Modules, performance
-- **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
-- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`. Phase timers in a debug build (cache off, chains of 200 and 800 modules) show every phase that walks the closure growing 12 to 19 times for 4 times the modules: `reachable_linking` 0.08 s to 1.35 s, `compact_function_selection` 0.08 s to 1.29 s, and layout, driver, closure, subset and unit schemas 0.04 s to 0.62 s together. `compact_function_selection`, which this ticket did not name, also scans the operation facts of the whole checked workspace for each unit, so sharing reachability alone leaves the cost quadratic; the fix has to narrow the unit's scope, and with it the image layout and source identity a stored unit is checked against, which is more than Effort M.
-- **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-388 · P3 · Some content of a decoded image is not compared with its source
-
-- **Area:** Modules, prepared cache, trust boundary
-- **Where:** decoded unit acceptance in `Units::finish` with `Origin::Image` (`src/runtime/eval/lowered_run/units.rs`) and `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** A decoded unit is held to its source for the contract of each offered export and for the identities of the schemas it owns. Three kinds of content are not compared: enum wire texts, parameter and record defaults and function bodies of a unit; an exported generic function that is missing from the image, and the checked contract of an `export let` alias (both fail later, at `.require` or at the call, instead of missing and rebuilding); and, from review and not reproduced, the schema content identities of a main program image, which appear to be compared only with the same image. Only the owner of the 0700 cache directory can write such an image.
-- **Recommendation:** Reuse a verified fact only where what it was verified against is identical: derive and compare this content from the digest-pinned source on decode, or key reuse on a digest of the lowered content that a decode recomputes. Measure the warm cost. Add a forged-store test for a default, a wire text, a body, a missing generic export and an alias contract.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
-
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
-- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
-- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
-- **Fix with:** none
-- **Effort:** L
-
-### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
-
-- **Area:** Runtime qualification
-- **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
-- **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
-- **Recommendation:** Re-run the original same-executable verification-profile mixed runtime gate with interleaved parallel and isolated controls on the relevant quiet host, keeping both bounds. A fefd5975 release diagnostic found one serial plus CPU ratio of 66.56× with identical allocation ratios; pinned follow-up max 18.74×. Neither the release diagnostic nor the earlier serial pass establishes the original parallel-only cause.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-515 · P3 · Native skip conditions still branch on provider-dependent error and stderr text
-
-- **Area:** Tests, provider independence
-- **Where:** `core/tests/test-syslog-libc.xsh` (`run_scene`), `core/tests/test-fdu-scan.xsh` (mount-namespace and root user-namespace skips), `core/tests/test-unshare.xsh` (`-T` and `--mount-proc` skip checks), `core/tests/support/dhcp_scenario.xsh` (`run_scenario`), `core/tests/test-lsns.xsh` (bind-mount skip), `core/tests/test-ping.xsh`, `core/tests/test-ping6.xsh`, `core/tests/test-tracepath.xsh`, `core/tests/test-traceroute.xsh` (ICMP socket skip), `tests/xsh/stdlib/linux_confined.xsh` (`landlock_available`)
-- **Problem:** The matched promotion fixture work removed temp paths and raw messages from skip reason text and made the dd preconditions order-independent, but many skip decisions still match exact error or stderr wording (`failure.message == ...`, `"unshare failed" in ran.stderr`, `"mount /proc failed" in ran.stderr`, `"Operation not permitted" in ran.stderr`, and similar checks). A provider or wrapper that reports the same host condition with different wording can fail instead of skipping or select a different branch, so skip outcomes still depend on provider text. The fixture brief limited this change to reason text and precondition order.
-- **Recommendation:** Give the relevant host boundaries structured error kinds or errno values and branch on those, keeping exact-text assertions only where the text is the tested CLI contract. Add a fixture that changes the wrapper wording and pin both stock-musl and Crabc-provider agreement for these skip outcomes.
-- **Fix with:** typed-values
-- **Effort:** M
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -313,68 +149,23 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** L
 
-### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost five times a `byte_at`
-
-- **Area:** Runtime, performance
-- **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
-- **Problem:** `total += bytes.unpack_signed(data, i * 4, 4, "little")?` costs 6,204 instructions, down from 16,889, against 1,151 for `data.byte_at(i)`; in a comprehension it costs 10,750. What is left is the generic native argument list and the `Result`. Making a one-byte value has the same cost: over 200,000 iterations a bare loop takes 0.15 s, with `data[index..index + 1].len()` 1.45 s, with `bytes.from_text("A").len()` 2.5 s, and with `(bytes.from_ints([65]) ?? b"").len()` 3.1 s.
-- **Recommendation:** Give the conversions and constructors a typed entry that skips the generic argument list, and add a benchmark row for a per-byte loop. A bulk conversion is new API and needs the owner.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
-
-- **Area:** Dev tooling, performance
-- **Where:** `crates/xsht/src/cli/check.rs` (each root lowers through `CompactRootScope::from_view` in `src/lower.rs`, which links none of its imports)
-- **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
-- **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
-
-- **Area:** Standard library, tests
-- **Where:** `tests/xsh/stdlib/fs_prims.xsh`; `fs.set_times` with `mtime_now` and `atime_now`
-- **Problem:** The test failed in 3 of 25 and 2 of 25 runs on macOS. It sets one timestamp to now and expects the other to keep its value of 1 s. The failing assertion and the cause are not recorded.
-- **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
 - **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers now convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker still accepts and the loader refuses: a conversion inside a function with an unannotated parameter (`checked expression type row is neither callable, a structured error, nor a With error source`), an argument or result of a generalized function, a copied binding (`let g = wg`, then `let m: C = g`), a branch that joins `wg` with a value of type `C`, an `exact module` contract outside a `let` or an argument, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80`.
+- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): `let m: C = wg` in, or `g(1, wg)` to, a function with an unannotated parameter (`generic expression is outside the supported parameter projection path`); `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`); a copied binding, `let g = wg`, then `let m: C = g`, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80` (both `ground producer value disagrees with its checked contract`); and an `exact module` contract as a return type (`value materialization has incomplete or inconsistent owned evidence`). A branch that joins `wg` with a value of type `C` now runs, in a `let` and in a return.
 - **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
-
-- **Area:** Runtime, verifier
-- **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both read only the values of `break value` and ignore `loop_unit_exits`. An indexed program whose loop has a reachable bare `break` beside `break value` is proven with the value type, although the bare exit yields Unit. The checker refuses such source, so only a forged or corrupt image reaches it. The generic proof in `verify_schemes/body.rs` already refuses the shape.
-- **Recommendation:** Refuse a ground loop whose bare exit is incompatible with its expected type, as `body.rs` does, and add a forged-image test. Found by review of the collected-list fix; read in the source, not run.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
 - **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. On 2026-12-24 the static route was found to fail without any widening: `let m: C = mixed` with `mix(payload: Str, r: A) -> Int` loads, then stops with `prepared callable has no complete runtime signature representation`, while `.require` runs it. `VerifiedCallableSignature::into_erased` in `verify_schemes.rs` rejects any prepared signature that carries a schema, and `module_node` in `materializations.rs` requires the plan's signature to equal the contract's, so both must change before the two routes can agree.
-- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Start with the unwidened static program: retain the export's schemas in the prepared signature. Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
+- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. Without widening the two routes agree (`test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes`). A widened static plan also needs `module_node` in `materializations.rs`, which requires the plan's signature to equal the contract's, to change with it.
+- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
-
-### XSH-310 · P4 · An entry hit parses the entry source
-
-- **Area:** Prepared cache
-- **Where:** `verified_script_dispatch` in `src/runtime/eval/indexed/full.rs`, called by `install_prepared_image` in `src/runtime/eval/prepared_image.rs`
-- **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
-- **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
@@ -384,4 +175,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Blocked by:** laputa-systems/aeneas#8
 - **Recommendation:** Qualify the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then rebase the branch work onto master and run the full Formal gate.
 - **Fix with:** none
+- **Effort:** M
+
+### XSH-631 · P2 · Command execution has no native child identity policy
+
+- **Area:** Process execution · Laputa xinit
+- **Where:** `Command`, `process.command_argv`, `process.run`, `process.spawn`, `unix.exec`, and the process-group/logging/notify spawn variants; `core/su.xsh` and `unix.set_credentials` are existing identity primitives.
+- **Problem:** Laputa service modules cannot express the equivalent of OpenRC's command_user on the command itself. They invoke a separate su applet or a launcher. Changing the supervisor's own identity is not an option.
+- **Recommendation:** Design one typed, opt-in child credential policy for Command, shared by the supported launch paths. Reuse existing account/group lookup and credential mechanics; keep name resolution and service defaults in ordinary XSH where possible. Define primary and supplementary groups, environment/cwd behavior, failure reporting and unsupported-platform behavior explicitly. Do not change ambient defaults or silently run as the caller when a requested identity cannot be applied.
+- **Acceptance:** In isolated Linux fixtures, assert the requested real/effective/saved IDs and supplementary groups, unchanged parent credentials, explicit failure for invalid identities, preserved argv/env/cwd and exit/signal behavior, and compatibility with process-group/log/notify spawning. Prove the existing su and default command behavior unchanged. Document platform limits and coordinate adoption with LAP-177.
+- **Fix with:** architect, os-boundaries
+- **Effort:** M
+
+### XSH-632 · P3 · PID1 event waiting cannot observe readiness descriptors directly
+
+- **Area:** Unix process events · Laputa xinit
+- **Where:** `unix.wait_pid1_event` and the process-group notification-fd spawn path; Laputa `xinit/docs/SUPERVISION.md`.
+- **Problem:** xinit's notify readiness uses a 100 ms polling cadence because the wait primitive cannot return events for a set of readiness descriptors alongside child exits, control wakeups, signals and deadlines.
+- **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
+- **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
+- **Fix with:** os-boundaries
 - **Effort:** M

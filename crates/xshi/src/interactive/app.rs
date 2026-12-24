@@ -2721,6 +2721,7 @@ fn process_error_status(target: &[u8], error: RunError) -> ProcessStatus {
         code: None,
         error_kind: Some(error.kind),
         error_message: Some(error.message),
+        errno: error.errno,
         usage: None,
     }])
 }
@@ -4679,6 +4680,7 @@ mod tests {
             code: None,
             error_kind: Some("not-found".to_string()),
             error_message: Some("executable not found".to_string()),
+            errno: None,
             usage: None,
         }]);
         assert_eq!(shell_status(&status), 127);

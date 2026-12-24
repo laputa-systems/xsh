@@ -112,7 +112,8 @@ proc read_until(conn: TcpConnection, goal: Str, before: Account) [net, error] ->
         if next.flags == 0 {
           answer(conn, goal, frame(6, 1, 0, next.payload)?)
         } else {
-          break when goal == "ping"
+          # Answers to other pings of the scenario can come first.
+          break when goal == "ping" and next.payload == b"barrier!"
         }
       }
       7 => events += [f"goaway {bytes.unpack_be(next.payload, 4, 4)?}"]
@@ -171,7 +172,17 @@ proc peer(conn: TcpConnection, gate: TcpListener, setup: Setup) [net, error] -> 
       conn.send(reset(1, if setup.scenario == "stop during" { 0 } else { 8 })?)
       seen = read_until(conn, "ping", seen)?
     }
-    "no trailers" => while seen.body < 1000 { seen = read_until(conn, "ping", seen)? }
+    "pings during" => {
+      # The other side reads both pings while it can't write an answer.
+      let signal = gate.accept(timeout: 10s)?
+      conn.send(bytes.concat([frame(6, 0, 0, b"question")?, frame(6, 0, 0, b"question")?, reset(1, 8)?]))
+      assert signal.recv(1, timeout: 10s)? == b"."
+      seen = read_until(conn, "ping", seen)?
+    }
+    "abandoned during" | "cut during" => {
+      let _ = gate.accept(timeout: 10s)?
+    }
+    "no trailers" | "cut after" => while seen.body < 1000 { seen = read_until(conn, "ping", seen)? }
     "whole" => seen = read_until(conn, "end", seen)?
     "reset before" => {
       conn.send(reset(1, 8)?)
@@ -248,7 +259,7 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     assert conn.send(1, b"late", timeout: 10s) is Err(.Io {..})
   } else {
     if setup.part == "server" { conn.respond(1, 200) }
-    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during"] {
+    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during", "pings during", "abandoned during", "cut during"] {
       let block = b"x".repeat(262144)?
       # One stall can be a slow machine. Several in a row mean that the socket is full.
       var stalls = 0
@@ -265,18 +276,20 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
       body = 1000
     }
 
-    if setup.scenario != "no trailers" {
+    if setup.scenario not in ["no trailers", "cut during", "cut after"] {
       conn.send_trailers(1, [{name: "status", value: "0"}])
       ended = true
     }
   }
 
+  if setup.scenario in ["abandoned during", "cut during", "cut after"] { conn.reset(1, code: 0) }
   if setup.scenario == "finish" { conn.finish() }
   let opened = net.connect("127.0.0.1", gate, timeout: 10s)?
   while true {
     let event = name(conn.next_event(timeout: 10s))
     events += [event]
     if event == "request 3" { conn.respond(3, 204, end: true) }
+    if setup.scenario == "pings during" and event == "reset 1 code 8" { opened.send(b".") }
     break when event.starts_with("closed") or event in ["lost", "another failure"]
   }
 
@@ -358,10 +371,22 @@ test test_http2_peer_resets_around_an_answer { |ctx|
   check("reset after", files, ["closed 0"])
 }
 
+test test_http2_peer_pings_while_it_reads_nothing { |ctx|
+  check("pings during", fixtures(ctx.file), ["reset 1 code 8", "closed 0"])
+}
+
 test test_http2_peer_stops_an_upload_with_code_zero { |ctx|
   let files = fixtures(ctx.file)
   check("stop during", files, ["reset 1 code 0", "closed 0"])
   check("stop after", files, ["closed 0"])
+}
+
+# The reset drops what the full socket holds back, and nothing else tells so.
+test test_http2_stream_reset_with_code_zero_still_counts { |ctx|
+  let files = fixtures(ctx.file)
+  check("abandoned during", files, ["lost"])
+  check("cut during", files, ["lost"])
+  check("cut after", files, ["closed 0"])
 }
 
 test test_http2_peer_says_goodbye_with_streams_on_both_sides_of_its_last { |ctx|

@@ -7342,6 +7342,13 @@ pub(super) fn invocation_callable_type(
     invocation_callable_signature(store, target, substitution)?.into_erased()
 }
 
+/// The type of an instance whose schemas each call checks for itself.
+pub(super) fn invocation_ground_type(
+    store: &FullStore, target: usize, substitution: &CallSubstitution,
+) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+    Ok(invocation_callable_signature(store, target, substitution)?.ty)
+}
+
 impl VerifiedCallableSignature {
     fn into_erased(self) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
         if self.result.iter().chain(self.parameters.iter().flatten()).any(|schema| !schema.is_vacuous()) {

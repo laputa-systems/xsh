@@ -609,23 +609,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
 
 [[package]]
-name = "graviola"
-version = "0.4.5"
-dependencies = [
- "cfg-if",
- "crabgrind",
- "getrandom 0.4.2",
-]
-
-[[package]]
 name = "graviola-cpu"
 version = "0.0.1"
 
 [[package]]
 name = "h12tiny-client"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5b6adb9c8238e3acd1bf3a0b758acb52246ee4ed67edc4ecdfe6fb6d07a8a1"
+checksum = "a13f3fadf5aa4e3bf21eac28768c9a6661a5b9ad7a7ce352f128a4f0a7cbcf13"
 dependencies = [
  "futures-channel",
  "futures-io",
@@ -639,25 +630,25 @@ dependencies = [
  "laputa-async-io",
  "laputa-async-net",
  "laputa-hyper-futures-lite",
+ "laputa-rustls-graviola",
  "rustls",
- "rustls-graviola",
  "rustls-webpki",
 ]
 
 [[package]]
 name = "h12tiny-client-normalize"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e4742323990543454dba088ced5a5c58bf7c6e060667162714f84fce2433df93"
+checksum = "027e08cda0b58d72e9cde6eefaf03152bdbb216abd4547533da1d221e5c4d1b0"
 dependencies = [
  "http",
 ]
 
 [[package]]
 name = "h12tiny-core"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6508a2c4e8bece3649e951b87082f949871c4bc1335b6eececb131a80aa525f4"
+checksum = "93c8cba23a1780846e311e82cca132055dff7c9b63deeb2ebe72f94496ef7bb7"
 dependencies = [
  "futures-io",
  "laputa-async-io",
@@ -666,9 +657,9 @@ dependencies = [
 
 [[package]]
 name = "h12tiny-tls-system"
-version = "0.9.0"
+version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "41149a08e2633e5e8f24e35d0e6b85deb863dc637e1360ca62dca2ed185016f2"
+checksum = "edfcb981b3c66fca9a2178f8402d25bd6f12f43af8434f1216fa6c3d56d9ce05"
 dependencies = [
  "base64",
  "openssl-probe",
@@ -677,6 +668,7 @@ dependencies = [
  "rustls-native-certs",
  "rustls-platform-verifier",
  "rustls-webpki",
+ "security-framework",
 ]
 
 [[package]]
@@ -971,9 +963,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-async-channel"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "301e40a50c73f66d4077ce1f7452927b1758353c74cc7f7c1487d50948ab181a"
+checksum = "dce3905ec6cfb3ac59876b63732c565b9d68425589b09e194980ddc84d2751d9"
 dependencies = [
  "futures-core",
  "laputa-concurrent-queue",
@@ -983,9 +975,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-async-executor"
-version = "0.3.0"
+version = "0.4.0"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "06059a4ea8b28af8a83c3cee6f0786ba187d3a9448b7e087265959c4943068dd"
+checksum = "78d5721e6d533114b7847b991310d136ccbbc84df8b46e8449630de027f8929b"
 dependencies = [
  "laputa-async-task",
  "laputa-concurrent-queue",
@@ -997,9 +989,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-async-io"
-version = "0.3.0"
+version = "0.4.0"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "8094862d08a07b80bd6235e8b3b495a03a45f94b037bda1f8027b21cb5370aba"
+checksum = "788b0ccc75601df5a1354ce86aa708f770a5acff151a0f44a4eb9cdccee0327e"
 dependencies = [
  "autocfg",
  "cfg-if",
@@ -1014,9 +1006,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-async-net"
-version = "0.3.0"
+version = "0.4.0"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "a9eec335e2b0555445e1615d85c6d4274b2d37bb65653dab5cb87a974acbf1d4"
+checksum = "06339737c9feac2bb7370b3421547d5969530cb145aca3ac804bf75089c05bbc"
 dependencies = [
  "laputa-async-io",
  "laputa-blocking",
@@ -1025,21 +1017,21 @@ dependencies = [
 
 [[package]]
 name = "laputa-async-task"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1f9214e1398617e925fbab32e339cdca4cc5e28b8a5588b2b96d8dda1806e86a"
+checksum = "d87c5c6effb79c3189409fbee2c47ab8aa3ceb03a3dbae6be4e976e395e01fef"
 
 [[package]]
 name = "laputa-atomic-waker"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4dfbb69b3249a24b88f19721ed8298cc45698dc174bce20bb3ad01f74a429e0a"
+checksum = "4e671ef9d11c4c00b8a69119ec553ee5317acb41f2777798268d5501f7ecbd82"
 
 [[package]]
 name = "laputa-blocking"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1330f150657c1a20d8d9ae7bb8f8ae399c34cd214a88f19c3eb699a1a8e6d266"
+checksum = "5251d46a03f7de6159b1b54d391df3498f763a19e4ce38d7bb757c38f85ad909"
 dependencies = [
  "futures-io",
  "laputa-async-channel",
@@ -1050,9 +1042,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-concurrent-queue"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89b2085e453bcfc89af7e0d0de15412480e6ce513c7f19214aea77926c819865"
+checksum = "3c0f2f9e7870af31f1165f599cd03e76b3de5e77b01c47efe2845c330d0c4363"
 dependencies = [
  "crossbeam-utils",
 ]
@@ -1153,9 +1145,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-event-listener"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "df46a90ff6330321080a0853469051233556b75885c23d1805a4a5f5e9ea134b"
+checksum = "f910cb027f7aaabb0dae50791602c1b200469c9f66b08a60c9b47f0fc0c3c484"
 dependencies = [
  "laputa-parking",
  "pin-project-lite",
@@ -1163,9 +1155,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-event-listener-strategy"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25ca0818c0c7254287c796aa610ccc95e48acbe562e520a5907b18614a85118e"
+checksum = "4401a6215c78ad0371ee33376ee11d8b17f24b69c8fdbdef92a1d5524789eb89"
 dependencies = [
  "laputa-event-listener",
  "pin-project-lite",
@@ -1173,15 +1165,15 @@ dependencies = [
 
 [[package]]
 name = "laputa-fastrand"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1c1293aa4081169faa64c29c796e2facc823e1babf6ca28702fdacaee4e2c02a"
+checksum = "d84f122b1619ddaa3248a041210836ba5b5aab401fc1cf807fb668f0dd2a778a"
 
 [[package]]
 name = "laputa-futures-lite"
-version = "0.3.0"
+version = "0.4.0"
 source = "sparse+https://crates.17166969.xyz/current/registry/"
-checksum = "a86489af4082bdca979a7bb6805d6493a523e2eb50971918955ad45bf2a5a7fd"
+checksum = "63183fd52a58c58b42375bd49b5ea688c4912ecbd11440b6467e57571b9e8d45"
 dependencies = [
  "futures-core",
  "futures-io",
@@ -1204,10 +1196,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "laputa-graviola"
+version = "0.4.5"
+dependencies = [
+ "cfg-if",
+ "crabgrind",
+ "getrandom 0.4.2",
+]
+
+[[package]]
 name = "laputa-h2-futures-lite"
-version = "0.4.20-beta.2"
+version = "0.4.20-beta.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7ab2267e9473f8c2262683370b9f16fbab20cc8f914be08f0aa976c2c72989cd"
+checksum = "35e024630eb6ba9585417d268c76601fe13ba0b47e0837c00a082e7c8649e612"
 dependencies = [
  "bytes",
  "fnv",
@@ -1243,9 +1244,9 @@ dependencies = [
 
 [[package]]
 name = "laputa-hyper-futures-lite"
-version = "1.12.0-beta.1"
+version = "1.12.0-beta.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "90f0c32d9d90f65367d225d7dc3ec5d2ccbdd33c00043402a5aa7718af771fb5"
+checksum = "d7328390c39313dbcf031ffa5d9c21134ea643b9309e3e72bfce60ace2ad5f73"
 dependencies = [
  "bytes",
  "futures-channel",
@@ -1280,15 +1281,15 @@ dependencies = [
 
 [[package]]
 name = "laputa-parking"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ad447eb1edac8353805e8f17ea8dac6e7beddd938bb0999ce9d270a3a495a2a7"
+checksum = "83f6156fcb13263e7f2ac28ea7233b7936244c7bed1b3006681c968318907c89"
 
 [[package]]
 name = "laputa-piper"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fbeb67a14cf0b8c79c39b733ef35e83f1104c8bc5476b22ea096f5137107e1ad"
+checksum = "94e010b4022e20dfe9cd00bb6b41b8b38ec13d254c038088aa8e1eb028ec1a75"
 dependencies = [
  "futures-io",
  "laputa-atomic-waker",
@@ -1297,12 +1298,11 @@ dependencies = [
 
 [[package]]
 name = "laputa-polling"
-version = "0.3.0"
+version = "0.4.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "428738cb4dc42799e8623fede00781356e7214fe688b69f84d25fddcc252006e"
+checksum = "f4089d6459aad4fc21416352019a89ae28b044f2ee7a7190931675f6e71aba35"
 dependencies = [
  "cfg-if",
- "hermit-abi",
  "rustix",
 ]
 
@@ -1328,6 +1328,16 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
+]
+
+[[package]]
+name = "laputa-rustls-graviola"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d2e36fc42286e3e0e8be26383d8999fee5352db8185a5a0ea0f9800dcb3fc8a6"
+dependencies = [
+ "laputa-graviola",
+ "rustls",
 ]
 
 [[package]]
@@ -1500,7 +1510,7 @@ name = "oxish-client"
 version = "0.1.0"
 dependencies = [
  "data-encoding",
- "graviola",
+ "laputa-graviola",
  "oxish-graviola",
  "oxish-proto",
  "rustix",
@@ -1513,7 +1523,7 @@ dependencies = [
 name = "oxish-graviola"
 version = "0.2.0"
 dependencies = [
- "graviola",
+ "laputa-graviola",
  "oxish-proto",
  "zeroize",
 ]
@@ -1761,16 +1771,6 @@ dependencies = [
  "rustls-webpki",
  "subtle",
  "zeroize",
-]
-
-[[package]]
-name = "rustls-graviola"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bf5d0a370be690f7f1aa4e1b912fde3f5f9a5c53285062fd2d6ac1a52ab3e883"
-dependencies = [
- "graviola",
- "rustls",
 ]
 
 [[package]]
@@ -2648,7 +2648,6 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-rustls",
- "graviola",
  "graviola-cpu",
  "http",
  "indexmap",
@@ -2659,10 +2658,12 @@ dependencies = [
  "laputa-deser-toml",
  "laputa-deser-value",
  "laputa-deser-yaml",
+ "laputa-graviola",
  "laputa-h2-futures-lite",
  "laputa-ignore",
  "laputa-ptytest",
  "laputa-rustix",
+ "laputa-rustls-graviola",
  "libc",
  "md-5",
  "memchr",
@@ -2673,7 +2674,6 @@ dependencies = [
  "rusqlite",
  "rustc-hash",
  "rustls",
- "rustls-graviola",
  "sha1",
  "sha2",
  "sha3",
@@ -2758,7 +2758,6 @@ version = "0.0.1"
 dependencies = [
  "crossbeam-channel",
  "futures-io",
- "graviola",
  "graviola-cpu",
  "h12tiny-client",
  "http",
@@ -2768,14 +2767,15 @@ dependencies = [
  "laputa-async-io",
  "laputa-async-net",
  "laputa-futures-lite",
+ "laputa-graviola",
  "laputa-h2-futures-lite",
  "laputa-hickory-proto",
  "laputa-hyper-futures-lite",
  "laputa-rustix",
+ "laputa-rustls-graviola",
  "libc",
  "rustc-hash",
  "rustls",
- "rustls-graviola",
  "rustls-pemfile",
  "rustls-platform-verifier",
  "rustls-webpki",

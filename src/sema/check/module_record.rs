@@ -138,6 +138,7 @@ impl ModuleRecords {
         let program = view.program;
         let mut prepared = FxHashMap::<Arc<str>, Arc<ModuleRecord>>::default();
         let shorthand_records = std::cell::OnceCell::new();
+        let modules_by_key = std::cell::OnceCell::<FxHashMap<&str, &ArenaUserModule>>::new();
         for module in view.modules.iter().copied() {
             let source_id = module.source_id;
             let role = if module.internal {
@@ -160,7 +161,10 @@ impl ModuleRecords {
             let (record, created) = match cache.entry(key.clone()) {
                 Entry::Occupied(entry) => (entry.get().clone(), false),
                 Entry::Vacant(entry) => {
-                    let dependency_keys = module_dependency_keys(program, module);
+                    let by_key = modules_by_key.get_or_init(|| {
+                        program.modules.iter().map(|module| (module.key.as_str(), module)).collect()
+                    });
+                    let dependency_keys = module_dependency_keys(program, by_key, module);
                     let dependency_facts = Self::module_dependency_facts(view, module, &dependency_keys, &prepared);
                     let module_view = CheckBundleView::for_module_owner(
                         program,
@@ -346,14 +350,18 @@ fn module_import_keys<'a>(
     })
 }
 
-fn module_dependency_keys(program: &ArenaProgram, module: &ArenaUserModule) -> FxHashSet<String> {
+fn module_dependency_keys(
+    program: &ArenaProgram,
+    modules_by_key: &FxHashMap<&str, &ArenaUserModule>,
+    module: &ArenaUserModule,
+) -> FxHashSet<String> {
     let mut pending = module_import_keys(program, module).collect::<Vec<_>>();
     let mut dependencies = FxHashSet::default();
     while let Some(key) = pending.pop() {
         if !dependencies.insert(key.clone()) {
             continue;
         }
-        if let Some(dependency) = program.modules.iter().find(|candidate| candidate.key == key) {
+        if let Some(dependency) = modules_by_key.get(key.as_str()) {
             pending.extend(module_import_keys(program, dependency));
         }
     }
@@ -441,6 +449,15 @@ impl CheckedDynamicRoot {
 }
 
 impl SharedModuleRecords {
+    /// A copy whose checks publish nothing to the workspace.
+    pub(crate) fn detached(&self) -> Self {
+        let records = self.records.lock().expect("module record cache poisoned").clone();
+        Self { records: Arc::new(Mutex::new(records)), prefix: self.prefix.clone() }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize { self.records.lock().expect("module record cache poisoned").len() }
+
     /// The loader resumes this exact arena when adding the next dynamic root.
     /// In-flight checks retain the index for the prefix they were parsed with.
     pub(crate) fn retain_arena_prefix(&mut self, program: &ArenaProgram) {

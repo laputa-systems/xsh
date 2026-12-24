@@ -964,6 +964,7 @@ impl ProcessStatus {
                 code: Some(code),
                 error_kind: None,
                 error_message: None,
+                errno: None,
                 usage: None,
             }],
         }
@@ -983,6 +984,7 @@ impl ProcessStatus {
                 code: Some(signal),
                 error_kind: None,
                 error_message: None,
+                errno: None,
                 usage: None,
             }],
         }
@@ -1035,6 +1037,8 @@ pub struct ProcessSegmentStatus {
     pub code: Option<i32>,
     pub error_kind: Option<String>,
     pub error_message: Option<String>,
+    /// The OS error number, when the kernel refused the launch.
+    pub errno: Option<i32>,
     pub usage: Option<ChildUsage>,
 }
 
@@ -4813,6 +4817,7 @@ fn child_wait_outcome_from_raw(
                 code: Some(wexitstatus(status)),
                 error_kind: None,
                 error_message: None,
+                errno: None,
                 usage: None,
             },
         ]));
@@ -4828,6 +4833,7 @@ fn child_wait_outcome_from_raw(
                 code: Some(wtermsig(status)),
                 error_kind: None,
                 error_message: None,
+                errno: None,
                 usage: None,
             },
         ]));
@@ -4846,6 +4852,7 @@ fn child_wait_outcome_from_raw(
         code: None,
         error_kind: None,
         error_message: None,
+        errno: None,
         usage: None,
     }]))
 }
@@ -5386,6 +5393,7 @@ fn process_segment_status(
             code: Some(code),
             error_kind: None,
             error_message: None,
+            errno: None,
             usage,
         }
     } else if let Some(signal) = status.signal() {
@@ -5398,6 +5406,7 @@ fn process_segment_status(
             code: Some(signal),
             error_kind: None,
             error_message: None,
+            errno: None,
             usage,
         }
     } else {
@@ -5410,6 +5419,7 @@ fn process_segment_status(
             code: None,
             error_kind: None,
             error_message: None,
+            errno: None,
             usage,
         }
     }
@@ -5435,6 +5445,7 @@ fn exec_failure_segment(index: usize, target: &[u8], error: RunError) -> Process
         code: None,
         error_kind: Some(error.kind),
         error_message: Some(error.message),
+        errno: error.errno,
         usage: None,
     }
 }

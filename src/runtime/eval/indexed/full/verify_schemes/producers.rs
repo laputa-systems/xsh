@@ -2381,7 +2381,7 @@ impl GroundProducerIndex {
             let analysis = decoder.share_return_analysis()?;
             if self.demand == crate::runtime::eval::ProducerDemand::Absent {
                 let work = self.work.get_or_insert_with(|| Rc::new(RefCell::new(SchemeInstantiationBudget::new(decoder.store))));
-                work.borrow_mut().charge(decoder.instruction_range.len() + analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
+                work.borrow_mut().charge(decoder.instruction_range.len() + analysis.loop_exit_count())?;
             }
             if self.scheme_owners.insert(decoder.owner, VerifiedSchemeOwner { return_analysis: analysis, prepared_constant_work: decoder.prepared_constant_work.get() })?.is_some() { return Err(IrVerifyError::new("generic return analysis has multiple owners")); }
         }
@@ -2394,7 +2394,7 @@ impl GroundProducerIndex {
         work.borrow_mut().charge(std::mem::take(&mut self.effect_demand_work))?;
         let range = decoder.instruction_range.clone();
         let return_analysis = decoder.share_return_analysis()?;
-        work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + return_analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
+        work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_exit_count())?;
         let proof = decoder.instruction_proof.as_ref()
             .filter(|_| decoder.borrowed_instruction_parents.is_none()).map(RefCell::borrow);
         let ancestry = proof.as_deref().and_then(|proof| proof.ancestry(&range));
@@ -2808,6 +2808,9 @@ impl GroundProducerIndex {
                 let mutable = slot.flags & super::super::DRIVER_SLOT_MUTABLE != 0 && slot.flags & (super::super::DRIVER_SLOT_TEMPORARY | super::super::DRIVER_SLOT_DEFINITION) == 0 && slot.binding_identity != IR_NONE;
                 owner.storage_bindings.insert(binding, StorageBinding { identity: slot.binding_identity, ty: slot.type_id, mutable });
                 has_mutable_storage |= mutable;
+                if slot.flags & super::super::DRIVER_SLOT_TEMPORARY != 0 && owner.writers.contains_key(&binding) {
+                    return Err(IrVerifyError::new("driver local is written outside its declaring block"));
+                }
                 if slot.flags & super::super::DRIVER_SLOT_TEMPORARY == 0 && slot.binding_identity != IR_NONE
                     && owner.lexical_slots.contains_key(&(slot.slot as usize))
                     && { work.borrow_mut().charge(defined.len())?; !defined.iter().any(|writer| writer.binding_identity == slot.binding_identity) }
@@ -4730,44 +4733,6 @@ impl<'a> ProducerProof<'a> {
         }
     }
 
-    fn derived_only_from_uncontracted_success(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
-        let mut pending = vec![root];
-        let mut constructors = 0usize;
-        while let Some(instruction) = pending.pop() {
-            self.budget.charge(1)?;
-            if self.index.checked_contract_type_id(self.store, instruction).is_some() { return Ok(false); }
-            let arm = |value: usize, pending: &mut Vec<usize>| -> Result<(), IrVerifyError> {
-                if let Some(value) = decoder.checked_branch_value_instruction(value)? { pending.push(value); }
-                Ok(())
-            };
-            match decoder.expression_view(instruction)? {
-                schema::ExprView::Ok(_) => constructors += 1,
-                schema::ExprView::ValueBlock { mut body, .. } => match decoder.derive_checked_block_tail_expression(&mut body)? {
-                    Some(tail) => pending.push(tail),
-                    None => return Ok(false),
-                },
-                schema::ExprView::IfExpr { branches, else_value, .. } => {
-                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
-                    arm(else_value.raw() as usize, &mut pending)?;
-                }
-                schema::ExprView::PatternIf { branches, else_value, .. } => {
-                    for branch in branches { arm(branch?.1.raw() as usize, &mut pending)?; }
-                    arm(else_value.raw() as usize, &mut pending)?;
-                }
-                schema::ExprView::MatchExpr { arms, .. } => {
-                    if super::super::indexed_identity_match_subject(decoder, instruction)?.is_some() { return Ok(false); }
-                    for value in arms { arm(value?.2.raw() as usize, &mut pending)?; }
-                }
-                schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
-                    for value in arms { arm(value?.1.raw() as usize, &mut pending)?; }
-                    if let Some(fallback) = fallback { arm(fallback.raw() as usize, &mut pending)?; }
-                }
-                _ => return Ok(false),
-            }
-        }
-        Ok(constructors > 0)
-    }
-
     fn has_underivable_result(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
         let mut pending = vec![root];
         while let Some(instruction) = pending.pop() {
@@ -5110,8 +5075,8 @@ impl<'a> ProducerProof<'a> {
             }
             schema::ExprView::Loop { .. } => {
                 let analysis = &self.index.owners[&decoder.owner].return_analysis;
-                if analysis.loop_unit_exits.as_ref().is_some_and(|exits| exits.contains(&instruction)) { return Ok(None); }
-                let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).cloned().unwrap_or_default();
+                if analysis.loop_unit_exits.contains(&instruction) { return Ok(None); }
+                let values = analysis.loop_values.get(&instruction).cloned().unwrap_or_default();
                 return self.conditional_producer_type(decoder, instruction, values.into_iter().map(Ok));
             }
             schema::ExprView::StrByteLen { .. } => Some(Type::Int),
@@ -6312,7 +6277,7 @@ impl<'a> ProducerProof<'a> {
                     }
                 }
                 schema::ExprView::Loop { .. } => {
-                    for value in self.index.owners[&owner].return_analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).into_iter().flatten() {
+                    for value in self.index.owners[&owner].return_analysis.loop_values.get(&instruction).into_iter().flatten() {
                         pending.push((owner, CallableProducer::Expression(*value), path.clone()));
                     }
                 }
@@ -6993,10 +6958,7 @@ impl<'a> ProducerProof<'a> {
             let runtime_checked_input = self.runtime_checked_inputs.contains(owner, instruction);
             let literal_map = matches!(view, schema::ExprView::MapLiteral(_))
                 && matches!((actual.unvalidated(), container.unvalidated()), (Type::Map(_, _), Type::Map(_, _)));
-            let payload_derived_success = !fits && !owned_declared_fact
-                && matches!(container, Type::Result(_, _))
-                && self.derived_only_from_uncontracted_success(&decoder, instruction)?;
-            if !fits && !payload_derived_success && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
+            if !fits && !noncompleting_result && !imported_callable_contract && !constructor_payload_contract && !validated_path_literal && !confined_path_format && !bounded_literal && !runtime_checked_input && !narrowed_read && !literal_list && !fresh_comprehension && !literal_record && !literal_map && !record_branches && !branch_verified_source && !checked_comprehension && contextual_list_source.is_none() && self.store.tags[instruction] != FullTag::ExprCapture {
                 if self.store.tags[instruction] == FullTag::ExprListComp
                     && let Some(required) = container.validated()
                     && actual.unvalidated().matches_expected(required.base())
@@ -7512,7 +7474,9 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::Loop { .. } => {
-                for value in self.index.owners[&owner].return_analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).into_iter().flatten().copied().collect::<Vec<_>>() { self.expression(owner, value, Arc::clone(&expected), returned); }
+                let analysis = &self.index.owners[&owner].return_analysis;
+                analysis.verify_loop_unit_exit(instruction, &expected)?;
+                for value in analysis.loop_values.get(&instruction).into_iter().flatten().copied().collect::<Vec<_>>() { self.expression(owner, value, Arc::clone(&expected), returned); }
                 Ok(())
             }
             schema::ExprView::ListPipeline { .. } => self.verify_pipeline_result(owner, instruction, expected),

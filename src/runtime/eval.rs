@@ -22,7 +22,7 @@ use crate::runtime::value::{
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
-use crate::sema::check::{BindingId, CheckBundleView, Checker, CompactDeclOutput};
+use crate::sema::check::{BindingId, CheckBundleView, CheckOutput, Checker, CompactDeclOutput};
 use crate::sema::schemes::{CallInstantiation, SchemeBodyFacts, SchemeType, TypeScheme};
 use crate::sema::types::{CallableType, Type};
 use crate::source::{SourceId, SourceMap, Span};
@@ -82,6 +82,7 @@ pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 #[cfg(feature = "net")]
 pub(crate) use lowered_run::Http2Socket;
+pub use lowered_run::SharedUnits;
 mod module_contract;
 mod prepared_image;
 pub(crate) use prepared_image::{
@@ -592,49 +593,18 @@ pub fn probe_compact_lower_constructed_bodies(
 pub fn probe_compact_runtime_declarations(
     declarations: &CompactDeclOutput,
 ) -> CompactRuntimeDeclProbeOutput {
-    let tag_arities = compact_runtime_tag_arities(declarations);
-    let (error_families, error_variants, error_fields, error_facets) =
-        compact_runtime_error_families(declarations);
+    let variants = || declarations.error_families_by_name.values().flat_map(|family| family.variants.values());
     CompactRuntimeDeclProbeOutput {
         type_defs: declarations.types.len(),
-        tag_arities: tag_arities.len(),
-        error_families: error_families.len(),
-        error_variants,
-        error_fields,
-        error_facets,
+        tag_arities: declarations.tag_variants_by_name.len(),
+        error_families: declarations.error_families_by_name.len(),
+        error_variants: variants().count(),
+        error_fields: variants().map(|variant| variant.fields.len()).sum(),
+        error_facets: variants().map(|variant| variant.facets.len()).sum(),
         procs: declarations.procs.len(),
         pures: declarations.pures.len(),
         streams: declarations.streams.len(),
     }
-}
-
-fn compact_runtime_tag_arities(declarations: &CompactDeclOutput) -> FxHashMap<Name, usize> {
-    declarations
-        .tag_variants_by_name
-        .iter()
-        .map(|(name, variant)| (*name, variant.field_count))
-        .collect()
-}
-
-fn compact_runtime_error_families(
-    declarations: &CompactDeclOutput,
-) -> (FxHashMap<Name, RuntimeErrorFamily>, usize, usize, usize) {
-    let mut error_variants = 0usize;
-    let mut error_fields = 0usize;
-    let mut error_facets = 0usize;
-    let error_families = declarations
-        .error_families_by_name
-        .iter()
-        .map(|(name, family)| {
-            for variant in family.variants.values() {
-                error_variants += 1;
-                error_fields += variant.fields.len();
-                error_facets += variant.facets.len();
-            }
-            (*name, RuntimeErrorFamily {})
-        })
-        .collect();
-    (error_families, error_variants, error_fields, error_facets)
 }
 
 #[allow(clippy::large_enum_variant)]
@@ -876,9 +846,6 @@ impl Drop for BindingNamespaceLease {
         }
     }
 }
-
-#[derive(Clone, Debug)]
-pub(super) struct RuntimeErrorFamily {}
 
 #[derive(Clone, Debug)]
 struct RegisteredSignalHook {
@@ -1342,7 +1309,7 @@ impl ProducerDemand {
     ) -> impl Iterator<Item = Span> + 'a {
         declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
             if !matches!(ty, Type::Result(_, _)) || ty.contains_typed_callable()
-                || ty.contains_inference() || ty.contains_recovery() || ty.contains_any()
+                || ty.contains_inference() || ty.contains_recovery()
             {
                 return None;
             }
@@ -4014,8 +3981,6 @@ pub struct Evaluator {
     root_refresh_pending: bool,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
     lowered_slot_pool: Vec<Vec<LoweredValue>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
     module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
@@ -4441,8 +4406,6 @@ struct LoweredSharedState {
         Arc<FxHashMap<crate::runtime::value::FunctionName, ModuleExportSignature>>,
     indexed_program: Option<Arc<FullProgram>>,
     indexed_dynamic_functions: Arc<FxHashMap<QualifiedName, DynamicFunction>>,
-    tag_variants: FxHashMap<Name, usize>,
-    error_families: FxHashMap<Name, RuntimeErrorFamily>,
     module_value_cache: Arc<FxHashMap<OsString, lowered_run::CachedModule>>,
     function_modules: Arc<FxHashMap<Name, String>>,
     qualified_function_modules: Arc<FxHashMap<QualifiedName, String>>,
@@ -4803,8 +4766,6 @@ impl Evaluator {
             root_refresh_pending: false,
             indexed_dynamic_functions: Arc::new(FxHashMap::default()),
             lowered_slot_pool: Vec::new(),
-            tag_variants: FxHashMap::default(),
-            error_families: FxHashMap::default(),
             module_value_cache: Arc::new(FxHashMap::default()),
             function_modules: Arc::new(FxHashMap::default()),
             qualified_function_modules: Arc::new(FxHashMap::default()),
@@ -5317,8 +5278,6 @@ impl Evaluator {
             module_export_signatures: self.module_export_signatures.clone(),
             indexed_program: self.indexed_program.clone(),
             indexed_dynamic_functions: self.indexed_dynamic_functions.clone(),
-            tag_variants: self.tag_variants.clone(),
-            error_families: self.error_families.clone(),
             module_value_cache: self.module_value_cache.clone(),
             function_modules: self.function_modules.clone(),
             qualified_function_modules: self.qualified_function_modules.clone(),
@@ -5367,8 +5326,6 @@ impl Evaluator {
             root_refresh_pending: false,
             indexed_dynamic_functions: shared.indexed_dynamic_functions.clone(),
             lowered_slot_pool: Vec::new(),
-            tag_variants: shared.tag_variants.clone(),
-            error_families: shared.error_families.clone(),
             module_value_cache: shared.module_value_cache.clone(),
             function_modules: shared.function_modules.clone(),
             qualified_function_modules: shared.qualified_function_modules.clone(),
@@ -6563,7 +6520,6 @@ impl Evaluator {
             )
             .expect("embedded module lowers");
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-            evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::new(program));
             let namespace = Name::intern(crate::stdlib::namespace_text(module.identity));
             let name = Name::intern(function);
@@ -6633,6 +6589,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            None,
         )
     }
 
@@ -6653,6 +6610,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::SelectedEntry,
+            None,
         )
     }
 
@@ -6662,6 +6620,7 @@ impl Evaluator {
         source_id: SourceId,
         allow_checker_only: bool,
         declarations: CompactDeclOutput,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if let Some(diagnostic) = declarations
             .diagnostics
@@ -6678,6 +6637,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            shared,
         )
     }
 
@@ -6686,9 +6646,10 @@ impl Evaluator {
         program: &ArenaProgram,
         source_id: SourceId,
         allow_checker_only: bool,
-        declarations: CompactDeclOutput,
+        mut declarations: CompactDeclOutput,
         scope: &lower::CompactRootScope<'_>,
         cli_lowering: CliLowering,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if !allow_checker_only
             && let Some(span) = compact_reveal_type_call_span(program, scope)
@@ -6701,16 +6662,15 @@ impl Evaluator {
         }
         // Text-only embedding APIs supply UTF-8 words; a checked byte entry
         // exposes their exact bytes through both main and imported args readers.
-        if !self.interactive
-            && crate::sema::check::byte_argument_main_for_root(
-                program,
-                scope.root_statements(),
-                &declarations.parameter_types,
-            )
-        {
+        let byte_script_arguments = crate::sema::check::byte_argument_main_for_root(
+            program,
+            scope.root_statements(),
+            &declarations.parameter_types,
+        );
+        declarations.loaded_with_byte_arguments = byte_script_arguments;
+        if !self.interactive && byte_script_arguments {
             self.expose_byte_script_arguments()?;
         }
-        self.install_compact_runtime_declarations(&declarations);
         let entry_source_id = source_id;
         let source_id = program.source_text_source_id().unwrap_or(source_id);
         let Some(source) = self.sources.get(source_id).map(|source| source.text()) else {
@@ -6734,7 +6694,7 @@ impl Evaluator {
             (None, CliLowering::EveryEntry) => None,
         };
         let scope = selected_scope.as_ref().unwrap_or(scope);
-        let indexed = FullBuilder::build_compact_with_scope(
+        let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,
             source,
@@ -6743,10 +6703,16 @@ impl Evaluator {
             allow_checker_only,
             crate::runtime::eval::lower::StdlibLowerLinkage::Local,
             scope,
-        )
-        .map_err(|error| {
-            compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
-        })?;
+        );
+        let linked = shared.and_then(|(units, contracts)| lowered_run::build_sharing_units(
+            program, &self.sources, units, byte_script_arguments, &declarations, contracts, entry_source_id, scope, build,
+        ));
+        let indexed = match linked {
+            Some(linked) => linked,
+            None => build(scope).map_err(|error| {
+                compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
+            })?,
+        };
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
         let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
             .and_then(|definition| {
@@ -7054,22 +7020,29 @@ impl Evaluator {
         })
     }
 
+    /// The diagnostics of lowering a checked root and every module it loads.
+    /// The roots of one workspace pass the same `units`, which lowers and
+    /// verifies each stateless module they import once for all of them; a root
+    /// checked alone passes `None`.
     pub fn compact_lowerability_diagnostics_with_view(
         view: &CheckBundleView<'_>,
         source_id: SourceId,
         sources: Arc<SourceMap>,
-        declarations: CompactDeclOutput,
+        checked: CheckOutput,
+        units: Option<&SharedUnits>,
         argv: Vec<String>,
         command_name: String,
     ) -> Vec<Diagnostic> {
         view.program().symbol_owner().with_current(|| {
             let mut evaluator =
                 Self::new_with_shared_sources_and_command(argv, sources, command_name);
+            let shared = units.map(|units| (units, lowered_run::checked_contracts(&checked.checked_declarations)));
             match evaluator.prepare_checked_compact_indexed_only_with_view(
                 view,
                 source_id,
                 true,
-                declarations,
+                Checker::compact_declarations(view.program(), checked),
+                shared.as_ref().map(|(units, contracts)| (*units, contracts)),
             ) {
                 Ok(_) => Vec::new(),
                 Err(diagnostic) => vec![diagnostic],
@@ -7801,6 +7774,7 @@ impl Evaluator {
                 source_id,
                 false,
                 declarations,
+                None,
             )
         })?;
         let script_span = plan.script_span;
@@ -8133,12 +8107,6 @@ impl Evaluator {
         Ok(())
     }
 
-    fn install_compact_runtime_declarations(&mut self, declarations: &CompactDeclOutput) {
-        self.tag_variants
-            .extend(compact_runtime_tag_arities(declarations));
-        let (error_families, _, _, _) = compact_runtime_error_families(declarations);
-        self.error_families.extend(error_families);
-    }
 }
 
 impl Evaluator {
@@ -9749,7 +9717,10 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
             let symbols = crate::symbol::SymbolOwner::current().unwrap_or_default();
             let variant_name = symbols.intern(&variant);
             let facets = error.facets();
-            let payload = error.payload();
+            let mut payload = error.payload();
+            if let Some(errno) = error.errno {
+                payload.insert("errno".into(), Value::Int(errno.into()));
+            }
             RuntimeError::from_data(crate::runtime::value::RuntimeErrorData {
                 family: "ProcessError".to_string(),
                 variant,
@@ -11241,7 +11212,6 @@ mod capture_transfer_tests {
         let name = parsed.arena.symbol_owner().with_current(|| Name::intern("outer"));
         let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), source_id).unwrap();
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let namespace = u64::MAX;
         let lease = evaluator.retain_binding_namespace(namespace);
@@ -11356,7 +11326,6 @@ mod capture_transfer_tests {
         )
         .expect("stream function lowers");
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*sources).clone());
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::new(program));
         let owner_scope = evaluator.enter_owned_host_scope();
         (
@@ -11872,7 +11841,6 @@ assert total > 0\n";
             );
             let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources)
                 .with_coverage_tracing();
-            evaluator.install_compact_runtime_declarations(&declarations);
             evaluator.indexed_program = Some(Arc::clone(&program));
             for step in 0..program.driver_step_count().unwrap() {
                 evaluator

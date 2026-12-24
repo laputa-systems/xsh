@@ -257,7 +257,6 @@ fn prepared_fixture() -> (Evaluator, crate::source::Span, Value) {
     let program = FullBuilder::build_compact(&parsed.arena, &declarations, source, Arc::new(sources.clone()), id)
         .expect("membership fixture passes IR verification");
     let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
-    evaluator.install_compact_runtime_declarations(&declarations);
     let program = Arc::new(program);
     evaluator.indexed_program = Some(Arc::clone(&program));
     let span = crate::source::Span::at(id, 0);

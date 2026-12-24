@@ -1,17 +1,17 @@
-proc check_replay(ctx: TestContext, source: Str, expected: Str, error: Str? = null) [fs, process, error] {
+proc check_replay(ctx: TestContext, source: Str, expected: Str, error: Str? = null, args: List[Str] = []) [fs, process, error] {
   let script = test.temp_file(ctx, name: "replay.xsh", contents: bytes.from_text(source))?
   let root = test.temp_dir(ctx, name: "replay")?
   let stdout = fp"{root}/stdout"
   let stderr = fp"{root}/stderr"
   let fast = process.run(process.command_argv(
-    ctx.xsh_bin, [ctx.xsh_bin, script], root,
+    ctx.xsh_bin, [ctx.xsh_bin, script, @args], root,
     env: {XSH_PREPARED_CACHE: "off"}, stdout:, stderr:, timeout: 30s,
   ))?
   let fast_out = stdout.read_text()?
   let fast_err = stderr.read_text()?
   let frames = process.run(process.command_argv(
     p"/usr/bin/env",
-    ["/usr/bin/env", "XSH_INTERNAL_TEST_FORCE_FRAMES=1", ctx.xsh_bin, script],
+    ["/usr/bin/env", "XSH_INTERNAL_TEST_FORCE_FRAMES=1", ctx.xsh_bin, script, @args],
     root, env: {XSH_PREPARED_CACHE: "off"}, stdout:, stderr:, timeout: 30s,
   ))?
   let frame_out = stdout.read_text()?
@@ -96,6 +96,109 @@ test scalar_stage_errors_match_frames { |ctx|
   ] {
     check_replay(ctx, "let _ = " + expression, "", error: "division by zero")
   }
+}
+
+test typed_stage_boundaries_match_frames { |ctx|
+  for expression in [
+    "[9223372036854775806, 1] |> reduce(0) { |sum, n| sum + n }",
+    "[9223372036854775806] |> map { |n| n + 1 } |> reduce(0) { |_, n| n }",
+    "[-9223372036854775807, -1] |> reduce(0) { |sum, n| sum + n }",
+  ] {
+    check_replay(ctx, "print (" + expression + ")", match expression {
+      e if e.starts_with("[-") => "-9223372036854775808\n"
+      else => "9223372036854775807\n"
+    })
+  }
+  for expression in [
+    "[9223372036854775807, 1] |> reduce(0) { |sum, n| sum + n }",
+    "[1, 9223372036854775807] |> map { |n| n + 1 } |> collect()",
+    "[1, 9223372036854775807] |> where { |n| n * 2 > 0 } |> collect()",
+    "[1, 0 - 9223372036854775807] |> map { |n| n - 2 } |> collect()",
+  ] {
+    check_replay(ctx, "let _ = " + expression, "", error: "overflow")
+  }
+  check_replay(ctx, r"""
+let flags = [true, false, true]
+print (flags |> where { |flag| flag } |> count())
+print (flags |> map { |flag| !flag } |> where { |flag| flag } |> count())
+print (flags |> reduce(true) { |all, flag| all and flag })
+let statuses = [process.run(process.command_argv(p"/bin/true", ["true"], p"/"))?,
+  process.run(process.command_argv(p"/bin/false", ["false"], p"/"))?]
+print (statuses |> where { |status| status.ok } |> count())
+print (statuses |> map { |status| status.exited_with(1) } |> where { |flag| flag } |> count())
+""", "2\n1\nfalse\n1\n1\n")
+}
+
+test a_failing_scalar_callee_reports_the_same_call_path { |ctx|
+  let leaf = "pure leaf(x: Int) -> Int { 10 / x }\n"
+  let forms = [
+    "pure mid(x: Int) -> Int { leaf(x) * 2 }\npure outer(x: Int) -> Int { mid(x) + 1 }\n",
+    "pure apply(f: pure(x: Int) -> Int, x: Int) -> Int { f(x) }\npure outer(x: Int) -> Int { apply(leaf, x) }\n",
+    "type P = {a: Int, b: Int}\npure mk(x: Int) -> P { {a: leaf(x), b: x} }\npure outer(x: Int) -> Int { mk(x).a }\n",
+    "pure outer(x: Int) -> Int { let y = leaf(x); y + 1 }\n",
+  ]
+  for form in forms {
+    for call in [
+      "print outer(0)\n",
+      "pure caller(x: Int) -> Int { let y = outer(x); y }\nprint caller(0)\n",
+      "proc wrapped(x: Int) -> Result[Int] { let y = outer(x); Ok(y) }\nlet _ = [5, 0] |> map { |x| wrapped(x)? } |> collect()\n",
+    ] {
+      check_replay(ctx, leaf + form + call, "", error: "division by zero")
+    }
+  }
+}
+
+test a_value_block_releases_a_discarded_lock { |ctx|
+  let attempt = "{ (fs.lock(path, nonblocking: true) is Ok(_)) }"
+  let forms = [
+    f"let got = {attempt}\n  print (got)",
+    f"let got = if true {attempt} else {{ false }}\n  print (got)",
+    f"let got = match 1 {{\n    1 => {attempt}\n    else => false\n  }}\n  print (got)",
+    f"let got = [1, 2] |> map {{ |_| {attempt} }} |> collect()\n  print (got[0] and got[1])",
+  ]
+  for form in forms {
+    let body = "  " + form + "\n  " + form.replace("got", with: "again") + "\n"
+    check_replay(ctx, "const path = p\"replay.lock\"\nproc hold() [fs, error] {\n  path.write(\"x\")\n" +
+      body + "}\nhold()?\n", "true\ntrue\n")
+  }
+}
+
+test a_receiver_survives_a_failing_argument { |ctx|
+  check_replay(ctx, r"""
+proc bad(_x: Int) [error] -> Result[Int] { Err(error.failure("refused")) }
+proc grow() [io, error] {
+  var items = [1, 2, 3]
+  let pushed = try { items = items.push(bad(1)?) }
+  print (pushed is Ok(_)) (items.len())
+  defer { print (items.len()) }
+  items = items.push([3][bad(5) ?? 7])
+}
+grow()?
+""", "false 3\n3\n", error: "index")
+}
+
+test a_loaded_module_reads_either_argument_kind_after_an_effect { |ctx|
+  let module_source = r"""
+##! A reader of the script arguments.
+
+## Describes the first argument after an effect.
+export proc describe(q: Stream[Int]) [error] -> Result[Str, Error] {
+  let r = {a: q.push(2), b: args[0]WORD.trim()}
+  Ok(r.b)
+}
+"""
+  let load = r"""
+type Reader = module { export proc describe(q: Stream[Int]) [error] -> Result[Str, Error] }
+proc show() [fs, io, error] {
+  let q = [1].to_queue()
+  let reader = module.load(p"./reader.xsh")?.require(Reader)?
+  print (reader.describe(q)?) (q.collect().len())
+}
+"""
+  let text = f"p\"reader.xsh\".write(r\"\"\"{module_source.replace("WORD", with: "")}\"\"\")\n"
+  let raw = f"p\"reader.xsh\".write(r\"\"\"{module_source.replace("WORD", with: ".utf8()?")}\"\"\")\n"
+  check_replay(ctx, load + text + "show()?\n", "word 2\n", args: [" word "])
+  check_replay(ctx, load + raw + "proc main(..._argv: List[Bytes]) [fs, io, error] { show()? }\n", "word 2\n", args: [" word "])
 }
 
 test a_stream_operand_is_consumed_once { |ctx|

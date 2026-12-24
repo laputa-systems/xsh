@@ -2,7 +2,6 @@
 //! `laputa-h2-futures-lite`; this drives it from calls that return at once, so
 //! the caller owns waiting, and turns its streams into one queue of events.
 
-use super::http2_delivery::Delivery;
 use super::{NetError, NetHeader, NetResult};
 use futures_io::{AsyncRead, AsyncWrite};
 use h2::client::{self, ResponseFuture, SendRequest};
@@ -10,14 +9,14 @@ use h2::server::{self, SendResponse};
 use h2::{Reason, RecvStream, SendStream};
 use http::header::{HeaderMap, HeaderName, HeaderValue};
 use http::{Method, Request, Response, StatusCode, Uri};
-use hyper::body::Bytes;
+use hyper::body::{Buf, Bytes};
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::pin::Pin;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
 /// Body bytes a stream may hold unread, and then the whole connection.
@@ -80,17 +79,15 @@ pub enum Http2Step<T> {
 const WANTS_READ: u8 = 1;
 const WANTS_WRITE: u8 = 2;
 const WOKEN: u8 = 4;
+/// The transport was flushed after the last byte it took.
+const FLUSHED: u8 = 8;
 
 /// What the engine reported while it was polled, and how much it may still read.
-struct Signals(AtomicU8, Mutex<Delivery>, AtomicUsize);
+struct Signals(AtomicU8, AtomicUsize);
 
 impl Signals {
-    fn new(is_client: bool) -> Arc<Self> {
-        Arc::new(Self(AtomicU8::new(0), Mutex::new(Delivery::new(is_client)), AtomicUsize::new(READ_BUDGET)))
-    }
-
-    fn delivery(&self) -> MutexGuard<'_, Delivery> {
-        self.1.lock().unwrap_or_else(PoisonError::into_inner)
+    fn new() -> Arc<Self> {
+        Arc::new(Self(AtomicU8::new(0), AtomicUsize::new(READ_BUDGET)))
     }
 
     fn raise(&self, signal: u8) {
@@ -135,15 +132,14 @@ impl<T> Io<T> {
 
 impl<T: Http2Transport> AsyncRead for Io<T> {
     fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
-        let budget = self.signals.2.load(Ordering::Relaxed);
+        let budget = self.signals.1.load(Ordering::Relaxed);
         if budget == 0 {
             return Poll::Pending;
         }
         let limit = budget.min(buffer.len());
         let read = self.transport.recv(&mut buffer[..limit]);
         if let Ok(count) = read {
-            self.signals.2.store(budget - count, Ordering::Relaxed);
-            self.signals.delivery().received(&buffer[..count]);
+            self.signals.1.store(budget - count, Ordering::Relaxed);
         }
         self.poll(read, WANTS_READ)
     }
@@ -151,17 +147,15 @@ impl<T: Http2Transport> AsyncRead for Io<T> {
 
 impl<T: Http2Transport> AsyncWrite for Io<T> {
     fn poll_write(mut self: Pin<&mut Self>, _: &mut Context<'_>, data: &[u8]) -> Poll<io::Result<usize>> {
+        self.signals.clear(FLUSHED);
         let sent = self.transport.send_some(data);
-        if let Ok(count) = sent {
-            self.signals.delivery().wrote(&data[..count]);
-        }
         self.poll(sent, WANTS_WRITE)
     }
 
     fn poll_flush(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
         let flushed = self.transport.flush();
         if flushed.is_ok() {
-            self.signals.delivery().flushed();
+            self.signals.raise(FLUSHED);
         }
         self.poll(flushed, WANTS_WRITE)
     }
@@ -176,14 +170,36 @@ impl<T: Http2Transport> AsyncWrite for Io<T> {
     }
 }
 
-type ClientSession<T> = client::Connection<Io<T>, Bytes>;
-type ClientStart<T> = Pin<Box<dyn Future<Output = Result<(SendRequest<Bytes>, ClientSession<T>), h2::Error>> + Send>>;
+/// Body bytes that count down as the engine takes them for the transport.
+/// `SendStream::is_end_flushed` tells nothing of a message without an end.
+struct Counted {
+    bytes: Bytes,
+    left: Arc<AtomicUsize>,
+}
+
+impl Buf for Counted {
+    fn remaining(&self) -> usize {
+        self.bytes.remaining()
+    }
+
+    fn chunk(&self) -> &[u8] {
+        self.bytes.chunk()
+    }
+
+    fn advance(&mut self, count: usize) {
+        self.bytes.advance(count);
+        self.left.fetch_sub(count, Ordering::Relaxed);
+    }
+}
+
+type ClientSession<T> = client::Connection<Io<T>, Counted>;
+type ClientStart<T> = Pin<Box<dyn Future<Output = Result<(SendRequest<Counted>, ClientSession<T>), h2::Error>> + Send>>;
 
 enum Session<T: Http2Transport> {
     ClientStart(ClientStart<T>),
-    Client(Box<ClientSession<T>>, Option<SendRequest<Bytes>>),
-    ServerStart(Box<server::Handshake<Io<T>, Bytes>>),
-    Server(Box<server::Connection<Io<T>, Bytes>>),
+    Client(Box<ClientSession<T>>, Option<SendRequest<Counted>>),
+    ServerStart(Box<server::Handshake<Io<T>, Counted>>),
+    Server(Box<server::Connection<Io<T>, Counted>>),
 }
 
 enum Receiving {
@@ -193,9 +209,17 @@ enum Receiving {
 }
 
 enum Sending {
-    Head(SendResponse<Bytes>),
+    Head(SendResponse<Counted>),
     /// The stream, and whether this side has ended it.
-    Body(SendStream<Bytes>, bool),
+    Body(SendStream<Counted>, bool),
+}
+
+/// The last part of a message without an end that may not have left yet.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Unflushed {
+    Nothing,
+    Head,
+    Body,
 }
 
 struct Stream {
@@ -207,6 +231,9 @@ struct Stream {
     /// `send_some` took less than it was given and nothing has said yet that
     /// it can go on.
     waits_to_send: bool,
+    unflushed: Unflushed,
+    /// Body bytes that the engine holds back or has discarded.
+    left: Arc<AtomicUsize>,
 }
 
 enum Ending {
@@ -225,6 +252,10 @@ pub struct Http2Session<T: Http2Transport> {
     signals: Arc<Signals>,
     waker: Waker,
     streams: BTreeMap<u32, Stream>,
+    /// Streams this side reset with NO_ERROR since the last flush.
+    abandoned: Vec<Stream>,
+    /// Whether such a stream was reset with something left to send.
+    discarded: bool,
     /// The stream that had its turn last, and whether new requests are next.
     turn: u32,
     accepts_next: bool,
@@ -295,7 +326,7 @@ fn header_map(headers: &[NetHeader]) -> StreamResult<HeaderMap> {
 impl<T: Http2Transport + Send + 'static> Http2Session<T> {
     /// Starts the client side. `secure` says whether the transport uses TLS.
     pub fn client(transport: T, secure: bool) -> Self {
-        let signals = Signals::new(true);
+        let signals = Signals::new();
         let io = Io { transport, signals: Arc::clone(&signals) };
         let start = async move {
             client::Builder::new()
@@ -312,7 +343,7 @@ impl<T: Http2Transport + Send + 'static> Http2Session<T> {
 
     /// Starts the server side.
     pub fn server(transport: T, secure: bool) -> Self {
-        let signals = Signals::new(false);
+        let signals = Signals::new();
         let start = server::Builder::new()
             .initial_window_size(STREAM_WINDOW)
             .initial_connection_window_size(CONNECTION_WINDOW)
@@ -330,6 +361,8 @@ impl<T: Http2Transport + Send + 'static> Http2Session<T> {
             waker: Waker::from(Arc::clone(&signals)),
             signals,
             streams: BTreeMap::new(),
+            abandoned: Vec::new(),
+            discarded: false,
             turn: 0,
             accepts_next: true,
             next: None,
@@ -350,13 +383,14 @@ impl<T: Http2Transport> Http2Session<T> {
     pub fn drive(&mut self) {
         // The engine wakes the connection when a stream call or a frame leaves
         // more to do. A few rounds settle it, and the next call goes on.
-        self.signals.2.store(READ_BUDGET, Ordering::Relaxed);
+        self.signals.1.store(READ_BUDGET, Ordering::Relaxed);
         for _ in 0..16 {
             if !matches!(self.ending, Ending::Open) {
                 return;
             }
             self.signals.clear(WANTS_READ | WANTS_WRITE | WOKEN);
             self.drive_once();
+            self.note_flush();
             self.drop_interim_answers();
             if self.has_more() || !self.signals.clear(WOKEN) {
                 return;
@@ -367,7 +401,21 @@ impl<T: Http2Transport> Http2Session<T> {
     /// Whether `drive` stopped with input left, so that the next call must not
     /// wait for the socket.
     pub fn has_more(&self) -> bool {
-        self.signals.2.load(Ordering::Relaxed) == 0
+        self.signals.1.load(Ordering::Relaxed) == 0
+    }
+
+    /// Settles what became of queued output once none of it is on its way: the
+    /// engine then holds only what a window keeps back.
+    fn note_flush(&mut self) {
+        if !self.signals.holds(FLUSHED) || self.signals.holds(WANTS_WRITE) {
+            return;
+        }
+        let context = &mut Context::from_waker(&self.waker);
+        for stream in self.streams.values_mut().chain(&mut self.abandoned) {
+            stream.note_flush(context);
+        }
+        self.discarded |= self.abandoned.iter().any(|stream| !stream.has_left());
+        self.abandoned.clear();
     }
 
     /// The engine keeps every 1xx answer until it is taken, without a limit.
@@ -475,7 +523,8 @@ impl<T: Http2Transport> Http2Session<T> {
             return event;
         }
         // Either side of a stream may be unfinished, or finished and not sent.
-        let cut_short = !self.signals.delivery().is_complete() || self.streams.values().any(|stream| !stream.is_done());
+        let cut_short = self.discarded || self.abandoned.iter().any(|stream| !stream.has_left())
+            || self.streams.values().any(|stream| !stream.is_done() || !stream.has_left());
         match &self.ending {
             Ending::Closing(0) if cut_short => {
                 self.streams.clear();
@@ -499,7 +548,7 @@ impl<T: Http2Transport> Http2Session<T> {
             Ending::Closing(code) => {
                 let code = *code;
                 while let Some((id, stream)) = self.streams.pop_first() {
-                    if !stream.is_done() || self.signals.delivery().is_waiting(id) {
+                    if !stream.is_done() || !stream.has_left() {
                         return Some(Http2Event::Reset { stream: id, code });
                     }
                 }
@@ -532,6 +581,8 @@ impl<T: Http2Transport> Http2Session<T> {
                     paused: false,
                     held: None,
                     waits_to_send: false,
+                    unflushed: Unflushed::Nothing,
+                    left: Arc::default(),
                 });
                 Some(Http2Event::Request {
                     stream,
@@ -568,20 +619,17 @@ impl<T: Http2Transport> Http2Session<T> {
         let is_client = matches!(self.session, Session::Client(..));
         let is_over = !matches!(self.ending, Ending::Open);
         let stream = self.streams.get_mut(&id)?;
-        if stream.is_done() {
-            let mut delivery = self.signals.delivery();
-            if delivery.is_waiting(id) {
-                // The engine drops what it holds for a stream that the peer
-                // resets, and says so for some of these only.
-                let code = delivery.reset(id)?;
-                delivery.forget(id);
-                self.streams.remove(&id);
-                return Some(Http2Event::Reset { stream: id, code });
-            }
-            self.streams.remove(&id);
-            return None;
-        }
         let context = &mut Context::from_waker(&self.waker);
+        if stream.is_done() {
+            if stream.has_left() {
+                self.streams.remove(&id);
+                return None;
+            }
+            // A reset by either side discards what the engine still holds.
+            let code = stream.reset_code(context)?;
+            self.streams.remove(&id);
+            return Some(Http2Event::Reset { stream: id, code });
+        }
         let event = if stream.paused && !is_over {
             None
         } else {
@@ -589,7 +637,7 @@ impl<T: Http2Transport> Http2Session<T> {
         };
         let failure = match event {
             Some(Ok(event)) => {
-                if stream.is_done() && !self.signals.delivery().is_waiting(id) {
+                if stream.is_done() && stream.has_left() {
                     self.streams.remove(&id);
                 }
                 return Some(event);
@@ -606,9 +654,9 @@ impl<T: Http2Transport> Http2Session<T> {
             return None;
         }
         let answered = is_client && matches!(stream.receiving, Receiving::Ended) && stream.held.is_none();
+        // An answer proves that the head of its request arrived.
+        let all_left = stream.has_left() || stream.unflushed == Unflushed::Head;
         self.streams.remove(&id);
-        let all_left = !self.signals.delivery().is_waiting(id);
-        self.signals.delivery().forget(id);
         let reason = failure.reason().unwrap_or(Reason::PROTOCOL_ERROR);
         if answered && all_left && reason == Reason::NO_ERROR {
             // The server answered in full and does not want the rest of the
@@ -672,13 +720,14 @@ impl<T: Http2Transport> Http2Session<T> {
         })?;
         let stream = body.stream_id().as_u32();
         self.newest = stream;
-        self.signals.delivery().queue_head(stream, end);
         self.streams.insert(stream, Stream {
             receiving: Receiving::Response(response),
             sending: Sending::Body(body, end),
             paused: false,
             held: None,
             waits_to_send: false,
+            unflushed: Unflushed::Head,
+            left: Arc::default(),
         });
         self.drive();
         Ok(Http2Step::Done(stream))
@@ -707,7 +756,7 @@ impl<T: Http2Transport> Http2Session<T> {
     /// directions, its events are all taken and its end has left.
     fn settle(&mut self, id: u32) {
         self.drive();
-        if self.streams.get(&id).is_some_and(Stream::is_done) && !self.signals.delivery().is_waiting(id) {
+        if self.streams.get(&id).is_some_and(|stream| stream.is_done() && stream.has_left()) {
             self.streams.remove(&id);
         }
     }
@@ -715,8 +764,7 @@ impl<T: Http2Transport> Http2Session<T> {
     /// Forgets the streams that ended since, and says whether there were any.
     fn forget_delivered(&mut self) -> bool {
         let before = self.streams.len();
-        let delivery = self.signals.delivery();
-        self.streams.retain(|id, stream| !stream.is_done() || delivery.is_waiting(*id));
+        self.streams.retain(|_, stream| !stream.is_done() || !stream.has_left());
         self.streams.len() < before
     }
 
@@ -733,8 +781,8 @@ impl<T: Http2Transport> Http2Session<T> {
         };
         let body = respond.send_response(response, end).map_err(ended)?;
         stream.sending = Sending::Body(body, end);
+        stream.unflushed = Unflushed::Head;
         self.answered = true;
-        self.signals.delivery().queue_head(id, end);
         self.settle(id);
         Ok(())
     }
@@ -758,10 +806,12 @@ impl<T: Http2Transport> Http2Session<T> {
             }
         }
         let stream = self.streams.get_mut(&id).expect("driving ends no stream");
+        let left = Arc::clone(&stream.left);
         let body = stream.body(id)?;
         let all = room == data.len();
         if room > 0 || all && end {
-            body.send_data(Bytes::copy_from_slice(&data[..room]), all && end).map_err(ended)?;
+            left.fetch_add(room, Ordering::Relaxed);
+            body.send_data(Counted { bytes: Bytes::copy_from_slice(&data[..room]), left }, all && end).map_err(ended)?;
         }
         if all {
             body.reserve_capacity(0);
@@ -775,8 +825,8 @@ impl<T: Http2Transport> Http2Session<T> {
             body.reserve_capacity(1);
             stream.waits_to_send = true;
         }
-        if room > 0 || all && end {
-            self.signals.delivery().queue(id, room, all && end);
+        if room > 0 {
+            stream.unflushed = Unflushed::Body;
         }
         self.settle(id);
         Ok(if room == 0 && !all { Http2Step::Blocked } else { Http2Step::Done(room) })
@@ -787,7 +837,6 @@ impl<T: Http2Transport> Http2Session<T> {
         let (id, stream) = self.stream(id)?;
         stream.body(id)?.send_trailers(trailers).map_err(ended)?;
         stream.sending.end();
-        self.signals.delivery().queue(id, 0, true);
         self.settle(id);
         Ok(())
     }
@@ -802,16 +851,17 @@ impl<T: Http2Transport> Http2Session<T> {
     }
 
     fn abandon(&mut self, id: u32, reason: Reason) {
-        // The engine still sends what is queued before it resets with NO_ERROR.
-        if reason == Reason::NO_ERROR {
-            self.signals.delivery().abandon(id);
-        } else {
-            self.signals.delivery().forget(id);
-        }
-        match self.streams.remove(&id).map(|stream| (stream.sending, stream.receiving)) {
-            Some((Sending::Head(mut response), _)) => response.send_reset(reason),
-            Some((Sending::Body(mut body, _), _)) => body.send_reset(reason),
-            None => {}
+        if let Some(mut stream) = self.streams.remove(&id) {
+            match &mut stream.sending {
+                Sending::Head(response) => response.send_reset(reason),
+                Sending::Body(body, _) => body.send_reset(reason),
+            }
+            // The code says that nothing went wrong, so what the reset
+            // discards has to count.
+            if reason == Reason::NO_ERROR {
+                stream.receiving = Receiving::Ended;
+                self.abandoned.push(stream);
+            }
         }
         if self.next.as_ref().and_then(Http2Event::stream) == Some(id) {
             self.next = None;
@@ -872,7 +922,41 @@ impl Stream {
         self.held.is_none() && matches!((&self.receiving, &self.sending), (Receiving::Ended, Sending::Body(_, true)))
     }
 
-    fn body(&mut self, id: u32) -> StreamResult<&mut SendStream<Bytes>> {
+    /// Whether all that was sent on the stream was written and flushed.
+    fn has_left(&self) -> bool {
+        match &self.sending {
+            Sending::Head(_) => true,
+            Sending::Body(body, true) => body.is_end_flushed(),
+            Sending::Body(_, false) => self.unflushed == Unflushed::Nothing,
+        }
+    }
+
+    /// Notes what has left, given that the engine flushed all it could write.
+    fn note_flush(&mut self, context: &mut Context<'_>) {
+        let has_left = match (self.unflushed, &mut self.sending) {
+            // A reset or a lost connection may have discarded the head, and
+            // nothing tells.
+            (Unflushed::Head, Sending::Body(body, _)) => body.poll_reset(context).is_pending(),
+            (Unflushed::Nothing | Unflushed::Head, _) => return,
+            (Unflushed::Body, _) => self.left.load(Ordering::Relaxed) == 0,
+        };
+        if has_left {
+            self.unflushed = Unflushed::Nothing;
+        }
+    }
+
+    /// The code with which either side has reset a stream that has its head.
+    fn reset_code(&mut self, context: &mut Context<'_>) -> Option<u32> {
+        let Sending::Body(body, _) = &mut self.sending else {
+            return None;
+        };
+        match body.poll_reset(context) {
+            Poll::Ready(Ok(reason)) => Some(reason.into()),
+            Poll::Ready(Err(_)) | Poll::Pending => None,
+        }
+    }
+
+    fn body(&mut self, id: u32) -> StreamResult<&mut SendStream<Counted>> {
         match &mut self.sending {
             Sending::Body(body, false) => Ok(body),
             Sending::Head(_) => Err(Http2Refusal::Misuse(format!("stream {id} needs respond before a body"))),
@@ -963,6 +1047,7 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::{Shutdown, TcpListener, TcpStream};
+    use std::sync::atomic::AtomicBool;
     use std::time::{Duration, Instant};
 
     impl Http2Transport for TcpStream {
@@ -1320,7 +1405,7 @@ mod tests {
         for _ in 0..100 {
             assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
         }
-        assert!(!server.signals.delivery().is_complete() && server.wants().1);
+        assert!(!server.streams[&1].has_left() && server.wants().1);
         drop(client);
         assert!(settled(&mut server).is_err());
         assert!(settled(&mut server).is_err());
@@ -1330,7 +1415,7 @@ mod tests {
     fn a_client_that_discards_an_answer_is_a_lost_connection() {
         let (client, mut server) = unread_answer(100);
         assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
-        assert!(server.signals.delivery().is_complete() && server.streams.is_empty());
+        assert!(server.streams.is_empty());
         drop(client);
         assert!(settled(&mut server).is_err());
     }
@@ -1417,6 +1502,57 @@ mod tests {
         let mut server = Http2Session::server(Endless { greeting, read: 0 }, false);
         assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
         assert!(!server.is_ready());
+    }
+
+    /// A transport that takes everything and does not pass it on yet.
+    struct Slow {
+        input: io::Cursor<Vec<u8>>,
+        flushes: Arc<AtomicBool>,
+    }
+
+    impl Http2Transport for Slow {
+        fn recv(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            match self.input.read(buffer)? {
+                0 => Err(io::ErrorKind::WouldBlock.into()),
+                count => Ok(count),
+            }
+        }
+
+        fn send_some(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            if self.flushes.load(Ordering::Relaxed) { Ok(()) } else { Err(io::ErrorKind::WouldBlock.into()) }
+        }
+
+        fn shutdown(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_message_has_left_only_once_the_transport_is_flushed() {
+        for (end, reset) in [(true, false), (true, true), (false, true)] {
+            let mut request = head(&[]);
+            request[4] = 5;
+            let input = [&b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0"[..], &request].concat();
+            let flushes = Arc::new(AtomicBool::new(true));
+            let transport = Slow { input: io::Cursor::new(input), flushes: Arc::clone(&flushes) };
+            let mut server = Http2Session::server(transport, false);
+            assert!(matches!(server.next_event(), Ok(Http2Step::Done(Http2Event::Request { stream: 1, end: true, .. }))));
+            flushes.store(false, Ordering::Relaxed);
+            server.respond(1, 200, &[], false).unwrap();
+            server.send_some(1, b"hello", end).unwrap();
+            if reset {
+                server.reset(1, 0).unwrap();
+            }
+            assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
+            assert_eq!((server.streams.len(), server.abandoned.len()), if reset { (0, 1) } else { (1, 0) });
+            flushes.store(true, Ordering::Relaxed);
+            assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
+            assert!(server.streams.is_empty() && server.abandoned.is_empty() && !server.discarded);
+        }
     }
 
     #[test]

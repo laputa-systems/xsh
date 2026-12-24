@@ -218,12 +218,16 @@ test test_linux_run_in_namespaces_reports_the_failing_step {
     Ok(status) => assert false, f"a missing namespace file must fail, got {status.kind}"
     Err(failure) => {
       assert failure.message == "cannot open /proc/self/ns/xsh-missing: No such file or directory", failure.message
+      assert failure is ProcessError.Spawn and failure.errno == 2, failure.message
     }
   }
   if user.current()?.uid != 0 {
     match linux.run_in_namespaces(plan, unshare: ["net"]) {
       Ok(status) => assert false, f"an unprivileged net unshare must fail, got {status.kind}"
-      Err(failure) => assert failure.message == "unshare failed: Operation not permitted", failure.message
+      Err(failure) => {
+        assert failure.message == "unshare failed: Operation not permitted", failure.message
+        assert failure is ProcessError.Spawn and failure.errno == 1, failure.message
+      }
     }
   }
 }

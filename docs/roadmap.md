@@ -13,7 +13,7 @@ effect handlers, generational references and a query-based compiler. Approved, i
 1. **Exhaustive model checking as a library.** Done for the first consumer
    ([iac #28](https://github.com/joshuarli/iac/pull/28), `tests/support/explore.xsh`). Move it to a
    shared place only when a second project uses it.
-2. **Profile the checker before designing anything.** Done; XSH-572 holds the rest. A query
+2. **Profile the checker before designing anything.** Done. A query
    engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
    they take 0.7% of test time.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
@@ -36,14 +36,14 @@ fleet's sole first-party scripting, automation and orchestration language
 the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
 [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
 [TypeScript](typescript-porting-guide.md) guides say how to port each kind.
-Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first:
+Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-273, XSH-235 |
+| Runtime integrity | XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
-| Tooling and formal verification | XSH-443, XSH-149 |
+| Tooling and formal verification | XSH-149 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
 The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
@@ -145,7 +145,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (proof reuse for module and unit images), XSH-234 (coverage routes), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-235,
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
@@ -530,10 +530,7 @@ Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first
 Port by default. Keep a file only when Python is the subject or the oracle, and record each kept file and its reason in this section when its slice runs:
 
 - `bench/consolidation/python/*` and the Python side of `bench/codemode` are comparison baselines for "XSH versus Python". They stay, and only their drivers (`run.py`, `prepare.py`, `fixtures.py`, the harness) port. Confirm against `bench/codemode/README.md` before touching the harness, since it is an active experiment (Status: SX clean-room authoring).
-- `core/tests/fixtures/http-tls/server.py` needs a TLS server. It is not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407).
 - `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
-- Kept by P4 until XSH has the host boundary that its ticket names. Each file goes when its ticket is fixed. Decided 2026-12-14: none of these boundaries is added only to port a test fixture, because the core stays small ([Design](DESIGN.md)). Each port waits until a product or core command needs the boundary:
-  - `core/tests/fixtures/http-tls/server.py`: not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
 - Done 2026-12-24 (XSH-403): the lock, IPC, semaphore-waiter and unprivileged-IPC keepers and the ptrace observer of `core/tests/fixtures/util-linux` are Linux modes of `xsh-test-helper` (`tests/helpers`). A compiled test program needs no public binding, so the test fixtures no longer wait for one.
 - Kept by P7d, because Python is the subject or the oracle: `dev/performance/core_reference.py` (the standard-library Python rows that `core_bench` compares XSH against), `dev/performance/fingerprint_oracle.py` (the independent `python3 -I` fingerprint oracle, run as a measured row) and `dev/performance/oracle_mutants/service_oracle.py` (a verbatim excerpt of Laputa's Python service oracle that `matrix.py` compares with its source).
 
@@ -590,7 +587,7 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P1 | Release and CI glue: `dev/release_*`, `dev/test_release_runner_*`, `dev/route_differential.py`, `dev/ci_container.py`, `dev/check_workflows.py`, `dev/gate_source.py`, `dev/unlock_cargo_lock.py` with their tests, including `dev/performance/test_gate_source.py` | 15 / 1,798; done, all deleted | Release steps become `cargo dev release` subcommands; `release_archive.py` needs deterministic tar.xz (uid/gid/mtime 0, mode 0755) and SHA-256 from XSH or core commands. The host half of `ci_container.py` is the first user of the `sh` bootstrap. Verify with a real `release.yml` dispatch, since the Darwin leg runs only there. |
 | P2 | Repository contract checks: `dev/checks/*`, `core/tests/origins/*` | 7 / 845; done, 7 deleted | Done 2026-12-12. `dev/tests/test-repository-contracts.xsh` calls `dev/checks/{applets,exclusions,inventory,origins}.xsh` directly; `dev/tests/test-repository-checks.xsh` holds what the Python unit tests pinned. Python and XSH agreed on the tree, with and without a uutils checkout at the pin, and on 21 mutations of it: each pair passed or failed together, with the same messages. `inventory.json` is now written with sorted keys and names its new generator; its content is unchanged. Changes under `core/tests/origins/` select both tests. No file kept. |
 | P3 | Test data generators: `core/tests/data/{awk,sed,patch,checksum}/*` | 7 / 4,616; done, 7 ported | Generated outputs are committed; the port must regenerate byte-identical files (`git diff --exit-code` after regeneration). Done: each table is now a `cases.xsh` module beside its generator, and `checksum/generate.xsh`, `awk/regenerate.xsh -- generate --reuse`, `groups` and `check-groups` regenerate the committed files byte for byte. The porting host could not build the oracle image, so the port was first compared with the old Python generators under a host stand-in for `dev/reference/oracle.sh`; the inputs (`cases.jsonl`, `fixtures/`, `in/`, `args`, `stdin`) matched the committed files. On 2026-12-12 the `xsh-oracle` image was built (Alpine edge: GNU sed 4.10, GNU patch 2.8.1). `sed/regenerate.xsh -- oracle` rewrote `cases.jsonl`, `fixtures/` and `expected.txt` byte for byte. `patch/generate.xsh` and the old `generate.py` from master, run against that same image, wrote the same results apart from `in.links.tsv` and the wall-clock mtimes of five `set-time`/`set-utc` cases; both differ from the committed results in 26 cases: the eight `ed-*` cases, because patch 2.8.1 runs `ed` so that `ed.awk` gets no file operand, and the mode, unreadable and set-time cases, whose `chmod` and `touch` setup did not take effect under that host's Docker. The committed patch results stay as they are; regenerating them needs an `ed.awk` that accepts patch 2.8's invocation and a Docker host that keeps the setup modes and times. A fresh awk oracle run was not repeated. The awk `check` and sed `xsh` modes went, as the native tests cover them, and the patch generator now writes `in.links.tsv` as the committed tree does. |
-| P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 16 / 1,924; done, 9 ported, 7 kept | Done 2026-12-12; see "P4 result". The seven kept files wait on host boundaries XSH-402 to XSH-407, and `http-tls/server.py` lost the parts that XSH now does. `syslog_sender.py` went once `linux.sendto` could send descriptors. |
+| P4 | Test fixtures: `core/tests/fixtures/*`, `core/tests/support/syslog_sender.py`, `core/tests/data/l*.py` | 16 / 1,924; done, 9 ported, 7 kept | Done 2026-12-12; see "P4 result". The kept files have been ported since: XSH-403 and XSH-407 are done. `syslog_sender.py` went once `linux.sendto` could send descriptors. |
 | P5 | util-linux release tooling: `dev/util-linux/*` | 13 / 8,830; done, 11 deleted (8,058 lines), 2 kept for P7 | `dev/util-linux/check.py` is a gate lane (`dev/gate_lane.xsh`). Done 2026-12-12: `dev/util-linux/check.xsh` over `dev/util_linux.xsh` and `dev/leases.xsh`; see "P5 result". |
 | P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348; done | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. **Result (2026-12-12).** `formal/scripts/check-inventory.xsh` with its library `inventory.xsh`, `check-fresh.xsh` with `fresh.xsh`, and `check-sandbox.xsh` with `sandbox.xsh` replace the three scripts; `formal/tests/scripts/` holds their native tests, which the Formal gate runs. Before the Python was deleted, both inventory checkers ran on the current tree and on 175 broken copies of the coverage record and the source tree: output, stderr and exit status matched except where Python crashed with a traceback or worded a JSON syntax error in its own parser's words. `check-fresh` matched on fake Lake and bubblewrap commands; no real Lean run was possible on the porting host. The checker takes about 12 s where Python took 7 s. Gaps: XSH-424, XSH-425, XSH-426, XSH-427, XSH-396. |
 | P7 | Performance harnesses: `dev/performance/**` | 2 kept of 36 / 9,841 after P7a–e | Done 2026-12-14; see "P7e result". The CLI entries live under `dev/performance/cli/`, gate reconciliation uses `results.xsh`, `cargo dev test-health` uses `rank.xsh`, and each harness has native gate cases. Kept with reasons: `core_reference.py` and `oracle_mutants/service_oracle.py` (XSH-474). |
@@ -1346,7 +1343,7 @@ Git; the record is Status at `059e43450`.
 - **`Bytes.find` and `Bytes.split` in `tac`, `split`, `xargs` and the whitespace-field loops** were not
   adopted: `tac` scans backward with overlap. `cut` keeps its character walk where a multibyte character
   can contain the delimiter byte.
-- **A profiler call-site cache** gains under 1%; retry only with XSH-234. **A hand-copied list of registry
+- **A profiler call-site cache** gains under 1%; retry only if a covered suite starts to forward calls. **A hand-copied list of registry
   record names** gains 1.04% on tiny `wc`; retry only if `xsh-registry` exports its names. **A gitignore
   cache** needs the `laputa-ignore` fork for about 1% of the world plan.
 
@@ -1621,7 +1618,6 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-273: execution routes disagree | Backend-independent observable semantics |
 | XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
 | XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
@@ -1629,9 +1625,9 @@ The stabilization tickets are compiler groundwork, not chores before it:
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |
 
-XSH-273 shows the risk: routes already disagree on tracebacks, resource
-lifetimes, method observations and call-depth limits, and a further backend
-would multiply that. The binding store owns every script variable, so
+Execution routes have disagreed on method observations and call-depth limits,
+and a further backend would multiply that risk; `tests/xsh/effect-replay.xsh`
+compares the default route with forced frames. The binding store owns every script variable, so
 compiled code has one place to read and write it. The interpreter and the
 compiler may use different physical
 representations, but they must agree on value identity, mutation, aliasing,

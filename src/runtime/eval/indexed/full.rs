@@ -490,7 +490,7 @@ impl FullCheckedExprType {
         if self.function_ref().is_some() {
             return Err(IrVerifyError::new("result constructor fact carries a function reference"));
         }
-        verify_schemes::ensure_substitution_type(ty)?;
+        verify_schemes::ensure_closed_type(ty)?;
         Ok(true)
     }
 }
@@ -2226,6 +2226,11 @@ impl FullStore {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::runtime::eval::indexed::full) static SCRIPT_DRIVERS_DERIVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FullProgram {
     pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
         Arc::clone(&self.sources)
@@ -3056,6 +3061,12 @@ impl FullProgram {
         verify_schemes::invocation_callable_type(&self.store, target, &invocation.substitution)
     }
 
+    pub(in crate::runtime::eval) fn invocation_ground_type(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+    ) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+        verify_schemes::invocation_ground_type(&self.store, target, &invocation.substitution)
+    }
+
     pub(in crate::runtime::eval) fn invocation_parameter_types(
         &self, function: usize, invocation: &PreparedInvocationBindings,
     ) -> Result<Option<Vec<Type>>, IrVerifyError> {
@@ -3834,7 +3845,13 @@ impl FullProgram {
         *self.script_driver = script_driver(arena, root);
     }
 
-    fn verify_script_driver(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<(), IrVerifyError> {
+    /// Whether the script driver and the command line are those the entry
+    /// source declares. The answer depends only on the image bytes, which hold
+    /// the digest of that source.
+    pub(in crate::runtime::eval) fn verify_script_driver(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<(), IrVerifyError> {
+        #[cfg(test)]
+        SCRIPT_DRIVERS_DERIVED.with(|count| count.set(count.get() + 1));
+        let _symbols = self.symbol_owner().enter();
         let signature_cli = cli.is_some();
         let steps = self.driver_step_count()?;
         let source = self.sources.get(entry).ok_or_else(|| IrVerifyError::new("the script entry has no source"))?;
@@ -3970,10 +3987,9 @@ impl FullProgram {
         Ok(())
     }
 
-    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
-        self.verify_script_driver(cli, entry)?;
-        let dispatch = self.script_dispatch(cli.is_some())?;
-        if dispatch.automatic && cli.is_none() {
+    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
+        let dispatch = self.script_dispatch(signature_cli)?;
+        if dispatch.automatic && !signature_cli {
             let main = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)?
                 .ok_or_else(|| IrVerifyError::new("the automatically invoked main is not lowered"))?;
             if self.function_requires_invocation(main.index)? {
@@ -9975,20 +9991,35 @@ impl<'a> FullDecoder<'a> {
     /// callable, so a block-local binding of it needs no block scope to
     /// release it.
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
-        fn plain(ty: &Type) -> bool {
-            match ty {
-                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
-                | Type::Path => true,
-                Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
-                Type::Map(key, value) => plain(key) && plain(value),
-                Type::Record(fields) => fields.values().all(plain),
-                _ => false,
-            }
-        }
         Ok(match self.slot_type_fact(slot)? {
-            Some(fact) => plain(&self.semantic_type(fact)?),
+            Some(fact) => Self::holds_plain_data(&self.semantic_type(fact)?),
             None => false,
         })
+    }
+
+    fn holds_scoped_value(ty: &Type) -> bool {
+        match ty {
+            Type::Stream(_) | Type::Module(_) | Type::DynamicModule | Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)
+            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
+            | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Http2Connection => true,
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_scoped_value(item),
+            Type::Map(key, value) | Type::Result(key, value) => Self::holds_scoped_value(key) || Self::holds_scoped_value(value),
+            Type::Record(fields) => fields.values().any(Self::holds_scoped_value),
+            Type::Union(members) => members.iter().any(Self::holds_scoped_value),
+            Type::Validated(validated) => Self::holds_scoped_value(validated.base()),
+            _ => false,
+        }
+    }
+
+    fn holds_plain_data(ty: &Type) -> bool {
+        match ty {
+            Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
+            | Type::Path => true,
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_plain_data(item),
+            Type::Map(key, value) => Self::holds_plain_data(key) && Self::holds_plain_data(value),
+            Type::Record(fields) => fields.values().all(Self::holds_plain_data),
+            _ => false,
+        }
     }
 
     /// The operand at `instruction`. A lazy `and` or `or` gets a lazy row of
@@ -13947,8 +13978,8 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::MatchExpr { value, arms, .. } => self
                 .checked_match_result_matches_type(value.raw(), arms, expected),
-            schema::ExprView::Loop { body, .. } => {
-                if self.visit_checked_loop_values(instruction, body, |value| self.checked_expression_matches_type(value, expected))? {
+            schema::ExprView::Loop { .. } => {
+                if self.visit_checked_loop_values(instruction, expected, |value| self.checked_expression_matches_type(value, expected))? {
                     Ok(())
                 } else { Err(IrVerifyError::new("checked callable loop has no value-producing break")) }
             }
@@ -15187,6 +15218,9 @@ impl<'a> FullDecoder<'a> {
                 };
                 self.checked_method_return_type(&receiver_type, name, &args)
             }
+            schema::ExprView::Slice { base, .. } => {
+                Ok(self.derive_checked_expression_type(base.raw() as usize)?.and_then(|base| Self::checked_slice_type(base).ok()))
+            }
             schema::ExprView::ModuleCall { op, call_plan, args, .. } => {
                 let arguments = args.map(|argument| argument.map(|value| value.map(|value| value.raw() as usize))).collect::<Result<Vec<_>, _>>()?;
                 Self::checked_module_call_return_type(op, call_plan.map(AsRef::as_ref), &arguments,
@@ -15387,7 +15421,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::ListComp { .. }
             | schema::ExprView::MapComp { .. }
             | schema::ExprView::Field { .. }
-            | schema::ExprView::Slice { .. }
             | schema::ExprView::StrByteLen { .. }
             | schema::ExprView::StrByteAt { .. }
             | schema::ExprView::StrPredicate { .. }
@@ -15420,23 +15453,14 @@ impl<'a> FullDecoder<'a> {
     fn visit_checked_loop_values(
         &self,
         instruction: usize,
-        mut body: decode::ListView<'_, BuildStmtId>,
+        expected: &Type,
         mut visit: impl FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
-        if self.producer_demand == crate::runtime::eval::ProducerDemand::Needed {
-            let analysis = self.return_analysis()?;
-            let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction));
-            for &value in values.into_iter().flatten() { visit(value)?; }
-            return Ok(values.is_some_and(|values| !values.is_empty()));
-        }
-        let mut found = false;
-        for statement in &mut body {
-            if let schema::StmtView::BreakValue { value } = self.statement_view(statement?.raw() as usize)? {
-                found = true;
-                visit(value.raw() as usize)?;
-            }
-        }
-        Ok(found)
+        let analysis = self.return_analysis()?;
+        analysis.verify_loop_unit_exit(instruction, expected)?;
+        let values = analysis.loop_values.get(&instruction);
+        for &value in values.into_iter().flatten() { visit(value)?; }
+        Ok(values.is_some_and(|values| !values.is_empty()))
     }
 
     fn checked_branch_value_instruction(&self, instruction: usize) -> Result<Option<usize>, IrVerifyError> {
@@ -16413,8 +16437,8 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
             }
-            schema::ExprView::Loop { body, .. } => {
-                if !self.visit_checked_loop_values(instruction, body, |value| require_child(value, &ty))? {
+            schema::ExprView::Loop { .. } => {
+                if !self.visit_checked_loop_values(instruction, &ty, |value| require_child(value, &ty))? {
                     return Err(IrVerifyError::new("checked loop fact has no value-producing break"));
                 }
             }
@@ -19096,17 +19120,76 @@ impl<'a> FullDecoder<'a> {
         self.semantic_type(field.type_id).map(Some)
     }
 
+    /// A driver admits a `let` of a plain slot without a block scope, so such a
+    /// slot never receives a value the scope would have to release. A slot that
+    /// holds a module inside another value takes only a writer whose known
+    /// module contracts fit its own.
+    fn verify_slot_writer(&self, slot: usize, writer_type: Option<&Type>) -> Result<(), IrVerifyError> {
+        let Some(writer_type) = writer_type else { return Ok(()) };
+        let Some(fact) = self.slot_type_fact(slot)? else { return Ok(()) };
+        let slot_type = self.semantic_type(fact)?;
+        let fits = if Self::holds_plain_data(&slot_type) {
+            !Self::holds_scoped_value(writer_type)
+        } else {
+            matches!(slot_type, Type::Module(_)) || !slot_type.reaches_module_callable_export()
+                || !writer_type.reaches_module_callable_export() || self.checked_type_fits(writer_type, &slot_type)
+        };
+        if fits { return Ok(()); }
+        Err(IrVerifyError::new("local slot type fact disagrees with its writer"))
+    }
+
+    fn verify_slot_value(&self, slot: usize, value: usize) -> Result<(), IrVerifyError> {
+        let Some(fact) = self.slot_type_fact(slot)? else { return Ok(()) };
+        if self.slot_value_type_id(value)? == Some(fact) { return Ok(()); }
+        self.verify_slot_writer(slot, self.slot_value_type(value)?.as_ref())
+    }
+
+    fn slot_value_type_id(&self, value: usize) -> Result<Option<TypeId>, IrVerifyError> {
+        match &*self.expression_view_ref(value)? {
+            schema::ExprView::Param(source) => self.slot_type_fact(*source),
+            _ => Ok(self.expression_checked_type_id(value).ok().flatten()),
+        }
+    }
+
+    fn slot_value_type(&self, value: usize) -> Result<Option<Type>, IrVerifyError> {
+        if let Some(known) = self.slot_value_type_id(value)? { return self.semantic_type(known).map(Some); }
+        if let schema::ExprView::MapLiteral(entries) = self.expression_view(value)? {
+            let mut map = None;
+            for entry in entries {
+                let (Some(key), value, _) = entry? else { return Ok(None) };
+                let (Some(key), Some(value)) = (self.slot_value_type(key.raw() as usize)?, self.slot_value_type(value.raw() as usize)?) else { return Ok(None) };
+                let entry = Type::Map(Box::new(key), Box::new(value));
+                if map.as_ref().is_some_and(|map| *map != entry) { return Ok(None); }
+                map = Some(entry);
+            }
+            return Ok(map);
+        }
+        Ok(self.derive_checked_expression_type(value).ok().flatten())
+    }
+
+    fn verify_module_item_slots(&self, input: usize, mut stages: ListView<'a, LoweredPipelineStage>) -> Result<(), IrVerifyError> {
+        let mut item = self.slot_value_type(input)?.and_then(|input| input.iteration_item_type());
+        for stage in &mut stages {
+            let stage = stage?;
+            for (slot, role) in Self::pipeline_stage_slots(&stage) {
+                if matches!(role, PipelineStageSlotRole::Item) { self.verify_slot_writer(slot, item.as_ref())?; }
+            }
+            item = self.derive_pipeline_stage_output_type(&stage, item).ok().flatten().and_then(|output| output.iteration_item_type());
+        }
+        Ok(())
+    }
+
     fn verify_callable_slot_writer_type(
         &self,
         slot: usize,
         writer_type: Option<&Type>,
     ) -> Result<(), IrVerifyError> {
         let Some(slot_type) = self.checked_slot_type(slot)? else {
-            return Ok(());
+            return self.verify_slot_writer(slot, writer_type);
         };
         let slot_type = self.semantic_type(slot_type)?;
         if !slot_type.contains_typed_callable() {
-            return Ok(());
+            return self.verify_slot_writer(slot, writer_type);
         }
         let Some(writer_type) = writer_type else {
             return Err(IrVerifyError::new(
@@ -19640,17 +19723,20 @@ impl<'a> FullDecoder<'a> {
         mut stages: ListView<'a, LoweredPipelineStage>,
     ) -> Result<(), IrVerifyError> {
         let position = ListView::position(&stages);
-        let mut callable_writer = false;
+        let (mut callable_writer, mut module_writer) = (false, false);
         for stage in &mut stages {
             for (slot, _) in Self::pipeline_stage_slots(&stage?) {
-                if let Some(ty) = self.checked_slot_type(slot)?
-                    && self.semantic_type(ty)?.contains_typed_callable()
-                { callable_writer = true; break; }
+                let fact = match self.slot_type_fact(slot)? { Some(fact) => Some(fact), None => self.checked_slot_type(slot)? };
+                let Some(fact) = fact else { continue };
+                let ty = self.semantic_type(fact)?;
+                module_writer |= ty.reaches_module_callable_export();
+                if ty.contains_typed_callable() && self.checked_slot_type(slot)?.is_some() { callable_writer = true; break; }
             }
             if callable_writer { break; }
         }
-        if !callable_writer { return Ok(()); }
+        if !callable_writer && !module_writer { return Ok(()); }
         stages.resume(position)?;
+        if !callable_writer { return self.verify_module_item_slots(input, stages); }
         let mut item = self
             .checked_expression_type(input)?
             .and_then(|input| input.iteration_item_type());
@@ -19748,9 +19834,13 @@ impl<'a> FullDecoder<'a> {
                 } => {
                     self.verify_local_let_annotation(slot, annotation)?;
                     self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
+                    self.verify_slot_value(slot, value.raw() as usize)?;
                 }
-                schema::StmtView::Assign { slot, value, .. }
-                | schema::StmtView::DefaultParameter { slot, value, .. } => {
+                schema::StmtView::Assign { slot, op, value, .. } => {
+                    self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
+                    if op == AssignOp::Set { self.verify_slot_value(slot, value.raw() as usize)?; }
+                }
+                schema::StmtView::DefaultParameter { slot, value, .. } => {
                     self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
                 }
                 schema::StmtView::LetInt { slot, .. }
@@ -19818,6 +19908,10 @@ impl<'a> FullDecoder<'a> {
                         .checked_expression_type(iter.raw() as usize)?
                         .and_then(|iter_type| iter_type.iteration_item_type());
                     self.verify_callable_slot_writer_type(slot, item_type.as_ref())?;
+                    if item_type.is_none() && self.slot_type_fact(slot)?.is_some() {
+                        let item_type = self.slot_value_type(iter.raw() as usize)?.and_then(|iter_type| iter_type.iteration_item_type());
+                        self.verify_slot_writer(slot, item_type.as_ref())?;
+                    }
                 }
                 schema::StmtView::ForStrLines { slot, text, .. } => {
                     let text_type = self.checked_expression_type(text.raw() as usize)?;
@@ -20344,8 +20438,8 @@ enum ReturnAnalysisSource {
 struct IndexedReturnAnalysis {
     uncaught_try_roots: rustc_hash::FxHashSet<usize>,
     loop_transfers: FxHashMap<usize, u8>,
-    loop_values: Option<FxHashMap<usize, Vec<usize>>>,
-    loop_unit_exits: Option<rustc_hash::FxHashSet<usize>>,
+    loop_values: FxHashMap<usize, Vec<usize>>,
+    loop_unit_exits: rustc_hash::FxHashSet<usize>,
     #[cfg(test)]
     node_visits: usize,
     #[cfg(test)]
@@ -20361,8 +20455,20 @@ impl IndexedReturnAnalysis {
         size_of::<Self>() + 2 * size_of::<usize>()
             + self.uncaught_try_roots.capacity() * size_of::<usize>()
             + self.loop_transfers.capacity() * size_of::<(usize, u8)>()
-            + self.loop_values.as_ref().map_or(0, |values| values.capacity() * size_of::<(usize, Vec<usize>)>() + values.values().map(|values| values.capacity() * size_of::<usize>()).sum::<usize>())
-            + self.loop_unit_exits.as_ref().map_or(0, |exits| exits.capacity() * size_of::<usize>())
+            + self.loop_values.capacity() * size_of::<(usize, Vec<usize>)>()
+            + self.loop_values.values().map(|values| values.capacity() * size_of::<usize>()).sum::<usize>()
+            + self.loop_unit_exits.capacity() * size_of::<usize>()
+    }
+
+    fn loop_exit_count(&self) -> usize {
+        self.loop_values.len() + self.loop_values.values().map(Vec::len).sum::<usize>() + self.loop_unit_exits.len()
+    }
+
+    fn verify_loop_unit_exit(&self, instruction: usize, expected: &Type) -> Result<(), IrVerifyError> {
+        if self.loop_unit_exits.contains(&instruction) && !Type::Unit.matches_expected(expected) {
+            return Err(IrVerifyError::new("ground value loop has a bare exit incompatible with its result"));
+        }
+        Ok(())
     }
 
     fn build(decoder: &FullDecoder<'_>) -> Result<Self, IrVerifyError> {
@@ -20402,11 +20508,6 @@ impl IndexedReturnAnalysis {
         Self::build_full(decoder)
     }
 
-    fn collects_loop_values(decoder: &FullDecoder<'_>) -> bool {
-        decoder.producer_demand == crate::runtime::eval::ProducerDemand::Needed
-            || IrFunctionId::from_raw(decoder.owner).and_then(|owner| decoder.store.functions.get(owner.index())).is_some_and(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
-    }
-
     fn without_try_or_loop(decoder: &FullDecoder<'_>, tags: &[FullTag]) -> Result<Self, IrVerifyError> {
         let start = decoder.instruction_range.start;
         let mut callback_roots = rustc_hash::FxHashSet::default();
@@ -20425,12 +20526,11 @@ impl IndexedReturnAnalysis {
                 #[cfg(not(test))] let _ = visits;
             }
         }
-        let collect_values = Self::collects_loop_values(decoder);
         Ok(Self {
             uncaught_try_roots: rustc_hash::FxHashSet::default(),
             loop_transfers: FxHashMap::default(),
-            loop_values: collect_values.then(FxHashMap::default),
-            loop_unit_exits: collect_values.then(rustc_hash::FxHashSet::default),
+            loop_values: FxHashMap::default(),
+            loop_unit_exits: rustc_hash::FxHashSet::default(),
             #[cfg(test)]
             node_visits: 0,
             #[cfg(test)]
@@ -20609,9 +20709,8 @@ impl IndexedReturnAnalysis {
         }
 
         let mut loop_transfers = FxHashMap::default();
-        let collect_values = Self::collects_loop_values(decoder);
-        let mut loop_values = collect_values.then(FxHashMap::<usize, Vec<usize>>::default);
-        let mut loop_unit_exits = collect_values.then(rustc_hash::FxHashSet::default);
+        let mut loop_values = FxHashMap::<usize, Vec<usize>>::default();
+        let mut loop_unit_exits = rustc_hash::FxHashSet::default();
         let mut reached = vec![false; node_count];
         let mut flow_stack = roots
             .into_iter()
@@ -20637,13 +20736,11 @@ impl IndexedReturnAnalysis {
                         RETURN_ANALYSIS_BREAK;
                     if tag == FullTag::StmtBreak
                         && decoder.store.tags[loop_instruction] == FullTag::ExprLoop
-                        && let Some(exits) = &mut loop_unit_exits
-                    { exits.insert(loop_instruction); }
-                    if let Some(values) = &mut loop_values
-                        && decoder.store.tags[loop_instruction] == FullTag::ExprLoop
+                    { loop_unit_exits.insert(loop_instruction); }
+                    if decoder.store.tags[loop_instruction] == FullTag::ExprLoop
                         && let schema::StmtView::BreakValue { value } = decoder.statement_view(instruction)?
                     {
-                        values.entry(loop_instruction).or_default().push(value.raw() as usize);
+                        loop_values.entry(loop_instruction).or_default().push(value.raw() as usize);
                     }
                 }
             } else if tag == FullTag::StmtContinue {
@@ -26855,12 +26952,12 @@ run true
             Arc::new(program.clone()),
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-        let declarations = Checker::compact_declarations(&program, checked);
         let diagnostics = Evaluator::compact_lowerability_diagnostics_with_view(
             &view,
             alpha_id,
             Arc::clone(&sources),
-            declarations,
+            checked,
+            None,
             Vec::new(),
             "alpha".to_string(),
         );
@@ -63251,7 +63348,6 @@ let rejected = captured(stopped)
 
         let program = Arc::new(program);
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
-        evaluator.install_compact_runtime_declarations(&declarations);
         evaluator.indexed_program = Some(Arc::clone(&program));
         for index in 0..program.driver_step_count().unwrap() {
             evaluator

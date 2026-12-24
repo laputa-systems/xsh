@@ -448,9 +448,11 @@ result. Selection, skips, failures, timeouts, output, coverage and exit status
 are otherwise those of an ordinary run.
 
 The differences: tests of one file run one after another, `--jobs` counts
-files, and each process prepares its file again, which costs CPU time. A test
+files, and each process checks its file again, which costs CPU time. A test
 reads an empty standard input. Finding and checking the test files still
-happens in the runner itself, so a crash there ends the run.
+happens in the runner itself, so a crash there ends the run. Each process
+prepares its own file and evaluates its top-level declarations, so a crash
+there ends only that file.
 
 Processes that a test leaves behind are killed when its file's process ends.
 On Linux that covers every descendant and needs procfs with child lists; on

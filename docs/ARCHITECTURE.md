@@ -1522,7 +1522,7 @@ images from being substituted. Verification does not detect substitution.
 Every hit runs the structural verifier, which re-establishes each invariant an
 `unsafe` read of prepared IR relies on, so memory safety never depends on cache
 contents. A unit test fails when an `unsafe` site in `src/runtime/eval` names
-no structural invariant. The first hit of an entry image runs the full verifier
+no structural invariant. The first hit of an entry, module or unit image runs the full verifier
 and stores the semantic proof it derives beside the image, bound to the proof
 format, the executable's BLAKE3 and the image's BLAKE3. Later hits check that
 every row, block, statement, instruction, node, branch, arm, lazy row, range and
@@ -1533,9 +1533,16 @@ derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
 otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
 full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
-trusted or derived proof with the full verifier's. Module and unit images keep
-the full verifier on every hit. Off Linux no executable digest binds a proof, so
-entry images keep it too.
+trusted or derived proof with the full verifier's. Off Linux no executable
+digest binds a proof, so every hit keeps the full verifier. A trusted module or
+unit is still held to its source and its importers: every hit derives the
+contract of each function from the parsed declaration and the program's own
+signature and schemas, both fixed by the image bytes the proof binds, and
+compares each link's contract before installing it. The hit that derives an
+entry's proof also parses the entry source and holds the script driver and the
+command line to it. Both the driver and the digest of that source are image
+bytes, so a hit that trusts the proof does not parse the entry again; the oracle
+still does.
 
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at
@@ -1592,7 +1599,9 @@ exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
 A hit whose interface does not bind runs the checker. It is a miss unless each exported
 function's checked signature equals the verified one, or the function is
-generic; the verified program checks each generic instance when it is bound.
+generic; the verified program checks each generic instance when it is bound. It
+is also a miss when the image lacks an exported function of its source, generic
+or not.
 A bound hit derives each ground function's checked contract and
 each exported qualified scheme from the verified signature and schemas and the
 parsed definition, through the checker's own declaration and generalization
@@ -1614,7 +1623,14 @@ A dynamic load links each imported module whose closure has no module state
 (`src/runtime/eval/lowered_run/units.rs`). Such a module is lowered and
 verified once per process and load workspace as a unit: a program holding the
 module's functions, keyed by the text and import resolution of every module in
-its closure, and stored in the prepared cache as a `.unit.xshprep` image. A
+its closure, and stored in the prepared cache as a `.unit.xshprep` image.
+Building a unit reads the module, the imports it copies and its linked imports,
+not the modules below a linked import, and its image lists the modules the
+program names, so a chain of units costs its length. The roots of one
+`xsht check` share units the same way, without the prepared cache: a module's
+functions are lowered in its unit, a module that has none is lowered whole in
+every root that loads it, and a root whose linked build fails is lowered again
+with its own copy of every import, so its diagnostics are those of that build. A
 unit is obtained only for an import the importer calls into, and only when
 the checker's declaration of every function it calls there could be offered
 and the importer's reachable code never names the module as a value, such as

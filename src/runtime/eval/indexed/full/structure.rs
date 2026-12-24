@@ -1,4 +1,5 @@
 use super::*;
+use super::program_image::ImageKind;
 use super::wire_shape::{PayloadShape, WordRole};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
 
@@ -473,23 +474,34 @@ impl ProofBounds<'_> {
 }
 
 impl FullVerifier {
-    /// The structural pass and the full verifier of an entry image, which
+    /// The structural pass and the full verifier of a stored image, which
     /// installs the semantic proof `encode_proof` persists.
-    pub(super) fn verify_entry_image(program: FullProgram) -> Result<VerifiedProgram, IrVerifyError> {
-        image_phase(ImagePhase::Structure, || Self::verify_entry_structure(&program))?;
-        image_phase(ImagePhase::Full, || Self::verify_entry(&program))?;
+    pub(super) fn verify_image(program: FullProgram, kind: ImageKind<'_>) -> Result<VerifiedProgram, IrVerifyError> {
+        Self::verify_image_structure(&program, kind)?;
+        image_phase(ImagePhase::Full, || match kind {
+            ImageKind::Entry => Self::verify_entry(&program),
+            ImageKind::Module(_) => Self::verify(&program),
+        })?;
         Ok(VerifiedProgram(program))
     }
 
-    /// The structural pass of an entry image followed by the persisted
+    fn verify_image_structure(program: &FullProgram, kind: ImageKind<'_>) -> Result<(), IrVerifyError> {
+        image_phase(ImagePhase::Structure, || match kind {
+            ImageKind::Entry => Self::verify_entry_structure(program),
+            ImageKind::Module(_) => Self::verify_structure(program),
+        })
+    }
+
+    /// The structural pass of a stored image followed by the persisted
     /// semantic proof, installed only after every index it holds is checked
     /// against the program. A proof that names something outside the
     /// program is refused, and the caller falls back to the full verifier.
-    pub(super) fn trust_entry_image(
+    pub(super) fn trust_image(
         program: FullProgram,
+        kind: ImageKind<'_>,
         proof: impl FnOnce(&FullProgram) -> Result<(Vec<bool>, ImmediateRows), IrVerifyError>,
     ) -> Result<VerifiedProgram, (FullProgram, IrVerifyError)> {
-        if let Err(error) = image_phase(ImagePhase::Structure, || Self::verify_entry_structure(&program)) {
+        if let Err(error) = Self::verify_image_structure(&program, kind) {
             return Err((program, error));
         }
         let installed = image_phase(ImagePhase::Proof, || {

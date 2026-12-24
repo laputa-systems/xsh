@@ -84,6 +84,8 @@ mod module_sqlite;
 mod module_test;
 mod module_unix;
 mod units;
+pub use units::SharedUnits;
+pub(super) use units::{CheckedContracts, build_sharing_units, checked_contracts};
 pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
@@ -1451,7 +1453,7 @@ fn module_load_failure(
 struct ModuleSearchContext {
     roots: Arc<[PathBuf]>,
     byte_script_arguments: bool,
-    importer_directory: Option<PathBuf>,
+    importer_directory: Option<crate::loader::FileIdentity>,
     working_directory: Option<PathBuf>,
     module_path: Option<OsString>,
 }
@@ -1459,13 +1461,14 @@ struct ModuleSearchContext {
 impl ModuleSearchContext {
     fn new(operand: &crate::loader::EntryOperand<'_>, roots: Arc<[PathBuf]>, byte_script_arguments: bool) -> Self {
         Self {
-            roots, byte_script_arguments, importer_directory: operand.resolved_path().parent().and_then(|directory| directory.canonicalize().ok()),
+            roots, byte_script_arguments, importer_directory: operand.directory(),
             working_directory: std::env::current_dir().ok(), module_path: std::env::var_os("XSH_MODULE_PATH"),
         }
     }
 }
 
 struct PreparedDynamicModule {
+    file: Option<crate::loader::FileIdentity>,
     search: ModuleSearchContext,
     entry_source: SourceFile,
     import_resolutions: Vec<crate::loader::ImportResolutionSnapshot>,
@@ -1506,6 +1509,19 @@ fn prepared_dynamic_modules() -> &'static PreparedDynamicModules {
 fn dynamic_workspaces() -> &'static std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>> {
     static WORKSPACES: std::sync::OnceLock<std::sync::Mutex<FxHashMap<Arc<[PathBuf]>, crate::loader::DynamicLoadWorkspace>>> = std::sync::OnceLock::new();
     WORKSPACES.get_or_init(Default::default)
+}
+
+/// The key of a loaded module: the path of the module already loaded from this
+/// file, whatever its spelling, or else the exact bytes of the resolved path.
+fn dynamic_module_key(operand: &crate::loader::EntryOperand<'_>) -> OsString {
+    let path = operand.resolved_path().as_os_str();
+    let modules = prepared_dynamic_modules().lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same_file = |module: &PreparedDynamicModule| module.file.is_some() && module.file == operand.file();
+    if modules.get(path).is_some_and(|module| same_file(module)) {
+        return path.to_os_string();
+    }
+    modules.iter().find(|(spelling, module)| same_file(module) && operand.is_spelled(Path::new(spelling)))
+        .map_or_else(|| path.to_os_string(), |(spelling, _)| spelling.clone())
 }
 
 fn lookup_prepared_dynamic_module(
@@ -1555,7 +1571,7 @@ fn prepare_dynamic_module(
 ) -> Result<PreparedDynamicModule, RuntimeError> {
     use crate::loader::entry_source_from_path;
 
-    let key = operand.resolved_path().to_string_lossy();
+    let key = crate::loader::path_key(operand.resolved_path());
     let roots = Arc::clone(&search.roots);
     let module_roots = &roots;
     let byte_script_arguments = search.byte_script_arguments;
@@ -1622,7 +1638,7 @@ fn prepare_dynamic_module(
     let owner = parsed.arena.symbol_owner().clone();
     owner.with_current(|| {
         let mut parsed = parsed;
-        parsed.arena.root_nominal_namespace = Some(Name::intern(key.as_ref()));
+        parsed.arena.root_nominal_namespace = Some(Name::intern(&key));
         validate_dynamic_module_top_level(&parsed.arena, display_path, span)?;
         let exported_functions = Evaluator::module_namespace_export_functions(&parsed.arena);
         let exported_let_names = Evaluator::module_namespace_export_let_names(&parsed.arena);
@@ -1658,18 +1674,10 @@ fn prepare_dynamic_module(
         if image.is_some() {
             lookup = Lookup::Rejected;
         }
-        let check = |profile: &mut Option<Box<ProfileState>>| {
+        let check = |records: &crate::sema::check::SharedModuleRecords, profile: &mut Option<Box<ProfileState>>| {
             let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
                 let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
-                let contracts = checked.declarations().functions.values().filter_map(|declaration| {
-                    let kind = match declaration.kind {
-                        crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
-                        crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
-                        crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
-                        crate::sema::check::CheckedFunctionKind::CliMain => return None,
-                    };
-                    Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
-                }).collect::<FxHashMap<_, _>>();
+                let contracts = units::checked_contracts(checked.declarations());
                 (checked, contracts)
             });
             let errors = checked.errors();
@@ -1684,25 +1692,28 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
-        let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
+        let shared_units = units::shared_dynamic_units(module_roots, &owner);
+        let units = units::Units::new(program, &shared_sources, &shared_units, byte_script_arguments, cache);
         let mut hit_lower_samples = None;
-        let hit = image.and_then(|bytes| {
+        let mut kept_proof = None;
+        let hit = image.and_then(|stored| {
             let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
-            let decoded = super::indexed::full::program_image::decode_verified_module_image(
-                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
-            ).ok()?;
+            let (decoded, proof) = super::indexed::full::program_image::load_module_image(
+                stored.image(), stored.proof(), &shared_sources, store.image.digests(), &owner, layout, store.image.proof_policy(),
+            )?;
             if !units.link_root(&decoded) { return None; }
             let identities = decoded.function_identities().ok()?;
             let derived = derived_module_interface(&identities, &decoded, program, &exported_functions);
             hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
+            kept_proof = Some((stored, proof));
             Some((decoded, derived))
         });
         let implicit_pure_effects = implicit_pure_effects(program);
         let mut refused_check = None;
         let hit = match hit {
             Some((decoded, None)) => {
-                let (checked, contracts) = check(profile)?;
+                let (checked, contracts) = check(&records, profile)?;
                 if exports_run_under_verified_signatures(&decoded, &implicit_pure_effects, checked.declarations(), &exported_functions) {
                     let declarations = checked.into_runtime_declarations();
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
@@ -1723,7 +1734,8 @@ fn prepare_dynamic_module(
                     (name, super::ModuleExportSignature { kind, sig })
                 }).collect::<Vec<_>>();
                 if module_interface_oracle() {
-                    let (checked, contracts) = check(&mut None)?;
+                    let (checked, contracts) = check(&records.detached(), &mut None)
+                        .unwrap_or_else(|error| panic!("module `{display_path}`: the checker refuses a module its image runs: {error:?}"));
                     let declarations = checked.into_runtime_declarations();
                     let checked = checked_module_interface(program, &declarations, contracts, &exported_functions, &decoded);
                     fn keyed(contracts: &[((Option<Name>, Name, CallableKind), crate::sema::check::CheckedCallableContract)])
@@ -1763,6 +1775,9 @@ fn prepare_dynamic_module(
             }
             if let Some((store, _)) = publication.as_ref() {
                 store.restore_manifest();
+                if let Some((stored, proof)) = kept_proof.take() {
+                    store.image.keep_proof(&stored, proof);
+                }
             }
         }
         let (mut module_program, interface) = match hit {
@@ -1770,7 +1785,7 @@ fn prepare_dynamic_module(
             None => {
                 let (checked, contracts) = match refused_check {
                     Some(checked) => checked,
-                    None => check(profile)?,
+                    None => check(&records, profile)?,
                 };
                 let mut declarations = checked.into_compact();
                 declarations.loaded_with_byte_arguments = byte_script_arguments;
@@ -1787,21 +1802,9 @@ fn prepare_dynamic_module(
                         scope,
                     );
                     let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
-                    let (root_units, reached) = units.root_units(
-                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope,
-                    );
-                    let (linking, unlinked) = match reached {
-                        Some(reached) if root_units.is_empty() => (None, Some(reached)),
-                        Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| root_scope.clone()
-                            .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
-                            .flatten(), None),
-                    };
-                    let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
-                    let built = match linked {
-                        Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
-                    };
+                    let built = units.build_root(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope, &[], build,
+                    )?;
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built);
                     let store = if let Some((store, layout)) = publication
                         && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
@@ -1843,6 +1846,7 @@ fn prepare_dynamic_module(
         let harvest = child.lowered_shared_state();
         units.record();
         Ok(PreparedDynamicModule {
+            file: operand.file(),
             local_schemes: local_schemes.into_iter().collect(),
             checked_contracts: checked_contracts.into_iter().collect(),
             search,
@@ -1972,7 +1976,8 @@ fn exports_run_under_verified_signatures(
     exported_functions: &[(Name, CallableKind)],
 ) -> bool {
     use crate::sema::check::CheckedFunctionKind;
-    declarations.functions.values().all(|declaration| {
+    let lowered = |&(name, kind): &(Name, CallableKind)| program.function_view(LoweredFunctionKey::Name(name), kind).is_ok_and(|function| function.is_some());
+    exported_functions.iter().all(lowered) && declarations.functions.values().all(|declaration| {
         let kind = match declaration.kind {
             CheckedFunctionKind::Pure => CallableKind::Pure,
             CheckedFunctionKind::Proc => CallableKind::Proc,
@@ -2652,7 +2657,7 @@ pub(super) fn lowered_int_list_arg(
     Ok(ints)
 }
 
-fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
+fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<LoweredValue, RuntimeError>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
@@ -2674,10 +2679,7 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<LoweredVa
         let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
         *value
     });
-    Ok(match bytes_module::from_ints(ints, span) {
-        Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
-        Err(error) => lowered_result_err_value(error),
-    })
+    Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
 }
 
 fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -2708,6 +2710,102 @@ fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, Run
         }
     }
     Ok(chunks.concat())
+}
+
+/// What a call that only turns numbers, text and bytes into each other gives:
+/// a value, or the language `Result` of one that can refuse its input.
+enum Converted {
+    Value(LoweredValue),
+    Result(Result<LoweredValue, RuntimeError>),
+}
+
+impl Converted {
+    fn into_value(self) -> LoweredValue {
+        match self {
+            Self::Value(value) => value,
+            Self::Result(Ok(value)) => lowered_result_ok(value),
+            Self::Result(Err(error)) => lowered_result_err_value(error),
+        }
+    }
+}
+
+const MAX_CONVERSION_ARGUMENTS: usize = 4;
+
+/// Runs one of the calls `converts_values` names on borrowed arguments.
+fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
+    let int = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(LoweredValue::Int(value))) => Ok(*value),
+        other => lowered_int_arg(other.cloned().flatten(), operation, span),
+    };
+    let text = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(value)) => lowered_str_value(value).ok_or_else(|| {
+            RuntimeError::new("type-error", format!("{operation} expected Str, found {}", value.type_name())).with_span(span)
+        }),
+        _ => Ok(""),
+    };
+    let data = |operation: &str| {
+        let value = values.first().and_then(Option::as_ref).expect("checked value length");
+        lowered_bytes_arg(value, operation, span)
+    };
+    let bytes = |value: Vec<u8>| LoweredValue::Bytes(value.into());
+    let float = |value: f64| LoweredValue::Float(crate::runtime::value::FloatValue::new(value));
+    Ok(match (op, values.len()) {
+        (RuntimeOp::ErrorFailure, 1) => Converted::Value(lowered_runtime_value(
+            error_constructor("validation", text(0, "error.failure")?.to_owned()),
+            span,
+        )?),
+        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
+        (RuntimeOp::BytesConcat, 1) => {
+            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
+        }
+        (RuntimeOp::BytesFromInts, 1) => {
+            Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
+        }
+        (RuntimeOp::BytesPackLe, 2) => Converted::Result(
+            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesPackBe, 2) => Converted::Result(
+            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_le(data("bytes.unpack_le")?, offset, int(1, "bytes.unpack_le")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesUnpackBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_be")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_be(data("bytes.unpack_be")?, offset, int(1, "bytes.unpack_be")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
+            bytes_module::pack_signed(
+                int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
+            ).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
+            bytes_module::unpack_signed(
+                data("bytes.unpack_signed")?, int(1, "bytes.unpack_signed")?, int(2, "bytes.unpack_signed")?,
+                text(3, "bytes.unpack_signed")?, span,
+            ).map(LoweredValue::Int),
+        ),
+        (RuntimeOp::BytesPackFloat, 3) => {
+            let Some(LoweredValue::Float(value)) = &values[0] else {
+                return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
+            };
+            Converted::Result(
+                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+            )
+        }
+        (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
+            bytes_module::unpack_float(
+                data("bytes.unpack_float")?, int(1, "bytes.unpack_float")?, text(2, "bytes.unpack_float")?,
+                text(3, "bytes.unpack_float")?, span,
+            ).map(float),
+        ),
+        _ => return Err(RuntimeError::new("unsupported-call", "unsupported lowered module call").with_span(span)),
+    })
 }
 
 fn lowered_record_arg(
@@ -6943,21 +7041,10 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::BytesFromText if values.len() == 1 => {
-                let value = &values[0];
-                let Some(text) = lowered_str_value(value) else {
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        format!("bytes.from_text expected Str, found {}", value.type_name()),
-                    )
-                    .with_span(span));
-                };
-                LoweredValue::Bytes(bytes_module::from_text(text))
-            }
-            callable; RuntimeOp::BytesFromInts if values.len() == 1 => {
-                let input = values.pop().expect("checked value length");
-                lowered_bytes_from_ints(&input, span)?
-            }
+            callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
+                | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
+                | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
+                | RuntimeOp::ErrorFailure => convert_values(op, &values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
                 let data = lowered_bytes_arg(
@@ -6983,110 +7070,6 @@ impl Evaluator {
                 )?;
                 match bytes_module::repeat_prefix_count(data, pattern, span) {
                     Ok(count) => lowered_result_ok(LoweredValue::Int(count)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesConcat if values.len() == 1 => {
-                let value = values.first().expect("checked value length");
-                LoweredValue::Bytes(lowered_bytes_concat(value, span)?.into())
-            }
-            callable; RuntimeOp::BytesPackLe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                match bytes_module::pack_int_le(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackBe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                match bytes_module::pack_int_be(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackLe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_le", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_le", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_le expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_le(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackBe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_be", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_be", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_be expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_be(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackSigned if values.len() == 3 => {
-                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_signed", span)?;
-                let width = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
-                match bytes_module::pack_signed(value, width, &endian, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackSigned if values.len() == 4 => {
-                let endian_value = values.pop();
-                let endian = match endian_value.as_ref() {
-                    Some(value) => lowered_str_value(value).ok_or_else(|| {
-                        RuntimeError::new(
-                            "type-error",
-                            format!("bytes.unpack_signed expected Str, found {}", value.type_name()),
-                        )
-                        .with_span(span)
-                    })?,
-                    None => "",
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
-                let offset = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
-                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_signed", span)?;
-                match bytes_module::unpack_signed(data, offset, width, endian, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackFloat if values.len() == 3 => {
-                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
-                let format = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
-                let Some(LoweredValue::Float(value)) = values.pop() else {
-                    return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
-                };
-                match bytes_module::pack_float(value.0, &format, &endian, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackFloat if values.len() == 4 => {
-                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_float", span)?;
-                let offset = lowered_int_arg(values.get(1).cloned(), "bytes.unpack_float", span)?;
-                let format = lowered_str_arg_owned(values.get(2).cloned(), "", "bytes.unpack_float", span)?;
-                let endian = lowered_str_arg_owned(values.get(3).cloned(), "", "bytes.unpack_float", span)?;
-                match bytes_module::unpack_float(data, offset, &format, &endian, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Float(crate::runtime::value::FloatValue::new(value))),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -8023,10 +8006,6 @@ impl Evaluator {
                 let name = lowered_str_arg_owned(values.first().cloned(), "", "user.remove", span)?;
                 lowered_runtime_result(user_module::remove(&name, remove_home, span), span)?
             }
-            callable; RuntimeOp::ErrorFailure if values.len() == 1 => {
-                let message = lowered_str_arg_owned(values.pop(), "", "error.failure", span)?;
-                lowered_runtime_value(error_constructor("validation", message), span)?
-            }
             callable; RuntimeOp::UtilsCache if values.len() == 1 || values.len() == 2 => return self.eval_lowered_utils_cache_values(values, span),
             callable; RuntimeOp::LinuxWriteDevice if values.len() == 2 => return self.eval_lowered_linux_write_device_values(values, span),
             callable; RuntimeOp::LinuxReadDevice if values.len() == 3 => return self.eval_lowered_linux_read_device_values(values, span),
@@ -8791,9 +8770,8 @@ impl Evaluator {
         span: Span,
         module: Option<Arc<str>>,
     ) -> Result<RecordMap, RuntimeError> {
-        // A lossy diagnostic spelling is not an identity. Preserve the exact
-        // resolved path bytes (including the original spelling on fallback).
-        let key = operand.resolved_path().as_os_str();
+        let key = dynamic_module_key(operand);
+        let key = key.as_os_str();
         let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
         let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
@@ -10164,7 +10142,7 @@ mod module_image_cache_tests {
                 let manifest = locator.read_manifest().ok()?;
                 let reads = crate::loader::ModuleSourceReads::default();
                 let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
-                locator.closure_entry(&sources, &manifest).read_module_image().ok()
+                locator.closure_entry(&sources, &manifest).read_module_image().ok().map(|stored| stored.image().to_vec())
             };
             let image = lookup().expect("replay the cold manifest without a workspace or checker");
             let modified = helper.metadata().unwrap().modified().unwrap();
@@ -10461,6 +10439,24 @@ export let tuned = tune
         assert_same_interface("warm", &warm, &cold);
         forget_workspace(&roots);
         warm
+    }
+
+    #[test]
+    fn the_interface_oracle_leaves_the_workspace_as_a_checkless_hit_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let (plugin, _, roots) = link_fixture(&root.path().join("modules"), LINK_HELPER);
+            let cache = crate::prepared_cache::PreparedCache::in_directory(root.path().join("cache"));
+            let records = || dynamic_workspaces().lock().unwrap()[&roots].module_records().len();
+            drop(prepare(&plugin, &roots, &cache));
+            assert!(records() > 0, "a checked preparation publishes its imports");
+            forget_workspace(&roots);
+            let hits = checkless_hits();
+            drop(prepare(&plugin, &roots, &cache));
+            assert_eq!(checkless_hits(), hits + 1);
+            assert_eq!(records(), 0, "the oracle published records a production hit never checks");
+            forget_workspace(&roots);
+        });
     }
 
     #[test]
@@ -10916,6 +10912,36 @@ export let tuned = tune
     }
 
     #[test]
+    fn an_image_without_a_generic_export_of_its_source_is_a_miss() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\n## Same value.\nexport pure same(x) { x }\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let host = "type Plugin = module { export pure same(x: Int) -> Int }\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (p.same(2))\n";
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let (cache, other_cache) = (root.path().join("cache"), root.path().join("other-cache"));
+            let warm_receipts = || {
+                let prepared = crate::prepared_cache::PreparedCache::in_directory(cache.clone());
+                let (_, receipts) = receipt::capture_module_receipts(|| prepare(&plugin, &roots, &prepared));
+                forget_prepared(&directory, &roots);
+                receipts
+            };
+            let cold = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            assert_eq!(warm_receipts(), [(Lookup::HitChecked, Store::Unattempted)], "an honest image of a generic export is a hit");
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            assert_eq!(warm_receipts(), [(Lookup::Rejected, Store::Stored)], "an image without the generic export is rebuilt");
+            let warm = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((warm.status, warm.stdout.as_slice(), warm.traceback.is_none()), (0, b"2\n".as_slice(), true), "{:?}", warm.traceback);
+        });
+    }
+
+    #[test]
     fn a_module_exports_a_schema_callable_let_under_its_checked_contract() {
         on_large_stack(|| {
             let root = tempfile::tempdir().unwrap();
@@ -11000,6 +11026,149 @@ export let tuned = tune
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&first, &roots, LINK_HOST, &root.path().join("cache"));
             assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    /// Lowers the roots `names` of one workspace as `xsht check` does. Gives,
+    /// for each, the units it verified, its diagnostics, and those of a build
+    /// that copies every import.
+    fn check_roots(directory: &std::path::Path, names: &[&str]) -> Vec<(usize, Vec<crate::diagnostic::Diagnostic>, Vec<crate::diagnostic::Diagnostic>)> {
+        use crate::sema::check::{CheckOptions, CheckSession, Checker};
+        let inputs = names.iter().map(|name| {
+            let path = directory.join(name);
+            crate::loader::ArenaEntryInput {
+                file: path.to_string_lossy().into_owned(), bytes: std::fs::read(&path).unwrap(), path: Some(path), module_roots: vec![directory.to_path_buf()],
+            }
+        }).collect();
+        let loaded = crate::loader::parse_load_entries_shared_arena_only(inputs);
+        let session = CheckSession::new(Arc::clone(&loaded.program), Arc::clone(&loaded.sources));
+        let units = SharedUnits::new(&loaded.program);
+        loaded.entries.iter().map(|entry| {
+            assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+            let view = session.view_for_root(entry.statements, entry.source_id);
+            let checked = session.check_view(&view, CheckOptions::for_check_cli());
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let declarations = Checker::compact_declarations(view.program(), checked.clone());
+            let copied = view.program().symbol_owner().with_current(|| {
+                Evaluator::new_with_shared_sources_and_command(Vec::new(), Arc::clone(&loaded.sources), "root".to_owned())
+                    .prepare_checked_compact_indexed_only_with_view(&view, entry.source_id, true, declarations, None)
+                    .err().into_iter().collect()
+            });
+            let verified = units_verified();
+            let diagnostics = Evaluator::compact_lowerability_diagnostics_with_view(
+                &view, entry.source_id, Arc::clone(&loaded.sources), checked, Some(&units), Vec::new(), "root".to_owned(),
+            );
+            (units_verified() - verified, diagnostics, copied)
+        }).collect()
+    }
+
+    #[test]
+    fn a_check_verifies_a_shared_import_once_and_reports_what_copying_it_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let base = "##! Base.
+
+## Base.
+export pure base(x: Int) -> Int { x + 1 }
+
+## Unused by the roots.
+export pure idle(x: Int) -> Int { x }
+";
+            let first = "use middle
+
+print (middle.value(1))
+";
+            let second = "use middle
+use base
+
+print (middle.value(base.base(1)))
+";
+            for (label, base, middle, units, defects) in [
+                ("stateless", base.to_owned(), "", [2, 0], 0),
+                ("an importer with module state", base.to_owned(), "let state = 1
+", [1, 0], 0),
+                ("a defect no root reaches", base.replace("-> Int { x }", "-> Int { let seen = reveal_type(x)
+  x }"), "", [1, 0], 1),
+            ] {
+                let directory = root.path().join(label);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("base.xsh"), base).unwrap();
+                std::fs::write(directory.join("middle.xsh"), format!("##! Middle.
+use base
+
+{middle}
+## Value.
+export pure value(x: Int) -> Int {{ base.base(x) }}
+")).unwrap();
+                std::fs::write(directory.join("first.xsh"), first).unwrap();
+                std::fs::write(directory.join("second.xsh"), second).unwrap();
+                for ((verified, shared, copied), units) in check_roots(&directory, &["first.xsh", "second.xsh"]).into_iter().zip(units) {
+                    assert_eq!(copied.len(), defects, "{label}: {copied:?}");
+                    assert_eq!(shared, copied, "{label}: sharing units changed the diagnostics");
+                    assert_eq!(verified, units, "{label}: the units verified");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_unit_reads_no_module_below_its_linked_imports() {
+        on_large_stack(|| {
+            const LENGTH: usize = 24;
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for link in 0..LENGTH {
+                let (import, body) = if link + 1 == LENGTH { (String::new(), "x".to_owned()) } else { (format!("use chain{}\n", link + 1), format!("chain{}.step(x) + 1", link + 1)) };
+                std::fs::write(directory.join(format!("chain{link}.xsh")), format!("##! Link.\n{import}\n## Step.\nexport pure step(x: Int) -> Int {{ {body} }}\n")).unwrap();
+            }
+            let plugin = directory.join("plugin.xsh");
+            std::fs::write(&plugin, "##! Plugin.\nuse chain0\n\n## Value.\nexport pure value(x: Int) -> Int { chain0.step(x) }\n").unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+            let cache = root.path().join("cache");
+            let (verified, visited) = (units_verified(), units::MODULES_VISITED.with(std::cell::Cell::get));
+            for (load, units) in [("cold", LENGTH), ("warm", 2 * LENGTH)] {
+                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_workspace(&roots);
+                assert!(prepared.module_program.has_links());
+                assert_eq!(units_verified() - verified, units, "{load}: one unit for each link of the chain");
+                assert_eq!(stored_units(&cache).len(), LENGTH, "{load}: every unit is stored");
+            }
+            let visited = units::MODULES_VISITED.with(std::cell::Cell::get) - visited;
+            assert!(visited <= 2 * LENGTH, "{LENGTH} units visited {visited} modules");
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, format!("{}\n", 5 + LENGTH - 1).as_bytes()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn a_unit_links_an_import_whose_contract_names_a_schema_declared_below_it() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, text) in [
+                ("deep", "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 4}\n"),
+                ("middle", "##! Middle.\nuse deep\n\n## Make.\nexport pure make(name: Str) -> deep.Opts { deep.Opts(name:) }\n\n## Jobs.\nexport pure jobs(opts: deep.Opts) -> Int { opts.jobs }\n"),
+                ("top", "##! Top.\nuse middle\n\n## Jobs.\nexport pure jobs(x: Int) -> Int { middle.jobs(middle.make(\"a\")) + x }\n"),
+                ("plugin", "##! Plugin.\nuse top\n\n## Value.\nexport pure value(x: Int) -> Int { top.jobs(x) }\n"),
+            ] {
+                std::fs::write(directory.join(format!("{name}.xsh")), text).unwrap();
+            }
+            let (plugin, roots) = (directory.join("plugin.xsh"), Arc::from(vec![directory.clone()]));
+            let cache = root.path().join("cache");
+            let verified = units_verified();
+            for (load, units) in [("cold", 2), ("warm", 4)] {
+                assert!(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())).module_program.has_links());
+                forget_workspace(&roots);
+                assert_eq!(units_verified() - verified, units, "{load}: `top` and `middle` are units");
+                assert_eq!(stored_units(&cache).len(), 2, "{load}: both units are stored");
+            }
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"9\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+            std::fs::write(directory.join("deep.xsh"), "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 6}\n").unwrap();
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "an edit below the linked import is read: {:?} {:?}", output.diagnostics, output.traceback);
         });
     }
 
@@ -11198,6 +11367,121 @@ export let tuned = tune
             assert!(warm.module_program.has_links());
             assert_same_interface("rebuilt", &warm, &cold);
             assert_eq!(std::fs::read(unit).unwrap(), original, "the damaged unit image was not replaced");
+        });
+    }
+
+    const PROOF_HELPER: &str = "##! Counting helper.\n\n## Sums below a bound.\nexport pure below(n: Int) -> Int {\n  var total = 0\n  var i = 0\n  while i < n {\n    if i > 1 { total += i }\n    i += 1\n  }\n  total\n}\n";
+    const PROOF_PLUGIN: &str = "##! Plugin.\nuse counting\n\n## Value.\nexport pure value(x: Int) -> Int {\n  var count = 0\n  while count < x { count += 1 }\n  counting.below(count) + count\n}\n";
+
+    /// Every sealed module and unit file of a cache directory.
+    fn proven_files(cache: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(cache).expect("read the module cache").map(|entry| entry.expect("read a cache entry").path())
+            .filter(|path| [b".module.xshprep".as_slice(), b".unit.xshprep"].iter().any(|suffix| path.as_os_str().as_bytes().ends_with(suffix)))
+            .map(|path| { let bytes = std::fs::read(&path).unwrap(); (path, bytes) }).collect()
+    }
+
+    fn with_proof(promoted: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let payload = sealed_payload(promoted);
+        let image = usize::try_from(u64::from_le_bytes(promoted[payload.start..payload.start + 8].try_into().unwrap())).unwrap();
+        let mut proof = promoted[payload.start + 8 + image..payload.end].to_vec();
+        edit(&mut proof);
+        let mut sealed = promoted[..payload.start - 8].to_vec();
+        sealed.extend_from_slice(&((8 + image + proof.len()) as u64).to_le_bytes());
+        sealed.extend_from_slice(&promoted[payload.start..payload.start + 8 + image]);
+        sealed.extend_from_slice(&proof);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        sealed
+    }
+
+    #[test]
+    fn module_and_unit_hits_trust_the_proof_the_first_hit_derived() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let modules = root.path().join("modules");
+            std::fs::create_dir(&modules).unwrap();
+            std::fs::write(modules.join("counting.xsh"), PROOF_HELPER).unwrap();
+            let plugin = modules.join("plugin.xsh");
+            std::fs::write(&plugin, PROOF_PLUGIN).unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let directory = root.path().join("cache");
+            let cache = Arc::new(crate::prepared_cache::PreparedCache::proving_in_directory(directory.clone()));
+            let run = |label: &str| {
+                let text = LINK_HOST.replace("PLUGIN", plugin.to_str().unwrap());
+                let entry = crate::loader::entry_source_from_bytes("host.xsh", text.into_bytes());
+                let entry_id = entry.source_id;
+                let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("host.xsh", entry, roots.to_vec());
+                let output = Evaluator::new_with_sources(Vec::new(), sources).with_module_roots(roots.to_vec())
+                    .with_module_cache(Some(Arc::clone(&cache))).eval(&parsed.arena, entry_id);
+                forget_prepared(&modules, &roots);
+                assert_eq!((output.status, output.stdout.as_slice()), (0, b"14\n".as_slice()), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+            };
+            let restore = |files: &BTreeMap<PathBuf, Vec<u8>>| for (path, bytes) in files { std::fs::write(path, bytes).unwrap() };
+            let magics = || proven_files(&directory).values().map(|bytes| bytes[..8].to_vec()).collect::<Vec<_>>();
+            run("cold");
+            assert_eq!(magics(), [b"XSHPREP1".to_vec(), b"XSHPREP1".to_vec()], "a cold run stores a module and a unit image without a proof");
+            run("first hit");
+            let promoted = proven_files(&directory);
+            assert_eq!(magics(), [b"XSHPREP2".to_vec(), b"XSHPREP2".to_vec()], "the first hit stores both proofs");
+            let inodes = || promoted.keys().map(|path| path.metadata().unwrap().ino()).collect::<Vec<_>>();
+            let kept = inodes();
+            run("trusted hit");
+            assert!(proven_files(&directory) == promoted && inodes() == kept, "a trusted hit rewrote a stored image");
+
+            let [first, second] = promoted.values().collect::<Vec<_>>()[..] else { unreachable!("two stored images") };
+            let proof_of = |sealed: &[u8]| {
+                let mut found = Vec::new();
+                with_proof(sealed, |proof| found = proof.clone());
+                found
+            };
+            let proofs = [proof_of(second), proof_of(first)];
+            for ((path, honest), foreign) in promoted.iter().zip(proofs) {
+                let damaged: [(&str, Vec<u8>); 6] = [
+                    ("the proof of another image", with_proof(honest, |proof| *proof = foreign)),
+                    ("a truncated proof", with_proof(honest, |proof| { proof.pop(); })),
+                    ("an extended proof", with_proof(honest, |proof| proof.push(0))),
+                    ("an empty proof", with_proof(honest, Vec::clear)),
+                    ("a proof of a changed image", with_proof(honest, |proof| proof[8 + 4 + 4 + 32] ^= 1)),
+                    ("another proof magic", with_proof(honest, |proof| proof[0] ^= 1)),
+                ];
+                for (label, bytes) in damaged {
+                    std::fs::write(path, &bytes).unwrap();
+                    run(label);
+                    assert!(proven_files(&directory) == promoted, "{label}: the hit did not store the proof it derived");
+                }
+                let foreign_executable = with_proof(honest, |proof| proof[8 + 4 + 4] ^= 1);
+                std::fs::write(path, &foreign_executable).unwrap();
+                run("a proof of another executable");
+                assert!(std::fs::read(path).unwrap() == foreign_executable, "the hit replaced another executable's proof");
+                restore(&promoted);
+                for at in (0..honest.len()).step_by(honest.len() / 24) {
+                    let mut flipped = honest.clone();
+                    flipped[at] ^= 0x10;
+                    std::fs::write(path, &flipped).unwrap();
+                    run("a flipped bit");
+                    assert_ne!(std::fs::read(path).unwrap(), flipped, "a damaged image at byte {at} was kept");
+                    restore(&promoted);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_trusted_module_offers_the_interface_a_fresh_one_does() {
+        on_large_stack(|| {
+            for source in [GROUND_PLUGIN, IDENT_PLUGIN, SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
+                let (root, plugin, roots, _) = interface_fixture_with(source);
+                let cache = crate::prepared_cache::PreparedCache::proving_in_directory(root.path().join("proven"));
+                let cold = prepare(&plugin, &roots, &cache);
+                for label in ["first hit", "trusted hit"] {
+                    forget_workspace(&roots);
+                    let hits = checkless_hits();
+                    let warm = prepare(&plugin, &roots, &cache);
+                    assert_eq!(checkless_hits(), hits + 1, "{label}: {source}");
+                    assert_same_interface(label, &warm, &cold);
+                }
+                forget_workspace(&roots);
+            }
         });
     }
 

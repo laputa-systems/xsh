@@ -8,7 +8,7 @@ proc landlock_available() [process, env, fs, error] -> Result[Bool] {
   match linux.run_confined(process.command_argv("/bin/sh", ["sh", "-c", ":"]), read: system_paths()?) {
     Ok(_) => true
     Err(failure) => {
-      guard failure.message.starts_with("confinement requires Landlock") else {
+      guard (failure.errno ?? 0) in [38, 95] else {
         return Err(failure)
       }
       test.skip("confinement requires Landlock")
@@ -129,6 +129,7 @@ test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ct
     Err(failure) => {
       assert "cannot confine to" in failure.message, failure.message
       assert "missing" in failure.message, failure.message
+      assert failure.errno == 2, failure.message
     }
   }
   assert !marker.exists()?

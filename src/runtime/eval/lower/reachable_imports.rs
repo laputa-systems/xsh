@@ -53,34 +53,22 @@ pub(super) fn unreachable_import_functions(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
 ) -> FxHashSet<FunctionDefId> {
-    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), None).0
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), &[]).0
 }
 
-/// The functions a unit or a linking root does not reach, and whether a
-/// linked module escapes as a value, which only a copy of its functions can
-/// serve. Functions of linked modules are never reached: another unit serves
-/// their calls, so nothing they call is reached through them.
-pub(super) fn unreachable_with_links(
-    program: &ArenaProgram,
-    bodies: &CompactBodyFacts,
-    scope: &CompactRootScope<'_>,
-    sources: &SourceMap,
-    unit_root: Option<&str>,
-) -> (FxHashSet<FunctionDefId>, bool) {
-    let (unreachable, escaped) = unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root);
-    (unreachable, !escaped.is_empty())
-}
-
-/// The functions `scope` does not reach, and the modules of its linked set
-/// that escape as a value, by key: a scope may link only modules outside it.
+/// The functions `scope` does not reach when it keeps every function of the
+/// modules `whole`, and the modules of its linked set that escape as a value,
+/// by key: only a copy of their functions can serve that use. Functions of
+/// linked modules are never reached: another unit serves their calls, so
+/// nothing they call is reached through them.
 pub(super) fn unreachable_and_escaped(
     program: &ArenaProgram,
     bodies: &CompactBodyFacts,
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
-    unit_root: Option<&str>,
+    whole: &[&str],
 ) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
-    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), unit_root)
+    unreachable_import_functions_excluding(program, bodies, scope, sources, &FxHashSet::default(), whole)
 }
 
 fn unreachable_import_functions_excluding(
@@ -89,7 +77,7 @@ fn unreachable_import_functions_excluding(
     scope: &CompactRootScope<'_>,
     sources: &SourceMap,
     excluded_root: &FxHashSet<FunctionDefId>,
-    unit_root: Option<&str>,
+    whole: &[&str],
 ) -> (FxHashSet<FunctionDefId>, FxHashSet<String>) {
     let user_modules = scope
         .modules
@@ -153,10 +141,10 @@ fn unreachable_import_functions_excluding(
         escaped: FxHashSet::default(),
     };
     reach.keep_modules(typed_namespaces);
-    if let Some(unit_root) = unit_root {
-        let Some(&module) = module_index.get(unit_root) else { return (FxHashSet::default(), (*scope.linked_modules).clone()) };
-        reach.keep_modules(vec![module]);
-    }
+    let Some(whole) = whole.iter().map(|key| module_index.get(key).copied()).collect::<Option<Vec<_>>>() else {
+        return (FxHashSet::default(), (*scope.linked_modules).clone());
+    };
+    reach.keep_modules(whole);
     for statement in program.arena.stmt_ids(scope.root_statements) {
         if module_function_definition(program, statement).is_none_or(|definition| !excluded_root.contains(&definition) && !scope.test_only_functions.contains(&definition)) {
             reach.visit(statement, &root);
@@ -226,7 +214,7 @@ pub(super) fn unreachable_for_entry(
             }
         }
     }
-    let (imports, _) = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded, None);
+    let (imports, _) = unreachable_import_functions_excluding(program, bodies, scope, sources, &excluded, &[]);
     excluded.extend(imports);
     excluded
 }

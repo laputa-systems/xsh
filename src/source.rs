@@ -344,18 +344,6 @@ impl SourceMap {
         Arc::make_mut(&mut self.files)[index].origin = Some(Arc::new(canonical));
     }
 
-    /// The files of this map named by `ids`, keeping their ids.
-    pub(crate) fn subset(&self, ids: impl IntoIterator<Item = SourceId>) -> Option<SourceMap> {
-        let mut subset = SourceMap { files: Arc::default(), allocation: self.allocation };
-        for id in ids {
-            let file = self.get(id)?.clone();
-            if subset.get(id).is_none() {
-                subset.insert(file);
-            }
-        }
-        Some(subset)
-    }
-
     /// Adds the files of `other` that this map lacks, keeping their ids.
     pub fn include(&mut self, other: &SourceMap) {
         if Arc::ptr_eq(&self.files, &other.files) {

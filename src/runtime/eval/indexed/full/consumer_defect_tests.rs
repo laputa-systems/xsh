@@ -524,7 +524,7 @@ const DYNAMIC_SUCCESS_BRANCHES: &str = "proc rows(fail: Bool) -> Result[List[Any
 assert rows(false) is Ok(_)\n";
 
 #[test]
-fn uncontracted_success_constructor_is_proved_by_its_payload() {
+fn dynamic_success_constructor_is_proved_by_its_payload() {
     for (name, source) in [
         ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
         ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
@@ -541,6 +541,27 @@ fn uncontracted_success_constructor_is_proved_by_its_payload() {
             "ground producer value disagrees with its checked contract",
             "{name}",
         );
+    }
+}
+
+#[test]
+fn dynamic_success_constructor_carries_its_checked_type() {
+    for (name, source) in [
+        ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
+        ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let range = program.store.function_instruction_range(function_index(&program, "rows")).unwrap();
+        let constructor = |fact: &FullCheckedExprType| {
+            fact.is_contract() && range.contains(&(fact.instruction as usize)) && program.store.tags[fact.instruction as usize] == FullTag::ExprOk
+        };
+        let constructors = range.clone().filter(|&instruction| program.store.tags[instruction] == FullTag::ExprOk).count();
+        assert_eq!(program.store.checked_expr_types.iter().filter(|fact| constructor(fact)).count(), constructors, "{name}");
+        let mut forged = program.clone();
+        forged.store.checked_expr_types.retain(|fact| !constructor(fact));
+        assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{name}");
     }
 }
 
@@ -992,4 +1013,93 @@ fn null_fallback_is_optional_in_the_verified_contract() {
     let owner = function_index(&program, "port");
     let forged = reissued(&program, owner, |callable| *callable.return_ty = Type::Int);
     assert!(FullVerifier::verify(&forged).is_err());
+}
+
+#[test]
+fn a_value_loop_has_no_bare_exit() {
+    let program = checked_program(
+        "value-loop-exit.xsh",
+        "pure search(limit: Int) -> Int { let found: Int = loop { if limit > 3 { continue }; break 7 }; found }\n\
+         assert search(1) == 7\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "search");
+    let mut forged = program.clone();
+    forged.store.in_place.take();
+    forged.store.tags[instruction_with_tag(&program, owner, FullTag::StmtContinue, 0)] = FullTag::StmtBreak;
+    assert_eq!(refusal(&forged), "ground value loop has a bare exit incompatible with its result");
+}
+
+#[test]
+fn a_temporary_slot_that_holds_a_module_agrees_with_its_writer() {
+    let mut accepted = Vec::new();
+    for (name, boxed, other) in [
+        ("boxed-module.xsh", "let box = {m: a}", "let other = {m: xm}"),
+        ("boxed-module-variable.xsh", "var box = {m: a}\n  box = {m: a}", "let other = {m: xm}"),
+        ("boxed-module-list.xsh", "let box = [{m: a}]", "let other = [{m: xm}]"),
+        ("boxed-module-map.xsh", "let box = {[\"m\"]: a}", "let other = {[\"m\"]: xm}"),
+        ("boxed-module-item.xsh", "for box in [{m: a}] {}", "for other in [{m: xm}] {}"),
+        ("boxed-module-stage.xsh", "[{m: a}] |> each { |box| }", "[{m: xm}] |> each { |other| }"),
+    ] {
+        let program = checked_program(name, &format!("type A = module {{\n  export pure plain(n: Int) -> Int\n}}\n\
+            type X = module {{\n  export pure plain(n: Int) -> Str\n}}\ntype BoxA = {{m: A}}\ntype BoxX = {{m: X}}\n\
+            let a = module.load(Path(args[0]))?.require(A)?\nlet xm = module.load(Path(args[1]))?.require(X)?\n\
+            if args.len() == 2 {{\n  {boxed}\n  {other}\n}}\n"));
+        FullVerifier::verify(&program).unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let _symbols = program.symbol_owner().enter();
+        let boxes = program.store.driver_slots.iter().enumerate()
+            .filter(|(_, slot)| slot.flags & DRIVER_SLOT_TEMPORARY != 0
+                && program.store.semantic.to_type(slot.type_id).unwrap().reaches_module_callable_export())
+            .map(|(index, slot)| (index, slot.type_id)).collect::<Vec<_>>();
+        let &(held, first) = boxes.first().unwrap_or_else(|| panic!("{name} has a boxed module"));
+        let foreign = boxes.iter().find(|(_, ty)| *ty != first).unwrap_or_else(|| panic!("{name} has two contracts")).1;
+        let mut forged = program.clone();
+        forged.store.driver_slots[held].type_id = foreign;
+        if FullVerifier::verify(&forged).is_ok() { accepted.push(name); }
+    }
+    assert!(accepted.is_empty(), "forged slot types pass: {accepted:?}");
+}
+
+#[test]
+fn a_plain_slot_fact_describes_its_writer() {
+    let source = "stream values(count: Int) -> Stream[Int] { for n in range(count) { yield n } }\n\
+        proc held() -> Int { let produced = values(2); let words = [\"a\"]; words.len() }\n\
+        if args.len() == 2 {\n  let produced = values(2)\n  let words = [\"a\"]\n  print ${words.len()}\n}\n\
+        print ${held()}\n";
+    let program = checked_program("plain-slot-facts.xsh", source);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let slot = |wanted: fn(&Type) -> bool| program.store.driver_slots.iter().position(|slot| slot.flags & DRIVER_SLOT_TEMPORARY != 0
+        && wanted(&program.store.semantic.to_type(slot.type_id).unwrap())).unwrap();
+    let (produced, words) = (slot(|ty| matches!(ty, Type::Stream(_))), slot(|ty| matches!(ty, Type::List(_))));
+    let mut forged = program.clone();
+    forged.store.driver_slots[produced].type_id = program.store.driver_slots[words].type_id;
+    assert_eq!(refusal(&forged), "local slot type fact disagrees with its writer");
+    let owner = function_index(&program, "held");
+    let facts = program.store.functions[owner].slot_type_facts.bounds(program.store.slot_type_facts.len()).unwrap();
+    let fact = |wanted: fn(&Type) -> bool| facts.clone().find(|&fact| TypeId::from_raw(program.store.slot_type_facts[fact])
+        .is_some_and(|ty| wanted(&program.store.semantic.to_type(ty).unwrap()))).unwrap();
+    let mut forged = program.clone();
+    forged.store.slot_type_facts[fact(|ty| matches!(ty, Type::Stream(_)))] = program.store.slot_type_facts[fact(|ty| matches!(ty, Type::List(_)))];
+    assert_eq!(refusal(&forged), "local slot type fact disagrees with its writer");
+}
+
+#[test]
+fn a_driver_local_is_written_only_inside_its_declaring_block() {
+    let program = checked_program(
+        "driver-local-scope.xsh",
+        "if args.len() == 2 {\n  var outer = \"a\"\n  if args.len() == 2 {\n    var inner = \"b\"\n    inner = \"c\"\n    print $inner\n  }\n  outer = \"d\"\n  print $outer\n}\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let words = |tag: FullTag| program.store.tags.iter().enumerate().filter(|&(_, &found)| found == tag)
+        .map(|(instruction, _)| program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap().start).collect::<Vec<_>>();
+    let lets = words(FullTag::StmtLet).into_iter().map(|word| program.store.extra[word]).collect::<BTreeSet<_>>();
+    let assigns = words(FullTag::StmtAssign);
+    assert_eq!((lets.len(), assigns.len()), (2, 2));
+    let (outer, inner) = (*lets.first().unwrap(), *lets.last().unwrap());
+    let site = assigns.into_iter().find(|&word| program.store.extra[word] == outer).unwrap();
+    let mut forged = program.clone();
+    forged.store.in_place.take();
+    forged.store.extra[site] = inner;
+    assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
 }

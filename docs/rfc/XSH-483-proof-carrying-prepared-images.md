@@ -53,7 +53,7 @@ The immediate-row consumers use checked indexing (for example `immediate_arm`, `
   - The directory must be owned by the effective user ID with mode `& 077 == 0` (`:147-155`).
   - Each file must be a regular file opened `O_NOFOLLOW`, owned by the effective user ID, not group- or other-writable, with `nlink == 1`, and at most 64 MiB (`:165-185`).
   - Writes go to a temp file opened `O_EXCL`, mode 0600, then are renamed into place (`:192-218`).
-- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
+- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 (since closed for this reason) and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
 
 ## Constraints
 
@@ -161,7 +161,7 @@ Grounded in the measurements above; to be confirmed on Linux dist builds.
 | 0 | Phase counters (decode / structural / proof / full verify) in profile and receipt; receipt `entry.proof: none\|promoted\|trusted\|refused` (`prepared_cache/receipt.rs`) | S | Rows labelled by actual path |
 | 1 | `verify_structure` from the shape table; audit mapping every `SAFETY:` comment in `src/runtime/eval` to a structural check (CI lint); run it before full verify on today's path (no behavior change) | M (~800 lines plus tests) | Fuzz/ASan corpus clean; ≤10% of full-verify instructions |
 | 2 | Proof codec, bounds validation, promote-on-first-hit, trusted install for entry images; `PROOF_FORMAT_VERSION` and source fingerprint; force-full and oracle env vars; type-state token | M (~600 lines) | Tests below; Linux measurement |
-| 3 | The same for `module.load` and unit images (`lowered_run.rs:1681`, `units.rs:294`) | S-M | Module/unit oracle sweeps cold and warm |
+| 3 | The same for `module.load` and unit images (`load_module_image`) | S-M | Module/unit oracle sweeps cold and warm |
 | 4 | Option (c) allocation work in the verifier (helps cold and first hit) | M | Cold and first-hit instructions down |
 | 5 | Decode cost: lazy or zero-copy sections | M-L | Separate RFC if needed |
 
@@ -203,13 +203,15 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
   - first hit within +3% (one extra write). Measured +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
 - **End to end:** buildlib `make campaign` gates 1, 2, 3 and 5 with paired ratios and 95% CIs, against master with #250 and #257. Report honestly whether parity or 0.5x is reached.
 
-## Implementation notes (stages 0-2)
+## Implementation notes (stages 0-3)
 
 - **Source fingerprint.** A proof binds the BLAKE3 of the running executable, memoized by the executable's stat stamp in the cache directory, instead of a git commit and dirty flag from `build.rs`. It tells two dirty builds of one commit apart and needs no build script. Only Linux computes it today; other platforms keep the full verifier on every hit until their qualification.
-- **File layout.** A promoted entry image is one sealed file with header magic `XSHPREP2`, payload `u64 image length || image || proof section`. Provisional entries keep `XSHPREP1`. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
+- **File layout.** A promoted entry, module or unit image is one sealed file with header magic `XSHPREP2`, payload `u64 image length || image || proof section`. Provisional entries keep `XSHPREP1`. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
 - **Refusal.** A proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier, and the receipt says `refused`. The hit stores the proof it derived, except over a proof of another format or executable: two executables with one ELF build-id and different bytes (stripped or re-signed copies) share entries, and replacing each other's proofs would rewrite the entry on every alternating hit. A hit that cannot write the proof it derived reports `promote_failed`.
 - **Bounds.** The proof check bounds every slot by the largest slot count of any function or driver step, not by the slot count of the function that owns the row; a slot past its own frame reaches only a checked read. It does not check node or row references for cycles, so a forged proof can also overflow the stack or loop; both stay in safe Rust.
-- **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_entry_image` (structure, then full verify) or `FullVerifier::trust_entry_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
+- **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_image` (structure, then full verify) or `FullVerifier::trust_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
+- **Module and unit images.** Their proofs name sources through the image's module layout, as the image does, so a proof stays valid wherever the workspace loaded the modules. A hit promotes an image only after its links and interface were accepted. Links are installed by comparing contracts on every load, trusted or not. The receipt's `phases` say what ran: a trusted hit counts in `proof` and not in `full`.
+- **Entry driver.** The comparison of the script driver and the command line with the parsed entry source runs in the hit that derives the proof, before the proof is stored. It is a function of the image bytes, which hold the source's digest, so a trusted hit skips it and never parses the entry.
 - **Settings.** `XSH_PREPARED_CACHE_VERIFY` set to any non-empty value, `full` included, keeps the full verifier. `XSH_PREPARED_CACHE_ORACLE=1` compares a trusted proof with the full verifier's and round-trips a derived one, panicking on a difference.
 
 ## Open questions
@@ -219,4 +221,4 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
 3. Does any `unsafe` outside `indexed/full` assume a semantic fact? The audit in stage 1 must classify each `unsafe` in `src/runtime/eval`; `lowered_ops.rs:193-217` relies on run-time UTF-8, which looks fine.
 4. Can the verifier be made provably order-independent (no `RandomState` iteration affecting the result or the marks)?
 5. Should the source fingerprint replace or supplement the build-id in the identity for all entries, not just proof-bearing ones?
-6. Do the module and unit warm-hit derivations (`derived_ground_contract`), which read the verified program, need extra binding once their proofs are trusted (relates to XSH-388 and XSH-329)?
+6. Resolved (stage 3): the module and unit warm-hit derivations (`derived_ground_contract`) need no extra binding. They read the program's signature, ground schemas and schema identities, which are image bytes the proof binds by BLAKE3, and the parsed source, which every hit reads again. None of them reads the proof tables.

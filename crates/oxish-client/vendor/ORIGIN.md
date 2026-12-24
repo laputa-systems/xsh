@@ -49,12 +49,14 @@ made standalone so this workspace does not need ssh-build's workspace fields:
 `edition` and `rust-version` replace their `.workspace` forms, workspace
 dependency versions are spelled out, the inherited lint table is replaced by
 `[lints.clippy] all = "allow"` so the repository clippy gate (`-D warnings`,
-root `clippy.toml`) does not apply to vendored source, and `oxish-graviola` names its sibling `graviola` by path. The
-Graviola manifest drops its non-root resolver and inferable readme fields, and keeps
+root `clippy.toml`) does not apply to vendored source, and `oxish-graviola` names its sibling `laputa-graviola` by path. The
+Graviola manifest names the package `laputa-graviola`, the name the fork is published under
+(the library stays `graviola`), drops its non-root resolver and inferable readme fields, and keeps
 its optional `crabgrind` (feature `__ctgrind`, never enabled here) at 0.2.6, the
 version the crate mirror carries. The
-workspace also patches crates.io `graviola` to this same path so one copy serves
-XSH and `oxish-client`.
+workspace also patches crates.io `laputa-graviola` to this same path, so one copy serves
+XSH, `oxish-client` and `laputa-rustls-graviola`. The published 0.4.5 is older than this
+copy: it lacks the RFC 8439 message limit and the RSA prime order fix.
 
 ## Updating
 
@@ -73,6 +75,6 @@ A fix to the client belongs in ssh-build first, then arrives here by step 2.
 
 The Graviola manifest also gains `keywords = ["cryptography"]`, which the
 repository `clippy::cargo` lint requires of every workspace package. The
-supplemental clippy gate excludes `graviola` from `--all-features` because its
+supplemental clippy gate excludes `laputa-graviola` from `--all-features` because its
 `__ctgrind` feature builds `crabgrind` with bindgen and libclang, which a static
 musl build script cannot load.
