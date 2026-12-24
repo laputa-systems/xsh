@@ -741,7 +741,7 @@ proc main(...raw_argv: List[Bytes]) {
         }
       }
     }
-    if let Err(failure) = try { finish_parents(parent_pairs, opts) } {
+    if let Err(failure) = finish_parents(parent_pairs, opts) {
       report(source, target, failure)
       failed = true
     }
