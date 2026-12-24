@@ -716,10 +716,29 @@ pub(crate) enum EntryScope {
     Cli(CliEntryProjection),
 }
 
+/// The file behind a path, whatever its spelling: a case-folding file system
+/// resolves several spellings to one file, and `canonicalize` keeps them apart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct FileIdentity {
+    device: u64,
+    inode: u64,
+}
+
+impl FileIdentity {
+    fn of(metadata: &fs::Metadata) -> Self {
+        Self { device: metadata.dev(), inode: metadata.ino() }
+    }
+
+    fn at(path: &Path) -> Option<Self> {
+        path.metadata().ok().as_ref().map(Self::of)
+    }
+}
+
 pub(crate) struct EntryOperand<'path> {
     pub(crate) path: &'path Path,
     pub(crate) importer: PathBuf,
     canonical: Option<PathBuf>,
+    file: Option<FileIdentity>,
     cacheable: bool,
 }
 
@@ -728,17 +747,30 @@ impl<'path> EntryOperand<'path> {
         let canonical = path.canonicalize().ok();
         let is_link = path.symlink_metadata().is_ok_and(|metadata| metadata.file_type().is_symlink());
         let importer = if is_link { canonical.as_deref().unwrap_or(path) } else { path }.to_owned();
-        let cacheable = canonical.as_ref().is_some_and(|canonical| {
-            let Ok(opened) = file.metadata() else { return false };
-            opened.is_file() && canonical.metadata().is_ok_and(|resolved| {
-                resolved.dev() == opened.dev() && resolved.ino() == opened.ino()
-            })
-        });
-        Self { path, importer, canonical, cacheable }
+        let opened = file.metadata().ok();
+        let file = opened.as_ref().map(FileIdentity::of);
+        let cacheable = opened.is_some_and(|opened| opened.is_file())
+            && canonical.as_ref().is_some_and(|canonical| FileIdentity::at(canonical) == file);
+        Self { path, importer, canonical, file, cacheable }
     }
 
     pub(crate) fn uncached(path: &'path Path) -> Self {
-        Self { path, importer: entry_import_path(path), canonical: None, cacheable: false }
+        Self { path, importer: entry_import_path(path), canonical: None, file: None, cacheable: false }
+    }
+
+    pub(crate) fn file(&self) -> Option<FileIdentity> {
+        self.file
+    }
+
+    /// The directory the module's relative imports resolve in.
+    pub(crate) fn directory(&self) -> Option<FileIdentity> {
+        self.resolved_path().parent().and_then(FileIdentity::at)
+    }
+
+    /// Whether `other` still names this operand's file in the same directory.
+    pub(crate) fn is_spelled(&self, other: &Path) -> bool {
+        self.file.is_some() && FileIdentity::at(other) == self.file
+            && self.directory().is_some_and(|directory| other.parent().and_then(FileIdentity::at) == Some(directory))
     }
 
     pub(crate) fn cache_path(&self) -> Option<&Path> {
@@ -995,6 +1027,9 @@ impl ImportResolutionSnapshot {
 pub(crate) struct WorkspaceStale;
 
 impl DynamicLoadWorkspace {
+    #[cfg(test)]
+    pub(crate) fn module_records(&self) -> &crate::sema::check::SharedModuleRecords { &self.records }
+
     pub(crate) fn load_entry(
         &mut self, file: &str, importer: &Path, bytes: Vec<u8>, roots: &[PathBuf],
         reads: &ModuleSourceReads, probes: Option<&mut EntryProbes>,
@@ -1784,10 +1819,20 @@ pub(crate) fn workspace_source_name(path: &Path) -> String {
 }
 
 pub fn module_key(path: &Path) -> String {
-    path.canonicalize()
-        .unwrap_or_else(|_| path.to_path_buf())
-        .to_string_lossy()
-        .into_owned()
+    path_key(&path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
+}
+
+/// The text that identifies a path: the path itself, or for a path that is not
+/// UTF-8 its lossy spelling, a NUL, which no path holds, and its exact bytes.
+pub(crate) fn path_key(path: &Path) -> String {
+    use std::{fmt::Write as _, os::unix::ffi::OsStrExt as _};
+    match path.to_str() {
+        Some(text) => text.to_owned(),
+        None => path.as_os_str().as_bytes().iter().fold(format!("{}\0x", path.to_string_lossy()), |mut key, byte| {
+            let _ = write!(key, "{byte:02x}");
+            key
+        }),
+    }
 }
 
 /// The filesystem outcome of resolving one import. Absence remains checker
@@ -2385,6 +2430,20 @@ mod tests {
             sources.get(shared_module.source_id).unwrap().name(),
             shared.to_string_lossy(),
         );
+    }
+
+    #[test]
+    fn paths_that_differ_only_outside_utf8_name_two_modules() {
+        use std::os::unix::ffi::OsStrExt;
+        let mut sources = SourceMap::new();
+        let mut arena = ArenaProgramBuilder::with_token_capacity(128);
+        let mut loader = ModuleLoader::new(&mut sources, &mut arena);
+        let paths = [b"/absent-\xfe/shared.xsh".as_slice(), b"/absent-\xff/shared.xsh"]
+            .map(|path| PathBuf::from(std::ffi::OsStr::from_bytes(path)));
+        assert_eq!(paths[0].to_string_lossy(), paths[1].to_string_lossy());
+        let [first, second] = paths.map(|path| loader.load(path, b"export const value = 1\n".to_vec(), Vec::new()));
+        assert_ne!(first, second);
+        assert_eq!(loader.finish().len(), 2);
     }
 
     #[test]

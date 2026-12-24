@@ -38,24 +38,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-188 · P2 · Reprofile remaining dynamic imported-unit preparation
-
-- **Area:** Runtime modules, performance
-- **Where:** `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** Historical measurements below predate eligible unit linking. Distinct `module.load` preparations reused unchanged imports' parsed and checked forms but still lowered each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
-- **Recommendation:** Current units share eligible stateless import code once per workspace/process even with persistent cache off; the old blanket repeated-closure diagnosis is historical. Exact current Laputa catalog on fefd5975 loaded 99 recipes, default/forced identical; six repeated requests yielded three preparations with cache off. Historic 126 eligible edges link. Stateful, generic, escaping callable, stream/resource and contract-incompatible closures deliberately fall back. Reprofile actual remaining fallback costs and avoid altering cache identity or proof/admission assumptions without separately qualified work.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
-
-- **Area:** Runtime modules, language contract
-- **Where:** `module.load`, `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; docs/SPEC.md module loading
-- **Problem:** Recipe preparation is 58% of the Laputa catalog's instructions and about 42% of the world plan's. Laputa loads many recipe modules to read their metadata without calling most of their functions, but each load lowers and verifies every reachable function. `perf/neon-s4a-lazy-module` (`6d6975aa5`) lowered functions on first use: catalog -18.6%, world plan -12.5% instructions. It also moved build failures of deferred functions from a catchable `module.load` error to an uncatchable first-call failure. Exact detection at load time costs the whole win.
-- **Recommendation:** Keep the current error contract (owner, 2026-12-05): every build failure of a loaded module stays a catchable `module.load` error, reported at load time. Operational tools such as usr sync depend on precise failure handling and recovery. The lazy-module branch is rejected as designed, and no deferred or data-only preparation mode that moves failure timing is authorized. Reduce repeated preparation through the prepared-program cache, extended to `module.load` preparations, and exact reuse of checked, lowered and verified imports instead. Deferred lowering is acceptable only if a cheap load-time check reports exactly the same failures with the same text.
-- **Fix with:** make-it-fast
-- **Effort:** L
-
 ### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
 
 - **Area:** sema
@@ -74,12 +56,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
+### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
-- **Where:** `src/runtime/eval/indexed/full/program_image.rs` (`decode_verified_image`, `decode_verified_module_image`), `src/runtime/eval/lowered_run.rs` (`module.load`), `src/runtime/eval/lowered_run/units.rs` (unit images), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** Stages 0-2 landed in `cd3102f` (PR #263): entry images now run a structural verifier on every hit and trust a persisted, bounds-checked semantic proof. Module and unit images still run the full verifier on every hit, where a warm hit spends 60-80% of its load CPU above an empty script re-running the semantic proofs ([RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md)).
-- **Recommendation:** Stage 3: the same promote-on-first-hit proof for `module.load` and unit images, with module and unit oracle sweeps cold and warm, after settling the RFC's open question 6 (`derived_ground_contract` binding). Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
+- **Where:** `src/runtime/eval/indexed/full/program_image.rs` (image decode), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** Stages 0-3 of the [RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md) landed: an entry, module or unit image runs the full verifier on its first hit, and every later hit runs the structural verifier and trusts the persisted proof. The full verifier's own cost remains for a cold preparation and a first hit, and decode is now most of a later hit.
+- **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -159,15 +141,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-307 · P3 · Module preparation keys follow the path spelling, and the tail oracle differs from production
-
-- **Area:** Prepared cache, modules, test oracle
-- **Where:** `module_key` in `src/loader.rs`; the preparation key and the tail oracle in `prepare_dynamic_module` (`src/runtime/eval/lowered_run.rs`)
-- **Problem:** Three edges the warm-hit reviews left open, each read against the code. (1) On a case-folding Linux mount (ext4 `casefold`, vfat, CIFS) `canonicalize` keeps the requested casing, so `Plugin.xsh` and `plugin.xsh` get two preparation keys and the module initializes twice, with the cache off as well. (2) `module_key` ends in `to_string_lossy`, so two different files whose canonical paths differ only in bytes that are not UTF-8 share one key. (3) The tail oracle (`XSH_PREPARED_CACHE_ORACLE=1`) is not the production path: it runs the checker, which fills the workspace's shared module records that a production tail hit leaves untouched; a checker error returns a load failure instead of failing the assertion; and it compares tails with structural equality, so tails that bind identically (a vacuous schema expectation against none, `Unknown` against an empty known effect set on a pure function, two scheme spellings of one ground type, any strictly ordered `tag_variants` or `error_families`, which nothing at run time reads) fail the oracle.
-- **Recommendation:** Key module preparations by file identity (device and inode) with the path kept as bytes. Run the oracle's check against a private copy of the module records, make a checker error fail the assertion, and either canonicalize the tail before it is stored or compare what binding compares. Drop `tag_variants` and `error_families` from the image state if they stay unread.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
@@ -192,15 +165,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** src/sema/check/stmt.rs check_stream_pull_failure; SPEC 8.3
 - **Problem:** A for or comprehension source over a fallible stream needs the error effect and a Result context, but a pipeline, .collect(), zip, flat-map stream or archive stream argument over the same stream does not: a `[]` stream producer or a pure List function can pipe a fallible Stream parameter and fail its call. Tests pin the pipeline transport (lint2-recovery, effect-replay, lowering-coverage, checker-control-flow take(0) in try, and lib tests typed_pure_pipeline_collector_preserves_observed_stream_failure and in_place_methods_require_a_synchronous_receiver_and_operands).
 - **Recommendation:** Pick one effect rule for every pull: either loops transport like pipelines, or pipelines owe `error` like loops, and migrate the pinned tests deliberately.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-387 · P3 · Unit preparation is quadratic in import depth
-
-- **Area:** Modules, performance
-- **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
-- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`. Phase timers in a debug build (cache off, chains of 200 and 800 modules) show every phase that walks the closure growing 12 to 19 times for 4 times the modules: `reachable_linking` 0.08 s to 1.35 s, `compact_function_selection` 0.08 s to 1.29 s, and layout, driver, closure, subset and unit schemas 0.04 s to 0.62 s together. `compact_function_selection`, which this ticket did not name, also scans the operation facts of the whole checked workspace for each unit, so sharing reachability alone leaves the cost quadratic; the fix has to narrow the unit's scope, and with it the image layout and source identity a stored unit is checked against, which is more than Effort M.
-- **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
 - **Fix with:** none
 - **Effort:** M
 
@@ -241,15 +205,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
-
-- **Area:** Dev tooling, performance
-- **Where:** `crates/xsht/src/cli/check.rs` (each root lowers through `CompactRootScope::from_view` in `src/lower.rs`, which links none of its imports)
-- **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
-- **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
@@ -267,15 +222,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
-
-### XSH-310 · P4 · An entry hit parses the entry source
-
-- **Area:** Prepared cache
-- **Where:** `verified_script_dispatch` in `src/runtime/eval/indexed/full.rs`, called by `install_prepared_image` in `src/runtime/eval/prepared_image.rs`
-- **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
-- **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 

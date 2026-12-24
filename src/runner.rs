@@ -8,7 +8,7 @@ use crate::loader::{
 use crate::mem_track::{self, AllocTraffic, WorkerTrafficTotals};
 use crate::prepared_cache::receipt::{self, Lookup, PreparationKind, Proof, Store};
 use crate::prepared_cache::{PreparedCache, PreparedCacheEntry, PreparedEntryStore, StoredImage, Unread, replay_manifest};
-use crate::runtime::eval::{CliLowering, Evaluator, ImageProof, PreparedCliIndex, PreparedImage, PreparedImageSelection};
+use crate::runtime::eval::{CliLowering, Evaluator, PreparedCliIndex, PreparedImage, PreparedImageSelection};
 use crate::runtime_stats::{PhaseDurationSlot, RuntimePhaseTimes, ScriptProfile};
 use crate::runtime::process::{cancellation_requested_signal, path_bytes};
 use crate::sema::check::{CheckOptions, Checker, byte_argument_main};
@@ -873,12 +873,12 @@ fn prepared_from_cache(
         Unread::Refused => Lookup::Rejected,
     };
     let policy = cache.proof_policy();
-    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), policy);
-    let (stored, selection, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), source_id, policy);
+    let (stored, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Ok(stored) => {
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;
             let evaluator = cached_evaluator(loaded.0.byte_arguments()).ok_or(Lookup::Rejected)?;
-            (stored, PreparedImageSelection::WholeEntry, loaded, evaluator)
+            (stored, loaded, evaluator)
         }
         Err(whole) => {
             let index = entry.read_cli_index().map_err(|index| unread(if whole == Unread::Refused { whole } else { index }))?;
@@ -888,18 +888,11 @@ fn prepared_from_cache(
             let stored = entry.read_image(selection).map_err(unread)?;
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;
             (loaded.0.byte_arguments() == index.byte_arguments()).then_some(()).ok_or(Lookup::Rejected)?;
-            (stored, selection, loaded, evaluator)
+            (stored, loaded, evaluator)
         }
     };
-    let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
-    let promote = |proof: &[u8], promoted| if entry.promote_image(selection, stored.image(), proof) { promoted } else { Proof::PromoteFailed };
-    let proof = match proof {
-        ImageProof::Absent => Proof::Absent,
-        ImageProof::Trusted => Proof::Trusted,
-        ImageProof::Derived(proof) => promote(&proof, Proof::Promoted),
-        ImageProof::Refused(Some(proof)) => promote(&proof, Proof::Refused),
-        ImageProof::Refused(None) | ImageProof::Foreign => Proof::Refused,
-    };
+    let plan = evaluator.install_prepared_image(image).ok_or(Lookup::Rejected)?;
+    let proof = entry.keep_proof(&stored, proof);
     Ok((PreparedRun {
         evaluator,
         plan,

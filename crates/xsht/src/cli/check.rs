@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, LabelStyle};
-use xsh::execution::evaluator::Evaluator;
+use xsh::execution::evaluator::{Evaluator, SharedUnits};
 use xsh::frontend::check::{
     AnnotationFact, AnnotationFactKind, CheckOptions, CheckOutput, CheckSession, Checker,
 };
@@ -339,6 +339,7 @@ struct CheckWorkspace {
     sources: Arc<SourceMap>,
     program: Arc<xsh::frontend::syntax::arena::ArenaProgram>,
     session: CheckSession,
+    units: Option<SharedUnits>,
     entries: rustc_hash::FxHashMap<String, loader::LoadedArenaEntry>,
 }
 
@@ -538,6 +539,7 @@ fn load_check_workspace(files: &[std::path::PathBuf]) -> Option<CheckWorkspace> 
     let loaded = loader::parse_load_entries_shared_arena_only(inputs);
     let session = CheckSession::new(Arc::clone(&loaded.program), Arc::clone(&loaded.sources));
     Some(CheckWorkspace {
+        units: (loaded.entries.len() > 1).then(|| SharedUnits::new(&loaded.program)),
         sources: loaded.sources,
         program: loaded.program,
         session,
@@ -660,6 +662,7 @@ fn check_entry(
         .as_ref()
         .or_else(|| workspace.map(|workspace| &workspace.session))
         .expect("a check session is available for the entry");
+    let units = if local_session.is_some() { None } else { workspace.and_then(|workspace| workspace.units.as_ref()) };
     let view = session.view_for_root(statements, source_id);
     let mut checked = timings.time(Stage::Check, || {
         let checked = session.check_view(&view, CheckOptions::for_check_cli());
@@ -694,7 +697,8 @@ fn check_entry(
             &view,
             source_id,
             Arc::clone(&report.sources),
-            Checker::compact_declarations(view.program(), checked),
+            checked,
+            units,
             Vec::new(),
             xsh::execution::script::script_command_name(path_str),
         )
@@ -976,7 +980,8 @@ fn validate_annotation_candidate(
         &view,
         source_id,
         Arc::clone(&sources),
-        Checker::compact_declarations(view.program(), checked),
+        checked,
+        None,
         Vec::new(),
         xsh::execution::script::script_command_name(path),
     );

@@ -13,7 +13,7 @@ effect handlers, generational references and a query-based compiler. Approved, i
 1. **Exhaustive model checking as a library.** Done for the first consumer
    ([iac #28](https://github.com/joshuarli/iac/pull/28), `tests/support/explore.xsh`). Move it to a
    shared place only when a second project uses it.
-2. **Profile the checker before designing anything.** Done; XSH-572 holds the rest. A query
+2. **Profile the checker before designing anything.** Done. A query
    engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
    they take 0.7% of test time.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
@@ -145,7 +145,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (proof reuse for module and unit images), XSH-234 (coverage routes), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-234 (coverage routes), XSH-235,
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
