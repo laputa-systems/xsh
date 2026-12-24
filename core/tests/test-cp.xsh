@@ -590,6 +590,26 @@ test test_cp_parents_preserves_existing_parent_modes { |ctx|
   assert fs.stat(copied_p2)?.mode.bit_and(0o7777) == 0o711
 }
 
+# An ordinary user cannot give a file to root: the copy succeeds without the
+# owner, and a set-user-ID program must not become one that runs as its copier.
+test test_cp_preserve_drops_set_id_bits_when_the_owner_is_refused { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root may assign any owner") }
+  let sources = collect {
+    for path in [p"/usr/bin/su", p"/bin/su", p"/usr/bin/mount", p"/bin/mount"] {
+      if let Ok(meta) = fs.stat(path, follow_symlinks: true) {
+        yield path when meta.uid == 0 and meta.mode.bit_and(0o4004) == 0o4004
+      }
+    }
+  }
+  if sources.is_empty() { test.skip("needs a readable set-user-ID file owned by root") }
+  let source = sources[0]
+  let dest = fp"{test.temp_dir(ctx, name: "cp-refused-owner")?}/dest"
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -p $source $dest
+  let meta = fs.stat(dest)?
+  assert meta.uid == unix.id()?.euid
+  assert meta.mode.bit_and(0o7777) == fs.stat(source, follow_symlinks: true)?.mode.bit_and(0o777)
+}
+
 test test_cp_xattr_preservation_is_selected_and_binary { |ctx|
   let root = test.temp_dir(ctx, name: "cp-xattr")?
   let source = fp"{root}/source"
