@@ -1,8 +1,8 @@
 # Linux procfs CPU progress lets the signal sender prove it overlapped the
-# long Regex.replace call instead of relying on a sleep or a later checkpoint.
+# long call instead of relying on a sleep or a later checkpoint.
 const BODY = """
   let me = process.current_pid()?
-  let rows = [\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"] |> repeat(500000)
+  let rows = [\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"] |> repeat(2000000)
   let text = rows.join(\"\")
   run sh -c r\"\"\"pid=\$1
   receipt=\$2
@@ -23,10 +23,13 @@ const BODY = """
     done
   ) > /dev/null 2>&1 &
   \"\"\" sh (me) (args[0])
-  let value = [text] |> map { |s| 8 / (rx\"a\".replace(s, with: \"b\").byte_len() - s.byte_len()) } |> collect()
+  let value = [text] |> map { |s| 8 / (REPLACED.byte_len() - 2 * s.byte_len()) } |> collect()
   print value.len()
 
   """
+# No checkpoint runs inside a replacement of plain text. A regex search has them.
+const PLAIN = """s.replace(\"a\", with: \"bb\")"""
+const REGEX = """rx\"a\".replace(s, with: \"bb\")"""
 
 # The hook mutates its registration snapshot, not the root frame's live slot.
 # Both early delivery and the materialized-map checkpoint must preserve that.
@@ -49,7 +52,9 @@ proc can_time_the_overlap() -> Bool {
   microseconds.trim().byte_len() == 6
 }
 
-proc expect_overlap(ctx: TestContext, source: Str, status: Int, stdout: Str, name: Str, declined = false) {
+proc expect_overlap(ctx: TestContext, prefix: Str, status: Int, stdout: Str, name: Str, declined = false, interrupted = false) {
+  let source = prefix + BODY.replace("REPLACED", with: if interrupted { REGEX } else { PLAIN })
+  let method = if interrupted { "Regex.replace" } else { "Str.replace" }
   let receipt = test.temp_path(ctx, name: f"{name}.receipt")
   let trace = test.temp_path(ctx, name: f"{name}.trace")
   let output = test.run_xsht_trace(
@@ -69,7 +74,7 @@ proc expect_overlap(ctx: TestContext, source: Str, status: Int, stdout: Str, nam
   }
 
   let lines = trace.read_lines()?
-  let calls = [line for line in lines if "kind=method.result name=\"Regex.replace\"" in line]
+  let calls = [line for line in lines if f"kind=method.result name=\"{method}\"" in line]
   assert calls.len() == 1, lines.join("\n")
   let start = calls[0].split("start_us=")[1].split(" ")[0] as Int
   let duration = calls[0].split("duration_us=")[1].split(" ")[0] as Int
@@ -77,7 +82,8 @@ proc expect_overlap(ctx: TestContext, source: Str, status: Int, stdout: Str, nam
   assert sent.len() == 2
   let before = sent[0] as Int
   let after = sent[1] as Int
-  assert start < before and before <= after and after < start + duration - 100000, f"signal did not overlap Regex.replace: {start} {before} {after} {duration}"
+  assert start < before and before <= after, f"the signal came before {method}: {start} {before} {after}"
+  assert interrupted or after < start + duration - 100000, f"signal did not overlap {method}: {start} {before} {after} {duration}"
   assert [line for line in lines if "kind=signal.received" in line].len() == 1
   assert [line for line in lines if "kind=signal.hook.enter" in line].len() == 1
   assert [line for line in lines if "kind=signal.hook.exit" in line].len() == 1
@@ -106,7 +112,7 @@ test test_signal_before_materialized_map_fault_owns_outcome { |ctx|
     test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
-  expect_overlap(ctx, "on USR1 [io] { print \"hook\"; exit 7 }\n" + BODY, 7, "hook\n", "map-signal")
+  expect_overlap(ctx, "on USR1 [io] { print \"hook\"; exit 7 }\n", 7, "hook\n", "map-signal")
 }
 
 test test_signal_exit_zero_before_map_fault_preserves_root_cleanup_policy { |ctx|
@@ -115,7 +121,7 @@ test test_signal_exit_zero_before_map_fault_preserves_root_cleanup_policy { |ctx
     return
   }
   let prefix = "errdefer { print \"root errdefer\" }\ndefer { print \"root defer\" }\non USR1 [io] { print \"hook\"; exit 0 }\n"
-  expect_overlap(ctx, prefix + BODY, 0, "hook\nroot defer\nroot errdefer\n", "map-signal-zero")
+  expect_overlap(ctx, prefix, 0, "hook\nroot defer\nroot errdefer\n", "map-signal-zero")
 }
 
 test test_materialized_map_fault_without_pending_signal_keeps_item_error { |ctx|
@@ -160,7 +166,7 @@ test test_materialized_map_signal_preserves_captured_int_snapshot_and_live_defer
   }
   let stdout = "hook 1\nhook changed 77\ndefer 2\n"
   expect_early_capture(ctx, CAPTURE_EXIT7, 7, stdout, "capture-early")
-  expect_overlap(ctx, CAPTURE_EXIT7 + BODY, 7, stdout, "capture-map")
+  expect_overlap(ctx, CAPTURE_EXIT7, 7, stdout, "capture-map")
 }
 
 test test_materialized_map_signal_exit_zero_preserves_captured_int_cleanup { |ctx|
@@ -170,7 +176,7 @@ test test_materialized_map_signal_exit_zero_preserves_captured_int_cleanup { |ct
   }
   let stdout = "hook 1\nhook changed 77\ndefer 2\nerrdefer 2\n"
   expect_early_capture(ctx, CAPTURE_EXIT0, 0, stdout, "capture-zero-early")
-  expect_overlap(ctx, CAPTURE_EXIT0 + BODY, 0, stdout, "capture-zero-map")
+  expect_overlap(ctx, CAPTURE_EXIT0, 0, stdout, "capture-zero-map")
 }
 
 test test_materialized_map_without_signal_preserves_live_captured_int_defer { |ctx|
@@ -195,7 +201,8 @@ defer { print f"defer {captured}" }
 on USR1 [io] { print f"hook {captured}"; captured = "77"; print f"hook changed {captured}"; exit 7 }
 captured = "2"
 """
-  expect_overlap(ctx, prefix + BODY, 3, "hook 1\nhook changed 77\ndefer 2\n", "capture-str-decline", declined: true)
+  expect_overlap(ctx, prefix, 3, "hook 1\nhook changed 77\ndefer 2\n", "capture-str-decline", declined: true)
+  expect_overlap(ctx, prefix, 7, "hook 1\nhook changed 77\ndefer 2\n", "capture-str-regex", interrupted: true)
 }
 
 test test_materialized_map_signal_declines_multiple_captured_int_slots { |ctx|
@@ -212,7 +219,7 @@ second = 22
 """
   expect_overlap(
     ctx,
-    prefix + BODY,
+    prefix,
     3,
     "hook 1 second 11\nhook changed 77\ndefer 2 second 22\n",
     "capture-two-decline",
