@@ -246,3 +246,34 @@ test test_head_reports_an_immediate_standard_output_write_failure { |ctx|
   assert status.exit_code()? == 1
   assert stderr.read_text()? == "head: error writing 'standard output': No space left on device\n", stderr.read_text()?
 }
+
+test test_head_count_parsing_accepts_leading_ascii_whitespace { |ctx|
+  let root = test.temp_dir(ctx, name: "head-count-whitespace")?
+  fp"{root}/file".write(b"a\nb\nc")
+  for count in [" 1", "\t1", "\n1", "\r1", "\u{b}1", " +1", "+1"] {
+    let result = head_run(ctx, root, ["-n", count, "file"])?
+    assert result.status == 0 and result.stderr == "", result.stderr
+    assert result.stdout == b"a\n"
+    let bytes = head_run(ctx, root, ["-c", count, "file"])?
+    assert bytes.status == 0 and bytes.stderr == "" and bytes.stdout == b"a"
+  }
+  let elide = head_run(ctx, root, ["-n", "- +1", "file"])?
+  assert elide.status == 0 and elide.stderr == "" and elide.stdout == b"a\nb\n"
+  let suffix = head_run(ctx, root, ["-c", " 1K", "file"])?
+  assert suffix.status == 0 and suffix.stderr == "" and suffix.stdout == b"a\nb\nc"
+
+  for row in [
+    {count: "1\n2", message: "1\\n2"},
+    {count: "1\n", message: "1\\n"},
+    {count: "+ 1", message: "+ 1"},
+    {count: " + 1", message: " + 1"},
+    {count: "+K", message: "+K"},
+    {count: " K", message: " K"},
+    {count: " -1", message: " -1"},
+    {count: "1 ", message: "1 "},
+  ] {
+    let result = head_run(ctx, root, ["-n", row.count, "file"])?
+    assert result.status == 1 and result.stdout == b""
+    assert result.stderr == f"head: invalid number of lines: '{row.message}'\n", result.stderr
+  }
+}
