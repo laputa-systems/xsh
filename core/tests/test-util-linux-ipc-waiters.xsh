@@ -66,7 +66,7 @@ proc assert_element_reads(report: ApiReport, expected: SemaphoreElement) [error]
   }
 }
 
-proc probe_kernel(s: uu.Scene, script: Path, identity: Int) [fs, process, error] -> Result[KernelProbe, Error] {
+proc probe_kernel(s: uu.Scene, identity: Int) [fs, process, error] -> Result[KernelProbe, Error] {
   let output = uu.at(s, "waiter-kernel-probe.out")
   let errors = uu.at(s, "waiter-kernel-probe.err")
   let words = [
@@ -79,13 +79,12 @@ proc probe_kernel(s: uu.Scene, script: Path, identity: Int) [fs, process, error]
     p"--ambient-caps=-all",
     p"--no-new-privs",
     p"--",
-    p"/usr/bin/python3",
-    script,
-    p"--probe",
+    ul.test_helper(s),
+    p"semaphore-probe",
     fp"{identity}",
   ]
   let plan = process.command_argv(p"/bin/setpriv", words, s.root,
-    {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, b"", output, errors, timeout: 5s)
+    {LC_ALL: "C", TZ: "UTC"}, b"", output, errors, timeout: 5s)
   let status = process.run(plan)?
   assert status.exited_with(0), errors.read_text()?
   assert errors.read_bytes()? == b""
@@ -101,8 +100,7 @@ proc assert_waiters_reaped(snapshot: WaiterSnapshot) [fs, error] {
 test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/waiters/keeper.py"
-  let keeper = ul.start_keeper(s, script, [])?
+  let keeper = ul.start_helper(s, "semaphore-keeper", [])?
   defer ul.stop_keeper(keeper)
 
   let ready = json.decode(keeper.ready)?.require(WaiterSnapshot)?
@@ -137,14 +135,14 @@ test test_linux_system_v_semaphore_waiter_counts_and_pid_match_kernel { |ctx|
   ul.keeper_send(keeper, "DONE")
   ul.finish_keeper(keeper)
   assert_waiters_reaped(ready)
-  let missing = probe_kernel(s, script, ready.semaphore_id)?
+  let missing = probe_kernel(s, ready.semaphore_id)?
   assert missing == {exists: false, errno: 22, value: null}
 
-  let cancelled_keeper = ul.start_keeper(s, script, [])?
+  let cancelled_keeper = ul.start_helper(s, "semaphore-keeper", [])?
   defer ul.stop_keeper(cancelled_keeper)
   let cancelled_ready = json.decode(cancelled_keeper.ready)?.require(WaiterSnapshot)?
   cancelled_keeper.child.cancel(signal: "TERM", kill_after: 2s)
   assert_waiters_reaped(cancelled_ready)
-  let missing_after_cancel = probe_kernel(s, script, cancelled_ready.semaphore_id)?
+  let missing_after_cancel = probe_kernel(s, cancelled_ready.semaphore_id)?
   assert missing_after_cancel == {exists: false, errno: 22, value: null}
 }

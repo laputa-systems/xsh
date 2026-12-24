@@ -400,15 +400,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-403 · P4 · Nine Python test helpers need Linux calls that XSH does not have
-
-- **Area:** Tests, Linux host boundary
-- **Where:** `core/tests/fixtures/util-linux/{locks,ipc,waiters}/keeper.py`, `core/tests/fixtures/util-linux/contexts/identity_ipc.py`, `core/tests/data/lslocks-nondumpable.py`, `support/kmod/{generate-oid-table,install-signature-metadata}.py`, `tests/kmod/signature-metadata.py`
-- **Problem:** These helpers stay in Python because XSH has no call for what they set up: POSIX and open-file-description record locks and leases (`lslocks`), creating and using System V and POSIX IPC objects (`lsipc`), clearing the dumpable flag, and libcrypto and libkmod (the kmod image stage, which also ships no xsh). Only test fixtures need these calls.
-- **Recommendation:** Do not add public library API for fixtures alone. When a shipped program needs one of these calls, add it for that program and port the helper with it. A small compiled test helper is the alternative if Python must leave the tests sooner.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
 
 - **Area:** Language, processes
