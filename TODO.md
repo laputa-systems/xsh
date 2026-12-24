@@ -110,16 +110,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-628 · P2 · A recursive pair of procs without return types loses the type of a caught error
-
-- **Area:** Checker
-- **Where:** inference of unannotated `proc` results in a call cycle; `check.pattern-type` for `problem is NotFound`
-- **Problem:** On e48e6c54, when `contents` is declared before `entry`, each calls the other and neither declares a return type, `let attempt = try { entry(n)? }` followed by `if let Err(problem) = attempt { fail problem.message unless problem is NotFound }` in `contents` fails with `error facet patterns require an error value`. The message names neither the type found nor the missing annotation. Declaring `-> Result[Unit, Error]` on both, declaring `entry` first, or breaking the cycle makes it check. This was the largest cause of checker rejections in the lab's fleet ticket run: 9 of 22, all on Stuff's `clean.xsh`, where an agent repeated the right fix until its attempts ran out.
-- **Recommendation:** Give the error of a `proc` in a call cycle the type `Error` when nothing narrower is known. If that is unsound, report the missing return type at the declaration, with the annotation as the fix.
-- **Acceptance:** The program above checks, or fails with an error that names the proc and the annotation to add.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
 
 - **Area:** Compiler, indexed program verifier
