@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-627 · P1 · An HTTP/2 peer that stops reading can crash XSH
-
-- **Area:** Networking, dependencies
-- **Where:** `laputa-h2-futures-lite` 0.4.20-beta.2 (`proto/ping_pong.rs:100`, and the same assertion in `settings.rs:84`), pinned in `Cargo.toml`; `net.request` uses it, and so do the HTTP/2 connections (`TcpConnection.http2_client`, `http2_server`)
-- **Problem:** When the peer stops reading and our output stalls, two PINGs hit an assertion in the engine. Release builds abort on a panic, so a remote peer can end the process. Reproduced with the HTTP/2 connections, which are on master. The SETTINGS assertion and `net.request` were read, not run.
-- **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-633 · P3 · A release still offers a second full copy of the program for `xshi`
 
 - **Area:** Release, binary size
@@ -93,26 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-225 · P3 · Three ways of growing a collection still copy it on every step
-
-- **Area:** Runtime, performance
-- **Where:** `only_reader_is_owner` in `src/runtime/eval/indexed/full/hand_over.rs`; `take_root_value` and `update_root_container` in `src/runtime/eval/lowered_run/indexed_run/driver.rs`
-- **Problem:** The binding store owns every script variable and ordinary growth is linear (`tests/xsh/script-variable-ownership.xsh`). Three forms still copy the collection on each step. (1) `s = f(s)` at script level when any function captures `s` or the script has a top-level `defer`: that code could read `s` while `f` holds it (4,000 record appends: 615 M instructions, 102 M without the capture). (2) `S(items: state.items.push(i))`, where the list is read from a field of a record that is still held (597 M). (3) A collection local to a function, grown inside an `env` or `cd` block of that function (891 M). A script list, map or set that holds callables also copies on each write.
-- **Fleet use (2026-12-24):** A search of the `.xsh` files under the fleet checkouts, without `.work`, `target` and big-pile-of-xsh, found: (1) about 20 statements, all in the xinit, xts and cmake-build tests; (2) the form in use, with loops in `packages/tic/files/tic.xsh` (map writes, one per terminal capability) and the mesa, mesa-venus and fontconfig PKGBUILDs (one push per line of a build file); (3) only loops over a few benchmark rows, link arguments or test results. Instructions for (2) at 400 and 4,000 steps, release build at `2a979eba1`: `t = {...t, strs: t.strs.set(i, v)}` 24 M and 1,133 M, `t.strs[i] = v` 11 M and 48 M; `s = {kept: s.kept.push(x), gone: s.gone}` 18 M and 647 M, `s.kept += [x]` 10 M and 31 M. An empty loop takes 9 M and 23 M. The in-place forms are already linear, so the callers can use them.
-- **Recommendation:** Close unless a caller needs a form that has no in-place spelling. For (1), a proof that `f` calls nothing that captures `s` would be enough; do not leave the variable readable without a value.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-234 · P3 · Coverage still refuses some higher-order and prepared scalar routes
-
-- **Area:** Profiler, runtime
-- **Where:** scalar plan coverage eligibility in `src/runtime/eval/indexed/full/scalar_calls.rs`; prepared-input fallback in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** The originally listed regex pattern-if, stream fast-pattern and pipeline value-block routes now have named admitted-route tests. Mixed ordinary ground Int/Bool scalar decisions, static inline calls and bit methods preserve the covered route ([#1431](https://github.com/laputa-systems/xsh/pull/1431)); exact Test 51478367368 passed the named Rust controls and the native CLI profile/fault/count parity plus all 11 forced-frame coverage file cases. Higher-order forwarding still conditionally falls back: `covered_simple_forwarding_checks_the_actual_target_plan` confirms ordinary apply_line 3/3 scalar calls plain versus 2/3 covered, and prefixed forwarding 1/1 plain versus 0/1 covered; forced-frame reports match. The prepared-input scalar fallback still declines when coverage is enabled. Unsupported value-block and nonordinary shape guards intentionally stay in place until their observations are complete.
-- **Measured (release build of 2a979eba1, `instructions:u`, busy host, 100,000 calls in one test, loop cost subtracted):** a covered call costs about 6,300 instructions direct to a target with an `if`, 9,600 forwarded to a straight-line target on the admitted route, and 26,000 and 25,000 on the two refused shapes (target with an `if`; wrapper with a prefix statement). Plain, all of them cost 1,000 to 1,500. No covered workload has the refused shapes: `cmake-build`, `ffmpeg-build`, `node-build`, `buildlib` and `laputa` run suites with `--cov` and declare no `pure` that takes a `pure` parameter in about 247,000 lines; in this repository only fixtures and contract tests do. The prepared-input fallback is reached only after the direct attempt failed, a deadline is due or the fast path is not ready. The cost a real covered run does see is elsewhere: `--cov` adds the same 27 G instructions to one 19-test file and to one 11-test file here, against 1.0 G and 2.5 G for the plain runs, while the same flag adds 0.06 G in a directory with one source file.
-- **Recommendation:** Close unless a covered suite starts to forward calls. Admitting the refused shapes needs complete statement, arm and fault attribution through the forwarded call for a cost nobody pays today. If covered runs of large trees matter, measure source registration (`register_source_files` in `crates/xsht/src/cli/coverage.rs`), which loads every discovered file, before any evaluator route.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-235 · P3 · Model which store an unchecked payload read indexes
 
 - **Area:** Formal model, indexed IR, safety
@@ -120,15 +91,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Verified string and span fields are read without bounds checks. Every such read now indexes the payload's own store, and takes its proof flag from that payload, so a payload from another store can no longer index the wrong one. No model states this rule, and no test ties the code to it.
 - **Recommendation:** State in a focused Lean model that an unchecked read decoding a payload indexes that payload's store, and that the proof flag comes only from a verified store. Add a production-correspondence test of that boundary, including the raw-id functions. Broad Lean expansion stays paused.
 - **Fix with:** none
-- **Effort:** M
-
-### XSH-265 · P3 · A record whose field symbol was recycled before a missed boundary loses that field's name
-
-- **Area:** Runtime, symbols
-- **Where:** `RecordMap::from_name_values` and `try_from_name_values` in `src/runtime/value.rs`, `foreign_spellings` in `src/symbol.rs`; the boundary conversions (`own_cross_program_record_keys`) in `explicit_run.rs`, `producer.rs`, `lowered_run.rs` and `module_utils.rs`
-- **Problem:** A vector-backed record whose dynamic field names belong to another program is re-keyed by spelling at each program boundary. A boundary that is missed no longer aborts the process: when the active owner does not hold a name, the record is keyed by spelling if the name's slot is live and has never held another symbol. A name whose slot is vacant or was recycled may have meant another spelling, so `LoweredValue::into_value` keys that field `<invalid-symbol:ID>` (a read reports a missing field, never another field's value) and `lowered_record_arg` returns an `indexed-ir` error. Reaching that case still needs a missed boundary and a reload that recycles the slot; the lane 70 hunt (the crossing cases in `tests/xsh/record-symbol-boundaries.xsh`) found no missed boundary. The owner is still not part of the type, so nothing proves the boundary list complete, and the infallible conversion cannot report the recycled case as an error.
-- **Recommendation:** Make `LoweredValue::RecordVec` carry its producer's owner (or an owner-checked field list built only from a frame's program), so conversion never depends on the active owner and a missed boundary cannot drop a name. Price the owner clone per record against the record rows and both Laputa oracles first.
-- **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
 ### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
@@ -168,15 +130,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-388 · P3 · Some content of a decoded image is not compared with its source
-
-- **Area:** Modules, prepared cache, trust boundary
-- **Where:** decoded unit acceptance in `Units::finish` with `Origin::Image` (`src/runtime/eval/lowered_run/units.rs`) and `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** A decoded unit is held to its source for the contract of each offered export and for the identities of the schemas it owns. An image that lacks an exported function of its source, generic or not, is a miss. Three kinds of content are not compared: enum wire texts, parameter and record defaults and function bodies of a unit; the checked contract of an `export let` alias (it fails later, at `.require` or at the call, instead of missing and rebuilding); and, from review and not reproduced, the schema content identities of a main program image, which appear to be compared only with the same image. Only the owner of the 0700 cache directory can write such an image, and `docs/ARCHITECTURE.md` states that such a writer can already make a different valid program run. Comparing a body needs the source lowered again, which is the work the cache avoids, and a digest stored in the image can be forged with it; an image that is wrong through an encoder defect would go unnoticed all the same.
-- **Recommendation:** Reuse a verified fact only where what it was verified against is identical: derive and compare this content from the digest-pinned source on decode, or key reuse on a digest of the lowered content that a decode recomputes. Measure the warm cost. Add a forged-store test for a default, a wire text, a body and an alias contract.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -195,15 +148,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Before migrating, count the scripts the refusal newly rejects over XSH's own sources and the fleet consumers, and make the change on its own branch. Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
 - **Fix with:** root-cause
 - **Effort:** L
-
-### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost over four times a `byte_at`
-
-- **Area:** Runtime, performance
-- **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
-- **Problem:** The conversions and constructors now take their arguments without the generic native argument list, and `?` on one takes the value without a boxed `Ok`; the `bytes` pair in `dev/performance/abstraction.xsh` tracks a per-byte loop. Measured on verification builds (`instructions:u` per loop step, 820 of them the loop): `data.byte_at(1) ?? 0` 912, `bytes.unpack_signed(data, 0, 4, "little")?` 4,216 (was 4,754), `bytes.from_text(word).len()` 4,654 (4,764), `(bytes.from_ints([n]) ?? b"").len()` 7,248 (7,371), `data.slice(1, 2).len()` 3,869 (unchanged). What is left in the conversion is spread over decoding the call's row and argument list (about a fifth), evaluating each operand, and the row and range loop; no single part exceeds 12%. In a `match` arm or a comprehension the call still runs on frames and gains nothing.
-- **Recommendation:** The rest is the general cost of a call row, which XSH-558 owns. A loop that needs less wants a bulk conversion such as a list of integers from a `Bytes` value; that is new API and needs the owner.
-- **Fix with:** make-it-fast
-- **Effort:** M
 
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
@@ -231,4 +175,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Blocked by:** laputa-systems/aeneas#8
 - **Recommendation:** Qualify the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then rebase the branch work onto master and run the full Formal gate.
 - **Fix with:** none
+- **Effort:** M
+
+### XSH-631 · P2 · Command execution has no native child identity policy
+
+- **Area:** Process execution · Laputa xinit
+- **Where:** `Command`, `process.command_argv`, `process.run`, `process.spawn`, `unix.exec`, and the process-group/logging/notify spawn variants; `core/su.xsh` and `unix.set_credentials` are existing identity primitives.
+- **Problem:** Laputa service modules cannot express the equivalent of OpenRC's command_user on the command itself. They invoke a separate su applet or a launcher. Changing the supervisor's own identity is not an option.
+- **Recommendation:** Design one typed, opt-in child credential policy for Command, shared by the supported launch paths. Reuse existing account/group lookup and credential mechanics; keep name resolution and service defaults in ordinary XSH where possible. Define primary and supplementary groups, environment/cwd behavior, failure reporting and unsupported-platform behavior explicitly. Do not change ambient defaults or silently run as the caller when a requested identity cannot be applied.
+- **Acceptance:** In isolated Linux fixtures, assert the requested real/effective/saved IDs and supplementary groups, unchanged parent credentials, explicit failure for invalid identities, preserved argv/env/cwd and exit/signal behavior, and compatibility with process-group/log/notify spawning. Prove the existing su and default command behavior unchanged. Document platform limits and coordinate adoption with LAP-177.
+- **Fix with:** architect, os-boundaries
+- **Effort:** M
+
+### XSH-632 · P3 · PID1 event waiting cannot observe readiness descriptors directly
+
+- **Area:** Unix process events · Laputa xinit
+- **Where:** `unix.wait_pid1_event` and the process-group notification-fd spawn path; Laputa `xinit/docs/SUPERVISION.md`.
+- **Problem:** xinit's notify readiness uses a 100 ms polling cadence because the wait primitive cannot return events for a set of readiness descriptors alongside child exits, control wakeups, signals and deadlines.
+- **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
+- **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
+- **Fix with:** os-boundaries
 - **Effort:** M

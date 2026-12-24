@@ -145,7 +145,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-234 (coverage routes), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-235,
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
@@ -1344,7 +1344,7 @@ Git; the record is Status at `059e43450`.
 - **`Bytes.find` and `Bytes.split` in `tac`, `split`, `xargs` and the whitespace-field loops** were not
   adopted: `tac` scans backward with overlap. `cut` keeps its character walk where a multibyte character
   can contain the delimiter byte.
-- **A profiler call-site cache** gains under 1%; retry only with XSH-234. **A hand-copied list of registry
+- **A profiler call-site cache** gains under 1%; retry only if a covered suite starts to forward calls. **A hand-copied list of registry
   record names** gains 1.04% on tiny `wc`; retry only if `xsh-registry` exports its names. **A gitignore
   cache** needs the `laputa-ignore` fork for about 1% of the world plan.
 

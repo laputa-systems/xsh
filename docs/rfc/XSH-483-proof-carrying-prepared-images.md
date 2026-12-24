@@ -53,7 +53,7 @@ The immediate-row consumers use checked indexing (for example `immediate_arm`, `
   - The directory must be owned by the effective user ID with mode `& 077 == 0` (`:147-155`).
   - Each file must be a regular file opened `O_NOFOLLOW`, owned by the effective user ID, not group- or other-writable, with `nlink == 1`, and at most 64 MiB (`:165-185`).
   - Writes go to a temp file opened `O_EXCL`, mode 0600, then are renamed into place (`:192-218`).
-- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
+- **Stated boundary** (`docs/ARCHITECTURE.md:1470-1476`): the owner and mode checks stop substitution, and verification does not. A substituted image "can still run a different valid program". TODO tickets XSH-313 and XSH-388 (since closed for this reason) and the item at TODO.md:323 already classify verified-but-forged images as "outside the cache trust boundary".
 
 ## Constraints
 
