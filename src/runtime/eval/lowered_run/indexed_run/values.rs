@@ -531,6 +531,7 @@ impl Evaluator {
             LoweredValue::Error(value) => {
                 let errno = match value.as_ref() {
                     Value::Error(error) => error.errno(),
+                    Value::RunError(error) => error.errno.map(i64::from),
                     _ => None,
                 };
                 let (kind, message) = value

@@ -36,11 +36,11 @@ fleet's sole first-party scripting, automation and orchestration language
 the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
 [shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
 [TypeScript](typescript-porting-guide.md) guides say how to port each kind.
-Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first:
+Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-273, XSH-235 |
+| Runtime integrity | XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
 | Tooling and formal verification | XSH-443, XSH-149 |
@@ -530,10 +530,8 @@ Parked start: branch `port/dev-python-1` (`5df4cff16`) holds an unverified first
 Port by default. Keep a file only when Python is the subject or the oracle, and record each kept file and its reason in this section when its slice runs:
 
 - `bench/consolidation/python/*` and the Python side of `bench/codemode` are comparison baselines for "XSH versus Python". They stay, and only their drivers (`run.py`, `prepare.py`, `fixtures.py`, the harness) port. Confirm against `bench/codemode/README.md` before touching the harness, since it is an active experiment (Status: SX clean-room authoring).
-- `core/tests/fixtures/http-tls/server.py` needs a TLS server. It is not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407).
 - `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
 - Kept by P4 until XSH has the host boundary that its ticket names. Each file goes when its ticket is fixed. Decided 2026-12-14: none of these boundaries is added only to port a test fixture, because the core stays small ([Design](DESIGN.md)). Each port waits until a product or core command needs the boundary:
-  - `core/tests/fixtures/http-tls/server.py`: not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
 - Done 2026-12-24 (XSH-403): the lock, IPC, semaphore-waiter and unprivileged-IPC keepers and the ptrace observer of `core/tests/fixtures/util-linux` are Linux modes of `xsh-test-helper` (`tests/helpers`). A compiled test program needs no public binding, so the test fixtures no longer wait for one.
 - Kept by P7d, because Python is the subject or the oracle: `dev/performance/core_reference.py` (the standard-library Python rows that `core_bench` compares XSH against), `dev/performance/fingerprint_oracle.py` (the independent `python3 -I` fingerprint oracle, run as a measured row) and `dev/performance/oracle_mutants/service_oracle.py` (a verbatim excerpt of Laputa's Python service oracle that `matrix.py` compares with its source).
 
@@ -1621,7 +1619,6 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-273: execution routes disagree | Backend-independent observable semantics |
 | XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
 | XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
@@ -1629,9 +1626,9 @@ The stabilization tickets are compiler groundwork, not chores before it:
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |
 
-XSH-273 shows the risk: routes already disagree on tracebacks, resource
-lifetimes, method observations and call-depth limits, and a further backend
-would multiply that. The binding store owns every script variable, so
+Execution routes have disagreed on method observations and call-depth limits,
+and a further backend would multiply that risk; `tests/xsh/effect-replay.xsh`
+compares the default route with forced frames. The binding store owns every script variable, so
 compiled code has one place to read and write it. The interpreter and the
 compiler may use different physical
 representations, but they must agree on value identity, mutation, aliasing,

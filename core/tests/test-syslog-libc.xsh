@@ -1,3 +1,5 @@
+use support.requires
+
 type Scene = {log: Str, err: Str}
 
 proc compiler() [env] -> Str {
@@ -58,11 +60,7 @@ proc run_scene(ctx: TestContext, name: Str, mode: Str, args: List[Str]) [fs, pro
   let plan = process.command_argv("sh", argv, root, {PATH: e"PATH" ?? "/usr/bin:/bin", LC_ALL: "C"}, b"", setup_out, setup_err)
   match linux.run_in_namespaces(plan, unshare: ["user", "mnt"], map_root_user: true) {
     Err(failure) => {
-      if failure.message in [
-        "write failed /proc/self/setgroups: Permission denied",
-        "unshare failed: Operation not permitted",
-        "unshare failed: Permission denied",
-      ] {
+      if requires.namespace_refused(failure) {
         test.skip("the kernel refuses unprivileged user and mount namespaces")
         return Ok(null)
       }

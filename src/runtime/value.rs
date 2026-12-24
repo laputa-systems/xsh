@@ -2219,6 +2219,8 @@ pub struct RunError {
     pub status: Option<Box<ProcessStatus>>,
     pub contexts: Vec<ErrorContext>,
     pub cause: Option<ErrorCause>,
+    /// The OS error number, when the kernel refused the operation.
+    pub errno: Option<i32>,
 }
 
 impl RunError {
@@ -2230,7 +2232,14 @@ impl RunError {
             status: None,
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_errno(mut self, errno: i32) -> Self {
+        self.errno = Some(errno);
+        self
     }
 
     pub fn canceled(signal: i32, status: Option<ProcessStatus>) -> Self {
@@ -2241,6 +2250,7 @@ impl RunError {
             status: status.map(Box::new),
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
     }
 
@@ -2253,6 +2263,7 @@ impl RunError {
             status: Some(Box::new(status)),
             contexts: Vec::new(),
             cause: None,
+            errno: None,
         }
     }
 

@@ -67,20 +67,25 @@ fn failure(message: String) -> RunError {
 }
 
 /// Whether the result of probing the Landlock ABI version supports the
-/// profile: the version, or the raw errno the probe failed with.
+/// profile: the version, or the raw errno the probe failed with. The failure
+/// carries `ENOSYS` or `EOPNOTSUPP` exactly when the kernel cannot support it.
 #[cfg(target_os = "linux")]
 pub fn check_landlock_abi(probe: Result<i64, i32>) -> Result<(), RunError> {
     match probe {
         Ok(abi) if abi >= REQUIRED_LANDLOCK_ABI => Ok(()),
         Ok(abi) => Err(failure(format!(
             "confinement requires Landlock ABI {REQUIRED_LANDLOCK_ABI}, the kernel provides ABI {abi}"
-        ))),
-        Err(libc::ENOSYS) => Err(failure("confinement requires Landlock, which this kernel does not provide".into())),
-        Err(libc::EOPNOTSUPP) => Err(failure("confinement requires Landlock, which is disabled on this kernel".into())),
+        ))
+        .with_errno(libc::EOPNOTSUPP)),
+        Err(errno @ libc::ENOSYS) => Err(failure("confinement requires Landlock, which this kernel does not provide".into())
+            .with_errno(errno)),
+        Err(errno @ libc::EOPNOTSUPP) => Err(failure("confinement requires Landlock, which is disabled on this kernel".into())
+            .with_errno(errno)),
         Err(errno) => Err(failure(format!(
             "cannot probe Landlock: {}",
             std::io::Error::from_raw_os_error(errno)
-        ))),
+        ))
+        .with_errno(errno)),
     }
 }
 
@@ -181,7 +186,10 @@ mod linux {
     fn allow_beneath(ruleset: &OwnedFd, authority: &FilesystemAuthority, access: u64) -> Result<(), RunError> {
         match authority {
             FilesystemAuthority::Path(path) => {
-                let denied = |error: io::Error| failure(format!("cannot confine to {}: {error}", path.display()));
+                let denied = |error: io::Error| RunError {
+                    errno: error.raw_os_error(),
+                    ..failure(format!("cannot confine to {}: {error}", path.display()))
+                };
                 let parent = rustix::fs::open(path, OFlags::PATH | OFlags::CLOEXEC, Mode::empty())
                     .map_err(|error| denied(error.into()))?;
                 allow_descriptor(ruleset, parent.as_fd(), access).map_err(denied)
@@ -264,14 +272,15 @@ mod tests {
     fn the_profile_needs_landlock_abi_6_and_names_what_the_kernel_lacks() {
         assert!(check_landlock_abi(Ok(6)).is_ok());
         assert!(check_landlock_abi(Ok(10)).is_ok());
-        for (probe, message) in [
-            (Ok(5), "confinement requires Landlock ABI 6, the kernel provides ABI 5"),
-            (Err(libc::ENOSYS), "confinement requires Landlock, which this kernel does not provide"),
-            (Err(libc::EOPNOTSUPP), "confinement requires Landlock, which is disabled on this kernel"),
+        for (probe, errno, message) in [
+            (Ok(5), libc::EOPNOTSUPP, "confinement requires Landlock ABI 6, the kernel provides ABI 5"),
+            (Err(libc::ENOSYS), libc::ENOSYS, "confinement requires Landlock, which this kernel does not provide"),
+            (Err(libc::EOPNOTSUPP), libc::EOPNOTSUPP, "confinement requires Landlock, which is disabled on this kernel"),
         ] {
             let error = check_landlock_abi(probe).expect_err("an unsupported kernel is refused");
             assert_eq!(error.kind, KIND);
             assert_eq!(error.message, message);
+            assert_eq!(error.errno, Some(errno));
         }
     }
 
@@ -311,7 +320,7 @@ mod tests {
             .stdout(ChildStdio::Null)
             .stderr(ChildStdio::Null);
         if let Err(error) = prepare(&confinement, &mut command) {
-            assert!(error.message.starts_with("confinement requires Landlock"), "{error:?}");
+            assert!(matches!(error.errno, Some(libc::ENOSYS | libc::EOPNOTSUPP)), "{error:?}");
             return;
         }
         drop(confinement);

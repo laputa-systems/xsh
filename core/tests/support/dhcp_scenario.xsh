@@ -7,6 +7,7 @@
 ##! returns the directory the driver filled. A kernel that refuses the
 ##! namespaces skips the test with the reason, never passes it.
 use tests.support.dhcp_types as types
+use tests.support.requires
 
 ## An empty step of the given action, to be refined with field updates.
 export pure step(action: Str) -> types.Step {
@@ -83,21 +84,11 @@ export proc execute_as_real_root(ctx: TestContext, name: Str, steps: List[types.
   run_scenario(ctx, name, steps, false)
 }
 
-## Namespace launch failures are currently reported as a spawn error with a
-## step-specific message, not a typed errno. Recognize only known refusals.
-export pure namespace_setup_refused(spawn_error: Bool, message: Str) -> Bool {
-  spawn_error and message in [
-    "write failed /proc/self/setgroups: Permission denied",
-    "unshare failed: Operation not permitted",
-    "unshare failed: Permission denied",
-  ]
-}
-
 ## Classify the outcome of the driver, never its arbitrary diagnostic text.
 export proc classify_driver(name: Str, dir: Path, log: Path, outcome: Result[Status, Error], aborted = false) [fs, error] -> Result[Run, Error] {
   match outcome {
     Err(failure) => {
-      if namespace_setup_refused(failure is ProcessError.Spawn, failure.message) {
+      if requires.namespace_refused(failure) {
         return Ok(.Unavailable("the kernel refuses user, mount and network namespaces"))
       }
       Err(failure)
@@ -139,7 +130,7 @@ export proc route_netlink_unavailable(ctx: TestContext, mapped: Bool) [fs, proce
   let kinds = if mapped { ["user", "mnt", "net"] } else { ["mnt", "net"] }
   match linux.run_in_namespaces(plan, unshare: kinds, map_root_user: mapped) {
     Err(failure) => {
-      return Ok("the kernel refuses user, mount and network namespaces") when namespace_setup_refused(failure is ProcessError.Spawn, failure.message)
+      return Ok("the kernel refuses user, mount and network namespaces") when requires.namespace_refused(failure)
       Err(failure)
     }
     Ok(status) => {
