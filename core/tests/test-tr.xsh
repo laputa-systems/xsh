@@ -22,6 +22,29 @@ test test_tr_translate_delete_squeeze_and_stdin { |ctx|
   assert stdin_output.trim() == "Abc"
 }
 
+test test_tr_ascii_translation_preserves_raw_fallback_and_nul { |ctx|
+  let script = fp"{ctx.core_dir}/tr.xsh"
+  let ascii = b"\0abcxyz\t\n".repeat(8000)?
+  let input = test.temp_file(ctx, name: "ascii", contents: ascii)?
+  let upper = run.bytes env LC_ALL=C ${ctx.xsh_bin} $script -- a-z A-Z < $input
+  assert upper == b"\0ABCXYZ\t\n".repeat(8000)?
+
+  let mixed = bytes.concat([b"a".repeat(65536)?, b"\xff\xc3\xa9a\0"])
+  let mixed_input = test.temp_file(ctx, name: "mixed", contents: mixed)?
+  let changed = run.bytes env LC_ALL=C ${ctx.xsh_bin} $script -- a A < $mixed_input
+  assert changed == bytes.concat([b"A".repeat(65536)?, b"\xff\xc3\xa9A\0"])
+
+  let nul_input = test.temp_file(ctx, name: "nul", contents: b"\0aa")?
+  let nul_ascii = run.bytes env LC_ALL=C ${ctx.xsh_bin} $script -- "\\000a" "Z\\000" < $nul_input
+  assert nul_ascii == b"Z\0\0"
+
+  let raw = test.temp_file(ctx, name: "raw", contents: b"\0a\xffb")?
+  let nul = run.bytes env LC_ALL=C ${ctx.xsh_bin} $script -- "\\000a" "Z\\000" < $raw
+  assert nul == b"Z\0\xffb"
+  let high = run.bytes env LC_ALL=C ${ctx.xsh_bin} $script -- a "\\377" < $raw
+  assert high == b"\0\xff\xffb"
+}
+
 test test_tr_rejects_bad_usage { |ctx|
   let err = test.temp_path(ctx, name: "tr.err")
   let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tr.xsh" -- a 2> $err
