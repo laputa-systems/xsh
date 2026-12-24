@@ -12,6 +12,7 @@ const COMMAND_HEAD = rx"\brun(?:\.[a-z]+)?(?:\s+--[a-z_]+(?:=\[[^\]]*\]|=\S+)?)*
 const TS_SPAWN = rx"\b(?:execFile|execFileSync|spawn|spawnSync)\(\s*[\x22\x27\x60]([^\x22\x27\x60]+)[\x22\x27\x60]"
 const XSH_DIAGNOSTIC = rx"(?m)^(?:err|warn)\[([a-z0-9_.-]+)\]"
 const TS_DIAGNOSTIC = rx"error (TS\d+)"
+const CASE_DISTINCT_TASKS = ["pre-rename-batch", "pre-symlink-audit"]
 const TIME_LIMIT = "the program did not finish before the time limit"
 const TSCONFIG_HEAD = r"""
 {
@@ -394,10 +395,26 @@ export proc evaluate(judge: Judge, arm: Str, task: Task, code: Str, directory: P
   evaluate_with(containers(), judge, arm, task, code, directory)
 }
 
+## Whether `directory` finds a file under a name of another case.
+export proc folds_case(directory: Path) [fs, error] -> Result[Bool, Error] {
+  let probe = fp"{directory}/.case-probe"
+  probe.write("")
+  let folded = fp"{directory}/.CASE-PROBE".exists()?
+  probe.remove()
+  Ok(folded)
+}
+
 ## Judge one program through a supplied boundary, using the ordinary retry and verdict rules.
 export proc evaluate_with(engine: Engine, judge: Judge, arm: Str, task: Task, code: Str, directory: Path) [fs, process, time, error] -> Result[Evaluation, Error] {
-  let program = prepare_program(arm, task, code, fp"{directory}/program")?
   let commands = external_commands(arm, code)
+  if task.id in CASE_DISTINCT_TASKS {
+    directory.mkdir()
+    if folds_case(directory)? {
+      let detail = f"{task.id} needs names that differ only by case, and {directory} is on a case-insensitive filesystem; point CODEMODE_RUNS at a case-sensitive one"
+      return Ok(evaluation("infra-error", detail, null, null, [], [], commands))
+    }
+  }
+  let program = prepare_program(arm, task, code, fp"{directory}/program")?
   let checking = check_submission(engine, arm, program, judge.toolchain)
   let checked = match checking {
     Ok(found) => found

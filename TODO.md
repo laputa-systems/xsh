@@ -1048,15 +1048,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-601 · P4 · Two Code Mode tasks fail their own reference on a case-insensitive disk
-
-- **Area:** Code Mode, bench
-- **Where:** `bench/codemode`, tasks `pre-symlink-audit` and `pre-rename-batch`
-- **Problem:** On a default macOS volume the fixtures of these tasks hold names that differ only by case, so accepted programs are judged wrong. They pass on a case-sensitive volume.
-- **Recommendation:** Refuse to grade these tasks on a case-insensitive scratch directory and say why, or change the fixture names.
-- **Fix with:** direct
-- **Effort:** S
-
 ### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
 
 - **Area:** Language, processes

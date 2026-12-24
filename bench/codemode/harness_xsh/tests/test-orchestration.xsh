@@ -130,6 +130,39 @@ test retry_uses_a_fresh_tree_keeps_the_cause_and_surfaces_a_second_failure { |ct
   }?
 }
 
+proc unreachable_check(arm: Str, program: Path, tools: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let _ = [arm, program.display(), tools.xsh.display()]
+  fail "a refused task reached the checker"
+}
+
+test case_distinct_tasks_are_refused_where_the_scratch_directory_folds_case { |ctx|
+  let paths = config.paths(ctx.file.parent().parent())?
+  let judge = trial.judge_for(paths)
+  let engine = evaluate.Engine(check: unreachable_check, repair: null, variant: run_stub)
+  for id in ["pre-symlink-audit", "pre-rename-batch"] {
+    let task = evaluate.load_task(fp"{paths.bench}/tasks/pre/{id}")?
+    tempdir scratch {
+      fp"{scratch}/.CASE-PROBE".write("")
+      let refused = evaluate.evaluate_with(engine, judge, "xsh", task, "good", scratch)?
+      assert refused.status == "infra-error" and refused.feedback == null
+      assert id in refused.detail and "case-insensitive" in refused.detail, refused.detail
+      assert !fp"{scratch}/program".exists()?
+    }?
+  }
+}
+
+test case_distinct_tasks_are_judged_where_names_keep_their_case { |ctx|
+  let paths = config.paths(ctx.file.parent().parent())?
+  let task = evaluate.load_task(fp"{paths.bench}/tasks/pre/pre-symlink-audit")?
+  let engine = evaluate.Engine(check:, repair: null, variant: run_stub)
+  tempdir scratch {
+    if evaluate.folds_case(scratch)? { test.skip("the scratch directory is case-insensitive"); return }
+    let judged = evaluate.evaluate_with(engine, trial.judge_for(paths), "xsh", task, "repair", scratch)?
+    assert judged.status == "rejected", judged.detail
+    assert !fp"{scratch}/.case-probe".exists()?
+  }?
+}
+
 test hidden_output_and_effect_failures_end_both_arms_without_author_feedback { |ctx|
   tempdir root {
     for condition in prompts.luna_conditions(.XshLuna) {
