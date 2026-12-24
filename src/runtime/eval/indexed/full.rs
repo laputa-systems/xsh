@@ -10871,7 +10871,11 @@ impl<'a> FullDecoder<'a> {
                 let Some(actual_type) = actual_type else {
                     return Ok(CheckedBindingWriterType::Resolved(None));
                 };
-                if self.semantic_type(expected_type_id)? == actual_type {
+                let expected_type = self.semantic_type(expected_type_id)?;
+                let widens = matches!(expected_type, Type::Callable(_))
+                    && annotation.as_ref() == Some(&expected_type)
+                    && self.checked_type_fits(&actual_type, &expected_type);
+                if expected_type == actual_type || widens {
                     Ok(CheckedBindingWriterType::Resolved(Some(expected_type_id)))
                 } else {
                     Ok(CheckedBindingWriterType::Resolved(None))
@@ -40501,6 +40505,55 @@ if true {
             forged.store.in_place.take();
             forged.store.data.swap(*filled, *empty);
             assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module slot has no unique local initializer");
+        });
+    }
+
+    #[test]
+    fn stored_callable_proofs_refuse_another_target() {
+        run_with_large_stack(|| {
+            let generic_alias = "pure twice(value: Int) -> Int { value * 2 }
+pure shout(value: Str) -> Str { value }
+pure keep(f, value) { let _ = f(value); f }
+let alias = keep
+let doubled = alias(twice, 1)
+let other = shout
+print ${doubled(...{value: 7})}
+";
+            let widened = "type Wide = proc(n: Int) [fs, error] -> Int
+type Narrow = proc(n: Int) [error] -> Int
+type Loud = proc(n: Int) [process, error] -> Int
+type Box = {step: Narrow, loud: Loud}
+proc same(n: Int) [error] -> Int { n }
+let box: Box = {step: same, loud: same}
+let wide: Wide = box.step
+let loud: Loud = box.loud
+print ${wide(1)}
+";
+            for (label, source, tag, expected) in [
+                ("generic alias argument", generic_alias, FullTag::ExprFunctionRef, "generic call argument does not match its checked parameter slot"),
+                ("widened field", widened, FullTag::ExprField, "materialized callable has no immutable function reference source"),
+            ] {
+                let program = fixture("stored-callable-forgery.xsh", source);
+                FullVerifier::verify(&program).unwrap();
+                let sites = (0..program.store.driver_steps.len())
+                    .flat_map(|step| program.store.driver_instruction_range(step).unwrap())
+                    .filter(|&instruction| program.store.tags[instruction] == tag).collect::<Vec<_>>();
+                let [.., from, to] = sites[..] else { panic!("{label}: {sites:?}") };
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                forged.store.extra[payload_start(&program, from) + 1] = program.store.extra[payload_start(&program, to) + 1];
+                let targets = &mut forged.store.checked_call_targets;
+                let position = |instruction: usize| targets.iter().position(|target| target.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) { targets[from].function = targets[to].function; }
+                let facts = &mut forged.store.checked_expr_types;
+                let position = |instruction: usize| facts.iter().position(|fact| fact.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) {
+                    let instruction = facts[from].instruction;
+                    facts[from] = facts[to];
+                    facts[from].instruction = instruction;
+                }
+                assert_eq!(FullVerifier::verify(&forged).expect_err(label).message, expected, "{label}");
+            }
         });
     }
 

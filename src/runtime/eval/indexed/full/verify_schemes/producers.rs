@@ -6249,7 +6249,7 @@ impl<'a> ProducerProof<'a> {
                 {
                     has_contract_source = true;
                 }
-                schema::ExprView::TypedCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
+                schema::ExprView::TypedCall { callee, .. } | schema::ExprView::DynamicCall { callee, .. } if purpose == ProducerTargetPurpose::Callable => {
                     let callee = callee.raw() as usize;
                     let resolved;
                     let callees = if let Some(walk) = &mut recursive {
