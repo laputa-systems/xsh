@@ -3165,7 +3165,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Http2Connection", "pause") => Some((
             "Holds back a stream's events, or lets them come again with paused: false.",
-            "The peer can then send at most the 256 KiB the stream may hold. Those bytes count against the connection's 1 MiB: four paused streams that are full stop every other stream of the connection from receiving until one goes on or is reset. A Reset still arrives.",
+            "The peer can then send at most the 256 KiB the stream may hold. Those bytes count against the connection's 1 MiB: four paused streams that are full stop every other stream of the connection from receiving until one goes on or is reset. A Reset or Writable still arrives.",
             &["net", "http2", "flow-control", "backpressure"],
         )),
         ("Http2Connection", "finish") => Some((

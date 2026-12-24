@@ -79,8 +79,10 @@ struct Waiting {
     head: bool,
     data: usize,
     end: bool,
-    /// The code of a reset by the peer that arrived meanwhile.
+    /// The code of a reset by either side that came first.
     reset: Option<u32>,
+    /// The script is done with the stream, so nobody asks for `reset`.
+    abandoned: bool,
 }
 
 #[derive(Debug)]
@@ -88,6 +90,8 @@ pub struct Delivery {
     output: Frames,
     input: Frames,
     waiting: BTreeMap<u32, Waiting>,
+    /// Whether an abandoned stream was reset with something left to send.
+    discarded: bool,
     /// Frames the transport took since it was last flushed.
     written: Vec<Frame>,
     /// Whether the header block being written ends its stream.
@@ -98,7 +102,7 @@ impl Delivery {
     pub fn new(is_client: bool) -> Self {
         Self {
             output: Frames::new(is_client), input: Frames::new(!is_client),
-            waiting: BTreeMap::new(), written: Vec::new(), block_ends: false,
+            waiting: BTreeMap::new(), discarded: false, written: Vec::new(), block_ends: false,
         }
     }
 
@@ -120,15 +124,22 @@ impl Delivery {
         self.waiting.remove(&stream);
     }
 
+    /// Goes on counting a stream that the script has no more interest in.
+    pub fn abandon(&mut self, stream: u32) {
+        if let Some(waiting) = self.waiting.get_mut(&stream) {
+            waiting.abandoned = true;
+        }
+    }
+
     pub fn is_waiting(&self, stream: u32) -> bool {
         self.waiting.contains_key(&stream)
     }
 
     pub fn is_complete(&self) -> bool {
-        self.waiting.is_empty()
+        self.waiting.is_empty() && !self.discarded
     }
 
-    /// The peer's reset of a stream that still had something to send.
+    /// The reset of a stream that still had something to send.
     pub fn reset(&self, stream: u32) -> Option<u32> {
         self.waiting.get(&stream)?.reset
     }
@@ -136,7 +147,7 @@ impl Delivery {
     pub fn wrote(&mut self, bytes: &[u8]) {
         let written = &mut self.written;
         self.output.read(bytes, |frame| {
-            if matches!(frame.kind, DATA | HEADERS | CONTINUATION) {
+            if matches!(frame.kind, DATA | HEADERS | CONTINUATION | RST_STREAM) {
                 written.push(frame);
             }
         });
@@ -144,6 +155,11 @@ impl Delivery {
 
     pub fn flushed(&mut self) {
         for frame in self.written.drain(..) {
+            if frame.kind == RST_STREAM {
+                // The engine resets a stream itself when the peer breaks a rule on it.
+                was_reset(&mut self.waiting, &mut self.discarded, &frame);
+                continue;
+            }
             if frame.kind == HEADERS {
                 self.block_ends = frame.flags & END_STREAM != 0;
             }
@@ -165,12 +181,25 @@ impl Delivery {
     }
 
     pub fn received(&mut self, bytes: &[u8]) {
-        let waiting = &mut self.waiting;
+        let (waiting, discarded) = (&mut self.waiting, &mut self.discarded);
         self.input.read(bytes, |frame| {
-            if frame.kind == RST_STREAM && let Some(waiting) = waiting.get_mut(&frame.stream) {
-                waiting.reset = Some(frame.code);
+            if frame.kind == RST_STREAM {
+                was_reset(waiting, discarded, &frame);
             }
         });
+    }
+}
+
+/// Notes the reset of a stream that still had something to send.
+fn was_reset(streams: &mut BTreeMap<u32, Waiting>, discarded: &mut bool, frame: &Frame) {
+    let Some(waiting) = streams.get_mut(&frame.stream) else {
+        return;
+    };
+    if waiting.abandoned {
+        streams.remove(&frame.stream);
+        *discarded = true;
+    } else {
+        waiting.reset.get_or_insert(frame.code);
     }
 }
 
@@ -214,5 +243,14 @@ mod tests {
         assert_eq!((delivery.reset(1), delivery.reset(3)), (None, Some(263)));
         delivery.forget(3);
         assert!(delivery.is_complete());
+    }
+
+    #[test]
+    fn a_reset_ends_the_count_of_an_abandoned_stream_and_is_not_complete() {
+        let mut delivery = Delivery::new(true);
+        delivery.queue_head(1, true);
+        delivery.abandon(1);
+        delivery.received(&frame(RST_STREAM, 0, 1, &[0, 0, 0, 8]));
+        assert!(delivery.waiting.is_empty() && !delivery.is_complete());
     }
 }

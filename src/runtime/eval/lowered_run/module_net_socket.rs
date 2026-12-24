@@ -376,11 +376,17 @@ impl Evaluator {
                 queued.push(matches!(flushed, Ok(false)));
             }
             ready.resize(connections.len() + listeners.len(), false);
+            #[cfg(not(feature = "net"))]
+            let has_more = false;
+            #[cfg(feature = "net")]
+            let mut has_more = false;
             // For HTTP/2 an event decides, not the socket: much of what arrives
             // is no event, and an event may already be here.
             #[cfg(feature = "net")]
             for index in &sessions {
-                ready.push(evaluator.http2_socket(*index)?.is_ready());
+                let http2 = evaluator.http2_socket(*index)?;
+                ready.push(http2.is_ready());
+                has_more |= http2.has_more();
             }
             // Copied for one slice at a time: a copy keeps the port open on macOS.
             let ports = listeners.iter().map(|listener| listener.socket()).collect::<io::Result<Vec<_>>>()?;
@@ -400,7 +406,7 @@ impl Evaluator {
                 };
                 waits.push((http2.socket().as_fd(), http2.events()));
             }
-            let limit = if ready.contains(&true) { Duration::ZERO } else { slice };
+            let limit = if has_more || ready.contains(&true) { Duration::ZERO } else { slice };
             let events = net_socket::wait_any_ready(&waits, limit)?;
             if listeners.iter().any(|listener| !listener.is_open()) {
                 return Err(ErrorKind::NotConnected.into());
