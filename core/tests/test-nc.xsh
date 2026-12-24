@@ -50,9 +50,13 @@ proc tcp_listener(address = "127.0.0.1") [net, process, error] -> Result[Listene
   let c = linux.net_constants()
   let family = if address.find(":") != null { c.AF_INET6 } else { c.AF_INET }
   let fd = linux.socket(family, c.SOCK_STREAM)?
+  var transferred = false
+  defer { if ! transferred { unix.close_fd(fd) } }
   linux.bind(fd, {family: if address.find(":") != null { "inet6" } else { "inet" }, address: address, port: 0})
   linux.listen(fd, 8)
-  Ok({fd: fd, port: linux.getsockname(fd)?.port})
+  let port = linux.getsockname(fd)?.port
+  transferred = true
+  Ok({fd: fd, port: port})
 }
 
 # A port nothing listens on at the moment the listener closes.
@@ -94,15 +98,22 @@ proc tcp_client(port: Int, address = "127.0.0.1") [net, process, error] -> Resul
   let c = linux.net_constants()
   let v6 = address.find(":") != null
   let fd = linux.socket(if v6 { c.AF_INET6 } else { c.AF_INET }, c.SOCK_STREAM)?
+  var transferred = false
+  defer { if ! transferred { unix.close_fd(fd) } }
   linux.connect(fd, {family: if v6 { "inet6" } else { "inet" }, address: address, port: port})
+  transferred = true
   Ok(fd)
 }
 
 proc udp_socket() [net, process, error] -> Result[Listener] {
   let c = linux.net_constants()
   let fd = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
+  var transferred = false
+  defer { if ! transferred { unix.close_fd(fd) } }
   linux.bind(fd, {family: "inet", address: "127.0.0.1", port: 0})
-  Ok({fd: fd, port: linux.getsockname(fd)?.port})
+  let port = linux.getsockname(fd)?.port
+  transferred = true
+  Ok({fd: fd, port: port})
 }
 
 # A payload that covers every byte value and spans several relay buffers.
