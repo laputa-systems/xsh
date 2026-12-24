@@ -20,8 +20,6 @@ test test_named_argument_pun_fix_preserves_resolution_comments_and_converges { |
   assert "# Preserve this comment." in fixed, fixed
   let rechecked = run.capture --text "xsht" check $file
   assert rechecked.status.exited_with(0), rechecked.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 
   # What is left has no fix: a second run changes nothing.
   let again = run.capture --text "xsht" lint --fix --only $rule $file

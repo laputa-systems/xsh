@@ -158,7 +158,6 @@ test test_api_without_query_is_a_standalone_onboarding_guide {
       "XSH API getting started",
       "proc main(...argv: List[Str])",
       "xsht check hello.xsh",
-      "xsht fmt hello.xsh",
       "xsht lint hello.xsh",
       "xsht api module:fs",
       "xsht api api:fs.files",

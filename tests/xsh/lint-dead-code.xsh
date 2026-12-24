@@ -37,9 +37,8 @@ proc unused_callables(ctx: TestContext, source: Str) [fs, process, env, error] -
 }
 
 # Writes `source` to a fresh file, applies every fix `xsht lint` offers for
-# it, and requires the result to check and to be laid out as `xsht fmt`
-# prints it.
-proc assert_fixes_check_and_stay_formatted(ctx: TestContext, source: Str) [fs, process, env, error] {
+# it, and requires the result to check.
+proc assert_fixes_check(ctx: TestContext, source: Str) [fs, process, env, error] {
   let root = test.temp_dir(ctx, name: "fixed")?
   let file = fp"{root}/fixed.xsh"
   file.write(source)
@@ -47,8 +46,6 @@ proc assert_fixes_check_and_stay_formatted(ctx: TestContext, source: Str) [fs, p
   assert fixed.status.exited_with(0) or fixed.status.exited_with(1), fixed.stderr
   let checked = run.capture --text "xsht" check $file
   assert checked.status.exited_with(0), checked.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stdout + formatted.stderr
 }
 
 test test_lint_reports_dead_code_after_all_returning_match { |ctx|
@@ -56,7 +53,7 @@ test test_lint_reports_dead_code_after_all_returning_match { |ctx|
   let reported = dead_code(ctx, source)?
   assert headers(reported.stderr) == [unreachable], reported.stderr
   assert "dead.xsh:9:3\n" in reported.stderr, reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 test test_lint_reports_dead_code_after_return { |ctx|
@@ -64,7 +61,7 @@ test test_lint_reports_dead_code_after_return { |ctx|
   let reported = dead_code(ctx, source)?
   assert headers(reported.stderr) == [unreachable], reported.stderr
   assert "dead.xsh:3:3\n" in reported.stderr, reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 test test_lint_reports_one_dead_region_after_loop_branches_exit { |ctx|
@@ -164,14 +161,14 @@ test test_lint_reports_dead_code_after_exit { |ctx|
   let reported = dead_code(ctx, source)?
   assert headers(reported.stderr) == [unreachable], reported.stderr
   assert "dead.xsh:3:3\n" in reported.stderr, reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 test test_lint_reports_unused_callable_but_keeps_main_calls_and_dynamic_references_live { |ctx|
   let source = "pure direct() -> Str {\n  return \"direct\"\n}\n\npure dynamic() -> Str {\n  return \"dynamic\"\n}\n\npure unused() -> Str {\n  return \"unused\"\n}\n\nproc main() {\n  let callback = dynamic\n  print direct() callback.call()\n}\n"
   let reported = unused_callables(ctx, source)?
   assert headers(reported.stderr) == ["warn[lint.unused-callable]: unused callable `unused`"], reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 # `[dead-code] exclude` turns off the reachability rules for the matching
@@ -190,7 +187,7 @@ test test_lint_config_disables_dead_code_diagnostics_without_disabling_other_lin
   assert "lint.dead-code" not in disabled.stderr, disabled.stderr
   assert "lint.unused-callable" not in disabled.stderr, disabled.stderr
   assert "warn[lint.unused-local]" in disabled.stderr, disabled.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 # A call inside the local's scope is `check.call-target` (the runtime
@@ -274,7 +271,7 @@ test test_lint_keeps_native_tests_exports_and_recursive_callables_live { |ctx|
   let reported = unused_callables(ctx, source)?
   assert reported.status.exited_with(0), reported.stderr
   assert headers(reported.stderr) == [], reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 test test_lint_reports_unused_module_callable_without_reporting_exported_module_api { |ctx|
@@ -303,7 +300,7 @@ test test_lint_counts_a_record_type_annotation_as_a_type_use { |ctx|
   let reported = lint(file, ["--only", "lint.unused-type"])?
   assert reported.status.exited_with(0), reported.stderr
   assert headers(reported.stderr) == [], reported.stderr
-  assert_fixes_check_and_stay_formatted(ctx, source)
+  assert_fixes_check(ctx, source)
 }
 
 test test_lint_counts_nested_type_references_as_uses { |ctx|

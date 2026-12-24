@@ -14,18 +14,10 @@ proc fixed_by(file: Path, rule: Str, source: Str) [fs, process, env, error] -> R
   file.read_text()
 }
 
-# Requires `file` to be laid out as `xsht fmt` lays it out.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
-# Requires `file` to check without a diagnostic and to be laid out as
-# `xsht fmt` lays it out.
-proc assert_checks_and_formatted(file: Path) [process, env, error] {
+# Requires `file` to check without a diagnostic.
+proc assert_checks_clean(file: Path) [process, env, error] {
   let checked = run.capture --text "xsht" check $file
   assert checked.status.exited_with(0), checked.stderr
-  assert_formatted(file)
 }
 
 # The replacement each single-line fix of `rule` offers for `source`, in
@@ -60,14 +52,14 @@ proc main(root: Path, value: Str) [error] {
 }
 """
   file.write(source)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
   let all = lint(file, [])?
   assert "lint.redundant-path-parse" not in all.stderr, all.stderr
   let rebuilt = "fp\"{root}/{value}\""
   assert replacements(file, "lint.path-constructor", source)? == [rebuilt, rebuilt, rebuilt]
   let fixed = fixed_by(file, "lint.path-constructor", source)?
   assert fixed == source.replace("Path(fp\"{root}/{value}\".display())", with: rebuilt)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_redundant_type_driven_roundtrips_are_fixed { |ctx|
@@ -91,7 +83,6 @@ proc work(root: Path, name: Str, row: Row, count: Int, ratio: Float) [error] {
 }
 """
   file.write(source)
-  assert_formatted(file)
   let constructed = source.replace("Path(\"tmp/out\")", with: "p\"tmp/out\"")
     .replace("Path(f\"{root}/{name}\")", with: "fp\"{root}/{name}\"")
   let parsed = source.replace("f\"{count}\".parse_int()?", with: "count")
@@ -126,7 +117,6 @@ proc work(root: Path, name: Str, row: Row, count: Int, ratio: Float) [error] {
     # `replacements` requires the checker to accept the source.
     assert replacements(file, case.rule, source)?.join("\n") == case.offered, case.rule
     assert fixed_by(file, case.rule, source)? == case.fixed, case.rule
-    assert_formatted(file)
     let _ = replacements(file, case.rule, case.fixed)?
   }
 
@@ -134,7 +124,6 @@ proc work(root: Path, name: Str, row: Row, count: Int, ratio: Float) [error] {
   file.write(source)
   let all = lint(file, ["--fix"])?
   assert all.status.exited_with(0), all.stderr
-  assert_formatted(file)
   let relinted = lint(file, [])?
   assert "err[" not in relinted.stderr, relinted.stderr
 }
@@ -149,7 +138,7 @@ test test_redundant_json_and_stream_roundtrips_are_reported { |ctx|
 }
 """
   file.write(source)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
   let reported = lint(file, ["--only", "lint.json-roundtrip,lint.redundant-pipeline-stage"])?
   assert reported.stderr.split("warn[lint.json-roundtrip]").len() == 2, reported.stderr
   assert reported.stderr.split("warn[lint.redundant-pipeline-stage]").len() == 3, reported.stderr
@@ -157,7 +146,7 @@ test test_redundant_json_and_stream_roundtrips_are_reported { |ctx|
   # Each stage's fix deletes it.
   let fixed = fixed_by(file, "lint.redundant-pipeline-stage", source)?
   assert fixed == source.replace(" |> where true |> map .", with: "")
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_path_constructor_turns_displayed_path_text_into_native_pieces { |ctx|

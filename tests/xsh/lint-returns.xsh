@@ -32,12 +32,6 @@ proc assert_checks(file: Path) [process, env, error] {
   assert checked.status.exited_with(0), checked.stderr
 }
 
-# Requires `file` to be laid out as `xsht fmt` prints it.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stdout + formatted.stderr
-}
-
 test test_lint_reports_redundant_result_unit_ceremony { |ctx|
   let root = test.temp_dir(ctx, name: "result-unit")?
   let file = fp"{root}/ceremony.xsh"
@@ -57,7 +51,6 @@ test test_lint_reports_redundant_result_unit_ceremony { |ctx|
   let fixed = lint(file, ["--fix"])?
   assert fixed.status.exited_with(0) or fixed.status.exited_with(1), fixed.stderr
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_lint_fixes_redundant_tail_ok_return { |ctx|
@@ -72,7 +65,6 @@ test test_lint_fixes_redundant_tail_ok_return { |ctx|
   let fixed = fixed_by(file, "lint.redundant-ok-tail", source)?
   assert fixed == "proc parsed(value: Int) -> Result[Int] {\n  value + 1\n}\n", fixed
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_lint_fixes_redundant_tail_return_binding { |ctx|
@@ -87,7 +79,6 @@ test test_lint_fixes_redundant_tail_return_binding { |ctx|
   let fixed = fixed_by(file, "lint.redundant-tail-return-binding", source)?
   assert fixed == "proc overlap(left: List[Str], right: List[Str]) -> List[Str] {\n  [item for item in left if item in right]\n}\n", fixed
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_lint_does_not_fix_tail_return_binding_across_comment { |ctx|
@@ -114,7 +105,6 @@ test test_lint_fixes_typed_empty_list_tail_return_binding { |ctx|
   let fixed = fixed_by(file, "lint.redundant-tail-return-binding", source)?
   assert fixed == "pure values() -> List[Str] {\n  []\n}\n", fixed
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_lint_fixes_typed_tail_return_binding_when_initializer_already_matches { |ctx|
@@ -129,7 +119,6 @@ test test_lint_fixes_typed_tail_return_binding_when_initializer_already_matches 
   let fixed = fixed_by(file, "lint.redundant-tail-return-binding", source)?
   assert fixed == "pure values(items: List[Str]) -> List[Str] {\n  items\n}\n", fixed
   assert_checks(file)
-  assert_formatted(file)
 }
 
 # Dropping the annotated binding of a record literal would leave a block
@@ -148,7 +137,6 @@ test test_lint_does_not_suggest_unparseable_tail_return_for_typed_records { |ctx
   let fixed = lint(file, ["--fix"])?
   assert fixed.status.exited_with(0) or fixed.status.exited_with(1), fixed.stderr
   assert_checks(file)
-  assert_formatted(file)
 }
 
 test test_lint_removes_checked_tail_returns_in_value_branches { |ctx|

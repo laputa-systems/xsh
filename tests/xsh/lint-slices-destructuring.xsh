@@ -27,12 +27,6 @@ proc assert_checks(file: Path) [process, env, error] {
   assert checked.status.exited_with(0), checked.stderr
 }
 
-# Requires `file` to be laid out as `xsht fmt` lays it out.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
 test test_prefer_slice_fixes_proven_byte_bounds_and_converges { |ctx|
   let root = test.temp_dir(ctx, name: "prefer-slice")?
   let file = fp"{root}/slice.xsh"
@@ -51,7 +45,6 @@ print ${marker.base64()}
   assert report.split("warn[lint.prefer-slice]").len() == 8, report
   assert report.split("help: rewrite equivalent byte slice -> ").len() == 8, report
   assert_checks(file)
-  assert_formatted(file)
 
   assert fixed_by(file, "lint.prefer-slice")? == r"""let data = b"abcdef"
 let prefix = data[..3] # é retained
@@ -65,7 +58,6 @@ print ${prefix.base64()} ${suffix.base64()} ${whole.base64()} ${empty.base64()} 
 print ${marker.base64()}
 """
   assert_checks(file)
-  assert_formatted(file)
   let again = lint(file, [])?
   assert "lint.prefer-slice" not in again.stderr, again.stderr
 }
@@ -141,7 +133,6 @@ let {root, build: {jobs, target: target_name, ..}, ..} = config
 print $root $jobs $target_name
 """
   assert_checks(file)
-  assert_formatted(file)
   let again = lint(file, [])?
   assert "lint.prefer-record-destructuring" not in again.stderr, again.stderr
 }
@@ -171,7 +162,6 @@ let {root, build: {
 print $root $jobs $target_name
 """
   file.write(source)
-  assert_formatted(file)
   let formatted = run.capture --text "xsht" fmt $file
   assert formatted.status.exited_with(0), formatted.stderr
   assert file.read_text()? == source

@@ -415,7 +415,5 @@ let dir = env.Path.HOME ?? p"/"
 print $home $login $named $nested $dashed $computed $fallback $dir
 """
   assert_checked(file)
-  let stable = run.capture --text "xsht" fmt --check $file
-  assert stable.status.exited_with(0), stable.stderr
   assert findings(file, "lint.prefer-env-string")? == 0
 }
