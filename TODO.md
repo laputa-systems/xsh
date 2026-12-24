@@ -349,15 +349,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** L
 
-### XSH-466 · P3 · The IR verifier overflows its stack on a self-referential temporary
-
-- **Area:** runtime · indexed IR verifier
-- **Where:** src/runtime/eval/indexed/full/verify_schemes
-- **Problem:** For `for k in [0, 1] { let m = k |> identity(_); print f"{m + 1}" }`, forging the pipeline input read (instr 5, slot 0 to 2) to read `m`'s own slot makes the verifier recurse without bound; it aborts even with a 1 GiB stack. Reproduced on 8ca6836 and with e4e63c05. Only forged IR reaches it, but a verifier must reject, not crash.
-- **Recommendation:** Track the slots under proof and reject a cycle. Acceptance: a Rust test with that forged instruction gets a verification error.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-480 · P3 · The code mode report takes minutes in the debug build because the bootstrap runs in the interpreter
 
 - **Area:** Bench codemode, performance

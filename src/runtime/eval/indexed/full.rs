@@ -4427,7 +4427,7 @@ impl FullProgram {
             block_states: Some(OwnedBlockStates::new(owner, owned_blocks)),
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -8648,7 +8648,7 @@ impl<'p> FullExecution<'p> {
             block_states: None,
             slot_count: self.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -9139,7 +9139,7 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     block_states: Option<OwnedBlockStates>,
     slot_count: u32,
     pattern_ceiling: Cell<usize>,
-    local_immutable_let_initializers: RefCell<Option<FxHashMap<usize, LocalImmutableLetWriter>>>,
+    local_immutable_lets: RefCell<LocalImmutableLets>,
     binding_identity_stack: OnceCell<Rc<BindingIdentityWalk>>,
     binding_identity_types: OnceCell<Rc<RefCell<BTreeMap<(u32, u32, TypeId), Option<TypeId>>>>>,
     /// Slots for which `verify_callable_slot_initializers` compared a writer's
@@ -9303,6 +9303,12 @@ enum LocalImmutableLetWriter {
     Int,
     Bool,
     Other,
+}
+
+#[derive(Default)]
+struct LocalImmutableLets {
+    writers: Option<FxHashMap<usize, LocalImmutableLetWriter>>,
+    deriving: BTreeSet<usize>,
 }
 
 fn comprehension_target_binds(target: &LoweredCompTarget, slot: usize) -> bool {
@@ -10781,7 +10787,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::from(Rc::clone(self.binding_identity_stack())),
             binding_identity_types: OnceCell::from(Rc::clone(self.binding_identity_types())),
             proven_callable_writers: RefCell::default(),
@@ -11238,15 +11244,25 @@ impl<'a> FullDecoder<'a> {
         &self,
         slot: usize,
     ) -> Result<Option<LocalImmutableLetWriter>, IrVerifyError> {
-        if self.local_immutable_let_initializers.borrow().is_none() {
-            let index = self.local_immutable_let_initializers_uncached()?;
-            *self.local_immutable_let_initializers.borrow_mut() = Some(index);
+        if self.local_immutable_lets.borrow().writers.is_none() {
+            let writers = self.local_immutable_let_initializers_uncached()?;
+            self.local_immutable_lets.borrow_mut().writers = Some(writers);
         }
-        let index = self.local_immutable_let_initializers.borrow();
-        Ok(index
+        let lets = self.local_immutable_lets.borrow();
+        Ok(lets
+            .writers
             .as_ref()
             .and_then(|writers| writers.get(&slot))
             .copied())
+    }
+
+    fn derive_local_initializer_type(&self, slot: usize, initializer: usize) -> Result<Option<Type>, IrVerifyError> {
+        if !self.local_immutable_lets.borrow_mut().deriving.insert(slot) {
+            return Err(IrVerifyError::new("local slot type depends on its own initializer"));
+        }
+        let derived = self.derive_checked_expression_type(initializer);
+        self.local_immutable_lets.borrow_mut().deriving.remove(&slot);
+        derived
     }
 
     fn local_immutable_let_annotation(
@@ -12007,7 +12023,7 @@ impl<'a> FullDecoder<'a> {
             block_states: None,
             slot_count: step.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -15043,7 +15059,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => Ok(None),
                         };
                     }
@@ -15072,7 +15088,7 @@ impl<'a> FullDecoder<'a> {
                         self.local_immutable_let_initializer(slot)?;
                     if has_local_write {
                         return match initializer {
-                            Some(initializer) => self.derive_checked_expression_type(initializer),
+                            Some(initializer) => self.derive_local_initializer_type(slot, initializer),
                             None => self.local_immutable_let_scalar_type(slot),
                         };
                     }
@@ -23246,7 +23262,7 @@ impl FullVerifier {
                 block_states: Some(OwnedBlockStates::new(owner, &owned_blocks)),
                 slot_count: function.slot_count,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -25924,7 +25940,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         block_states: None,
         slot_count: 1,
         pattern_ceiling: Cell::new(usize::MAX),
-        local_immutable_let_initializers: RefCell::default(),
+        local_immutable_lets: RefCell::default(),
         binding_identity_stack: OnceCell::new(),
         binding_identity_types: OnceCell::new(),
         proven_callable_writers: RefCell::default(),
@@ -40853,7 +40869,7 @@ if true {{
             block_states: Some(OwnedBlockStates::new(owner, &owned_block_counts(&program.store))),
             slot_count: function.slot_count,
             pattern_ceiling: Cell::new(usize::MAX),
-            local_immutable_let_initializers: RefCell::default(),
+            local_immutable_lets: RefCell::default(),
             binding_identity_stack: OnceCell::new(),
             binding_identity_types: OnceCell::new(),
             proven_callable_writers: RefCell::default(),
@@ -46808,7 +46824,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),
@@ -46877,7 +46893,7 @@ pure foreign(payload, count: Int) {
                 block_states: None,
                 slot_count: 0,
                 pattern_ceiling: Cell::new(usize::MAX),
-                local_immutable_let_initializers: RefCell::default(),
+                local_immutable_lets: RefCell::default(),
                 binding_identity_stack: OnceCell::new(),
                 binding_identity_types: OnceCell::new(),
                 proven_callable_writers: RefCell::default(),

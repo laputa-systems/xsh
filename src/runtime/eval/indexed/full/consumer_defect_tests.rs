@@ -940,3 +940,24 @@ fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_u
     forged.store.extra[slot] = registry;
     assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
 }
+
+#[test]
+fn a_pipeline_input_cannot_prove_the_slot_its_own_result_declares() {
+    let program = checked_program("own-slot-input.xsh", "pure identity(value) { value }\n\
+for k in [0, 1] { let m = k |> identity(_); print f\"{m + 1}\" }\n");
+    FullVerifier::verify(&program).unwrap();
+    let driver = (0..program.store.driver_steps.len())
+        .map(|step| program.store.driver_instruction_range(step).unwrap())
+        .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtFor))
+        .expect("the loop is a driver step");
+    let words = |tag| driver.clone().filter(|&site| program.store.tags[site] == tag)
+        .map(|site| program.store.data[site].range().bounds(program.store.extra.len()).unwrap().start).collect::<Vec<_>>();
+    let item = program.store.extra[words(FullTag::StmtFor)[0]];
+    let own = program.store.extra[words(FullTag::StmtLet)[0]];
+    let reads = words(FullTag::ExprParam).into_iter().filter(|&word| program.store.extra[word] == item).collect::<Vec<_>>();
+    let [input] = reads.as_slice() else { panic!("the pipeline reads the loop item once: {reads:?}") };
+    let mut forged = program.clone();
+    forged.store.in_place.take();
+    forged.store.extra[*input] = own;
+    assert_eq!(refusal(&forged), "local slot type depends on its own initializer");
+}
