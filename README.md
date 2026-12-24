@@ -17,7 +17,8 @@ Choose the `xsh` and `xsht` binaries for your platform from the
 [release assets](https://github.com/laputa-systems/xsh/releases), rename them
 to `xsh` and `xsht`, and put both in a directory on your `PATH`.
 Make them executable with `chmod +x xsh xsht`.
-The same releases carry `xshi`, the interactive shell; see its
+`xsh` is also the interactive shell when it is started as `xshi`: put a link with
+that name beside it (`ln -s xsh xshi`), and see its
 [specification](docs/SPEC-INTERACTIVE.md). Its `fdu` command runs from the release's
 `core` archive: for `xshi` in `PREFIX/bin`, unpack it in `PREFIX/lib/xsh`.
 

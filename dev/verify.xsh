@@ -2,6 +2,7 @@
 use context
 use libc
 use stage as stages
+use targets
 
 ## Verifies one final distribution binary at its typed output location.
 export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process, error, io] -> Result[Unit, Error] {
@@ -187,7 +188,7 @@ export proc verify_shipped_seams(ctx: context.Context) [fs, process, env, error,
 
 ## Verifies every distribution product, executing help and shipped-seam checks only when the host can run the target.
 export proc verify_all(ctx: context.Context, run_help: Bool) [fs, process, env, error, io] -> Result[Unit, Error] {
-  for product in ["xsh", "xsht", "xshi"] {
+  for product in targets.products {
     binary(ctx, product, run_help)
   }
   if run_help {
@@ -208,7 +209,7 @@ export proc crabc_links(ctx: context.Context, product: Path) [fs, error, io] -> 
     let output = fp"{text[..text.byte_len() - suffix.byte_len()]}"
     traced[text] = hash.sha256(output)?.hex() when output.exists()
   }
-  for name in ["xsh", "xsht", "xshi"] {
+  for name in targets.programs {
     let shipped = fp"{build}/dist/{name}"
     let digest = hash.sha256(shipped)?.hex()
     let matched = [fp"{key}" for {key, value} in traced if value == digest]

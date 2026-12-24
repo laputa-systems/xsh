@@ -105,6 +105,7 @@ deser-ini = { package = "laputa-deser-ini", version = "=0.10.3", registry = "myc
 deser-csv = { package = "laputa-deser-csv", version = "=0.10.3", registry = "mycrates" }
 deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }
 regex-lite = "0.1.9"
+fz = { git = "https://github.com/laputa-systems/fz", rev = "da1b2ff6aebe2705318f77cb9c82d52460ae6989" }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "hooks"] }
 indexmap = "2.14.0"
 rustc-hash = "2.1.3"
@@ -186,6 +187,15 @@ path = "tests/core_compat_boundaries.rs"
 # Owns PTYs, privileges, shared offsets and exact applet process boundaries.
 name = "core_compat_extra"
 path = "tests/core_compat_extra.rs"
+
+[[test]]
+# The shell runs from the `xsh` program, so its process tests need that binary.
+name = "xshi_cli"
+path = "crates/xshi/tests/cli.rs"
+
+[[test]]
+name = "xshi_parity"
+path = "crates/xshi/tests/parity.rs"
 
 [[test]]
 name = "linux_priv"

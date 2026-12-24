@@ -17,7 +17,8 @@ profile each test and gate uses.
 rebuilds the standard library (`-Z build-std=std`) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and Armv8-A with the crypto extension for
-aarch64. Shipped `xsh` and `xshi` request `xsh/net xsh/ssh xsh/tools xsh/allocator-bun`;
+aarch64. The shipped `xsh` requests `xsh/net xsh/ssh xsh/tools xsh/allocator-bun` and is
+also the interactive shell when it is started as `xshi`;
 `xsht` is built separately with `xsht/native-tests,xsht/allocator-bun`, so no
 shipped product other than `xsht` enables the native-test module, host fakes,
 or fixture environment overrides. A third, separate Cargo command builds the
@@ -163,7 +164,8 @@ Linux shipping `xsh` and `xsht` select `xsh-allocator` explicitly in
 `dev/targets.xsh`. Their default Cargo builds select it too. A no-default
 build that does not specify `allocator-bun` keeps the system allocator,
 including Laputa's Linux seed `xsh`. Other platforms use the system allocator
-regardless of feature selection. `xshi` also uses the system allocator.
+regardless of feature selection. The shell is the `xsh` program under the name
+`xshi`, so it uses the same allocator.
 The jemalloc package in `Dockerfile.test` is preloaded into compiler
 steps only; no shipping product links it.
 
@@ -384,16 +386,16 @@ green.
 
 ### What the release tests
 
-On Linux, `cargo dev dist` builds the shipped `xsh`, `xsht` and `xshi` once,
-and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
+On Linux, `cargo dev dist` builds the shipped `xsh` and `xsht` once, links
+`xshi` to `xsh`, and also builds the unshipped `xsh-test-helper` for the suite. `cargo dev release
 test-runner linux` then runs the full native `xsht test` suite against those
 exact files under `target/$TARGET/dist`, without rebuilding any shipped
 product. Before running it verifies the `.work/ci-plan/native-products.json`
 receipt written by `cargo dev dist` (commit, tree, target, profile, native test
 inventory and each product's SHA-256), so a missing product or a product whose
 digest changed since the build fails the release. `xsht` is the one shipped
-product built with `xsht/native-tests,xsht/allocator-bun`; `xsh` and `xshi`
-stay without native-test seams. The few child scripts that need the `test`
+product built with `xsht/native-tests,xsht/allocator-bun`; `xsh`
+stays without native-test seams. The few child scripts that need the `test`
 module, `TestContext`, test fakes or fixture environment overrides run a
 verification `xsh` built from source by the split build; the suite itself and
 every other child run the shipped files. The native suite therefore exercises

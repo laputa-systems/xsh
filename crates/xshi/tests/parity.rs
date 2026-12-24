@@ -16,6 +16,13 @@
 //! machine host name; layout-sensitive widths are expressed relative to the
 //! prompt so goldens do not depend on either.
 
+#[path = "../../../tests/test_binary.rs"]
+#[allow(unused_macros)]
+mod test_binary;
+
+#[path = "program.rs"]
+mod program;
+
 use ptytest::{
     CommandSpec, ExitStatus, ProtocolProfile, PtyTest, Scenario, Size, TerminalBaseline, TestEnv,
 };
@@ -1713,9 +1720,6 @@ impl Transcript {
 /// golden is recorded from `ish` on the platform it is compared on.
 fn golden_path(name: &str) -> PathBuf {
     Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
-        .ancestors()
-        .nth(2)
-        .expect("workspace root above crates/xshi")
         .join("tests/fixtures/interactive-parity")
         .join(std::env::consts::OS)
         .join(format!("{name}.txt"))
@@ -1779,8 +1783,8 @@ fn run_shell(kind: ShellKind, binary: &Path, fixture: &Fixture, script: fn(&mut 
 /// Runs `script` against `xshi` alone, for behavior the reference shell does
 /// not have; the script asserts on the live screen itself.
 pub(crate) fn run_xshi_only(fixture: &Fixture, script: impl FnOnce(&mut Live)) {
-    let xshi = PathBuf::from(cargo_env!("CARGO_BIN_EXE_xshi"));
-    let mut live = Live::spawn(ShellKind::Xshi, &xshi, fixture);
+    let xshi = program::xshi();
+    let mut live = Live::spawn(ShellKind::Xshi, xshi, fixture);
     script(&mut live);
     let _ = live.finish();
 }
@@ -1812,9 +1816,9 @@ pub(crate) fn run_scenario(name: &str, fixture: &Fixture, script: fn(&mut Live))
             golden.display()
         )
     });
-    let xshi = PathBuf::from(cargo_env!("CARGO_BIN_EXE_xshi"));
+    let xshi = program::xshi();
     let expected = normalize_listing_transcript(&expected);
-    let actual = normalize_listing_transcript(&run_shell(ShellKind::Xshi, &xshi, fixture, script));
+    let actual = normalize_listing_transcript(&run_shell(ShellKind::Xshi, xshi, fixture, script));
     if known_gap(name) {
         assert!(
             expected != actual,

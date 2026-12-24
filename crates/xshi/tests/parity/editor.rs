@@ -281,7 +281,7 @@ fn run_osc_scenario(name: &str, fixture: &Fixture, script: fn(&mut Live)) {
             golden.display()
         )
     });
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let actual = run_violation_free_with(ShellKind::Xshi, &xshi, fixture, script);
     if super::known_gap(name) {
         assert!(
@@ -536,7 +536,7 @@ fn editor_osc133_prompt_command_markers() {
             golden.display()
         )
     });
-    let xshi = std::path::PathBuf::from(env!("CARGO_BIN_EXE_xshi"));
+    let xshi = super::program::xshi().to_path_buf();
     let actual = run_violation_free(ShellKind::Xshi, &xshi, &fixture);
     assert!(
         expected == actual,

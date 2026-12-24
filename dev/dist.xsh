@@ -57,7 +57,7 @@ export proc normalize(ctx: context.Context) [fs, error] -> Result[Unit, Error] {
 
   stages.ensure_dir(dist_dir)
 
-  for product in targets.products {
+  for product in targets.programs {
     let source = profile_product_path(ctx.target_dir, ctx.target.triple, profile_dir, product)
     let destination = distribution_product_path(ctx.target_dir, ctx.target.triple, product)
     fs.install(source, destination, 0o755, parents: true, overwrite: true)
@@ -102,15 +102,11 @@ export proc native_dist(
     ctx.target.triple,
     "-p",
     "xsh",
-    "-p",
-    "xshi",
     "--no-default-features",
     "--features",
     targets.distribution_features,
     "--bin",
     "xsh",
-    "--bin",
-    "xshi",
   ]
   cargo_steps.run_build(
     stages.command(
@@ -150,6 +146,7 @@ export proc native_dist(
     ),
   )
   normalize(ctx)
+  stages.execute(stages.shell_link(ctx.target.triple, fp"{ctx.target_dir}/{ctx.target.triple}/dist", ctx.root))
   cargo_steps.run_build(
     stages.command(
       "dist-test-helper-build",
