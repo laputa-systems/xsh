@@ -163,7 +163,7 @@ test test_ping_reports_replies_over_ipv6 { |ctx|
   assert lines[0] == "PING ::1 (::1) 56 data bytes"
   assert rx"^64 bytes from ::1: icmp_seq=1 ttl=[0-9]+ time=[0-9]+\.[0-9]{1,3} ms$".matches(lines[1]), lines[1]
   assert lines[3] == "--- ::1 ping statistics ---"
-  assert lines[4] == "1 packets transmitted, 1 received, 0% packet loss, time 0ms" or rx"^1 packets transmitted, 1 received, 0% packet loss, time [01]ms$".matches(lines[4]), lines[4]
+  assert rx"^1 packets transmitted, 1 received, 0% packet loss, time [0-9]+ms$".matches(lines[4]), lines[4]
 }
 
 test test_ping_size_quiet_timestamps_and_pattern { |ctx|

@@ -32,6 +32,16 @@ impl Checker {
         }
     }
 
+    fn constrain_error_pattern_subject(&mut self, value: &Type, span: Span) -> Type {
+        let resolved = self.resolve_pattern_subject_type(value, span);
+        if matches!(resolved, Type::Inference(_)) {
+            self.expect_type(&Type::Error, value, span);
+            self.resolve_pattern_subject_type(value, span)
+        } else {
+            resolved
+        }
+    }
+
     /// A subject that is not a `Result` but is matched by `Ok`/`Err`
     /// constructor patterns is matched as `Ok(value)`: its patterns see a
     /// `Result[T, Error]` whose `Err` arms never match.
@@ -713,12 +723,15 @@ impl Checker {
                 } else {
                     let tested = self.type_from_arena(arena, *ty);
                     self.pattern_test_types.insert(pattern_id, tested.clone());
-                    if let Type::ErrorFacet(facet) = tested {
-                        self.check_error_facet_applicability(facet, value_ty, span);
-                    }
-                    if !matches!(tested, Type::ErrorFacet(_)) {
+                    let error_subject;
+                    let value_ty = if let Type::ErrorFacet(facet) = tested {
+                        error_subject = self.constrain_error_pattern_subject(value_ty, span);
+                        self.check_error_facet_applicability(facet, &error_subject, span);
+                        &error_subject
+                    } else {
                         self.check_type_pattern_applicability(&tested, value_ty, span);
-                    }
+                        value_ty
+                    };
                     if matches!(tested, Type::ErrorFacet(_))
                         && !matches!(
                             value_ty,
@@ -1141,6 +1154,7 @@ impl Checker {
                 }
             }
             ArenaPatternKind::Facet(name) => {
+                let value_ty = &self.constrain_error_pattern_subject(value_ty, span);
                 if self.error_facets.contains(name) {
                     self.check_error_facet_applicability(*name, value_ty, span);
                 } else {

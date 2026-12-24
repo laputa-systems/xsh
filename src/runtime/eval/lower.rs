@@ -7811,6 +7811,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<BuildStmtId> {
+        crate::runtime::process::preparation_checkpoint();
         if let ArenaStmtKind::Sugar { expansion, .. } = self.program.arena.stmt_kind(id) {
             return self.lower_stmt(expansion, slots, current_function, item_slot);
         }

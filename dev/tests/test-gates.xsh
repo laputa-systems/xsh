@@ -1017,29 +1017,17 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
   assert gates.select(["tests/stdlib_port.rs"])?.areas == [gates.Stdlib, gates.Api]
 }
 
-test test_interactive_harnesses_do_not_share_the_product_target {
+# The harnesses and the products build one `xsh` library: a test build of `xshi`
+# selects `xsh/default` through its development dependency.
+test test_interactive_harnesses_run_in_the_product_target {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(["crates/xshi/src/lib.rs"])?)?
   let harnesses = [spec for spec in plan |> where .stage.starts_with("test-xshi-")]
   assert harnesses.len() == 4
-  let separate = gates.xshi_target_dir(ctx).display()
-  assert separate != ctx.target_dir.display()
   for spec in harnesses {
-    var at = -1
-    var separator = spec.argv.len()
-    for index in range(spec.argv.len()) {
-      at = index when spec.argv[index] == "--target-dir"
-      separator = index when spec.argv[index] == "--" and index < separator
-    }
-    assert at > 0 and at < separator and spec.argv[at + 1] == separate, spec.stage
+    assert "xshi" in spec.argv and "--target-dir" not in spec.argv, spec.stage
   }
   let parity = [spec for spec in harnesses |> where .stage == "test-xshi-parity"][0]
-  let build = gates.harness_build_argv(parity.argv)
-  var kept = false
-  for index in range(build.len() - 1) {
-    kept = true when build[index] == "--target-dir" and build[index + 1] == separate
-  }
-  assert kept, build.join(" ")
   assert gates.harness_arguments(parity.argv) == ["--test-threads=4"]
 }
 
@@ -1192,7 +1180,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-xsht-unit", "test-allocator-unit", "test-ssh-unit"] {
+        if spec.stage == "test-lib" or spec.stage.ends_with("-unit") {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1358,11 +1346,13 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht", "xshi"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
-        let covering = if target.is_empty() {
+        let covering = if package in [library.package for library in tests.library_crates] {
+          [build for build in prebuilds |> where "--tests" in .argv and cargo_flag_values(.argv, "-p") == [package]]
+        } else if target.is_empty() {
           [build for build in prebuilds |> where "--lib" in .argv and package in cargo_flag_values(.argv, "-p")]
         } else {
           [build for build in prebuilds |> where package in cargo_flag_values(.argv, "-p") and target[0] in cargo_flag_values(.argv, "--test")]
@@ -1422,6 +1412,8 @@ p"{observed}".write(args.join("|"))?
     "test-soundness", "test-lib", "test-xsht-unit", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
     @ci_shards.lint_slice_units(), "test-xsht",
     "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
+    "test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation",
+    @[library.stage for library in tests.library_tests()],
     "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",
   ]
 

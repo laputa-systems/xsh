@@ -56,5 +56,7 @@ has the method.
 
 ## Decision
 
-Rejected for both uses. Reopen for a fleet library whose items form a real tree
+Rejected for both uses, on the consumers that exist. The 25% that the study
+asked for was a high bar, so read this as "not yet needed", not as proof that
+blocks never pay. Reopen for a fleet library whose items form a real tree
 without names, or when two libraries need `collect` in most of their calls.

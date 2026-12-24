@@ -3,12 +3,26 @@
 //! Each mode is something a test needs from a real process and cannot get from
 //! a standard tool on both Linux and macOS: the exact bytes of its argument
 //! vector, its session, the descriptors it inherited, or scripted signal and
-//! process-group behavior. `xsh-test-helper MODE ARGS...` selects the mode.
+//! process-group behavior. The Linux keepers hold what only a live process can:
+//! file locks, traced processes, IPC objects and blocked semaphore operations.
+//! `xsh-test-helper MODE ARGS...` selects the mode.
 
 #![allow(clippy::single_call_fn)]
 
 mod fifo;
+#[cfg(target_os = "linux")]
+mod ipc;
+#[cfg(target_os = "linux")]
+mod keeper;
+#[cfg(target_os = "linux")]
+mod locks;
+#[cfg(target_os = "linux")]
+mod owner_exit;
+#[cfg(target_os = "linux")]
+mod semaphores;
 mod show_fds;
+#[cfg(target_os = "linux")]
+mod unprivileged;
 
 use std::ffi::OsString;
 use std::io;
@@ -30,9 +44,23 @@ fn main() {
         "delayed-marker" => delayed_marker(args),
         "fork-new-session-leak" => fork_new_session_leak(args),
         "group-leak" => group_leak(args),
+        #[cfg(target_os = "linux")]
+        "ipc-keeper" => ipc::keeper(args),
+        #[cfg(target_os = "linux")]
+        "lock-keeper" => locks::keeper(args),
+        #[cfg(target_os = "linux")]
+        "lock-keeper-nondumpable" => locks::nondumpable_keeper(args),
+        #[cfg(target_os = "linux")]
+        "owner-exit-observer" => owner_exit::observe(args),
         "foreground-ready" => foreground_ready(args),
         "ready-sleep" => ready_sleep(args),
         "self-signal" => self_signal(args),
+        #[cfg(target_os = "linux")]
+        "semaphore-keeper" => semaphores::keeper(),
+        #[cfg(target_os = "linux")]
+        "semaphore-probe" => semaphores::probe(args),
+        #[cfg(target_os = "linux")]
+        "semaphore-waiter" => semaphores::waiter(args),
         "session" => session(args),
         "show-argv" => show_argv(args),
         "show-fds" => {
@@ -43,6 +71,8 @@ fn main() {
         "signal-parent-sequence" => signal_parent_sequence(args),
         "signal-parent-then-sleep" => signal_parent_after(args, true),
         "trap-and-wait" => trap_and_wait(args),
+        #[cfg(target_os = "linux")]
+        "unprivileged-ipc-keeper" => unprivileged::keeper(),
         _ => Err(format!("unknown mode `{mode}`")),
     };
 

@@ -753,7 +753,7 @@ impl<'a> Parser<'a> {
                 span,
                 format!("replace with `{supported}`"),
                 format!("{before}{supported}{after}"),
-            )),
+            ).exact()),
         );
         recovered.map(|op| (op, 2))
     }
@@ -1379,7 +1379,7 @@ impl<'a> Parser<'a> {
         let help = format!("write `{negated}`");
         let gap = self.span(keyword.end(), expr.span.start());
         diagnostic = if self.source[gap.range()].trim().is_empty() {
-            diagnostic.with_edit(self.source, FixHint::replacement(span, help, negated))
+            diagnostic.with_edit(self.source, FixHint::replacement(span, help, negated).exact())
         } else {
             diagnostic.with_fix_hint(FixHint::new(help))
         };
@@ -1942,7 +1942,7 @@ impl<'a> Parser<'a> {
                 if Keyword::from_ident(name.as_str().as_str()).is_none() {
                     diagnostic = diagnostic.with_edit(
                         self.source,
-                        FixHint::replacement(span, format!("write `{name}`"), name.to_string()),
+                        FixHint::replacement(span, format!("write `{name}`"), name.to_string()).exact(),
                     );
                 }
                 self.diagnostics.push(diagnostic);
@@ -2494,7 +2494,7 @@ impl<'a> Parser<'a> {
                 .with_note(format!(
                     "the rule: a label that is an identifier is written bare and still names the key \"{bare}\"; quotes are only for labels that are not identifiers, such as `\"a-b\": 1`"
                 ))
-                .with_edit(self.source, FixHint::replacement(label, "write the label bare", bare)),
+                .with_edit(self.source, FixHint::replacement(label, "write the label bare", bare).exact()),
         );
     }
 
@@ -3192,7 +3192,7 @@ impl<'a> Parser<'a> {
             diagnostic.with_fix_hint(FixHint::deletion(
                 self.span(try_span.start(), operand.span.start()),
                 "the scope block already yields a `Result` when used as a value: drop `try`",
-            ))
+            ).exact())
         } else {
             let (help, fix) = if propagates {
                 (
@@ -3210,7 +3210,7 @@ impl<'a> Parser<'a> {
                 )
             };
             diagnostic.with_fix_hint(match fix.filter(|_| single_line) {
-                Some(fix) => FixHint::replacement(whole, help, fix),
+                Some(fix) => FixHint::replacement(whole, help, fix).exact(),
                 None => FixHint::new(help),
             })
         };

@@ -1794,7 +1794,7 @@ impl Checker {
                     span,
                     "add parentheses",
                     format!("({text})"),
-                )),
+                ).exact()),
                 None => diagnostic,
             }
         } else {

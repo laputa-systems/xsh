@@ -75,9 +75,8 @@ proc rejected(s: uu.Scene, args: List[Str]) [fs, process, env, error] {
 
 proc upstream_lock_case(s: uu.Scene, method: Str, holders: Bool) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"lock-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let descriptor_mode = if holders { "duplicate" } else { "none" }
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), descriptor_mode])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), descriptor_mode])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   assert ready.method == method and ready.pid > 0 and ready.fd == 17
@@ -134,12 +133,11 @@ proc upstream_lock_case(s: uu.Scene, method: Str, holders: Bool) [fs, process, e
 
 proc blocked_lock_case(s: uu.Scene, method: Str) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"blocked-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let owner = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let owner = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(owner)
   let owner_ready = json.decode(owner.ready)?.require(LockReady)?
   assert owner_ready.method == method and owner_ready.pid > 0 and owner_ready.inode > 0
-  let waiter = ul.start_keeper(s, script, ["wait", method, lock_path.display(), f"{owner_ready.pid}"])?
+  let waiter = ul.start_helper(s, "lock-keeper", ["wait", method, lock_path.display(), f"{owner_ready.pid}"])?
   defer ul.stop_keeper(waiter)
   let waiter_ready = json.decode(waiter.ready)?.require(WaiterReady)?
   assert waiter_ready.method == method and waiter_ready.pid > 0
@@ -180,8 +178,7 @@ proc blocked_lock_case(s: uu.Scene, method: Str) [fs, process, env, net, time, e
 proc all_columns_json_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"json-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let args = ["--json", "--pid", f"{ready.pid}", "--output-all"]
@@ -211,8 +208,7 @@ proc all_columns_json_case(s: uu.Scene) [fs, process, env, net, time, error] {
 proc byte_size_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-size"
   let lock_path = uu.at(s, f"bytes-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let human_size = compared(s, ["--json", "--pid", f"{ready.pid}", "--output", "SIZE"])?
@@ -235,8 +231,7 @@ proc byte_size_case(s: uu.Scene) [fs, process, env, net, time, error] {
 
 proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, process, env, net, time, error] {
   let lock_path = uu.at(s, f"ranges-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let candidate = compared(s, ["--json", "--pid", f"{ready.pid}", "--output", "MODE,START,END"])?
@@ -261,8 +256,7 @@ proc ranged_lock_case(s: uu.Scene, method: Str, expected: List[Str]) [fs, proces
 proc filtered_lock_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-size"
   let lock_path = uu.at(s, f"filter-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let pid = f"{ready.pid}"
@@ -308,13 +302,12 @@ pure scene_rows(s: uu.Scene, lines: List[Str]) -> List[Str] {
 }
 
 proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] {
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let first_path = uu.at(s, "rows-first")
   let second_path = uu.at(s, "rows-second")
-  let first = ul.start_keeper(s, script, ["hold", "flock-ex", first_path.display(), "none"])?
+  let first = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", first_path.display(), "none"])?
   defer ul.stop_keeper(first)
   let first_ready = json.decode(first.ready)?.require(LockReady)?
-  let second = ul.start_keeper(s, script, ["hold", "posix-r-", second_path.display(), "none"])?
+  let second = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", second_path.display(), "none"])?
   defer ul.stop_keeper(second)
   let second_ready = json.decode(second.ready)?.require(LockReady)?
   let filter = f"PID == {first_ready.pid} OR PID == {second_ready.pid}"
@@ -357,8 +350,7 @@ proc selected_lock_rows_case(s: uu.Scene) [fs, process, env, net, time, error] {
 proc output_lock_modes_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"output-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let pid = f"{ready.pid}"
@@ -394,8 +386,7 @@ proc output_lock_modes_case(s: uu.Scene) [fs, process, env, net, time, error] {
 proc json_environment_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"json-environment-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   for value in ["compact", "lines", "unknown"] {
@@ -428,8 +419,7 @@ proc json_environment_case(s: uu.Scene) [fs, process, env, net, time, error] {
 proc deleted_path_and_owner_exit_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
   let lock_path = uu.at(s, f"deleted-{method}")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   lock_path.remove()
@@ -449,9 +439,8 @@ proc deleted_path_and_owner_exit_case(s: uu.Scene) [fs, process, env, net, time,
 
 proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let escaped = uu.at(s, "space name\ttab\nline\\slash")
-  let escaped_keeper = ul.start_keeper(s, script, ["hold", method, escaped.display(), "none"])?
+  let escaped_keeper = ul.start_helper(s, "lock-keeper", ["hold", method, escaped.display(), "none"])?
   defer ul.stop_keeper(escaped_keeper)
   let escaped_ready = json.decode(escaped_keeper.ready)?.require(LockReady)?
   assert escaped_ready.path == escaped.display()
@@ -469,7 +458,7 @@ proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] {
 
   for name in ["café", "zero​width"] {
     let lock_path = uu.at(s, name)
-    let keeper = ul.start_keeper(s, script, ["hold", method, lock_path.display(), "none"])?
+    let keeper = ul.start_helper(s, "lock-keeper", ["hold", method, lock_path.display(), "none"])?
     defer ul.stop_keeper(keeper)
     let ready = json.decode(keeper.ready)?.require(LockReady)?
     for args in [["-r", "-n", "-p", f"{ready.pid}", "-o", "PATH"], ["-n", "-p", f"{ready.pid}", "-o", "PATH"]] {
@@ -480,7 +469,7 @@ proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] {
   }
 
   let invalid_utf8 = uu.at_bytes(s, b"lock-\xff")?
-  let invalid_utf8_keeper = ul.start_keeper(s, script, [
+  let invalid_utf8_keeper = ul.start_helper(s, "lock-keeper", [
     "hold-bytes", method, s.root.display(), "6c6f636b2dff", "none",
   ])?
   defer ul.stop_keeper(invalid_utf8_keeper)
@@ -518,9 +507,8 @@ proc path_escaping_case(s: uu.Scene) [fs, process, env, net, time, error] {
 
 proc reference_path_case(s: uu.Scene) [fs, process, env, net, time, error] {
   let method = "posix-r-"
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let escaped = uu.at(s, "space name\ttab\nline\\slash")
-  let escaped_keeper = ul.start_keeper(s, script, ["hold", method, escaped.display(), "none"])?
+  let escaped_keeper = ul.start_helper(s, "lock-keeper", ["hold", method, escaped.display(), "none"])?
   defer ul.stop_keeper(escaped_keeper)
   let escaped_ready = json.decode(escaped_keeper.ready)?.require(LockReady)?
   assert escaped_ready.path == escaped.display()
@@ -547,7 +535,7 @@ proc reference_path_case(s: uu.Scene) [fs, process, env, net, time, error] {
   ul.finish_keeper(escaped_keeper)
 
   let invalid_utf8 = uu.at_bytes(s, b"lock-\xff")?
-  let invalid_keeper = ul.start_keeper(s, script, [
+  let invalid_keeper = ul.start_helper(s, "lock-keeper", [
     "hold-bytes", method, s.root.display(), "6c6f636b2dff", "none",
   ])?
   defer ul.stop_keeper(invalid_keeper)
@@ -568,7 +556,7 @@ proc reference_path_case(s: uu.Scene) [fs, process, env, net, time, error] {
   ul.finish_keeper(invalid_keeper)
 
   let duplicate_path = uu.at(s, "posix-duplicate")
-  let duplicate_keeper = ul.start_keeper(s, script, ["hold", method, duplicate_path.display(), "duplicate"])?
+  let duplicate_keeper = ul.start_helper(s, "lock-keeper", ["hold", method, duplicate_path.display(), "duplicate"])?
   defer ul.stop_keeper(duplicate_keeper)
   let duplicate_ready = json.decode(duplicate_keeper.ready)?.require(LockReady)?
   let holders = ul.reference(s, "lslocks", ["--json", "--pid", f"{duplicate_ready.pid}", "--output", "PID,TYPE,HOLDERS"])?
@@ -613,8 +601,7 @@ test test_lslocks_defaults_and_lslocks_columns { |ctx|
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
   let lock_path = uu.at(s, "selected-columns")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let pid = f"{ready.pid}"
@@ -632,8 +619,7 @@ test test_lslocks_output_column_names_and_errors { |ctx|
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
   let lock_path = uu.at(s, "output-columns")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let pid = f"{ready.pid}"
@@ -722,8 +708,7 @@ test test_lslocks_filter_errors { |ctx|
   assert incomplete_regex.stderr == b"lslocks: failed to parse \"TYPE =~ [\": syntax error, unexpected end of file\n"
 
   let lock_path = uu.at(s, "filter-negative-number")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let negative_pid = compared(s, ["--raw", "--noheadings", "--filter", "PID == -1", "--pid", f"{ready.pid}", "--output", "PID"])?
@@ -736,8 +721,7 @@ test test_lslocks_filter_empty_and_non_numeric { |ctx|
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
   let lock_path = uu.at(s, "filter-non-numeric")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   for expression in ["START == \"x\"", ""] {
@@ -906,8 +890,7 @@ test test_lslocks_ranges_and_eof { |ctx|
 test test_lslocks_human_size_boundaries_match_reference { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "size-boundaries")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-size", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-size", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   for size in [1023, 1024, 4096, 1536, 1048575, 84094976, 1099511627776] {
@@ -921,12 +904,11 @@ test test_lslocks_human_size_boundaries_match_reference { |ctx|
 test test_lslocks_command_from_readable_comm_with_inaccessible_fds { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "nondumpable-lock")
-  let script = fp"{s.ctx.core_dir}/tests/data/lslocks-nondumpable.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper-nondumpable", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let ready = json.decode(keeper.ready)?.require(LockReady)?
   let result = compared(s, ["-r", "-n", "-p", f"{ready.pid}", "-o", "COMMAND"])?
-  assert result.stdout == b"python3\n" and result.stderr == b"" and result.status == 0
+  assert result.stdout == b"xsh-test-helper\n" and result.stderr == b"" and result.status == 0
   ul.keeper_send(keeper, "DONE")
   ul.finish_keeper(keeper)
 }
@@ -934,8 +916,7 @@ test test_lslocks_command_from_readable_comm_with_inaccessible_fds { |ctx|
 test test_lslocks_empty_filtered_table_has_no_header { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "empty-selection")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   for args in [["-p", "99999999"], ["-r", "-p", "99999999"], ["-Q", "PID == 99999999", "-o", "PID"]] {
     let result = compared(s, args)?
@@ -994,8 +975,7 @@ test test_lslocks_exited_flock_acquirer { |ctx|
 test test_lslocks_terminal_path_minimum { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "terminal-path-minimum")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "flock-ex", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(LockReady)?.pid
   for args in [[p"-p", fp"{pid}"], [p"-n", p"-p", fp"{pid}"], [p"-p", fp"{pid}", p"--output-all"]] {
@@ -1012,8 +992,7 @@ test test_lslocks_terminal_path_minimum { |ctx|
 test test_lslocks_terminal_width_hints { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "terminal-width-hints")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "flock-ex", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(LockReady)?.pid
   for args in [[p"-p", fp"{pid}"], [p"-p", fp"{pid}", p"-o", p"PID,HOLDERS"]] {
@@ -1155,8 +1134,7 @@ test test_lslocks_review6_merged_filter_error { |ctx|
 test test_lslocks_review6_terminal_width { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "terminal-width")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "flock-ex", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(LockReady)?.pid
   for args in [[p"-p", fp"{pid}", p"-o", p"COMMAND,PID,TYPE,SIZE,MODE,M,START,END"], [p"-u", p"-p", fp"{pid}", p"-o", p"COMMAND,PID,TYPE,SIZE,MODE,M,START,END"]] {
@@ -1173,8 +1151,7 @@ test test_lslocks_review6_terminal_width { |ctx|
 test test_lslocks_review6_zero_terminal_width { |ctx|
   let s = uu.scene(ctx)?
   let lock_path = uu.at(s, "zero-terminal-width")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "flock-ex", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(LockReady)?.pid
   let args = [p"-p", fp"{pid}", p"-o", p"COMMAND,PID,TYPE,SIZE,MODE,M,START,END"]
@@ -1194,8 +1171,7 @@ test test_lslocks_review6_empty_cells { |ctx|
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
   let lock_path = uu.at(s, "empty-filter")
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold", "posix-r-", lock_path.display(), "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold", "posix-r-", lock_path.display(), "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(LockReady)?.pid
   for expression in ["BLOCKER == 0", "SIZE == 0", "SIZE", "NOT SIZE"] {
@@ -1207,12 +1183,11 @@ test test_lslocks_review6_empty_cells { |ctx|
 
 proc empty_cell_comparisons(s: uu.Scene, column: Str, blocked: Bool) [fs, process, env, net, time, error] {
   ul.require_private_namespace()
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let lock_path = uu.at(s, "empty-comparisons")
-  let owner = ul.start_keeper(s, script, ["hold", "flock-ex", lock_path.display(), "none"])?
+  let owner = ul.start_helper(s, "lock-keeper", ["hold", "flock-ex", lock_path.display(), "none"])?
   defer ul.stop_keeper(owner)
   let owner_pid = json.decode(owner.ready)?.require(LockReady)?.pid
-  let waiter = ul.start_keeper(s, script, ["wait", "flock-ex", lock_path.display(), f"{owner_pid}"])?
+  let waiter = ul.start_helper(s, "lock-keeper", ["wait", "flock-ex", lock_path.display(), f"{owner_pid}"])?
   defer ul.stop_keeper(waiter)
   let waiter_pid = json.decode(waiter.ready)?.require(WaiterReady)?.pid
   let pid = if blocked { waiter_pid } else { owner_pid }
@@ -1238,8 +1213,7 @@ test test_lslocks_filter_empty_holders_comparisons { |ctx| empty_cell_comparison
 test test_lslocks_review6_filter_path_bytes { |ctx|
   let s = uu.scene(ctx)?
   ul.require_private_namespace()
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
-  let keeper = ul.start_keeper(s, script, ["hold-bytes", "posix-r-", s.root.display(), "6c6f636b2dff", "none"])?
+  let keeper = ul.start_helper(s, "lock-keeper", ["hold-bytes", "posix-r-", s.root.display(), "6c6f636b2dff", "none"])?
   defer ul.stop_keeper(keeper)
   let pid = json.decode(keeper.ready)?.require(BytePathReady)?.pid
   parity(s, ["-r", "-n", "-p", f"{pid}", "-o", "PID", "-Q", f"PATH > \"{s.root}/lock-x\""])

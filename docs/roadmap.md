@@ -33,8 +33,9 @@ capabilities that Stuff, Buildlib or Laputa need, deficiencies that any approved
 demonstrates, and fixes those consumers find, which proceed immediately. XSH is to become the
 fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
-the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. Still to
-write: a shell-to-XSH porting guide beside [the TypeScript guide](typescript-porting-guide.md).
+the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
+[shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+[TypeScript](typescript-porting-guide.md) guides say how to port each kind.
 Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first:
 
 | Area | Tickets |
@@ -69,8 +70,8 @@ Linux first: disjoint fixes in parallel, a reproduction before the change, and a
 actually affected. Leave macOS-dependent fixes parked, and do not turn this into a backlog burn-down
 or a language redesign. Land the small [redesign preflight](#performance-redesign-preflight) before
 integrating invasive performance work; then refresh the shipping baseline and start the
-[performance checkpoint](#next-performance-checkpoint) and the
-[binary-size campaign](#reduce-shipping-code-size). No new release gate.
+[performance checkpoint](#next-performance-checkpoint). The
+[binary-size work](#reduce-shipping-code-size) waits for stabilization. No new release gate.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every
 normative rule moves into Lean or into a table in code that a test ties to the implementation, and
@@ -499,7 +500,7 @@ git executable, in place of the wrappers that Stuff and usr each keep.
 `use stdlib.git`. It uses plumbing commands and stable machine formats only and
 holds only operations with a caller that moved to it. Done when an XSH release
 contains it, Stuff and usr have moved their pins, and their wrappers are deleted.
-usr's reads of untrusted repositories (`host_git.xsh`) wait for XSH-619.
+usr's reads of untrusted repositories (`host_git.xsh`) move to `git.untrusted`.
 
 **G1, an experiment.** Read-only objects and refs in XSH itself. It starts only
 after G0's consumers have moved. It continues only if it removes a measured cost
@@ -533,13 +534,10 @@ Port by default. Keep a file only when Python is the subject or the oracle, and 
 - `core/tests/fixtures/util-linux/*` and `core/tests/data/lslocks-*.py` hold SysV IPC objects, POSIX/OFD locks, non-dumpable processes and terminals for `lsipc`, `lslocks` and the contexts tests. Port each one whose syscall XSH exposes. For the rest, file the missing host boundary as a ticket instead of keeping a permanent exception.
 - Kept by P4 until XSH has the host boundary that its ticket names. Each file goes when its ticket is fixed. Decided 2026-12-14: none of these boundaries is added only to port a test fixture, because the core stays small ([Design](DESIGN.md)). Each port waits until a product or core command needs the boundary:
   - `core/tests/fixtures/http-tls/server.py`: not ported yet; `TcpConnection.tls_accept` can serve it (XSH-407). Only the server is left; `core/tests/support/http_tls.xsh` probes it with `net.request`.
-  - `core/tests/fixtures/util-linux/locks/keeper.py`: POSIX and OFD record locks, leases, and a blocking wait whose kernel record is observed before it is granted (XSH-402).
-  - `core/tests/data/lslocks-nondumpable.py`: wraps the lock keeper and clears the dumpable flag (XSH-402, XSH-403).
-  - `core/tests/fixtures/util-linux/ipc/keeper.py`, `core/tests/fixtures/util-linux/waiters/keeper.py` and `core/tests/fixtures/util-linux/contexts/identity_ipc.py`: create and use System V and POSIX IPC objects (XSH-404).
-  - `core/tests/fixtures/util-linux/races/owner_disappearance.py`: stops `lslocks` with ptrace after it reads the holder's `/proc/locks` row. This one is a permanent exception: a ptrace binding has no consumer outside this test, so XSH-405 is closed.
+- Done 2026-12-24 (XSH-403): the lock, IPC, semaphore-waiter and unprivileged-IPC keepers and the ptrace observer of `core/tests/fixtures/util-linux` are Linux modes of `xsh-test-helper` (`tests/helpers`). A compiled test program needs no public binding, so the test fixtures no longer wait for one.
 - Kept by P7d, because Python is the subject or the oracle: `dev/performance/core_reference.py` (the standard-library Python rows that `core_bench` compares XSH against), `dev/performance/fingerprint_oracle.py` (the independent `python3 -I` fingerprint oracle, run as a measured row) and `dev/performance/oracle_mutants/service_oracle.py` (a verbatim excerpt of Laputa's Python service oracle that `matrix.py` compares with its source).
 
-- `support/kmod/*` and `tests/kmod/*` run inside `Dockerfile.test`'s build stage before XSH exists. Port them last, using a prebuilt pinned XSH in the image, or keep them with that reason.
+- Deleted 2026-12-24 (XSH-403): `support/kmod/*` and `tests/kmod/*`, with the signature reader that they patched into the test image's kmod. No test used it, so the image builds kmod 34.2 unpatched and without OpenSSL; `core/modinfo.xsh` has its own reader.
 
 ### Shrink before porting
 
@@ -561,7 +559,7 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
   Repeat the scan for `dev/performance/**` harness by harness against the open roadmap items. Many served closed measurements whose numbers are already in this roadmap or `TESTING.md`.
 
   **P0 result (2026-12-12).** The import and reference graph was built from the roots above. String references inside Python count as edges, so a driver that names another file by path keeps it. Deleted, each unreachable with no open item: `bench/codemode/probes/{reset,resume,separation,usage}_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py` with `tooling-runner.xsh`, which only `tooling.py` ran, `core/tests/fixtures/timeout/fork_signal.py`, `scripts/ir-layout.py`, `tools/test-execution-report.py`, and `experiments/millipede-arith/profile.py`, whose timings the experiment's README records. Kept, each for its slice:
-  - `dev/reference/locale_metadata.py` and `support/kmod/generate-oid-table.py` generate committed data (`src/modules/locale/data.json`, `support/kmod/oid-table.inc`). They are the only way to reproduce it, so P9 ports them.
+  - `dev/reference/locale_metadata.py` generates committed data (`src/modules/locale/data.json`). It is the only way to reproduce it, so P9 ports it. `support/kmod/generate-oid-table.py`, kept then for the same reason, went with the kmod patch (XSH-403).
   - `bench/consolidation/python/*` are the Python baselines. They stay Python on purpose: they are the Python arm of a cross-language benchmark, so Python is the subject of the measurement. The harness that loads them by directory is XSH (P8 result).
   - `formal/scripts/check-fresh.py` (named by XSH-149) copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
   - `tools/copied-product-smoke.py` with its test is the copied-product check that `TESTING.md` documents (P9).
@@ -597,7 +595,7 @@ Each slice ports its group's tests too, into native `xsht` tests, and deletes th
 | P6 | Formal inventory: `formal/scripts/*`, `formal/tests/*` | 5 / 5,348; done | `check-inventory.py` parses `xsh-lean.md` and `formal/coverage.json` and is the inventory's verification owner. Keep its output and exit codes identical, and compare old and new on the current tree before deleting. **Result (2026-12-12).** `formal/scripts/check-inventory.xsh` with its library `inventory.xsh`, `check-fresh.xsh` with `fresh.xsh`, and `check-sandbox.xsh` with `sandbox.xsh` replace the three scripts; `formal/tests/scripts/` holds their native tests, which the Formal gate runs. Before the Python was deleted, both inventory checkers ran on the current tree and on 175 broken copies of the coverage record and the source tree: output, stderr and exit status matched except where Python crashed with a traceback or worded a JSON syntax error in its own parser's words. `check-fresh` matched on fake Lake and bubblewrap commands; no real Lean run was possible on the porting host. The checker takes about 12 s where Python took 7 s. Gaps: XSH-424, XSH-425, XSH-426, XSH-427, XSH-396. |
 | P7 | Performance harnesses: `dev/performance/**` | 2 kept of 36 / 9,841 after P7a–e | Done 2026-12-14; see "P7e result". The CLI entries live under `dev/performance/cli/`, gate reconciliation uses `results.xsh`, `cargo dev test-health` uses `rank.xsh`, and each harness has native gate cases. Kept with reasons: `core_reference.py` and `oracle_mutants/service_oracle.py` (XSH-474). |
 | P8 | Bench drivers: `bench/consolidation`, `bench/stdlib-port`, the `bench/codemode` harness and task fixtures | 53 / 8,893 | Baselines stay (see above). Done for `bench/consolidation` and `bench/stdlib-port`, see "P8 result (consolidation and stdlib-port)", and for the `bench/codemode` harness, see "P8 codemode result". |
-| P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, `support/kmod`, `tests/kmod` | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
+| P9 | Remainder: `tools/`, `scripts/`, `showcase/tests/jq-score.py`, `experiments/`, `dev/campaign`, `dev/reference`, `dev/verify/aeneas/mutate.py`, and `support/kmod` and `tests/kmod` (deleted, XSH-403) | 12 / 1,326 | `scripts/setup-dev` installs `python3`; drop it here. |
 | P10 | Remove the interpreter | — | Remove `cpython` from `.github/tools.lock.json` and the `buildlib/setup` `tools: cpython` inputs, and drop `python3` from `scripts/setup-dev`. Remove the Python notes in `TESTING.md` (native macOS section) and `DEVELOPMENT.md`. Acceptance: `git ls-files '*.py'` lists only the kept files named in this section, and CI, Lint and a Release dispatch pass. |
 
 XSH gaps found while porting (a missing stdlib operation, a checker or lint defect) get fixed in XSH or filed in `TODO.md` with a minimal reproduction. A Python workaround is never an acceptable substitute. Add reusable lessons to the [Python porting guide](python-porting-guide.md).
@@ -675,8 +673,8 @@ and speed separately from correctness; no new runner or full-system gate.
 Start only after the [Linux allocator cutover](#bun-derived-allocator-experiment).
 Refresh the shipping baseline on the replacement allocator, then run the
 [redesign preflight](#performance-redesign-preflight) before integrating invasive
-changes. Run [shipping binary-size attribution](#reduce-shipping-code-size)
-alongside this checkpoint; keep shipping settings speed-optimized.
+changes. Keep shipping settings speed-optimized; the
+[binary-size work](#reduce-shipping-code-size) waits for stabilization.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -692,8 +690,30 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-Start after the Linux allocator cutover, alongside the next performance
-checkpoint. Keep the
+**Owner direction, 2026-12-24:** fold `xshi` into `xsh` first (XSH-630). The
+rest of this section is side work for after stabilization, not part of the next
+performance checkpoint. It has no size target yet; set one from the refreshed size map.
+
+Candidates, best first. The byte estimates are from the
+[2026-10-29 investigation](RELENG.md#size-investigation-2026-10-29) and have not been refreshed.
+
+| Candidate | Expected on `xsh` |
+| --- | --- |
+| Safe identical-code folding in mold | Unknown; one link shows it |
+| `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
+| Fewer `BTreeMap` types on cold paths | 0.8 to 1.5 MB |
+| Name-keyed sorts through one helper | 0.5 to 0.8 MB |
+| Table-driven host-call errors | 0.2 to 0.4 MB |
+| What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+`#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
+feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
+10 with `#[optimize(size)]`. The opposite does not follow: at `-Os`, the same loop
+with `#[optimize(speed)]` was 11 instructions and not unrolled. So mark cold functions
+in the speed-optimized build, rather than hot ones in a size-optimized build. Use a
+Cargo profile override where a whole crate is cold.
+
+Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
 do not add a size-first build, lower the optimization level for size, or
 remove supported features, verification, or diagnostics to hit a size target.

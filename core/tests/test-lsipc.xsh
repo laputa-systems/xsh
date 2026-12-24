@@ -74,17 +74,7 @@ const GLOBAL_COLUMNS = "RESOURCE,DESCRIPTION,LIMIT,USED,USE%"
 
 proc start_keeper(s: uu.Scene, kinds: List[Str]) [fs, process, env, net, time, error] -> Result[IpcKeeper, Error] {
   ul.require_private_namespace()
-  var args = [
-    "--owner-uid", "10001",
-    "--owner-gid", "10001",
-    "--observer-uid", "10002",
-    "--observer-gid", "10002",
-  ]
-  for kind in kinds {
-    args += ["--resource", kind]
-  }
-  let script = fp"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
-  let handle = ul.start_keeper(s, script:, args:)?
+  let handle = ul.start_helper(s, "ipc-keeper", ["10001", "10001", "10002", "10002", @kinds])?
   let ready = json.decode(handle.ready)?.require(KeeperReady)?
   assert ready.owner_uid == 10001 and ready.observer_uid == 10002
   var expected_count = 0
@@ -1418,7 +1408,7 @@ test test_lsipc_output_modes_and_table_controls_match_reference { |ctx|
   ul.compare(truncated.reference, truncated.candidate)
   let notruncated = run_both_with_vars(s, ["--shmems", "--output", "ID,COMMAND", "--notruncate"], vars: width)?
   ul.compare(notruncated.reference, notruncated.candidate)
-  let keeper_path = f"{s.ctx.core_dir}/tests/fixtures/util-linux/ipc/keeper.py"
+  let keeper_path = ul.test_helper(s).display()
   assert truncated.candidate.stdout == notruncated.candidate.stdout
   assert keeper_path in (truncated.candidate.stdout.utf8() ?? "")
   assert keeper_path in (notruncated.candidate.stdout.utf8() ?? "")

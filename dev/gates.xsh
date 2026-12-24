@@ -697,17 +697,6 @@ pure rust_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args
     ctx.root, tests.cargo_environment(ctx)?)
 }
 
-# `-p xshi` builds `xsh` with fewer features than the products do, so it gets its
-# own target directory and cannot replace the `xshi` that other cases have bound.
-pure xshi_gate(ctx: context.Context, profile: tests.TestProfile, name: Str, args: List[Str], debug = false) -> Result[contract.CommandSpec, Error] {
-  rust_gate(ctx, profile, name, ["-p", "xshi", "--target-dir", xshi_target_dir(ctx).display(), @args], debug:)
-}
-
-## The Cargo target directory the interactive xshi harnesses build into.
-export pure xshi_target_dir(ctx: context.Context) -> Path {
-  fp"{ctx.target_dir}/xshi-harnesses"
-}
-
 pure native_gate(ctx: context.Context, profile: tests.TestProfile, filter: Str) -> contract.CommandSpec {
   let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
   stages.command(f"native-{filter}", ctx.target.triple, xsht, [xsht, "test", filter], ctx.root, codegen.test_environment())
@@ -857,10 +846,10 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       rust_gate(ctx, profile, "test-effect-oracle", ["-p", "xsh-fuzz", "--test", "effect_oracle"], debug: true)?,
     ]
     Interactive => [
-      xshi_gate(ctx, profile, "test-xshi-unit", ["--lib"], debug: true)?,
-      xshi_gate(ctx, profile, "test-xshi-cli", ["--test", "cli"])?,
-      xshi_gate(ctx, profile, "test-xshi-parity", ["--test", "parity", "--", "--test-threads=4"])?,
-      xshi_gate(ctx, profile, "test-xshi-preparation", ["--test", "stdlib_preparation"])?,
+      rust_gate(ctx, profile, "test-xshi-unit", ["-p", "xshi", "--lib"], debug: true)?,
+      rust_gate(ctx, profile, "test-xshi-cli", ["-p", "xshi", "--test", "cli"])?,
+      rust_gate(ctx, profile, "test-xshi-parity", ["-p", "xshi", "--test", "parity", "--", "--test-threads=4"])?,
+      rust_gate(ctx, profile, "test-xshi-preparation", ["-p", "xshi", "--test", "stdlib_preparation"])?,
     ]
     else => []
   }

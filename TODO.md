@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 628
+Next: 631
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
+
+- **Area:** Release, binary size
+- **Where:** `crates/xshi`, `dev/targets.xsh`, `dev/release.xsh`, `docs/RELENG.md` (Size record); Laputa's seed and image, usr's and other consumers' locks
+- **Problem:** `xshi` was a 46 KB stub until `5ccfb8e02` (2026-12-20). It is now a complete program of 34,793,112 bytes beside the 33,492,504 bytes of `xsh` (x86_64 Linux, `4a325019f`), and both contain the same runtime. The x86_64 archive grew from 22.1 MB to 34.1 MB, and a system that installs both holds about 33 MB twice.
+- **Recommendation:** Build one executable that acts as `xsh` or `xshi` by the name it was started with, and install the second name as a link. Keep `xsht` apart, because it alone has the test seams. `xshi` is built today without `ssh` and without the Bun allocator, so measure its startup, memory and behaviour before and after. Keep the published asset names until every consumer's lock has moved. Start once the open issue lanes have landed.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -101,12 +110,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-624 · P2 · Hosted CI never runs the tests of seven crates
+### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
 
-- **Area:** Tests, CI
-- **Where:** the `cargo test` list in `dev/test_workflows.xsh`; `crates/{xshi,xsh-archive,xsh-codec,xsh-fs,xsh-net,xsh-registry,xsh-root}`
-- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, so a failure there can stay unnoticed on master.
-- **Recommendation:** Add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
+- **Area:** Compiler, indexed program verifier
+- **Where:** `verify_uint_index_return_contract` in `src/runtime/eval/indexed/full/verify_effects.rs`
+- **Problem:** On e48e6c54, `error E = Bad` with `pure f(record: Str) -> Result[Str, E] { let mode = record[..1].split(" ")[0]; Ok(mode) }` fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground UInt index receiver has no checked type`, reported at line 1. The verifier derives no type for a method call whose receiver is a slice and refuses it, although only a map with UInt keys matters to this rule. The same body checks when the function returns `Result[Str]`, without the slice, or with the `split` result bound to a name first.
+- **Recommendation:** Derive the type of a method call on a slice in `derive_checked_expression_type`, or accept a receiver that cannot be a map. Add the reproduction as a conformance test.
+- **Acceptance:** The reproduction checks and runs.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -155,12 +165,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
+### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
 
 - **Area:** Runtime, liveness
-- **Where:** string, bytes and regex methods, `json.encode`, `List.join` and list spread; `begin_error_unwind_traced` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** Stages, their input copies and comprehensions now end at a deadline or signal while they run, on the default route and with forced frames (`tests/xsh/stage-deadlines.xsh`). One call into the runtime still runs to its end, as SPEC 10.4 allows: over 92 MB of text `Regex.find` took 3.8 s, `Regex.replace` 3.2 s, `Str.replace` 0.7 s and `Str.split` 0.45 s, and `List.join` of 4 million strings 0.1 s, each past a 5 ms deadline. A signal from another process that arrives within 1,024 items before a stage's own fault still loses to that fault, because only a deadline is rechecked when a failure starts to unwind. With no deadline, hook or stage owner open, a sort polls every 1,048,576 items instead of every 8,192.
-- **Recommendation:** Decide whether regular expression and text calls over large inputs should stop at a deadline. If so, give the matcher and the text builders the same bounded polling the stages use, and change SPEC 10.4 with them.
+- **Where:** `linear_search` in `third_party/regex-lite/src/pikevm.rs`; the regex methods in `src/modules/regex.rs`
+- **Problem:** The matcher runs to its end whatever the deadline says. It reads about 24 MB/s (`Regex.find` over 92 MB took 3.8 s, `Regex.replace` 3.2 s, both past a 5 ms deadline), so a 100 MB text overshoots by about 4 s. The matcher is owned code, and a host that runs agent programs relies on the deadline to bound them. The text builders (`Str.replace`, `Str.split`, `List.join`, `json.encode`) stay as SPEC 10.4 documents: one call is not interrupted, and the deadline is noticed when it returns.
+- **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
+- **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
@@ -208,15 +219,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
 - **Fix with:** XSH-252
 - **Effort:** S
-
-### XSH-355 · P3 · One statement's, function's or module's preparation passes run without a checkpoint
-
-- **Area:** runner, sema, lowering, verification
-- **Where:** src/syntax/parser.rs (inside one top-level statement), src/sema/check (inside one top-level statement or function; scope analysis, module fact publication and projection, public docs check), src/runtime/eval/lower.rs (per-expression work inside one function), src/runtime/eval/indexed/full verification of one function, program_image decode
-- **Problem:** Checkpoints are per top-level statement, function and module. One huge top-level statement has no checkpoint inside its parse or check: 10 MB takes 2.2 s from signal to exit (review); a single 10 MB function takes 4.2 s. One generated module of 8000 procs showed gaps of 0.5 to 3 s under load in whole-module passes (fact publication, analyze_scope, compact projection) and in quadratic per-function work before the per-function check checkpoint (now median 28 ms, max 184 ms). Decoding a 17 MB cached image (about 60 to 100 ms under load) runs before any checkpoint; warm-cache latency reached 327 to 433 ms at signal delays near the end of a 0.38 s warm preparation.
-- **Recommendation:** Add checkpoints inside the parser and checker per nested statement or expression list, at the per-item loops of the whole-module passes and in the image decoder; for one huge function, check once per lowered or verified block. Fix the quadratic work first; it is most of the remaining module gap.
-- **Fix with:** XSH-320
-- **Effort:** M
 
 ### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
 
@@ -281,32 +283,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
-
-- **Area:** Release targets
-- **Where:** `dev/targets.xsh` (`aarch64-unknown-linux-musl`: `target-cpu=neoverse-n2`, `-sve,-sve2`); Graviola's `low/aarch64/cpu.rs` `dit::maybe_enable`
-- **Problem:** The aarch64 Linux release is compiled for Neoverse N2, so `is_aarch64_feature_detected!("dit")` and other N2 features are compile-time true. The released `xsht` executes `mrs`/`msr DIT` (offset 0x5475c0) with no runtime check, and the compiler may emit other Armv8.2+ instructions anywhere. An Armv8-A CPU with AES, PMULL and SHA2 but no DIT (Neoverse N1/Graviton2, Cortex-A72-class boards) gets SIGILL at the first TLS handshake or earlier, with no message. The arm64emu-user fork hit this and implemented FEAT_DIT; its guest profile is the fleet's Armv8-A-with-crypto floor. Unproven on real N1 hardware.
-- **Recommendation:** Build for the [fleet's CPU floor](https://github.com/laputa-systems/stuff/blob/main/docs/platform-floor.md), which is Armv8-A with the crypto extension, and keep faster paths behind runtime detection. Record the cost of the lower target on the performance rows; if it is large, raise the fleet's floor on purpose instead of in one product. Prove it by running the release under arm64emu-user without FEAT_DIT.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
+### XSH-557 · P3 · An unannotated empty list in a script block reaches lowering without an element type
 
 - **Area:** Checker · lowering
-- **Where:** a `var x = []` inside an `if` or `for` block at script level (not in a function), followed by a method call on it
-- **Problem:** On 6c3cd5e9 this fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': condition producer has no checked contract ... ExprMethod` instead of the `err[check.local-inference]: local type needs an annotation` the same code gives inside a `pure` function. Top level and `var levels: List[Int] = []` are fine. Repro:
-- **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
+- **Where:** `src/sema/check/local_inference.rs` (empty-list origins, use tracing), the `.len()` case in `src/sema/check/method.rs`, tests in `tests/xsh/local-inference.xsh`
+- **Problem:** A function body reports `check.local-inference` when no use fixes the element type of `var x = []`, or accepts the use. A script-level binding follows one use at a time instead, so a use the tracing does not know passes the checker and fails in lowering with `compact.indexed-build`. Witnesses on e693503b0, each with `var x = []` inside a script-level `if`, `for`, `while` or `match`: `[v for v in x].len()`, `(x |> collect()).len()`, `(x |> where true |> collect()).len()`, `x[0..0].len()`, `(x + x).len()`, `[@x].len()`, `[x].len()`, `{a: x}` as a map, `(if true { x } else { [] }).len()` and `(collect { yield x }).len()` report that a ground method has no receiver contract; `[@x, 1]` reports that a list splice disagrees with its element contract; `let z: List[Int] = x` reports that a checked value input has no producer contract. At the top level of a script, also after `x += [1]`: `x + [1]`, `[1] + x`, `[x] + [[1]]`, `if true { x } else { [1] }`, a `match` with such arms, `[1].extend(x)`, `z += x` and `collect { yield x }`. The same uses inside a function pass or get the proper diagnostic. An annotation, `var x: List[Int] = []`, avoids all of them.
+- **Decision (2026-12-24):** A script binding follows the function rule: an empty list whose element type no use fixes is refused with `check.local-inference` and asks for the annotation. The inert, shadowed and inferred-global cases that tests pin today keep their results. Accepting an always-empty list was rejected because it hides the likely mistake, a list nobody fills.
+- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Before migrating, count the scripts the refusal newly rejects over XSH's own sources and the fleet consumers, and make the change on its own branch. Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
 - **Fix with:** root-cause
-- **Effort:** S
-
-```xsh
-if true {
-  var levels = []
-  print f"{levels.len()}"
-}
-```
-
-The same happens with `for item in [1, 2] { var levels = []; ... }`.
+- **Effort:** L
 
 ### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost five times a `byte_at`
 
@@ -326,15 +311,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-605 · P3 · `xsht lint --fix --only exact` skips exact edits of codes that can also be inexact
-
-- **Area:** Tooling, agents
-- **Where:** `EXACT_REPAIRS` in `crates/xsht/src/app.rs`, `DiagnosticCode::exact`, and the exact edits in `src/sema/check`
-- **Problem:** The `exact` profile selects whole codes, so an error with one exact edit is left out when its code also covers errors without one. `let s: Shape = Shape.Dot` reports `check.unresolved-name` with the edit that writes `Dot`; `--fix --only exact` changes nothing and exits 0.
-- **Recommendation:** Mark the edit as exact and not the code, and let the profile apply every edit so marked. Keep style rules out of it. Measure it with the agent mistake corpus.
-- **Fix with:** design
-- **Effort:** M
-
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
 
 - **Area:** Standard library, tests
@@ -344,15 +320,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
-
-- **Area:** Processes, stdlib
-- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
-- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
-- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
-- **Fix with:** direct
-- **Effort:** M
-
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
@@ -361,15 +328,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-625 · P3 · A canceled download can return before its staging file is gone
-
-- **Area:** Network, tests
-- **Where:** `canceled_download_removes_its_staging_file` in `crates/xsh-net/src/lib.rs`; the cancellation completions (`net-canceled`) in `crates/xsh-net/src/runtime.rs`
-- **Problem:** The test failed once in the full run of 2026-12-24 and in 1 of 60 further runs of the `xsh-net` unit tests on Linux amd64: after `receive` returned `net-canceled`, the directory still held 2 entries instead of 1. Unproven: the runtime completes the operation before the file lane drops the staging file, so a caller that cancels can still see it.
-- **Recommendation:** Decide whether a canceled download promises that its staging file is gone. If so, complete the operation after the cleanup; if not, wait for the cleanup in the test.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
 
@@ -396,24 +354,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
 - **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-403 · P4 · Nine Python test helpers need Linux calls that XSH does not have
-
-- **Area:** Tests, Linux host boundary
-- **Where:** `core/tests/fixtures/util-linux/{locks,ipc,waiters}/keeper.py`, `core/tests/fixtures/util-linux/contexts/identity_ipc.py`, `core/tests/data/lslocks-nondumpable.py`, `support/kmod/{generate-oid-table,install-signature-metadata}.py`, `tests/kmod/signature-metadata.py`
-- **Problem:** These helpers stay in Python because XSH has no call for what they set up: POSIX and open-file-description record locks and leases (`lslocks`), creating and using System V and POSIX IPC objects (`lsipc`), clearing the dumpable flag, and libcrypto and libkmod (the kmod image stage, which also ships no xsh). Only test fixtures need these calls.
-- **Recommendation:** Do not add public library API for fixtures alone. When a shipped program needs one of these calls, add it for that program and port the helper with it. A small compiled test helper is the alternative if Python must leave the tests sooner.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
-
-- **Area:** Language, processes
-- **Where:** `run.status` in `docs/templates/SPEC.md` and the process runtime
-- **Problem:** `let s = run.status no-such-program` returns a Status with `kind == "exec"` and the script continues. An expired `--timeout` and a redirection that cannot open raise an error instead. Agent programs that check only `s.code` or `s.signal` miss a program that is not installed.
-- **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
-- **Fix with:** design
 - **Effort:** S
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35

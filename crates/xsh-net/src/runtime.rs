@@ -112,10 +112,8 @@ pub enum NetProtocol {
 enum NetTransport {
     Request(NetRequest),
     Open(NetRequest, Arc<ResponseChannel>),
-    Download(NetDownload),
-    RootedDownload(NetDownload, Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>),
+    Download(NetDownload, super::DownloadSink, Sender<FinalizeCommand>),
     Upload(NetUpload),
-    PreparedDownload(NetDownload, Arc<super::DownloadOutput>),
     PreparedUpload(NetUpload, Vec<u8>),
 }
 
@@ -144,7 +142,7 @@ enum FinalizeCommand {
 
 struct TerminalCompletion {
     response: Option<Arc<ResponseChannel>>,
-    rooted: Option<(Arc<super::rooted_download::RootedDownload>, Sender<FinalizeCommand>)>,
+    output: Option<(super::DownloadSink, Sender<FinalizeCommand>)>,
     id: u64,
     runtime: Weak<RuntimeInner>,
     sender: Sender<NetResult<NetResponse>>,
@@ -299,7 +297,8 @@ impl NetRuntimeOwner {
         download: NetDownload,
         protocol: NetProtocol,
     ) -> NetResult<NetOperation> {
-        self.submit(agent, protocol, NetTransport::Download(download))
+        let output = super::DownloadSink::Ambient(Arc::new(super::DownloadOutput::new(&download)));
+        self.submit_download_into(agent, download, output, protocol)
     }
 
     /// Streams an atomic download into an already-authorized directory.
@@ -316,19 +315,29 @@ impl NetRuntimeOwner {
             return Err(NetError::new("net-dest", "rooted download requires atomic publication"));
         }
         let output = super::rooted_download::RootedDownload::new(parent, &download.dest, download.overwrite)?;
+        self.submit_download_into(agent, download, super::DownloadSink::Rooted(Arc::new(output)), protocol)
+    }
+
+    fn submit_download_into(
+        &mut self,
+        agent: NetAgent,
+        download: NetDownload,
+        output: super::DownloadSink,
+        protocol: NetProtocol,
+    ) -> NetResult<NetOperation> {
         if self.finalizer.is_none() {
             // Admission bounds the number of outstanding finish commands. A separate
-            // worker keeps a slow rooted publication off the transport driver.
+            // worker keeps a slow publication or cleanup off the transport driver.
             let (sender, receiver) = bounded(MAX_ACTIVE_TRANSPORT + MAX_PENDING_TRANSPORT + 1);
             let worker = thread::Builder::new().name("xsh-net-finalize".into()).spawn(move || {
                 while let Ok(FinalizeCommand::Finish(terminal, result)) = receiver.recv() {
-                    terminal.finish_rooted(result);
+                    terminal.finish_output(result);
                 }
             }).map_err(|e| NetError::from_io("net-runtime", e))?;
             self.finalizer = Some((sender, worker));
         }
         let sender = self.finalizer.as_ref().expect("initialized finalizer").0.clone();
-        self.submit(agent, protocol, NetTransport::RootedDownload(download, Arc::new(output), sender))
+        self.submit(agent, protocol, NetTransport::Download(download, output, sender))
     }
 
     pub fn submit_upload(&mut self, agent: NetAgent, upload: NetUpload) -> NetResult<NetOperation> {
@@ -449,8 +458,8 @@ impl NetRuntime {
                 NetTransport::Open(_, channel) => Some(Arc::clone(channel)),
                 _ => None,
             },
-            rooted: match &transport {
-                NetTransport::RootedDownload(_, output, sender) => Some((output.clone(), sender.clone())),
+            output: match &transport {
+                NetTransport::Download(_, output, sender) => Some((output.clone(), sender.clone())),
                 _ => None,
             },
             id,
@@ -645,7 +654,7 @@ impl NetOperation {
     }
 
     pub fn waits_for_finalization(&self) -> bool {
-        self.terminal.rooted.is_some()
+        self.terminal.output.is_some()
     }
 
     pub fn cancel(&self) -> NetResult<()> {
@@ -684,19 +693,19 @@ impl TerminalCompletion {
         if self.completed.swap(true, Ordering::AcqRel) {
             return;
         }
-        if let Some((_, sender)) = &self.rooted {
+        if let Some((_, sender)) = &self.output {
             if let Err(error) = sender.send(FinalizeCommand::Finish(self.clone(), result))
                 && let FinalizeCommand::Finish(_, result) = error.0
             {
-                self.finish_rooted(result);
+                self.finish_output(result);
             }
         } else {
             self.deliver(result);
         }
     }
 
-    fn finish_rooted(&self, result: NetResult<NetResponse>) {
-        let (output, _) = self.rooted.as_ref().expect("rooted finalization command");
+    fn finish_output(&self, result: NetResult<NetResponse>) {
+        let (output, _) = self.output.as_ref().expect("download finalization command");
         self.deliver(output.finish(result));
     }
 
@@ -1183,16 +1192,16 @@ async fn prepare_transport(
             }
             None
         }
-        NetTransport::RootedDownload(_, _, _) => None,
-        NetTransport::Download(download) => {
-            let prepared_download = download.clone();
-            let output = super::async_with_total_timeout(
+        NetTransport::Download(_, super::DownloadSink::Rooted(_), _) => None,
+        NetTransport::Download(_, super::DownloadSink::Ambient(output), _) => {
+            let output = Arc::clone(output);
+            super::async_with_total_timeout(
                 total_timeout,
                 operation.accepted_at,
-                runtime.run_file(move || super::prepare_download_destination(&prepared_download)),
+                runtime.run_file(move || output.prepare()),
             )
             .await?;
-            Some(NetTransport::PreparedDownload(download.clone(), output))
+            None
         }
         NetTransport::Upload(upload) => {
             let upload = upload.clone();
@@ -1206,7 +1215,7 @@ async fn prepare_transport(
             .await?;
             Some(NetTransport::PreparedUpload(upload, body))
         }
-        NetTransport::PreparedDownload(_, _) | NetTransport::PreparedUpload(_, _) => {
+        NetTransport::PreparedUpload(_, _) => {
             return Err(NetError::new(
                 "net-runtime",
                 "network transport was prepared more than once",
@@ -1222,9 +1231,7 @@ async fn prepare_transport(
 fn transport_total_timeout(transport: &NetTransport) -> Option<Duration> {
     match transport {
         NetTransport::Request(request) | NetTransport::Open(request, _) => request.timeout,
-        NetTransport::Download(download) | NetTransport::RootedDownload(download, _, _) | NetTransport::PreparedDownload(download, _) => {
-            download.timeout
-        }
+        NetTransport::Download(download, _, _) => download.timeout,
         NetTransport::Upload(upload) | NetTransport::PreparedUpload(upload, _) => upload.timeout,
     }
 }
@@ -1250,24 +1257,13 @@ async fn run_transport(
         NetTransport::Open(request, channel) => {
             response_stream::run_open(&operation.agent, request, &channel, operation.accepted_at).await
         }
-        NetTransport::Download(_) | NetTransport::Upload(_) => Err(NetError::new(
+        NetTransport::Upload(_) => Err(NetError::new(
             "net-runtime",
             "network transport reached the active scheduler without file preparation",
         )),
-        NetTransport::RootedDownload(download, output, _) => {
-            super::run_download(runtime, &operation.agent, download, super::DownloadSink::Rooted(output),
+        NetTransport::Download(download, output, _) => {
+            super::run_download(runtime, &operation.agent, download, output,
                 operation.protocol, operation.accepted_at).await
-        }
-        NetTransport::PreparedDownload(download, output) => {
-            super::run_download(
-                runtime,
-                &operation.agent,
-                download,
-                super::DownloadSink::Ambient(output),
-                operation.protocol,
-                operation.accepted_at,
-            )
-            .await
         }
         NetTransport::PreparedUpload(upload, body) => {
             super::run_upload(&operation.agent, upload, body, operation.accepted_at).await
@@ -1514,15 +1510,14 @@ mod tests {
         use std::os::unix::ffi::OsStrExt;
         use std::os::unix::fs::OpenOptionsExt;
         let output = |path: &std::path::Path| crate::DownloadOutput {
-            path: path.to_path_buf(), file: std::sync::Mutex::new(None), atomic: false,
-            removable: std::sync::atomic::AtomicBool::new(false),
-            published: std::sync::atomic::AtomicBool::new(false),
+            dest: path.to_path_buf(), overwrite: true, atomic: false, state: Mutex::default(),
         };
+        let canceled = || Err(NetError::new("net-canceled", "canceled"));
         let null = output(std::path::Path::new("/dev/null"));
-        null.acquire(true).unwrap();
+        null.acquire().unwrap();
         null.append(b"discarded").unwrap();
-        assert!(!null.removable.load(std::sync::atomic::Ordering::Acquire));
-        drop(null);
+        assert!(null.state.lock().unwrap().partial.is_none());
+        assert_eq!(null.finish(canceled()).unwrap_err().kind, "net-canceled");
         assert!(std::path::Path::new("/dev/null").exists());
 
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
@@ -1533,11 +1528,60 @@ mod tests {
         let reader = std::fs::OpenOptions::new().read(true)
             .custom_flags(libc::O_NONBLOCK).open(&path).unwrap();
         let fifo = output(&path);
-        let error = fifo.acquire(true).unwrap_err();
-        drop(fifo);
+        let error = fifo.acquire().unwrap_err();
+        assert_eq!(fifo.finish(canceled()).unwrap_err().kind, "net-canceled");
         drop(reader);
         std::fs::remove_file(path).unwrap();
         assert_eq!(error.kind, "net-write");
+    }
+
+    #[test]
+    fn canceled_download_settles_its_destination_before_completion() {
+        for atomic in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("output");
+            std::fs::write(&dest, b"sentinel").unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let url = format!("http://{}/", listener.local_addr().unwrap());
+            let (requested_tx, requested_rx) = bounded(1);
+            let (respond_tx, respond_rx) = bounded::<()>(1);
+            let server = thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                assert_ne!(stream.read(&mut request).unwrap(), 0);
+                requested_tx.send(()).unwrap();
+                respond_rx.recv().unwrap();
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\ndown").unwrap();
+                let _ = stream.read(&mut request);
+            });
+            let mut owner = NetRuntimeOwner::new().unwrap();
+            let agent = crate::make_agent(&NetAgentKey {
+                pool: "cancel-settles".to_string(), tls_verify: false, ca_certificate: None,
+                system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(1),
+            }, owner.executor()).unwrap();
+            let operation = owner.submit_download(agent, NetDownload {
+                url, dest: dest.clone(), headers: Vec::new(), timeout: None, dns_timeout: None,
+                connect_timeout: None, tls_timeout: None, headers_timeout: None,
+                body_idle_timeout: None, redirects: 0, redirect_limit: RedirectLimit::Error,
+                fail_status: true, max_body_bytes: None, overwrite: true, atomic,
+            }, NetProtocol::Http1).unwrap();
+            requested_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let (entered_tx, entered_rx) = bounded(1);
+            let (release_tx, release_rx) = bounded(1);
+            owner.runtime.install_file_lane_stall(entered_tx, release_rx);
+            respond_tx.send(()).unwrap();
+            entered_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+
+            operation.cancel().unwrap();
+            assert_eq!(operation.receive().unwrap().unwrap_err().kind, "net-canceled");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+
+            release_tx.send(()).unwrap();
+            owner.shutdown();
+            server.join().unwrap();
+            assert_eq!(std::fs::read(&dest).unwrap(), b"sentinel");
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
     }
 
     #[test]

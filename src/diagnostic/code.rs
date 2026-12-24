@@ -150,10 +150,9 @@ macro_rules! diagnostic_codes {
                 }
             }
 
-            /// Whether the fix is the only program the rejected source can
-            /// mean, so `xsht lint --fix --only exact` applies it unread. A
-            /// fix that chooses for the author, such as discarding a value,
-            /// is `fixable` only.
+            /// Whether the code belongs to the original exact-repair family.
+            /// Its findings remain visible in that profile even when no edit
+            /// is available. Edit admission uses the individual fix hint.
             pub const fn exact(self) -> bool {
                 match self {
                     $($(Self::$variant => code_exact!($($fixable)?),)*)*

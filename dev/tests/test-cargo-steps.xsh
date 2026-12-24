@@ -723,6 +723,12 @@ docs.build_release(ctx)?
       f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
+  for unit in ["test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", @[step.stage for step in test_workflows.library_tests()]] {
+    expected_stdout += [
+      f"[{unit}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[{unit} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    ]
+  }
   test.expect(
     ctx,
     script,
@@ -778,6 +784,20 @@ docs.build_release(ctx)?
     expected_log += [
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client {selection} --no-run {preloaded}",
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client {selection} preload=",
+    ]
+  }
+  for selection in ["--lib", "--test cli", "--test parity", "--test stdlib_preparation"] {
+    let arguments = if selection == "--test parity" { "-- --test-threads=4 " } else { "" }
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi {selection} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi {selection} {arguments}preload=",
+    ]
+  }
+  for step in test_workflows.library_tests() {
+    let selection = step.selection.join(" ")
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} preload=",
     ]
   }
   assert log.read_lines()? == expected_log
@@ -870,6 +890,11 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xsht --test integration -- --skip lint_format_invariance::layout_perturbation_preserves_lints_on_the_repository_corpus --skip syntax::formatter_is_idempotent_on_laputa_corpus --skip lint_format_invariance::formatting_preserves_lints_on_laputa_corpus --skip lint_performance::repository_lint_is_clean_within_wall_budget preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --lib preload=",
     @[f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client --test {harness} preload=" for harness in test_workflows.ssh_offline_harnesses],
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --lib preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test cli preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test parity -- --test-threads=4 preload=",
+    "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test stdlib_preparation preload=",
+    @[f"test --locked --profile verification --target x86_64-unknown-linux-musl {step.selection.join(" ")} preload=" for step in test_workflows.library_tests()],
   ]
 }
 

@@ -24,6 +24,9 @@ laputa-asterinas = []
 laputa-ptytest = "0.5"
 rustybench = "0.6"
 tempfile = "3"
+# `xsh/default` is the feature set every other test build of `xsh` selects.
+# Without it the harnesses would build the `xsh` library a second time.
+xsh = { path = "../.." }
 
 [[bench]]
 name = "bench"

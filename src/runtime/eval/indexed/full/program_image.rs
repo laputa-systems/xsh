@@ -551,7 +551,10 @@ impl<T: ImageCodec> ImageCodec for Vec<T> {
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
         let len = input.len()?;
         let mut values = Vec::with_capacity(len.min(input.input.len() / size_of::<T>().max(1)));
-        for _ in 0..len {
+        for index in 0..len {
+            if index & 4095 == 4095 {
+                crate::runtime::process::preparation_checkpoint();
+            }
             values.push(T::take(input)?);
         }
         Ok(values)

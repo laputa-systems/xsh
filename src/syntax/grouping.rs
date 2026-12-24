@@ -1461,6 +1461,7 @@ pub fn grouping_errors(
     let mut mixed_fallbacks: Vec<Span> = Vec::new();
     let mut mixed_operands: Vec<Span> = Vec::new();
     for parent in arena.source_rows().expr_ids(source_id) {
+        crate::runtime::process::preparation_checkpoint();
         // An expansion's own expressions are not spelled in the source, so
         // they hold nothing and no source text follows them.
         if arena.expr_is_synthetic(parent) || !holds_operand(arena.expr_tags[parent.index()]) {
@@ -1901,7 +1902,7 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }
 
 /// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
@@ -2025,5 +2026,5 @@ fn mixed_logical(span: Span, source: &str) -> Diagnostic {
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }

@@ -14,6 +14,7 @@ impl SlotRows {
         let mut rows = Self::default();
         rows.by_expr.reserve(program.arena.expr_tags.len() - first_expr);
         for index in first_expr..program.arena.expr_tags.len() {
+            crate::runtime::process::preparation_checkpoint();
             let span = program.arena.expr_span(ExprId::from_index(index));
             let slot = prefix.and_then(|base| base.by_span.get(&span)).copied().unwrap_or_else(|| {
                 *rows.by_span.entry(span).or_insert_with(|| {
