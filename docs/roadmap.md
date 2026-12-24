@@ -41,7 +41,7 @@ Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first
 | Area | Tickets |
 | --- | --- |
 | Runtime integrity | XSH-273, XSH-235 |
-| Process control and liveness | XSH-461, XSH-274 |
+| Process control and liveness | XSH-461 |
 | Performance | XSH-558, XSH-483 |
 | Tooling and formal verification | XSH-443, XSH-149 |
 
@@ -1605,7 +1605,6 @@ The stabilization tickets are compiler groundwork, not chores before it:
 | XSH-273: execution routes disagree | Backend-independent observable semantics |
 | XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
-| XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
 | XSH-376: module identity loss | Sound static linking and specialization |
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |

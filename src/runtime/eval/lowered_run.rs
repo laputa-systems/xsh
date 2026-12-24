@@ -9529,6 +9529,7 @@ impl Evaluator {
                 let value = lowered_runtime_value(Value::List(values), *span)?;
                 Ok(ControlFlow::Continue(value))
             }
+            LoweredValue::Regex(regex) => self.eval_regex_method(&regex, name, &values, *span).map(ControlFlow::Continue),
             receiver => {
                 lowered_method_value(receiver, name, values, *span).map(ControlFlow::Continue)
             }

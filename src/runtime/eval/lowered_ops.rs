@@ -1813,10 +1813,6 @@ fn lowered_canonical_registered_method_value(
             let LoweredValue::FsTree(value) = receiver else { unreachable!("verified tree method receiver") };
             lowered_fs_tree_method_value(&value, name, &args, span)
         }
-        Domain::Regex => {
-            let LoweredValue::Regex(value) = receiver else { unreachable!("verified regex method receiver") };
-            lowered_regex_method_value(*value, name, args, span)
-        }
         Domain::Status => {
             let LoweredValue::Status(value) = receiver else { unreachable!("verified status method receiver") };
             lowered_status_method_value(*value, name, args, span)
@@ -1882,7 +1878,6 @@ pub(super) fn lowered_method_value(
         LoweredValue::Float(value) => lowered_float_method_value(value, name, args, span),
         LoweredValue::Digest(digest) => lowered_digest_method_value(digest, name, args, span),
         LoweredValue::FsTree(tree) => lowered_fs_tree_method_value(&tree, name, &args, span),
-        LoweredValue::Regex(regex) => lowered_regex_method_value(*regex, name, args, span),
         LoweredValue::Status(status) => lowered_status_method_value(*status, name, args, span),
         LoweredValue::Path(path) => lowered_path_method_value(path, name, args, span),
         LoweredValue::FsEntry(entry) => {
@@ -2864,70 +2859,88 @@ thread_local! {
 fn lowered_regex_captures(
     regex: &Arc<regex_lite::Regex>,
     text: &str,
-) -> Result<Vec<LoweredValue>, regex_lite::BacktrackLimitExceeded> {
+    interrupt: &mut regex_lite::Interrupt<'_>,
+) -> Result<Vec<LoweredValue>, regex_lite::SearchStopped> {
     if regex.captures_len() > MAX_CACHED_REGEX_CAPTURE_GROUPS {
-        return Ok(regex.try_captures(text)?.map_or_else(Vec::new, |captures| captures.iter().map(|capture|
+        return Ok(regex.try_captures(text, interrupt)?.map_or_else(Vec::new, |captures| captures.iter().map(|capture|
             LoweredValue::Str(capture.map_or("", |matched| matched.as_str()).into())).collect()));
     }
-    REGEX_CAPTURE_SCRATCH.with(|scratch| {
-        let mut scratch = scratch.borrow_mut();
-        let entry = scratch.get_or_insert_with(|| RegexCaptureScratch {
-            regex: Arc::downgrade(regex), locations: regex.capture_locations(),
-        });
-        if !std::ptr::eq(entry.regex.as_ptr(), Arc::as_ptr(regex)) {
-            *entry = RegexCaptureScratch { regex: Arc::downgrade(regex), locations: regex.capture_locations() };
-        }
-        let locations = &mut entry.locations;
-        if regex.try_captures_read(locations, text)?.is_none() { return Ok(Vec::new()); }
-        Ok((0..locations.len()).map(|index| {
+    // A poll can run a signal hook, which may match a pattern of its own.
+    let scratch = REGEX_CAPTURE_SCRATCH.take().filter(|entry| std::ptr::eq(entry.regex.as_ptr(), Arc::as_ptr(regex)));
+    let mut entry = scratch.unwrap_or_else(|| RegexCaptureScratch {
+        regex: Arc::downgrade(regex), locations: regex.capture_locations(),
+    });
+    let locations = &mut entry.locations;
+    let captured = if regex.try_captures_read(locations, text, interrupt)?.is_some() {
+        (0..locations.len()).map(|index| {
             let matched = locations.get(index).map_or("", |(start, end)| &text[start..end]);
             LoweredValue::Str(matched.into())
-        }).collect())
-    })
+        }).collect()
+    } else { Vec::new() };
+    REGEX_CAPTURE_SCRATCH.set(Some(entry));
+    Ok(captured)
 }
 
-fn regex_limit_error(limit: regex_lite::BacktrackLimitExceeded, span: Span) -> RuntimeError {
-    RuntimeError::new("regex-match", limit.to_string()).with_span(span)
-}
+impl super::Evaluator {
+    /// Runs one search, asking between bounded amounts of work whether a
+    /// deadline or a signal ends it.
+    pub(super) fn interruptible_search<T>(
+        &mut self,
+        span: Span,
+        search: impl FnOnce(&mut regex_lite::Interrupt<'_>) -> Result<T, regex_lite::SearchStopped>,
+    ) -> Result<T, RuntimeError> {
+        let mut failure = None;
+        let mut stop = || {
+            failure = self.stage_checkpoint(span).err();
+            failure.is_some()
+        };
+        let found = search(&mut regex_lite::Interrupt::new(&mut stop));
+        found.map_err(|stopped| failure.unwrap_or_else(|| RuntimeError::new("regex-match", stopped.to_string()).with_span(span)))
+    }
 
-pub(super) fn lowered_regex_method_value(
-    regex: RegexValue,
-    name: &str,
-    args: Vec<LoweredValue>,
-    span: Span,
-) -> Result<LoweredValue, RuntimeError> {
-    match name {
-        "matches" if args.len() == 1 => {
-            let text = lowered_str_arg(&args[0], "matches", span)?;
-            regex.regex.try_is_match(text).map(LoweredValue::Bool).map_err(|limit| regex_limit_error(limit, span))
-        }
-        "find" if args.len() == 1 => {
-            let text = lowered_str_arg(&args[0], "find", span)?;
-            let mut matches = regex.regex.find_iter(text);
-            let mut found_matches = Vec::new();
-            while let Some(found) = matches.try_next().map_err(|limit| regex_limit_error(limit, span))? {
-                found_matches.push(LoweredValue::Record(Arc::new(BTreeMap::from([
-                    (Arc::from("start"), LoweredValue::Int(found.start() as i64)),
-                    (Arc::from("end"), LoweredValue::Int(found.end() as i64)),
-                    (Arc::from("text"), LoweredValue::Str(found.as_str().into())),
-                ]))));
+    pub(super) fn eval_regex_method(
+        &mut self,
+        regex: &RegexValue,
+        name: &str,
+        args: &[LoweredValue],
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let regex = &regex.regex;
+        match (name, args) {
+            ("matches", [text]) => {
+                let text = lowered_str_arg(text, "matches", span)?;
+                self.interruptible_search(span, |interrupt| regex.try_is_match(text, interrupt)).map(LoweredValue::Bool)
             }
-            Ok(LoweredValue::List(found_matches))
+            ("find", [text]) => {
+                let text = lowered_str_arg(text, "find", span)?;
+                self.interruptible_search(span, |interrupt| {
+                    let mut matches = regex.find_iter(text);
+                    let mut found_matches = Vec::new();
+                    while let Some(found) = matches.try_next(interrupt)? {
+                        found_matches.push(LoweredValue::Record(Arc::new(BTreeMap::from([
+                            (Arc::from("start"), LoweredValue::Int(found.start() as i64)),
+                            (Arc::from("end"), LoweredValue::Int(found.end() as i64)),
+                            (Arc::from("text"), LoweredValue::Str(found.as_str().into())),
+                        ]))));
+                    }
+                    Ok(LoweredValue::List(found_matches))
+                })
+            }
+            ("captures", [text]) => {
+                let text = lowered_str_arg(text, "captures", span)?;
+                self.interruptible_search(span, |interrupt| lowered_regex_captures(regex, text, interrupt)).map(LoweredValue::List)
+            }
+            ("replace", [text, replacement]) => {
+                let text = lowered_str_arg(text, "replace", span)?;
+                let replacement = lowered_str_arg(replacement, "replace", span)?;
+                let replaced = self.interruptible_search(span, |interrupt| regex.try_replace_all(text, replacement, interrupt))?;
+                Ok(LoweredValue::Str(replaced.into_owned().into()))
+            }
+            _ => Err(
+                RuntimeError::new("unsupported-call", "unsupported lowered Regex method")
+                    .with_span(span),
+            ),
         }
-        "captures" if args.len() == 1 => {
-            let text = lowered_str_arg(&args[0], "captures", span)?;
-            lowered_regex_captures(&regex.regex, text).map(LoweredValue::List).map_err(|limit| regex_limit_error(limit, span))
-        }
-        "replace" if args.len() == 2 => {
-            let text = lowered_str_arg(&args[0], "replace", span)?;
-            let replacement = lowered_str_arg(&args[1], "replace", span)?;
-            let replaced = regex.regex.try_replace_all(text, replacement).map_err(|limit| regex_limit_error(limit, span))?;
-            Ok(LoweredValue::Str(replaced.into_owned().into()))
-        }
-        _ => Err(
-            RuntimeError::new("unsupported-call", "unsupported lowered Regex method")
-                .with_span(span),
-        ),
     }
 }
 

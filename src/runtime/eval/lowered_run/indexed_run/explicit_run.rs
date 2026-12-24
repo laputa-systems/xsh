@@ -2231,6 +2231,10 @@ impl std::ops::DerefMut for FrameSlots<'_> {
 /// how many are open.
 const MAX_CALL_DEPTH: usize = 100_000;
 
+/// The longest text the fast pattern routes match in one piece. A longer one
+/// takes the search that polls for a deadline or a signal.
+const UNPOLLED_MATCH_BYTES: usize = 64 * 1024;
+
 // Each nested machine adds native stack frames; ordinary script calls stay
 // on the machine's heap stack and retain their separate call-depth limit.
 const MAX_FRAME_MACHINE_DEPTH: usize = 32;
@@ -15152,7 +15156,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             },
         };
         let text = match self.calls[index].slots.get(plan.text_slot) {
-            Some(LoweredValue::Str(text)) => Arc::clone(text),
+            Some(LoweredValue::Str(text)) if text.len() <= UNPOLLED_MATCH_BYTES => Arc::clone(text),
             _ => return Ok(false),
         };
         let mut locs = regex.capture_locations();
@@ -15275,7 +15279,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let expected_groups = plan.pattern_slots.len();
         let mut ranges: [Option<(usize, usize)>; 16] = [None; 16];
         loop {
+            let mut long_line = false;
             let mut captures = |line: &str| {
+                if covered_spans.is_none() && line.len() > UNPOLLED_MATCH_BYTES {
+                    long_line = true;
+                    return true;
+                }
                 if regex.captures_read(&mut locs, line).is_some()
                     && locs.len() == expected_groups
                 {
@@ -15370,6 +15379,17 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
                 Ok(crate::runtime::value::LineScanStep::Matched(line)) => {
+                    if long_line {
+                        let found = self.evaluator.interruptible_search(span, |interrupt| regex.try_captures_read(&mut locs, &line, interrupt));
+                        match found {
+                            Ok(found) if found.is_none() || locs.len() != expected_groups => continue,
+                            Ok(_) => for (group, range) in ranges.iter_mut().enumerate().take(expected_groups) { *range = locs.get(group); },
+                            Err(error) => {
+                                self.pop_for_stream(index);
+                                return Err(error);
+                            }
+                        }
+                    }
                     let slots = &mut self.calls[index].slots;
                     slots[line_slot] = LoweredValue::Str(Arc::clone(&line));
                     for (group, target) in plan.pattern_slots.iter().enumerate() {

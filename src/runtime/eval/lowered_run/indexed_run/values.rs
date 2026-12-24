@@ -300,6 +300,7 @@ impl Evaluator {
             LoweredValue::Stream(stream) if plan.receiver == Some(crate::modules::MethodReceiver::Stream) && &*plan.name == "collect" && values.is_empty() => {
                 self.eval_indexed_stream_collect(*stream, span)
             }
+            LoweredValue::Regex(regex) => self.eval_regex_method(&regex, &plan.name, &values, span),
             receiver => super::super::super::lowered_ops::lowered_registered_method_value(plan, receiver, values, span),
         }
     }
@@ -390,6 +391,7 @@ impl Evaluator {
             {
                 evaluator.eval_indexed_stream_collect(*stream, span)
             }
+            LoweredValue::Regex(regex) => evaluator.eval_regex_method(&regex, name, &values, span),
             receiver => super::super::super::lowered_ops::lowered_registered_method_identity_value(method, receiver, values, span),
         };
         if self.profile.is_some() && !self.trace_enabled {

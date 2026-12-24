@@ -2,7 +2,7 @@ use alloc::{boxed::Box, vec, vec::Vec};
 
 use crate::{
     backtrack,
-    error::BacktrackLimitExceeded,
+    error::{Interrupt, SearchStopped},
     hir::{Hir, HirKind, Look},
     int::{NonMaxUsize, U32},
     nfa::{State, StateID, NFA},
@@ -11,6 +11,10 @@ use crate::{
 };
 
 const MAX_FAST_SLOTS: usize = 16;
+
+/// The bytes a class run reads between two polls. A run reads far more bytes
+/// in the same time than the other searches do.
+const CLASS_RUN_POLL_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 struct AsciiSet([u64; 2]);
@@ -79,9 +83,10 @@ impl LinearPlan {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> bool {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
         if start > 0 {
-            return false;
+            return Ok(false);
         }
         let mut saved = [None; MAX_FAST_SLOTS];
         let mut pos = 0usize;
@@ -90,7 +95,7 @@ impl LinearPlan {
                 LinearStep::Literal(lit) => {
                     let next = pos + lit.len();
                     if next > end || &haystack[pos..next] != lit.as_ref() {
-                        return false;
+                        return Ok(false);
                     }
                     pos = next;
                 }
@@ -100,11 +105,21 @@ impl LinearPlan {
                         Some(m) => end.min(run_start.saturating_add(*m)),
                         None => end,
                     };
-                    while pos < limit && set.contains(haystack[pos]) {
-                        pos += 1;
+                    let mut pause =
+                        limit.min(pos.saturating_add(CLASS_RUN_POLL_BYTES));
+                    loop {
+                        while pos < pause && set.contains(haystack[pos]) {
+                            pos += 1;
+                        }
+                        if pos < pause || pause == limit {
+                            break;
+                        }
+                        interrupt.poll()?;
+                        pause = limit
+                            .min(pos.saturating_add(CLASS_RUN_POLL_BYTES));
                     }
                     if pos - run_start < *min {
-                        return false;
+                        return Ok(false);
                     }
                 }
                 LinearStep::Save(slot) => {
@@ -113,11 +128,11 @@ impl LinearPlan {
             }
         }
         if self.anchored_end && pos != end {
-            return false;
+            return Ok(false);
         }
         let copy_len = slots.len().min(self.slot_count);
         slots[..copy_len].copy_from_slice(&saved[..copy_len]);
-        true
+        Ok(true)
     }
 }
 
@@ -319,14 +334,15 @@ impl FastAnchored {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> Option<bool> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<bool>, SearchStopped> {
         if start > end {
-            return Some(false);
+            return Ok(Some(false));
         }
         if end != haystack.len() {
-            return None;
+            return Ok(None);
         }
-        match self {
+        Ok(match self {
             Self::None => None,
             Self::Prefix(prefix) => {
                 if start > 0 || !haystack[..end].starts_with(prefix) {
@@ -335,8 +351,10 @@ impl FastAnchored {
                     None
                 }
             }
-            Self::Linear(plan) => Some(plan.run(haystack, start, end, slots)),
-        }
+            Self::Linear(plan) => {
+                Some(plan.run(haystack, start, end, slots, interrupt)?)
+            }
+        })
     }
 }
 
@@ -368,8 +386,28 @@ impl PikeVM {
         start: usize,
         end: usize,
         slots: &mut [Option<NonMaxUsize>],
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<bool>, SearchStopped> {
+        self.fast.try_search(haystack, start, end, slots, interrupt)
+    }
+
+    /// The fast search for a caller that cannot stop, so it always answers.
+    #[inline(always)]
+    pub(crate) fn fast_search(
+        &self,
+        haystack: &[u8],
+        start: usize,
+        end: usize,
+        slots: &mut [Option<NonMaxUsize>],
     ) -> Option<bool> {
-        self.fast.try_search(haystack, start, end, slots)
+        self.try_fast_search(
+            haystack,
+            start,
+            end,
+            slots,
+            &mut Interrupt::never(),
+        )
+        .expect("a search without an interrupt cannot stop")
     }
 
     /// Return the underlying NFA used by this PikeVM.
@@ -429,8 +467,16 @@ impl PikeVM {
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
     ) -> bool {
-        self.try_search(cache, haystack, start, end, earliest, slots)
-            .expect("backtracking limit exceeded in an infallible search")
+        self.try_search(
+            cache,
+            haystack,
+            start,
+            end,
+            earliest,
+            slots,
+            &mut Interrupt::never(),
+        )
+        .expect("backtracking limit exceeded in an infallible search")
     }
 
     pub(crate) fn try_search(
@@ -441,16 +487,17 @@ impl PikeVM {
         end: usize,
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> Result<bool, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
         if !self.nfa.is_backtracking() {
-            return Ok(self.linear_search(
-                cache, haystack, start, end, earliest, slots,
-            ));
+            return self.linear_search(
+                cache, haystack, start, end, earliest, slots, interrupt,
+            );
         }
         if start > end {
             return Ok(false);
         }
-        backtrack::search(&self.nfa, &haystack[..end], start, slots)
+        backtrack::search(&self.nfa, &haystack[..end], start, slots, interrupt)
     }
 
     /// The implementation of standard leftmost search.
@@ -466,13 +513,16 @@ impl PikeVM {
         end: usize,
         earliest: bool,
         slots: &mut [Option<NonMaxUsize>],
-    ) -> bool {
-        if let Some(matched) = self.fast.try_search(haystack, start, end, slots) {
-            return matched;
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
+        if let Some(matched) =
+            self.fast.try_search(haystack, start, end, slots, interrupt)?
+        {
+            return Ok(matched);
         }
         cache.setup_search(slots.len());
         if start > end {
-            return false;
+            return Ok(false);
         }
         // Why do we even care about this? Well, in our `slots` representation,
         // we use usize::MAX as a sentinel to indicate "no match." This isn't
@@ -496,6 +546,7 @@ impl PikeVM {
         // is visited in `nexts`. Technically, we know a match exists in the
         // previous iteration via `epsilon_closure`.
         let mut at = start;
+        let mut pause = start.saturating_add(interrupt.left);
         while at <= end {
             // If we have no states left to visit, then there are some cases
             // where we know we can quit early or even skip ahead.
@@ -566,8 +617,15 @@ impl PikeVM {
             core::mem::swap(curr, next);
             next.set.clear();
             at += len;
+            if at >= pause {
+                interrupt.poll()?;
+                pause = at.saturating_add(interrupt.left);
+            }
         }
-        matched
+        if interrupt.polls() {
+            interrupt.left = pause - at;
+        }
+        Ok(matched)
     }
 
     /// Process the active states in 'curr' to find the states (written to
@@ -862,7 +920,7 @@ impl<'r, 'h> Iterator for FindMatches<'r, 'h> {
     type Item = (usize, usize);
 
     fn next(&mut self) -> Option<(usize, usize)> {
-        self.try_next()
+        self.try_next(&mut Interrupt::never())
             .expect("backtracking limit exceeded in an infallible search")
     }
 }
@@ -870,7 +928,8 @@ impl<'r, 'h> Iterator for FindMatches<'r, 'h> {
 impl<'r, 'h> FindMatches<'r, 'h> {
     pub(crate) fn try_next(
         &mut self,
-    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<(usize, usize)>, SearchStopped> {
         if !self.pikevm.try_search(
             &mut self.cache,
             self.haystack,
@@ -878,13 +937,14 @@ impl<'r, 'h> FindMatches<'r, 'h> {
             self.haystack.len(),
             false,
             &mut self.slots,
+            interrupt,
         )? {
             return Ok(None);
         }
         let mut m =
             (self.slots[0].unwrap().get(), self.slots[1].unwrap().get());
         if m.0 >= m.1 {
-            m = match self.handle_overlapping_empty_match(m)? {
+            m = match self.handle_overlapping_empty_match(m, interrupt)? {
                 Some(m) => m,
                 None => return Ok(None),
             };
@@ -909,7 +969,8 @@ impl<'r, 'h> FindMatches<'r, 'h> {
     fn handle_overlapping_empty_match(
         &mut self,
         mut m: (usize, usize),
-    ) -> Result<Option<(usize, usize)>, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<(usize, usize)>, SearchStopped> {
         assert!(m.0 >= m.1);
         if Some(m.1) == self.last_match_end {
             let len =
@@ -922,6 +983,7 @@ impl<'r, 'h> FindMatches<'r, 'h> {
                 self.haystack.len(),
                 false,
                 &mut self.slots,
+                interrupt,
             )? {
                 return Ok(None);
             }
@@ -942,8 +1004,9 @@ pub(crate) struct CapturesMatches<'r, 'h> {
 impl<'r, 'h> CapturesMatches<'r, 'h> {
     pub(crate) fn try_next(
         &mut self,
-    ) -> Result<Option<Vec<Option<NonMaxUsize>>>, BacktrackLimitExceeded> {
-        Ok(self.it.try_next()?.map(|_| self.it.slots.clone()))
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Vec<Option<NonMaxUsize>>>, SearchStopped> {
+        Ok(self.it.try_next(interrupt)?.map(|_| self.it.slots.clone()))
     }
 }
 

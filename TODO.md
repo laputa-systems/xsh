@@ -165,16 +165,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
-
-- **Area:** Runtime, liveness
-- **Where:** `linear_search` in `third_party/regex-lite/src/pikevm.rs`; the regex methods in `src/modules/regex.rs`
-- **Problem:** The matcher runs to its end whatever the deadline says. It reads about 24 MB/s (`Regex.find` over 92 MB took 3.8 s, `Regex.replace` 3.2 s, both past a 5 ms deadline), so a 100 MB text overshoots by about 4 s. The matcher is owned code, and a host that runs agent programs relies on the deadline to bound them. The text builders (`Str.replace`, `Str.split`, `List.join`, `json.encode`) stay as SPEC 10.4 documents: one call is not interrupted, and the deadline is noticed when it returns.
-- **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
-- **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
 
 - **Area:** Runtime, lowering, IR verifier

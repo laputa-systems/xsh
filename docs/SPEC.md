@@ -5112,8 +5112,9 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
   operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
 - Computation is checked before each statement, at each iteration of a loop,
-  within a stage or comprehension, and when a failure starts to propagate. One long call
-  into the runtime (hashing a large file, a blocking read of a file or
+  within a stage or comprehension, and when a failure starts to propagate. A
+  regular expression search is checked while it reads its text. Any other long
+  call into the runtime (hashing a large file, a blocking read of a file or
   pipe) is not interrupted, and the deadline is noticed when it returns.
 
 At a checkpoint past the deadline the body stops with a failure that only
