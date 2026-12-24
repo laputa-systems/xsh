@@ -50,6 +50,7 @@ export const policy = Policy(
     "docs/python-porting-cases.md",
     "docs/python-porting-guide.md",
     "docs/roadmap.md",
+    "docs/stack.md",
     "docs/shell-porting-guide.md",
     "docs/typescript-porting-guide.md",
     "docs/user-tour.md",

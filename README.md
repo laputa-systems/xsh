@@ -1,15 +1,67 @@
 # XSH
 
-XSH is a systems scripting language for installers, maintenance jobs, build
-recipes, and service checks. It has typed values and paths, explicit error
-handling, process pipelines, and structured host data. Scripts are checked
-before execution.
+**One language for the programmable system.**
 
-```xsh
-for owner in process.port(8080)? |> where .state == "LISTEN" {
-  print f"8080 is held by {owner.command} ({owner.pid})"
-}
-```
+XSH is a statically checked systems programming language for the work between
+native programs and the operating system: building software, managing machines,
+running services, moving data, and automating development. It aims to make this
+work as immediate as shell scripting and as tractable as ordinary typed code,
+for humans and coding agents alike.
+
+Today that work is scattered across shell, Python, JavaScript, Makefiles,
+configuration formats and command-specific text protocols. XSH brings it into
+one programming model: typed data and host operations, explicit process and
+resource boundaries, checked effects, and tools that expose the structure of
+programs rather than only their terminal output.
+
+The larger experiment is [Laputa](https://github.com/laputa-systems/laputa):
+a Linux system whose package manager, build recipes, init, installer and system
+tools are written in XSH. The destination is a machine that can build,
+configure, run, update and repair itself from one typed source tree.
+XSH is usable independently of Laputa.
+
+[Get started](docs/getting-started.md) · [The language tour](docs/user-tour.md) ·
+[The stack and vision](docs/stack.md) · [Design](docs/DESIGN.md) ·
+[For coding agents](docs/agent-context.md)
+
+## Why XSH
+
+- **Shell immediacy, without shell semantics.** Processes, argv, native paths,
+  byte streams and structured data coexist without implicit word splitting or
+  a shell hidden beneath the language.
+- **Check before acting.** The whole program is type-checked before execution;
+  fallible operations return results, and the checker tracks host effects.
+  Execution uses verified indexed IR. These checks are not a sandbox or a
+  guarantee that an operation will succeed.
+- **Tools designed for both people and agents.** Discover the API, check
+  programs without running them, test behavior, inspect syntax and trace
+  execution. Structured interfaces make it possible to build on the tools
+  without repeatedly parsing their presentation.
+- **A language with an executable foundation.** Grammar and selected semantic
+  definitions live in [Lean](formal/README.md), tied to implementation evidence.
+  Formalization is ongoing; the entire runtime is not formally verified.
+- **A small native substrate, a growing XSH userspace.** Put reusable host
+  mechanisms below the language and express policy above them. Keep compilers,
+  browsers, databases and other native engines where they belong.
+
+## Beyond scripts
+
+XSH is developed against real consumers, not just language demonstrations.
+
+| Project | What it exercises |
+| --- | --- |
+| [Laputa](https://github.com/laputa-systems/laputa) | OS installation, package planning, builds, init, generation activation and recovery. An installed system has [built and booted its successor](https://github.com/laputa-systems/laputa/blob/master/docs/SELF-HOSTING.md). |
+| [Buildlib](https://github.com/laputa-systems/buildlib) | Native XSH build graphs, verified acquisition, artifact packaging, tool installation and CI. Its shipped implementation no longer depends on Python. |
+| [Stuff](https://github.com/laputa-systems/stuff) | Fleet policy, repository management, dependency inventories, upgrades and release engineering. |
+| [usr](https://github.com/joshuarli/usr) | Host provisioning and developer/agent infrastructure, with an active migration toward XSH. |
+| [XMCP](https://github.com/laputa-systems/xmcp) | MCP client and server library in XSH, including stdio and Streamable HTTP, without a Node or Python runtime. |
+| [big-pile-of-xsh](https://github.com/laputa-systems/big-pile-of-xsh) | Protocol and data-format implementations, from PostgreSQL and NATS to Arrow and WebAssembly; a conformance and performance proving ground, not a claim of complete parity. |
+
+These consumers expose gaps in the language and its runtime, and their fixes
+flow back into XSH. Progress means deleting machinery and proving the result on
+real workloads, not maximizing the number of lines written in XSH.
+
+See [the stack](docs/stack.md) for the architecture, evidence, and direction.
 
 ## Install and run
 

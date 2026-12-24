@@ -1,6 +1,6 @@
 # Agent Guide
 
-XSH is a standalone scripting language, toolchain, and core command collection.
+XSH is a standalone statically checked systems language, toolchain, and core command collection. Its broader purpose is to unify programmable userspace: builds, configuration, services, system operations, developer tools and agent integrations around typed values and legible effects. Read [the stack and vision](docs/stack.md) for the architecture, real consumers and boundaries.
 
 Read the [XSH Charter](docs/charter.md) before design or priority decisions.
 
