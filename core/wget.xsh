@@ -733,6 +733,7 @@ pure failure_plan(failure: http_transfer.TransferFailure, host: Str) -> Plan {
     http_transfer.TransferFailure.Handshake {message} => {status: EXIT_TLS, line: f"connected.\n{message}\nUnable to establish SSL connection.\n", retry: false}
     http_transfer.TransferFailure.TrustStore => {status: EXIT_TLS, line: "failed: Cannot read the CA certificate file.\n", retry: false}
     http_transfer.TransferFailure.Redirects {message} => {status: EXIT_SERVER, line: f"{message}.\n", retry: false}
+    http_transfer.TransferFailure.RefusedRedirect {scheme} => {status: EXIT_SERVER, line: f"redirect to {scheme} refused.\n", retry: false}
     http_transfer.TransferFailure.Write {message} => {status: EXIT_IO, line: f"{message}\n", retry: false}
     http_transfer.TransferFailure.Scheme {message} => {status: EXIT_GENERIC, line: f"{message}\n", retry: false}
     http_transfer.TransferFailure.Status {code} => {status: EXIT_SERVER, line: f"ERROR {code}.\n", retry: false}
