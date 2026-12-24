@@ -1480,7 +1480,19 @@ if true { const i = 0; let row = [[], []]; print f"{row[i].is_empty()}" }
   assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
 }
 
-test empty_list_queries_follow_immutable_literal_indexes { |ctx|
+proc immutable_literal_index_run(ctx: TestContext, source: Str, status: Int, forced: Bool) {
+  let script = test.temp_file(ctx, name: "immutable-literal-index.xsh", contents: bytes.from_text(source))?
+  let xsh = ctx.xsh_bin
+  let output = if forced {
+    run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $script
+  } else {
+    run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+  }
+  assert output.status.exited_with(status), output.stderr
+  output
+}
+
+proc check_immutable_literal_index_route(ctx: TestContext, forced: Bool) [fs, process, error] {
   for source in [
     r"""if true { let rows = [[], []]; let i = 0; print f"{rows[i].len()}" }
 """,
@@ -1495,13 +1507,13 @@ print $n
     r"""if true { let rows = [[]]; let i = 0; let _ = rows[i].push(7) }
 """,
   ] {
-    let output = test.expect(ctx, source, status: 2)?
+    let output = immutable_literal_index_run(ctx, source, 2, forced)?
     assert "check.local-inference" in output.stderr, output.stderr
     assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
     assert !("compact.indexed-build" in output.stderr), output.stderr
   }
 
-  let good = test.expect(ctx, r"""if true {
+  let good = immutable_literal_index_run(ctx, r"""if true {
   let i = 0
   let typed: List[List[Int]] = [[]]
   let inferred = [[], [1]]
@@ -1512,17 +1524,24 @@ print $n
   changing = 1
   print f"{inferred[changing].len()}"
 }
-""", status: 0)?
+""", 0, forced)?
   assert good.stdout == "0:0\n1\n", good.stdout
+  assert good.stderr == "", good.stderr
 
-  let arg = test.expect(ctx, r"""if true { let i = 0; let rows = [[]]; print f"{rows[i].join(13)}" }
-""", status: 2)?
+  let arg = immutable_literal_index_run(ctx, r"""if true { let i = 0; let rows = [[]]; print f"{rows[i].join(13)}" }
+""", 2, forced)?
   assert "check.type-mismatch" in arg.stderr and ! ("check.local-inference" in arg.stderr), arg.stderr
 
-  let bounds = test.expect(ctx, r"""if true { let i = 1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
-""", status: 3)?
+  let bounds = immutable_literal_index_run(ctx, r"""if true { let i = 1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
+""", 3, forced)?
   assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
 }
+test empty_list_queries_follow_immutable_literal_indexes { |ctx|
+  for forced in [false, true] {
+    check_immutable_literal_index_route(ctx, forced)
+  }
+}
+
 
 test nested_empty_list_provenance_preserves_inferred_and_inert_shapes { |ctx|
   let output = test.expect(ctx, r"""if true {
