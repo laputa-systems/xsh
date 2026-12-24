@@ -803,7 +803,7 @@ fn cli_doc(form: &str) -> ReferenceDoc {
         ),
         "xsht fmt [--check] [FILE...]" => (
             "Formats or checks XSH source files.",
-            "fmt validates the checked program before writing and --check reports drift without rewriting files.",
+            "For a person laying out their own files; agents, checks and builds do not run it. fmt validates the checked program before writing and --check reports drift without rewriting files.",
         ),
         "xsht lint [--fix] [--runless] [FILE...]" => (
             "Reports XSH lint diagnostics and optional safe fixes.",

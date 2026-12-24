@@ -686,10 +686,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     /// bind to a script, and when the implementation module was not prepared —
     /// the latter is a preparation defect that surfaces as a missing-target
     /// diagnostic rather than as a silent fallback to a deleted native body.
-    fn lower_script_module_call(
+    pub(super) fn lower_script_module_call<T: Clone>(
         &mut self,
         call: ExprId,
-        args: &[CallArgument],
+        args: &[CallArgument<T>],
         span: Span,
         slots: &mut SlotScope,
         current_function: Option<Name>,

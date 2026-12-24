@@ -5684,6 +5684,13 @@ impl Checker {
                 DiagnosticCode::CheckDestructureType,
             );
         }
+        // A discard keeps no declared receiver, so nothing reads an instance.
+        if let ArenaExprOrRun::Expr(expression) = initializer
+            && matches!(arena.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name == "_")
+            && matches!(actual, Type::Module(_))
+        {
+            self.call_instantiations.remove(&crate::sema::schemes::InstantiationSite::value(arena.arena.expr_span(expression)));
+        }
         // An immutable annotated alias may still name this exact import.
         // The contract remains the type of the binding; the import key is
         // used only when selecting an exact callable instance for a call.
@@ -5696,15 +5703,6 @@ impl Checker {
             && matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
             && self.lookup_value_binding_for_expr(arena, expression).binding().is_some_and(|binding| binding.static_namespace)
         { Some(key) } else { None };
-        if let Some(key) = static_contract_source
-            && self.stream_origin_owner.is_none()
-            && matches!(arena.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
-            && let Some(Type::Module(expected)) = &expected
-            && let Type::Module(actual) = &actual
-            && let ArenaExprOrRun::Expr(expression) = initializer
-        {
-            let _ = self.materialize_static_contract_binding(arena, expression, expected, actual, key);
-        }
         let final_ty = if ty.is_none() {
             self.infer_local_binding(arena, target, initializer, mutable, span, actual)
         } else {
@@ -7570,7 +7568,14 @@ impl Checker {
             if let ArenaStmtKind::TailBareIdent(name) = stmt.kind
                 && let super::ValueBindingLookup::Found(binding) = self.lookup_value_binding_for_tail(name, id)
             {
-                self.record_expr_type(stmt.span, binding.ty.clone());
+                let returned = binding.ty.clone();
+                self.record_expr_type(stmt.span, returned.clone());
+                if let Some(expected) = expected.filter(|ty| ty.is_result_unit())
+                    && let Ok(actual @ Type::Result(..)) = self.type_constraints.resolve(&returned)
+                    && actual.contains_inference()
+                {
+                    self.expect_type(expected, &actual, stmt.span);
+                }
             }
             return Type::Unit;
         }
@@ -7697,7 +7702,12 @@ impl Checker {
                     ty
                 };
                 self.record_expr_type(stmt.span, ty.clone());
-                ty
+                match expectation {
+                    Some(super::types::TypeExpectation::Required(expected))
+                        if self.lookup_value_binding_for_tail(name, id).binding().is_some_and(|binding| binding.static_namespace) =>
+                        self.materialize_static_contract_value(arena, stmt.span, expected.result_ok().unwrap_or(expected), &ty).unwrap_or(ty),
+                    _ => ty,
+                }
             }
             ArenaStmtKind::Command(command_id) => {
                 let command_stmt = arena.arena.command_stmt(command_id);

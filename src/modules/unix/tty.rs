@@ -242,7 +242,7 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     {
         crate::inherited_descriptors::forget_and_close(fd, || {
             // SAFETY: the caller names a descriptor it owns, and it was just found open.
-            unsafe { rustix::io::close(fd) };
+            unsafe { crate::script_descriptors::close(fd) };
             Ok(())
         })
         .map_err(|error| host_error("unix-close-fd", error, span))?;
@@ -250,7 +250,7 @@ fn close_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     #[cfg(not(target_os = "macos"))]
     {
         // SAFETY: the caller names a descriptor it owns, and it was just found open.
-        unsafe { rustix::io::close(fd) };
+        unsafe { crate::script_descriptors::close(fd) };
     }
     ok(Value::Unit)
 }

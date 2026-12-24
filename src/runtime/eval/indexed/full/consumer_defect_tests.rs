@@ -196,6 +196,19 @@ fn named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract() {
 }
 
 #[test]
+fn a_map_literal_without_a_type_of_its_own_needs_a_map_contract() {
+    for argument in ["vars: {[\"k\"]: []}", "{[\"k\"]: []}"] {
+        let source = format!("pure size(vars: Map[Str, List[Any]]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
+        let program = checked_program("untyped-map-literal.xsh", &source);
+        FullVerifier::verify(&program).unwrap();
+        let forged = reissued(&program, function_index(&program, "size"), |callable| {
+            callable.params[0].ty = Type::List(Box::new(Type::Any));
+        });
+        assert_eq!(refusal(&forged), "ground map literal has no map contract", "{argument}");
+    }
+}
+
+#[test]
 fn populated_map_arguments_cannot_forge_key_or_value_types() {
     for argument in ["vars: {[\"k\"]: 1}", "{[\"k\"]: 1}"] {
         let source = format!("pure size(vars: Map[Str, Any]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
@@ -924,19 +937,45 @@ fn a_proc_field_read_after_an_early_exit_needs_an_arm_that_cannot_complete() {
 
 #[test]
 fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_unchanged() {
-    let program = narrowed_proc_field_program("pipeline-stage-writer.xsh", "proc go(registry: Registry, second: Registry) -> Int {\n\
+    let pipeline = "[1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }";
+    for (name, body) in [
+        ("pipeline-stage-writer.xsh", format!("if registry.watch != null {{ {pipeline} }}")),
+        ("guard-around-loop.xsh", format!("if registry.watch != null {{ for n in [1, 2] {{ {pipeline} }} }}")),
+        ("guard-inside-loop.xsh", format!("for n in [1, 2] {{ if registry.watch != null {{ {pipeline} }} }}")),
+    ] {
+        let program = narrowed_proc_field_program(name, &format!("proc go(registry: Registry, second: Registry) -> Int {{\n\
   var other = second\n\
-  if registry.watch != null {\n\
-    [1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }\n\
-  }\n\
+  {body}\n\
   offers(other)\n\
-}\nassert go(shared, shared) == 0\n");
-    let owner = function_index(&program, "go");
-    let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
-    let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
-    let registry = 0;
-    assert_ne!(program.store.extra[slot], registry);
+}}\nassert go(shared, shared) == 0\n"));
+        let owner = function_index(&program, "go");
+        let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
+        let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
+        let registry = 0;
+        assert_ne!(program.store.extra[slot], registry);
+        let mut forged = program.clone();
+        forged.store.extra[slot] = registry;
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED, "{name}");
+    }
+}
+
+#[test]
+fn a_pipeline_input_cannot_prove_the_slot_its_own_result_declares() {
+    let program = checked_program("own-slot-input.xsh", "pure identity(value) { value }\n\
+for k in [0, 1] { let m = k |> identity(_); print f\"{m + 1}\" }\n");
+    FullVerifier::verify(&program).unwrap();
+    let driver = (0..program.store.driver_steps.len())
+        .map(|step| program.store.driver_instruction_range(step).unwrap())
+        .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtFor))
+        .expect("the loop is a driver step");
+    let words = |tag| driver.clone().filter(|&site| program.store.tags[site] == tag)
+        .map(|site| program.store.data[site].range().bounds(program.store.extra.len()).unwrap().start).collect::<Vec<_>>();
+    let item = program.store.extra[words(FullTag::StmtFor)[0]];
+    let own = program.store.extra[words(FullTag::StmtLet)[0]];
+    let reads = words(FullTag::ExprParam).into_iter().filter(|&word| program.store.extra[word] == item).collect::<Vec<_>>();
+    let [input] = reads.as_slice() else { panic!("the pipeline reads the loop item once: {reads:?}") };
     let mut forged = program.clone();
-    forged.store.extra[slot] = registry;
-    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+    forged.store.in_place.take();
+    forged.store.extra[*input] = own;
+    assert_eq!(refusal(&forged), "local slot type depends on its own initializer");
 }

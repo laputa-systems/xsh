@@ -42,6 +42,13 @@ on USR1 [io] { print f"hook {captured}"; captured = 77; print f"hook changed {ca
 captured = 2
 """
 
+# BusyBox date prints whole seconds for %6N, which cannot order the signal.
+proc can_time_the_overlap() -> Bool {
+  guard system.uname()?.sysname == "Linux" else { return false }
+  let microseconds = run.text date "+%6N"
+  microseconds.trim().byte_len() == 6
+}
+
 proc expect_overlap(ctx: TestContext, source: Str, status: Int, stdout: Str, name: Str, declined = false) {
   let receipt = test.temp_path(ctx, name: f"{name}.receipt")
   let trace = test.temp_path(ctx, name: f"{name}.trace")
@@ -95,16 +102,16 @@ proc expect_overlap(ctx: TestContext, source: Str, status: Int, stdout: Str, nam
 }
 
 test test_signal_before_materialized_map_fault_owns_outcome { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   expect_overlap(ctx, "on USR1 [io] { print \"hook\"; exit 7 }\n" + BODY, 7, "hook\n", "map-signal")
 }
 
 test test_signal_exit_zero_before_map_fault_preserves_root_cleanup_policy { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   let prefix = "errdefer { print \"root errdefer\" }\ndefer { print \"root defer\" }\non USR1 [io] { print \"hook\"; exit 0 }\n"
@@ -147,8 +154,8 @@ proc expect_early_capture(ctx: TestContext, prefix: Str, status: Int, stdout: St
 }
 
 test test_materialized_map_signal_preserves_captured_int_snapshot_and_live_defer { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   let stdout = "hook 1\nhook changed 77\ndefer 2\n"
@@ -157,8 +164,8 @@ test test_materialized_map_signal_preserves_captured_int_snapshot_and_live_defer
 }
 
 test test_materialized_map_signal_exit_zero_preserves_captured_int_cleanup { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   let stdout = "hook 1\nhook changed 77\ndefer 2\nerrdefer 2\n"
@@ -179,8 +186,8 @@ print value.len()
 }
 
 test test_materialized_map_signal_declines_non_int_captured_root { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   let prefix = r"""var captured: Str = "1"
@@ -192,8 +199,8 @@ captured = "2"
 }
 
 test test_materialized_map_signal_declines_multiple_captured_int_slots { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("overlap receipt uses Linux procfs CPU progress")
+  guard can_time_the_overlap() else {
+    test.skip("needs Linux procfs CPU progress and a date that prints microseconds")
     return
   }
   let prefix = r"""var captured: Int = 1

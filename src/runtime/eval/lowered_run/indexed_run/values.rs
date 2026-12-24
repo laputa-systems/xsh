@@ -320,6 +320,9 @@ impl Evaluator {
         values: Vec<LoweredValue>,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        if plan.receiver == Some(crate::modules::MethodReceiver::ProcessHandle) {
+            return self.eval_indexed_method_dispatch(receiver, &plan.name, values, span);
+        }
         if self.profile.is_some() && !self.trace_enabled {
             let kind = crate::runtime::eval::SiteKind::named_method(&plan.name);
             self.profile_enter(kind, None, Some(span));

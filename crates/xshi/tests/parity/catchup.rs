@@ -985,7 +985,9 @@ parity!(
 
 parity!(
     moves_and_copies_enter_a_final_symlink_to_a_directory,
+    // BusyBox `ls` colors its terminal output unless `LS_COLORS` is empty.
     Fixture::new()
+        .env("LS_COLORS", "")
         .dir("real")
         .file("moved", "moved\n")
         .file("copied", "copied\n")

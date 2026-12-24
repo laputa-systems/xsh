@@ -67,6 +67,7 @@ pub(crate) mod runner;
 pub(crate) mod runtime;
 #[cfg(target_os = "macos")]
 mod inherited_descriptors;
+mod script_descriptors;
 mod startup_stdio;
 /// Tooling-only runtime allocation accounting used by `xsht runtime-stats`.
 pub mod runtime_stats;

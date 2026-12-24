@@ -374,6 +374,144 @@ fn a_static_module_argument_needs_the_contract_its_parameter_declares() {
 }
 
 #[test]
+fn a_static_module_reached_through_a_receiver_needs_the_contract_it_declares() {
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text() -> C { plugin }\npure count() -> D { other }\npure texts() -> List[C] { [plugin] }\npure counts() -> List[D] { [plugin] }\npure idle() -> C { plugin }\npure loose() -> Any { 1 }\nassert text().value(\"note\", 41) == 41\nassert count().value(7, 42) == 42\nassert texts()[0].value(\"note\", 41) == 41\nassert counts()[0].value(7, 42) == 42\n",
+        &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 5);
+    let refusal = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).err().map_or_else(|| "verified".to_string(), |error| error.message.to_string())
+    };
+    let position = |name: &str| program.store.functions.iter()
+        .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+    let plan = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        program.store.value_materializations.iter().position(|plan| owner.contains(&(plan.instruction as usize))).unwrap()
+    };
+    let leaf = |plan: usize| {
+        let root = program.store.materialization_nodes[program.store.value_materializations[plan].root as usize];
+        let edge = root.children.bounds(program.store.materialization_edges.len()).unwrap().start;
+        program.store.materialization_nodes[program.store.materialization_edges[edge].node as usize].leaf as usize
+    };
+    let refusals = [
+        refusal(&|forged| {
+            let relationship = program.store.materialization_leaves[leaf(plan("count"))].relationship;
+            forged.store.materialization_leaves[leaf(plan("text"))].relationship = relationship;
+        }),
+        refusal(&|forged| {
+            let (first, second) = (plan("text"), plan("count"));
+            let plans = &mut forged.store.value_materializations;
+            (plans[first].destination, plans[second].destination) = (plans[second].destination, plans[first].destination);
+        }),
+        refusal(&|forged| {
+            let (first, second) = (plan("texts"), plan("counts"));
+            let plans = &mut forged.store.value_materializations;
+            (plans[first].instruction, plans[second].instruction) = (plans[second].instruction, plans[first].instruction);
+            plans.swap(first, second);
+        }),
+        refusal(&|forged| forged.store.functions[position("text")].contract = program.store.functions[position("count")].contract),
+        refusal(&|forged| {
+            let loose = program.store.functions[position("loose")];
+            let idle = &mut forged.store.functions[position("idle")];
+            (idle.contract, idle.checked_return_type) = (loose.contract, loose.checked_return_type);
+        }),
+    ];
+    assert_eq!(refusals, [
+        "value materialization has incomplete or inconsistent owned evidence",
+        "callable reference disagrees with its actual scheme instance",
+        "ground producer value disagrees with its checked contract",
+        "checked return type disagrees with the function signature",
+        "value materialization has incomplete or inconsistent owned evidence",
+    ]);
+}
+
+#[test]
+fn an_unread_receiver_still_checks_the_static_module_it_declares() {
+    let mut program = module_graph_fixture(
+        "use plugin\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text() -> Int { let held: List[C] = [plugin]\n 1 }\npure count() -> Int { let held: List[D] = [plugin]\n 2 }\npure texts(m: List[C] = [plugin]) -> Int { 3 }\npure counts(m: List[D] = [plugin]) -> Int { 4 }\npure loose(m: Any = 1) -> Int { 5 }\nassert text() + count() + texts() + counts() + loose() == 15\n",
+        &[("plugin", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 4);
+    let refusal = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).err().map_or_else(|| "verified".to_string(), |error| error.message.to_string())
+    };
+    let position = |name: &str| program.store.functions.iter()
+        .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+    let plan = |name: &str| {
+        let owner = program.store.function_instruction_range(position(name)).unwrap();
+        program.store.value_materializations.iter().position(|plan| owner.contains(&(plan.instruction as usize))).unwrap()
+    };
+    let exchange = |first: &str, second: &str| {
+        let (first, second) = (plan(first), plan(second));
+        refusal(&|forged| {
+            let plans = &mut forged.store.value_materializations;
+            (plans[first].instruction, plans[second].instruction) = (plans[second].instruction, plans[first].instruction);
+            plans.swap(first, second);
+        })
+    };
+    let redeclare = |from: &str| refusal(&|forged| {
+        forged.store.functions[position("texts")].contract = program.store.functions[position(from)].contract;
+    });
+    let disagrees = "ground producer value disagrees with its checked contract";
+    assert_eq!([exchange("text", "count"), exchange("texts", "counts"), redeclare("counts")], [disagrees; 3]);
+    assert_eq!(redeclare("loose"), "value materialization has incomplete or inconsistent owned evidence");
+}
+
+#[test]
+fn a_static_module_bound_in_a_function_needs_the_contract_its_binding_declares() {
+    let mut program = module_graph_fixture(
+        "use plugin\nuse other\ntype C = module { export pure value(payload: Str, number: Int) -> Int }\ntype D = module { export pure value(payload: Int, number: Int) -> Int }\npure text() -> Int { let m: C = plugin\n m.value(\"note\", 41) }\nproc count() -> Int { let m: D = other\n m.value(7, 42) }\nassert text() == 41\nassert count() == 42\n",
+        &[("plugin", STATIC_CONTRACT_MODULE), ("other", STATIC_CONTRACT_MODULE)],
+    );
+    program.store.in_place.take();
+    FullVerifier::verify(&program).unwrap();
+    execute_both_routes(program.clone());
+    assert_eq!(program.store.value_materializations.len(), 2);
+    let forge = |change: &dyn Fn(&mut FullProgram)| {
+        let mut forged = program.clone();
+        change(&mut forged);
+        FullVerifier::verify(&forged).unwrap_err().message.clone()
+    };
+    let evidence = "value materialization has incomplete or inconsistent owned evidence";
+    assert_eq!(forge(&|forged| {
+        let [first, second] = forged.store.materialization_leaves.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.relationship, &mut second.relationship);
+    }), evidence);
+    assert_eq!(forge(&|forged| {
+        let [first, second] = forged.store.value_materializations.as_mut_slice() else { unreachable!() };
+        std::mem::swap(&mut first.destination, &mut second.destination);
+    }), evidence);
+    let words = |name: &str, tag: FullTag| {
+        let owner = program.store.functions.iter()
+            .position(|function| program.store.string(function.name).is_ok_and(|found| found == name)).unwrap();
+        let instruction = program.store.function_instruction_range(owner).unwrap().find(|&instruction| {
+            program.store.tags[instruction] == tag && (tag != FullTag::ExprCheckedValue
+                || matches!(field_view(&program, instruction), schema::ExprView::CheckedValue { check: ValueCheckView::Ground(_), .. }))
+        }).unwrap();
+        program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap()
+    };
+    let retype = |forged: &mut FullProgram, tag: FullTag, start: usize| {
+        let (text, count) = (words("text", tag), words("count", tag));
+        assert_eq!(text.len(), count.len());
+        assert_ne!(program.store.extra[text.clone()][start..], program.store.extra[count.clone()][start..]);
+        forged.store.extra[text.start + start..text.end].copy_from_slice(&program.store.extra[count.start + start..count.end]);
+    };
+    assert_eq!(forge(&|forged| retype(forged, FullTag::StmtLet, 2)), "local slot type fact disagrees with its declaration annotation");
+    assert_eq!(forge(&|forged| retype(forged, FullTag::ExprCheckedValue, 1)), "ground producer value disagrees with its checked contract");
+}
+
+#[test]
 fn a_named_argument_call_through_a_record_field_authenticates_the_stored_generic() {
     let mut program = module_graph_fixture(
         "pure first(a, b) { a }\npure second(a, b) { b }\nlet r = {pick: first}\nlet spare = second\nassert r.pick(5, b: 2) == 5\nassert r.pick(\"x\", b: 2) == \"x\"\n",

@@ -24,12 +24,6 @@ proc fixed_by(file: Path, rule: Str) [fs, process, env, error] -> Result[Str] {
   file.read_text()
 }
 
-# Requires `file` to be laid out as `xsht fmt` lays it out.
-proc assert_formatted(file: Path) [process, env, error] {
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
-}
-
 # A loop over `items` whose body is `body`, after declarations the bodies read.
 pure accumulation_loop(body: Str) -> Str {
   "let items: List[Str] = []\nlet skipped = false\nvar names: List[Str] = []\nfor item in items {\n" + body + "}\n"
@@ -53,7 +47,6 @@ for item in items {
 let items: List[Item] = []
 var names: List[Str] = [item["name"] for item in items]
 """
-  assert_formatted(file)
 }
 
 test test_guarded_accumulation_loop_becomes_a_guarded_list_comprehension { |ctx|
@@ -70,7 +63,6 @@ for item in items {
   let reported = reported_by(file, "lint.prefer-list-comp", source)?
   assert "warn[lint.prefer-list-comp]" in reported, reported
   assert fixed_by(file, "lint.prefer-list-comp")? == "let items: List[Str] = []\nvar names: List[Str] = [item.trim() for item in items if item != \"\"]\n"
-  assert_formatted(file)
 }
 
 test test_branching_list_accumulation_loop_is_not_rewritten { |ctx|
@@ -141,7 +133,6 @@ test test_leading_continue_guards_become_comprehension_filters { |ctx|
     assert "warn[lint.prefer-list-comp]" in reported, f"{source}{reported}"
     let fixed = fixed_by(file, "lint.prefer-list-comp")?
     assert fixed == "let items: List[Str] = []\nlet skipped = false\n" + case.comprehension, case.body
-    assert_formatted(file)
   }
 }
 
@@ -179,7 +170,6 @@ for bucket in buckets {
   let reported = reported_by(file, "lint.prefer-map-comp", source)?
   assert "warn[lint.prefer-map-comp]" in reported, reported
   assert fixed_by(file, "lint.prefer-map-comp")? == "let buckets = [{key: \"pkg\", items: [\"one\"]}]\nvar by_key: Map[List[Str]] = {bucket.key: bucket.items for bucket in buckets}\n"
-  assert_formatted(file)
 }
 
 test test_map_empty_becomes_an_empty_map_literal { |ctx|
@@ -188,7 +178,6 @@ test test_map_empty_becomes_an_empty_map_literal { |ctx|
   let reported = reported_by(file, "lint.prefer-empty-map-literal", "let counts: Map[Int] = map.empty()\n")?
   assert "warn[lint.prefer-empty-map-literal]" in reported, reported
   assert fixed_by(file, "lint.prefer-empty-map-literal")? == "let counts: Map[Int] = {}\n"
-  assert_formatted(file)
 }
 
 test test_stream_producer_is_suggested_for_a_lazily_consumed_list_accumulator { |ctx|
@@ -245,7 +234,6 @@ test test_join_with_an_empty_separator_becomes_string_concatenation { |ctx|
   let reported = reported_by(file, "lint.prefer-string-concat", "let x = [\"a\", \"b\"].join(\"\")\n")?
   assert "warn[lint.prefer-string-concat]" in reported, reported
   assert fixed_by(file, "lint.prefer-string-concat")? == "let x = \"a\" + \"b\"\n"
-  assert_formatted(file)
 }
 
 

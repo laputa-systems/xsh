@@ -121,17 +121,6 @@ test test_examples_have_timed_trace_output { |ctx|
   }
 }
 
-test test_example_corpus_is_formatted { |ctx|
-  let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
-  cd (ctx.file.parent().parent().parent()) {
-    let paths = catalog() |> map .path |> collect()
-    let output = run.capture --bytes $xsht fmt --check @paths
-    assert output.status.exited_with(0), output.stderr.utf8() ?? output.stderr.base64()
-    assert output.stdout == b""
-    assert output.stderr == b""
-  }
-}
-
 test test_example_corpus_lints_without_warnings { |ctx|
   let xsht = fp"{ctx.xsh_bin.parent()}/xsht"
   cd (ctx.file.parent().parent().parent()) {

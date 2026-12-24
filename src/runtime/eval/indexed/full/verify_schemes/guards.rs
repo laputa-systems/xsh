@@ -459,27 +459,46 @@ pub(super) fn verify_ground_bindings(
                 evidence.extend(owner, &active, local)?;
             }
         }
-        if let (Some(id), Some(evidence)) = (parent_id, local_evidence.as_ref()) {
-            let bindings = &census.scope(id)?.bindings;
-            if !bindings.types.clone().all(|binder| evidence.types.contains(&binder)) || !bindings.rows.clone().all(|binder| evidence.rows.contains(&binder)) {
-                return Err(IrVerifyError::new("guard local substitution has no independently checked input evidence"));
-            }
-        }
         let children = census.children.get(&parent_id).map(Vec::as_slice).unwrap_or(&[]);
         let bindings = super::bounded(arguments.guard_bindings, &store.call_guard_bindings, "guard binding range is invalid")?;
         if children.len() != bindings.len() { return Err(IrVerifyError::new("guard call bindings are incomplete")); }
         for (&id, binding) in children.iter().zip(bindings) {
             let metadata = census.scope(id)?.metadata;
             let local = verify_ground_slot(store, root, scope, id, metadata, *binding, Arc::clone(&parent), type_coverage, row_coverage, field_coverage, budget)?;
-            if let Some(output) = metadata.output && owner == original_owner && parent_id.is_none() {
-                let (types, rows) = super::scheme_type_binders(store, output.outward, budget)?;
-                computed.types.extend(types);
-                computed.rows.extend(rows);
+            if let Some(output) = metadata.output {
+                if owner == original_owner && parent_id.is_none() {
+                    let (types, rows) = super::scheme_type_binders(store, output.outward, budget)?;
+                    computed.types.extend(types);
+                    computed.rows.extend(rows);
+                } else if let Some(evidence) = local_evidence.as_mut() {
+                    extend_nested_output_evidence(store, output, evidence, budget)?;
+                }
             }
             if let Some((arguments, local, evidence)) = local { pending.push((owner, Some(id), arguments, local, Some(evidence))); }
         }
+        if let (Some(id), Some(evidence)) = (parent_id, local_evidence.as_ref()) {
+            let bindings = &census.scope(id)?.bindings;
+            if !bindings.types.clone().all(|binder| evidence.types.contains(&binder)) || !bindings.rows.clone().all(|binder| evidence.rows.contains(&binder)) {
+                return Err(IrVerifyError::new("guard local substitution has no independently checked input evidence"));
+            }
+        }
     }
     Ok(computed)
+}
+
+/// A nested guarded output determines the binders of its outward type, because
+/// that type was compared with the branches the source selects. A binder that a
+/// branch type also names is not determined by the comparison.
+pub(super) fn extend_nested_output_evidence(
+    store: &super::FullStore, output: super::super::guard_schemes::FullGuardOutput,
+    evidence: &mut super::SchemeBinderEvidence, budget: &mut super::SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    let (outward_types, outward_rows) = super::scheme_type_binders(store, output.outward, budget)?;
+    let (present_types, present_rows) = super::scheme_type_binders(store, output.present, budget)?;
+    let (absent_types, absent_rows) = super::scheme_type_binders(store, output.absent, budget)?;
+    evidence.types.extend(outward_types.into_iter().filter(|binder| !present_types.contains(binder) && !absent_types.contains(binder)));
+    evidence.rows.extend(outward_rows.into_iter().filter(|binder| !present_rows.contains(binder) && !absent_rows.contains(binder)));
+    Ok(())
 }
 
 fn verify_ground_slot(

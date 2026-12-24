@@ -34,8 +34,6 @@ proc assert_annotations_removed(file: Path, source: Str, expected: Str, count: I
 
   assert fixed_by(file, rule, source)? == expected, source
   assert_checks(file)
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
   let again = lint(file, ["--only", rule])?
   assert again.status.exited_with(0), again.stderr
 }

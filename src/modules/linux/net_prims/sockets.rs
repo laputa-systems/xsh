@@ -4,13 +4,13 @@ use super::address::SockAddr;
 use super::{Args, constant, ok, record};
 use crate::modules::RuntimeOp;
 use crate::runtime::value::{RuntimeError, Value};
-use rustix::fd::{BorrowedFd, IntoRawFd};
+use rustix::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd};
 use rustix::io::Errno;
 use rustix::net::sockopt::{self, Timeout};
 use rustix::net::{
     self, AddressFamily, Protocol, RecvFlags, SendFlags, Shutdown, SocketFlags, SocketType,
 };
-use std::io;
+use std::io::{self, IoSlice};
 use std::mem::{MaybeUninit, size_of};
 use std::num::NonZeroU32;
 use std::time::Duration;
@@ -21,6 +21,7 @@ const MAX_RECEIVE: i64 = 64 * 1024 * 1024;
 /// descriptors (1012 bytes), and credentials, TTL, TOS, and IP_RECVERR fit
 /// beside it.
 const CONTROL_BYTES: usize = 4096;
+const MAX_RIGHTS: usize = 253;
 const SOL_SOCKET: i32 = 1;
 const SCM_RIGHTS: i32 = 1;
 /// Largest option value the byte forms of setsockopt and getsockopt move.
@@ -116,7 +117,7 @@ fn accept(args: &Args<'_>) -> Result<Value, RuntimeError> {
 }
 
 fn sendto(args: &Args<'_>) -> Result<Value, RuntimeError> {
-    let fd = borrow(args.fd(0)?);
+    let fd = args.fd(0)?;
     let data = args.bytes(1)?;
     let address = match args.get(2) {
         Some(_) => Some(SockAddr::from_value(args, 2)?),
@@ -126,6 +127,24 @@ fn sendto(args: &Args<'_>) -> Result<Value, RuntimeError> {
     // NOSIGNAL: a vanished peer is an EPIPE the script handles, not a signal
     // that ends the process.
     let flags = SendFlags::from_bits_retain(flags) | SendFlags::NOSIGNAL;
+    let credentials = args.bool_or(5, false)?;
+    let rights: &[Value] = match args.get(4) {
+        None => &[],
+        Some(Value::List(values)) if values.len() <= MAX_RIGHTS => values,
+        Some(Value::List(_)) => return Err(args.invalid(format!("rights must carry at most {MAX_RIGHTS} descriptors"))),
+        Some(other) => return Err(args.type_error("List[Int]", other)),
+    };
+    if credentials || !rights.is_empty() {
+        let descriptors = rights.iter().map(|value| match value {
+            Value::Int(number) => libc::c_int::try_from(*number).ok().filter(|fd| *fd >= 0)
+                .ok_or_else(|| args.invalid("rights must contain non-negative descriptor numbers")),
+            other => Err(args.type_error("Int", other)),
+        }).collect::<Result<Vec<_>, _>>()?;
+        let sent = send_control(fd, data, address.as_ref(), flags, &descriptors, credentials)
+            .map_err(|error| args.errno(error))?;
+        return ok(Value::Int(sent as i64));
+    }
+    let fd = borrow(fd);
     loop {
         let sent = match &address {
             Some(address) => net::sendto(fd, data, flags, address),
@@ -135,6 +154,57 @@ fn sendto(args: &Args<'_>) -> Result<Value, RuntimeError> {
             Ok(sent) => return ok(Value::Int(sent as i64)),
             Err(Errno::INTR) => {}
             Err(error) => return Err(args.os(error)),
+        }
+    }
+}
+
+// Own a temporary duplicate before borrowing it. None of the duplicates
+// may fill a closed number from the input list: that would make a later
+// input resolve to this call's private descriptor instead of yielding EBADF.
+fn pin_control_fd(fd: libc::c_int, original_socket: libc::c_int, originals: &[libc::c_int]) -> io::Result<OwnedFd> {
+    let pinned = crate::script_descriptors::duplicate(fd, 0)?;
+    let number = pinned.as_raw_fd();
+    if number == original_socket || originals.contains(&number) {
+        return Err(Errno::BADF.into());
+    }
+    Ok(pinned)
+}
+
+fn send_control(
+    socket: libc::c_int,
+    data: &[u8],
+    address: Option<&SockAddr>,
+    flags: SendFlags,
+    originals: &[libc::c_int],
+    credentials: bool,
+) -> io::Result<usize> {
+    let pinned_socket = pin_control_fd(socket, socket, originals)?;
+    if sockopt::socket_domain(&pinned_socket)? != AddressFamily::UNIX {
+        return Err(Errno::AFNOSUPPORT.into());
+    }
+    let holders = originals.iter().map(|&fd| pin_control_fd(fd, socket, originals))
+        .collect::<Result<Vec<_>, _>>()?;
+    let borrowed = holders.iter().map(AsFd::as_fd).collect::<Vec<_>>();
+    let mut storage = [MaybeUninit::uninit(); CONTROL_BYTES];
+    let mut control = net::SendAncillaryBuffer::new(&mut storage);
+    if !borrowed.is_empty() && !control.push(net::SendAncillaryMessage::ScmRights(&borrowed)) {
+        return Err(Errno::INVAL.into());
+    }
+    if credentials {
+        use rustix::process::{getgid, getpid, getuid};
+        let identity = net::UCred { pid: getpid(), uid: getuid(), gid: getgid() };
+        if !control.push(net::SendAncillaryMessage::ScmCredentials(identity)) {
+            return Err(Errno::INVAL.into());
+        }
+    }
+    let iov = [IoSlice::new(data)];
+    loop {
+        let result = match address {
+            Some(address) => net::sendmsg_addr(&pinned_socket, address, &iov, &mut control, flags),
+            None => net::sendmsg(&pinned_socket, &iov, &mut control, flags),
+        };
+        if !matches!(result, Err(Errno::INTR)) {
+            return result.map_err(io::Error::from);
         }
     }
 }
@@ -454,6 +524,40 @@ mod tests {
         let mut closed = Vec::new();
         let counted = close_rights(buffer, |descriptor| closed.push(descriptor));
         (counted, closed)
+    }
+
+    #[test]
+    fn typed_datagram_pair_sends_rights_and_real_credentials() {
+        use std::io::IoSliceMut;
+        let (receiver, sender) = net::socketpair(AddressFamily::UNIX, SocketType::DGRAM,
+            SocketFlags::CLOEXEC | SocketFlags::NONBLOCK, None).unwrap();
+        sockopt::set_socket_passcred(&receiver, true).unwrap();
+        let file = std::fs::File::open("/dev/null").unwrap();
+        assert_eq!(send_control(sender.as_raw_fd(), b"owned", None, SendFlags::NOSIGNAL,
+            &[file.as_raw_fd()], true).unwrap(), 5);
+        let mut bytes = [0; 5];
+        let mut buffer = [MaybeUninit::uninit(); CONTROL_BYTES];
+        let mut incoming = net::RecvAncillaryBuffer::new(&mut buffer);
+        let received = net::recvmsg(receiver, &mut [IoSliceMut::new(&mut bytes)],
+            &mut incoming, RecvFlags::CMSG_CLOEXEC).unwrap();
+        assert_eq!(received.bytes, 5);
+        assert_eq!(&bytes, b"owned");
+        let mut rights = 0;
+        let mut credentials = 0;
+        for message in incoming.drain() {
+            match message {
+                net::RecvAncillaryMessage::ScmRights(fds) => { rights += fds.count(); }
+                net::RecvAncillaryMessage::ScmCredentials(identity) => {
+                    assert_eq!(identity.pid, rustix::process::getpid());
+                    assert_eq!(identity.uid, rustix::process::getuid());
+                    assert_eq!(identity.gid, rustix::process::getgid());
+                    credentials += 1;
+                }
+                _ => {}
+            }
+        }
+        assert_eq!((rights, credentials), (1, 1));
+        assert!(file.metadata().is_ok());
     }
 
     #[test]

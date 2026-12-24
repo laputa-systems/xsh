@@ -1590,12 +1590,10 @@ A dynamic module hit parses the source for its
 exported names, export forms and implicit `pure` effects. It derives each
 exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
-A hit without a bound tail runs the checker. It is a miss unless each exported
+A hit whose interface does not bind runs the checker. It is a miss unless each exported
 function's checked signature equals the verified one, or the function is
 generic; the verified program checks each generic instance when it is bound.
-The image tail carries only facts the verified program cannot express: tag
-variants and error families, which bind by order only, because execution never
-reads them. A bound hit derives each ground function's checked contract and
+A bound hit derives each ground function's checked contract and
 each exported qualified scheme from the verified signature and schemas and the
 parsed definition, through the checker's own declaration and generalization
 steps. Every function in the image must be a top-level definition of the

@@ -237,8 +237,8 @@ showed these differences from Python's `re` and `json`:
   timeout. Compare structured output, relevant text, statuses, and resulting
   state. Normalize only genuinely variable fields, and test deterministic
   IDs with frozen inputs rather than ignoring them everywhere.
-- Run the native tests again after `xsht lint --fix`. A plain `--fix` also
-  reformats the file, so use `--fix --only RULES` and fix the rest by hand.
+- Run the native tests again after `xsht lint --fix`. Use `--fix --only RULES`
+  and fix the rest by hand.
   In P6 two of its fixes broke the checker: an `f` prefix added to the Git
   revision `"^{commit}"` changed its meaning (XSH-396), and a dropped
   `?? 0` made the build fail (XSH-427). `xsht check` found only the second;
@@ -344,8 +344,6 @@ outputs are committed, so the test is `git diff --exit-code` after a run.
   the pinned tool, so say which outputs were not checked against it. Results
   that depend on the clock or on an unseeded random source differ between any
   two runs.
-- **`xsht lint --fix` also formats the files that it fixes.** Review the
-  result as a format change and run the generators again after it.
 
 ## Port test fixtures and keepers
 
@@ -387,9 +385,9 @@ the pinned test image, the util-linux ones inside private namespaces.
   `ul.start_keeper` does, while some keepers stay Python.
 - **Keep what must stay narrow.** When one scenario needs a host call that XSH
   lacks, move the others to XSH and leave the Python with that scenario only,
-  naming its ticket: `syslog_sender.py` now only passes descriptors
-  (XSH-406). `net.listen` and `net.udp_bind` are IP sockets: they replace a
-  Python TCP or UDP peer, not a Unix socket that carries descriptors.
+  naming its ticket. `net.listen` and `net.udp_bind` are IP sockets: they
+  replace a Python TCP or UDP peer. For a Unix socket that carries descriptors,
+  use `linux.socket` and `linux.sendto` with `rights:`.
   `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
   `tls_connect` starts TLS on a connection that a protocol opened in the clear.
   `http2_client` and `http2_server` then speak HTTP/2 on it, for streaming and gRPC.

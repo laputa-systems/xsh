@@ -565,7 +565,7 @@ fn block_string_concatenation_fix_retains_dynamic_interpolation_comments_crlf_an
         ),
         (
             "let value = \"\"\"\n  first\n  \"\"\" + \"second\" + \"\\n\"\n",
-            Some("let value = \"\"\"\n  \n    first\n    second\n  \n  \"\"\"\n"),
+            Some("let value = \"\"\"\n\n    first\n    second\n\n  \"\"\"\n"),
         ),
     ] {
         let parsed = parse_lint_source(source);

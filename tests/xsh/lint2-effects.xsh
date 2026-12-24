@@ -331,60 +331,41 @@ test test_try_result_match_follows_only_a_single_immutable_use { |ctx|
   }
 }
 
-test test_try_result_match_advises_on_outer_error_tests { |ctx|
+test test_try_result_pattern_tests_report_the_unread_inner_result { |ctx|
   let code = "lint.try-result-match"
-  let setup = """proc failing() [error] -> Result[Int] { fail "fixture" }
+  let setup = """proc failing() -> Result[Int] { Err(error.failure("bad")) }
+proc sync() { failing()? }
 """
-  let binding = "let attempt = try { failing() }\n"
-  let dispatch = """if let Err(problem) = attempt {
-  print $problem.message
-} else {
-  print "outer-success"
-}
-"""
-  let source = setup + binding + dispatch
-  let candidate = script(ctx, source)?
-  let checked = lint(candidate, ["--only", code])?
-  assert checked.status.exited_with(0), checked.stderr
-  assert "this test checks the outer Result, not the call's returned Result" in checked.stderr
-  assert "a returned Err is kept inside Ok" in checked.stderr
-  assert "test the call directly, or add `?`" in checked.stderr
-  assert findings(candidate, code)? == 1
-  assert fixed(candidate, code)? == source
-  let before = run.capture --text "xsh" $candidate
-  assert before.status.exited_with(0), before.stderr
-  assert before.stdout == "outer-success\n"
-
-  for corrected in [
-    binding.replace("try { failing() }", with: "failing()"),
-    binding.replace("failing() }", with: "failing()? }"),
+  for source in [
+    "if let Err(failure) = try { failing() } { print \${failure.message} }\n",
+    "if let Err(failure) = try { sync() } { print \${failure.message} }\n",
+    "if try { failing() } is Err(_) { print lost }\n",
+    "if ! (try { failing() } is Ok(_)) { print lost }\n",
+    "let lost = try { failing() } is Err(_)\nprint \$lost\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost }\n",
+    "let outcome = try { failing() }\nif let Err(failure) = outcome { print \${failure.message} }\n",
+    "let outcome = try { failing() }\nassert outcome is Err(_)\n",
   ] {
-    let path = script(ctx, setup + corrected + dispatch)?
-    assert findings(path, code)? == 0
-    let after = run.capture --text "xsh" $path
-    assert after.status.exited_with(0), after.stderr
-    assert after.stdout == "fixture\n"
+    let candidate = script(ctx, setup + source)?
+    let checked = lint(candidate, ["--only", code])?
+    assert checked.status.exited_with(0), checked.stderr
+    assert findings(candidate, code)? == 1, source + checked.stderr
+    assert "a returned Err reaches this test inside Ok" in checked.stderr, checked.stderr
+    assert "add `?` to the call inside `try`" in checked.stderr, checked.stderr
+    let repaired = script(ctx, setup + source.replace("failing() }", with: "failing()? }").replace("sync() }", with: "sync()? }"))?
+    assert findings(repaired, code)? == 0, source
   }
 
-  for suspicious in [
-    dispatch.replace("attempt", with: "try { failing() }"),
-    binding + "assert attempt is Err(_)\n",
-    binding + "if attempt is Err(_) { print \"error\" }\n",
+  for source in [
+    "if let Ok(Err(failure)) = try { failing() } { print \${failure.message} }\n",
+    "if let Ok(inner) = try { failing() } { assert inner is Err(_) }\n",
+    "if let Err(failure) = failing() { print \${failure.message} }\n",
+    "if let Err(failure) = try { Ok(1) } { print \${failure.message} }\n",
+    "if let Err(failure) = try { 1 } { print \${failure.message} }\n",
+    "let _ = try { failing() }\n",
+    "let outcome = try { failing() }\nif outcome is Err(_) { print lost } else if outcome is Ok(Err(_)) { print kept }\n",
+    "let outcome = try { failing() }\nif outcome is Ok(_) { assert outcome? is Err(_) }\n",
   ] {
-    assert findings(script(ctx, setup + suspicious)?, code)? == 1
-  }
-  for intentional in [
-    binding.replace("let ", with: "var ") + dispatch,
-    binding.replace("attempt =", with: "attempt: Result[Result[Int]] =") + dispatch,
-    binding + dispatch + "assert attempt is Ok(Err(_))\n",
-    binding + dispatch + "let saved = {attempt}\nassert saved.attempt is Ok(Err(_))\n",
-    binding + "assert attempt is Ok(Err(_))\n",
-    binding + "match attempt { Ok(inner) => assert inner is Err(_); Err(_) => () }\n",
-    binding.replace("failing() }", with: "let _ = failing()?; failing() }") + dispatch,
-    binding + "if let Err(problem) = attempt { print $problem.message } else if true { print \"other\" }\n",
-    binding + "{ let attempt = failing(); " + dispatch + "}\n",
-    "if let Err(problem) = try { Ok(1) } { print $problem.message }\n",
-  ] {
-    assert findings(script(ctx, setup + intentional)?, code)? == 0, intentional
+    assert findings(script(ctx, setup + source)?, code)? == 0, source
   }
 }

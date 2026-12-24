@@ -1738,7 +1738,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "sendto") => Some((
             "Sends one datagram or stream chunk, optionally to an address.",
-            "Returns the byte count sent. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. Interruption is retried.",
+            "Returns the byte count sent. For Unix sockets, rights borrows up to 253 open descriptors without closing them, and credentials sends the calling process’s real pid, uid, and gid. No raw control messages are accepted. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. Interruption is retried.",
             &["linux", "network", "socket"],
         )),
         ("linux", "recvfrom") => Some((
@@ -3165,7 +3165,7 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Http2Connection", "pause") => Some((
             "Holds back a stream's events, or lets them come again with paused: false.",
-            "The peer can then send at most the 256 KiB the stream may hold. Those bytes count against the connection's 1 MiB: four paused streams that are full stop every other stream of the connection from receiving until one goes on or is reset. A Reset still arrives.",
+            "The peer can then send at most the 256 KiB the stream may hold. Those bytes count against the connection's 1 MiB: four paused streams that are full stop every other stream of the connection from receiving until one goes on or is reset. A Reset or Writable still arrives.",
             &["net", "http2", "flow-control", "backpressure"],
         )),
         ("Http2Connection", "finish") => Some((

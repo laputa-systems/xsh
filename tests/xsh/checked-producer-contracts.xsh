@@ -198,3 +198,106 @@ test test_equality_of_different_item_types_is_still_refused { |ctx|
   assert output.status == 2
   assert "expected List[Int], found List[Str]" in output.stderr, output.stderr
 }
+
+test test_filesystem_children_stream_inside_a_captured_block { |ctx|
+  let data = test.temp_dir(ctx, name: "captured-children")?
+  fp"{data}/a.txt".write("one")
+  for source in [
+    r"""let found = try {
+  var count = 0
+  for entry in fs.children(p"DATA")? { count += entry.name.byte_len() }
+  count
+}?
+print $found
+""",
+    r"""let found = try {
+  let entries = fs.children(p"DATA")?
+  var count = 0
+  for entry in entries { count += entry.name.byte_len() }
+  count
+}?
+print $found
+""",
+    r"""let found = try { fs.children(p"DATA")? |> map { .name.byte_len() } |> sum() }?
+print $found
+""",
+    r"""proc size() [fs, error] -> Result[Int] {
+  try {
+    var count = 0
+    for entry in fs.children(p"DATA")? { count += entry.name.byte_len() }
+    count
+  }
+}
+print ${size()?}
+""",
+  ] {
+    let output = test.run_script(ctx, source.replace("DATA", with: f"{data}"))?
+    assert output.status == 0, source + output.stderr
+    assert output.stdout == "5\n", source + output.stdout
+  }
+}
+
+test test_top_level_collected_items_reach_stream_calls { |ctx|
+  let data = test.temp_dir(ctx, name: "collected-items")?
+  fp"{data}/a.txt".write("one")
+  for source in [
+    r"""let roots = collect { yield p"DATA" }
+for root in roots {
+  let found = fs.children(root)
+  if found is Err(_) { print "refused" } else { print "listed" }
+}
+""",
+    r"""type Entry = {path: Path, size: Int}
+let roots = collect { yield Entry(path: p"DATA", size: 1) }
+for root in roots {
+  let found = fs.walk(root.path)
+  if found is Err(_) { print "refused" } else { print "listed" }
+}
+""",
+    r"""let groups = collect { yield collect { yield p"DATA" } }
+for group in groups {
+  for root in group {
+    let found = fs.children(root)
+    if found is Err(_) { print "refused" } else { print "listed" }
+  }
+}
+""",
+    r"""let roots = loop { break [p"DATA"] }
+for root in roots {
+  let found = fs.children(root)
+  if found is Err(_) { print "refused" } else { print "listed" }
+}
+""",
+    r"""var turns = 0
+let roots = loop {
+  turns += 1
+  if turns > 5 { break [] }
+  if turns > 2 { break [p"DATA"] }
+}
+for root in roots {
+  let found = fs.files(root)
+  if found is Err(_) { print "refused" } else { print "listed" }
+}
+""",
+  ] {
+    let output = test.run_script(ctx, source.replace("DATA", with: f"{data}"))?
+    assert output.status == 0, source + output.stderr
+    assert output.stdout == "listed\n", source + output.stdout
+  }
+}
+
+test test_top_level_collected_functions_can_be_called { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""pure increment(n: Int) -> Int { n + 1 }
+pure double(n: Int) -> Int { n * 2 }
+let steps: List[pure(n: Int) -> Int] = collect {
+  yield increment
+  yield double
+}
+for step in steps { print ${step(3)} }
+""",
+    status: 0,
+  )?
+  assert output.stdout == "4\n6\n", output.stdout
+}

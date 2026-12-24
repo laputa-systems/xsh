@@ -16,7 +16,7 @@ use std::future::Future;
 use std::io;
 use std::ops::Bound::{Excluded, Unbounded};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll, Wake, Waker};
 
@@ -30,6 +30,9 @@ const MAX_HEADER_LIST: u32 = 64 << 10;
 const MAX_UNSEEN_RESETS: usize = 20;
 /// Bytes a stream may have accepted that flow control still holds back.
 const SEND_BUFFER: usize = 256 << 10;
+/// Bytes one `drive` reads, so that a peer that never stops sending cannot keep
+/// a call from its deadline and signals.
+const READ_BUDGET: usize = 256 << 10;
 
 /// The nonblocking connection under a session. Each call fails with
 /// `WouldBlock` instead of waiting: `recv` for input, the others for room.
@@ -60,6 +63,11 @@ impl Http2Event {
             Self::Closed { .. } => None,
         }
     }
+
+    /// Whether `pause` holds the event back.
+    fn is_received(&self) -> bool {
+        matches!(self, Self::Request { .. } | Self::Response { .. } | Self::Data { .. } | Self::Trailers { .. })
+    }
 }
 
 /// How far a call got that cannot wait.
@@ -73,12 +81,12 @@ const WANTS_READ: u8 = 1;
 const WANTS_WRITE: u8 = 2;
 const WOKEN: u8 = 4;
 
-/// What the engine reported while it was polled.
-struct Signals(AtomicU8, Mutex<Delivery>);
+/// What the engine reported while it was polled, and how much it may still read.
+struct Signals(AtomicU8, Mutex<Delivery>, AtomicUsize);
 
 impl Signals {
     fn new(is_client: bool) -> Arc<Self> {
-        Arc::new(Self(AtomicU8::new(0), Mutex::new(Delivery::new(is_client))))
+        Arc::new(Self(AtomicU8::new(0), Mutex::new(Delivery::new(is_client)), AtomicUsize::new(READ_BUDGET)))
     }
 
     fn delivery(&self) -> MutexGuard<'_, Delivery> {
@@ -127,8 +135,14 @@ impl<T> Io<T> {
 
 impl<T: Http2Transport> AsyncRead for Io<T> {
     fn poll_read(mut self: Pin<&mut Self>, _: &mut Context<'_>, buffer: &mut [u8]) -> Poll<io::Result<usize>> {
-        let read = self.transport.recv(buffer);
+        let budget = self.signals.2.load(Ordering::Relaxed);
+        if budget == 0 {
+            return Poll::Pending;
+        }
+        let limit = budget.min(buffer.len());
+        let read = self.transport.recv(&mut buffer[..limit]);
         if let Ok(count) = read {
+            self.signals.2.store(budget - count, Ordering::Relaxed);
             self.signals.delivery().received(&buffer[..count]);
         }
         self.poll(read, WANTS_READ)
@@ -188,6 +202,8 @@ struct Stream {
     receiving: Receiving,
     sending: Sending,
     paused: bool,
+    /// An event that a readiness check took from the engine before the pause.
+    held: Option<Http2Event>,
     /// `send_some` took less than it was given and nothing has said yet that
     /// it can go on.
     waits_to_send: bool,
@@ -334,14 +350,32 @@ impl<T: Http2Transport> Http2Session<T> {
     pub fn drive(&mut self) {
         // The engine wakes the connection when a stream call or a frame leaves
         // more to do. A few rounds settle it, and the next call goes on.
+        self.signals.2.store(READ_BUDGET, Ordering::Relaxed);
         for _ in 0..16 {
             if !matches!(self.ending, Ending::Open) {
                 return;
             }
             self.signals.clear(WANTS_READ | WANTS_WRITE | WOKEN);
             self.drive_once();
-            if !self.signals.clear(WOKEN) {
+            self.drop_interim_answers();
+            if self.has_more() || !self.signals.clear(WOKEN) {
                 return;
+            }
+        }
+    }
+
+    /// Whether `drive` stopped with input left, so that the next call must not
+    /// wait for the socket.
+    pub fn has_more(&self) -> bool {
+        self.signals.2.load(Ordering::Relaxed) == 0
+    }
+
+    /// The engine keeps every 1xx answer until it is taken, without a limit.
+    fn drop_interim_answers(&mut self) {
+        let context = &mut Context::from_waker(&self.waker);
+        for stream in self.streams.values_mut() {
+            if let Receiving::Response(response) = &mut stream.receiving {
+                while let Poll::Ready(Some(Ok(_))) = response.poll_informational(context) {}
             }
         }
     }
@@ -496,6 +530,7 @@ impl<T: Http2Transport> Http2Session<T> {
                     receiving: if end { Receiving::Ended } else { Receiving::Body(body) },
                     sending: Sending::Head(response),
                     paused: false,
+                    held: None,
                     waits_to_send: false,
                 });
                 Some(Http2Event::Request {
@@ -547,7 +582,11 @@ impl<T: Http2Transport> Http2Session<T> {
             return None;
         }
         let context = &mut Context::from_waker(&self.waker);
-        let event = if stream.paused && !is_over { None } else { stream.poll_receive(id, context) };
+        let event = if stream.paused && !is_over {
+            None
+        } else {
+            stream.held.take().map(Ok).or_else(|| stream.poll_receive(id, context))
+        };
         let failure = match event {
             Some(Ok(event)) => {
                 if stream.is_done() && !self.signals.delivery().is_waiting(id) {
@@ -566,7 +605,7 @@ impl<T: Http2Transport> Http2Session<T> {
             // The connection tells how it ended, and the stream then follows.
             return None;
         }
-        let answered = is_client && matches!(stream.receiving, Receiving::Ended);
+        let answered = is_client && matches!(stream.receiving, Receiving::Ended) && stream.held.is_none();
         self.streams.remove(&id);
         let all_left = !self.signals.delivery().is_waiting(id);
         self.signals.delivery().forget(id);
@@ -595,6 +634,10 @@ impl<T: Http2Transport> Http2Session<T> {
         }
         if !path.starts_with('/') && !(path == "*" && method == Method::OPTIONS) {
             return malformed(format!("path `{path}` must begin with `/`"));
+        }
+        if path.contains('#') {
+            // The URI type would drop the rest without a word.
+            return malformed(format!("path `{path}` must not have a fragment"));
         }
         let uri = Uri::builder().scheme(self.scheme).authority(authority).path_and_query(path).build();
         let uri = uri.map_err(|error| Http2Refusal::Header(format!("`{authority}{path}`: {error}")))?;
@@ -634,6 +677,7 @@ impl<T: Http2Transport> Http2Session<T> {
             receiving: Receiving::Response(response),
             sending: Sending::Body(body, end),
             paused: false,
+            held: None,
             waits_to_send: false,
         });
         self.drive();
@@ -702,7 +746,8 @@ impl<T: Http2Transport> Http2Session<T> {
         let body = stream.body(id)?;
         let mut room = 0;
         if !data.is_empty() {
-            body.reserve_capacity(data.len());
+            // The engine takes a 32-bit size and cuts off the rest of a larger one.
+            body.reserve_capacity(data.len().min(SEND_BUFFER));
             room = body.capacity().min(data.len());
             if room == 0 {
                 self.drive();
@@ -758,7 +803,9 @@ impl<T: Http2Transport> Http2Session<T> {
 
     fn abandon(&mut self, id: u32, reason: Reason) {
         // The engine still sends what is queued before it resets with NO_ERROR.
-        if reason != Reason::NO_ERROR {
+        if reason == Reason::NO_ERROR {
+            self.signals.delivery().abandon(id);
+        } else {
             self.signals.delivery().forget(id);
         }
         match self.streams.remove(&id).map(|stream| (stream.sending, stream.receiving)) {
@@ -772,7 +819,11 @@ impl<T: Http2Transport> Http2Session<T> {
     }
 
     pub fn pause(&mut self, id: i64, paused: bool) -> StreamResult<()> {
-        self.stream(id)?.1.paused = paused;
+        let (id, stream) = self.stream(id)?;
+        stream.paused = paused;
+        if paused && self.next.as_ref().is_some_and(|event| event.stream() == Some(id) && event.is_received()) {
+            self.streams.get_mut(&id).expect("the stream was just found").held = self.next.take();
+        }
         Ok(())
     }
 
@@ -818,7 +869,7 @@ impl Sending {
 
 impl Stream {
     fn is_done(&self) -> bool {
-        matches!((&self.receiving, &self.sending), (Receiving::Ended, Sending::Body(_, true)))
+        self.held.is_none() && matches!((&self.receiving, &self.sending), (Receiving::Ended, Sending::Body(_, true)))
     }
 
     fn body(&mut self, id: u32) -> StreamResult<&mut SendStream<Bytes>> {
@@ -1190,7 +1241,7 @@ mod tests {
             let refused = client.request("GET", "/", "host", &[header(name, value)], true);
             assert!(matches!(refused, Err(Http2Refusal::Header(_))), "{name}: {refused:?}");
         }
-        for (method, path, authority) in [("G T", "/", "h"), ("GET", "x", "h"), ("GET", "/", ""), ("GET", "/ b", "h"), ("CONNECT", "/", "h")] {
+        for (method, path, authority) in [("G T", "/", "h"), ("GET", "x", "h"), ("GET", "/", ""), ("GET", "/ b", "h"), ("GET", "/a#b", "h"), ("CONNECT", "/", "h")] {
             assert!(matches!(client.request(method, path, authority, &[], true), Err(Http2Refusal::Header(_))), "{method} {path}");
         }
         let id = until(|| done(client.request("GET", "/", "host", &[header("te", "trailers")], true).unwrap()), &mut server);
@@ -1319,5 +1370,115 @@ mod tests {
         client.write_all(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n").unwrap();
         let mut server = Http2Session::server(server, false);
         assert_eq!(settled(&mut server), Ok(Http2Event::Closed { code: 1 }));
+    }
+
+    /// Header fields of a frame and its payload.
+    fn frame(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+        [&[0, 0, payload.len() as u8, kind, flags, 0, 0, 0, stream], payload].concat()
+    }
+
+    /// A peer that always has another frame, as one that sends faster than this
+    /// side reads does.
+    struct Endless {
+        greeting: Vec<u8>,
+        read: usize,
+    }
+
+    impl Http2Transport for Endless {
+        fn recv(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            assert!(self.read < 64 << 20, "one call went on reading");
+            let priority = frame(2, 0, 3, &[0; 5]);
+            for byte in &mut *buffer {
+                *byte = match self.greeting.get(self.read) {
+                    Some(byte) => *byte,
+                    None => priority[(self.read - self.greeting.len()) % priority.len()],
+                };
+                self.read += 1;
+            }
+            Ok(buffer.len())
+        }
+
+        fn send_some(&mut self, data: &[u8]) -> io::Result<usize> {
+            Ok(data.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn shutdown(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_peer_that_never_stops_sending_cannot_hold_a_call() {
+        let greeting = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0".to_vec();
+        let mut server = Http2Session::server(Endless { greeting, read: 0 }, false);
+        assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
+        assert!(!server.is_ready());
+    }
+
+    #[test]
+    fn a_reset_by_this_side_of_an_answer_held_back_is_reported() {
+        let (mut client, mut server) = raw_server();
+        let mut request = head(&[]);
+        request[4] = 5;
+        client.write_all(&request).unwrap();
+        assert!(matches!(settled(&mut server), Ok(Http2Event::Request { stream: 1, end: true, .. })));
+        server.respond(1, 200, &[], false).unwrap();
+        // The window closes under what is queued, and then overflows.
+        client.write_all(&frame(4, 0, 0, &[0, 4, 0, 0, 0, 0])).unwrap();
+        assert_eq!(server.send_some(1, b"hello", true), Ok(Http2Step::Done(5)));
+        assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
+        client.write_all(&frame(8, 0, 1, &[0x7f, 0xff, 0xff, 0xff]).repeat(2)).unwrap();
+        assert_eq!(settled(&mut server), Ok(Http2Event::Reset { stream: 1, code: 3 }));
+        assert!(server.streams.is_empty());
+    }
+
+    #[test]
+    fn interim_answers_are_not_kept_for_a_script_that_does_not_ask() {
+        let (mut server, client) = sockets();
+        let mut client = Http2Session::client(client, false);
+        server.write_all(&frame(4, 0, 0, &[])).unwrap();
+        let started = Instant::now();
+        let id = loop {
+            if let Http2Step::Done(id) = client.request("GET", "/", "host", &[], true).unwrap() {
+                break id;
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
+        };
+        client.pause(id.into(), true).unwrap();
+        // `:status: 103`, literal without indexing.
+        server.write_all(&frame(1, 4, 1, b"\x08\x03103").repeat(1000)).unwrap();
+        client.drive();
+        let waker = client.waker.clone();
+        let Receiving::Response(response) = &mut client.streams.get_mut(&id).unwrap().receiving else { panic!() };
+        assert!(response.poll_informational(&mut Context::from_waker(&waker)).is_pending());
+        server.write_all(&frame(1, 5, 1, b"\x88")).unwrap();
+        client.pause(id.into(), false).unwrap();
+        assert!(matches!(settled(&mut client), Ok(Http2Event::Response { status: 200, end: true, .. })));
+    }
+
+    #[test]
+    fn a_pause_holds_back_an_event_that_a_readiness_check_found() {
+        let (mut client, mut server) = pair();
+        let id = open(&mut client, &mut server, false);
+        assert!(matches!(event(&mut server, &mut client), Http2Event::Request { .. }));
+        send(&mut client, &mut server, id, b"early", false);
+        until(|| server.is_ready().then_some(()), &mut client);
+        server.pause(id.into(), true).unwrap();
+        assert!(!server.is_ready());
+        assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
+        server.pause(id.into(), false).unwrap();
+        assert_eq!(event(&mut server, &mut client), data(id, b"early", false));
+    }
+
+    #[test]
+    fn a_message_of_four_gibibytes_is_taken_from_its_start() {
+        let (mut client, mut server) = pair();
+        let id = open(&mut client, &mut server, false);
+        let block = vec![0; 1 << 32];
+        assert!(until(|| done(client.send_some(id.into(), &block, false).unwrap()), &mut server) > 0);
     }
 }

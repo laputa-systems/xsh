@@ -474,6 +474,29 @@ fn external_stdlib_fixture(source: &str) -> FullProgram {
 }
 
 #[test]
+fn generic_bodies_authenticate_the_arguments_of_embedded_calls() {
+    on_large_stack(|| {
+        let source = "proc words(tag, text: Str) [error] { let _ = tag; process.argv_words(text)?.len() }\n";
+        for (program, message) in [
+            (fixture(source), "generic body call argument disagrees with its checked parameter"),
+            (external_stdlib_fixture(source), "generic embedded call argument disagrees with its registered parameter"),
+        ] {
+            FullVerifier::verify(&program).unwrap();
+            let FullCallableContract::Scheme(scheme) = program.store.functions[function(&program, "words")].contract else { panic!("words has a scheme") };
+            let params = program.store.schemes[scheme.index()].params.bounds(program.store.scheme_params.len()).unwrap();
+            let [tag, text] = [0, 1].map(|slot| program.store.scheme_types[program.store.scheme_params[params.start + slot].ty.index()]);
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            for row in &mut forged.store.scheme_types {
+                if (row.tag, row.first) == (tag.tag, tag.first) { *row = text; }
+                else if (row.tag, row.first) == (text.tag, text.first) { *row = tag; }
+            }
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, message);
+        }
+    });
+}
+
+#[test]
 fn external_stdlib_calls_authenticate_actual_callee_effects() {
     on_large_stack(|| {
         let program = external_stdlib_fixture("pure style() -> Str { tui.bold() }\nproc verify(file: Path) [fs] -> Result[Unit] { return hash.verify_file(file, sha256: \"00\") }\nproc shadow() [env] -> Result[Str] { return env.get(\"XSH_TEST_CALLEE\") }\nproc plain() [error] -> Unit { assert false }\n");

@@ -2203,7 +2203,7 @@ pub(super) fn take_semantic(input: &mut ImageReader<'_>, symbols: SymbolOwner) -
 }
 
 pub(super) const IMAGE_MAGIC: &[u8; 8] = b"XSHIMG07";
-const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD06";
+const MODULE_IMAGE_MAGIC: &[u8; 8] = b"XSHMOD07";
 pub(super) const INVALID_SYMBOL_TEXT: &str = "<invalid-symbol>";
 
 pub(super) fn packed_symbol_positions(rows: &RawFullRows) -> ImageResult<(BTreeSet<usize>, Vec<shapes::SemanticSymbol>)> {
@@ -2296,9 +2296,6 @@ image_structs! {
     ImageRunState { tag_variants, error_families, signature_cli, byte_arguments, auto_main_required, skip_final_main }
 }
 
-mod module_tail;
-pub(in crate::runtime::eval) use module_tail::ModuleImageTail;
-
 pub(crate) struct ModuleImageLayout {
     pub(crate) sources: Vec<SourceId>,
     definitions: Vec<crate::syntax::arena::TypeDefId>,
@@ -2363,25 +2360,9 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
 }
 
 pub(in crate::runtime::eval) fn encode_module_image(
-    program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>, tail: Option<&ModuleImageTail>,
+    program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>,
 ) -> ImageResult<Vec<u8>> {
-    let encode = |tail: Option<&ModuleImageTail>| encode_program(program, digests, Some(Arc::clone(&layout)), MODULE_IMAGE_MAGIC, |output| {
-        let identities = module_tail::TailIdentities::of(output);
-        let start = output.position();
-        match tail {
-            None => output.u8(0),
-            Some(tail) => {
-                output.u8(1);
-                tail.put(output)?;
-            }
-        }
-        identities.unchanged(output)?;
-        Ok(vec![("module tail", output.position() - start)])
-    });
-    let (image, identities) = match encode(tail) {
-        Err(ImageError::Unsupported(_)) if tail.is_some() => encode(None)?,
-        encoded => encoded?,
-    };
+    let (image, identities) = encode_program(program, digests, Some(layout), MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
     if !identities.program_owned() {
         return unsupported("the module program shares identities with its checker");
     }
@@ -2534,11 +2515,9 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     digests: &SourceDigests,
     symbols: SymbolOwner,
     module_layout: &ModuleImageLayout,
-) -> ImageResult<(FullProgram, Option<ModuleImageTail>)> {
-    let (program, tail, identities) = image_phase(ImagePhase::Decode, || {
-        decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |input| {
-            <Option<ModuleImageTail> as ImageCodec>::take(input)
-        })
+) -> ImageResult<FullProgram> {
+    let (program, (), identities) = image_phase(ImagePhase::Decode, || {
+        decode_program(bytes, sources, digests, symbols, Some(module_layout), MODULE_IMAGE_MAGIC, |_| Ok(()))
     })?;
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
@@ -2547,7 +2526,7 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
         .or_else(|error| malformed(format!("decoded module program failed structural verification: {}", error.message)))?;
     image_phase(ImagePhase::Full, || FullVerifier::verify(&program))
         .or_else(|error| malformed(format!("decoded module program failed verification: {}", error.message)))?;
-    Ok((program, tail))
+    Ok(program)
 }
 
 mod proof;
@@ -2653,13 +2632,6 @@ fn image_vectors_reserve_no_more_than_the_image_holds() {
     let traffic = crate::mem_track::end_stage();
     assert!(decoded.is_err());
     assert!(traffic.alloc_bytes <= 2 * bytes.len(), "decoding reserved {} bytes for a {}-byte image", traffic.alloc_bytes, bytes.len());
-}
-
-#[test]
-fn module_tail_tables_are_no_longer_than_the_image() {
-    let bytes = (1u32 << 20).to_le_bytes();
-    let decoded = ModuleImageTail::take(&mut ImageReader::new(&bytes));
-    assert_eq!(decoded, Err(ImageError::Malformed("a pool is longer than the rest of the image".into())));
 }
 
 #[test]

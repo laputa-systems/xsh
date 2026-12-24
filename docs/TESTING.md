@@ -1344,10 +1344,9 @@ root extraction applies non-zero uid and gid and creates character and block
 devices and FIFOs with their archived modes, including set-id bits; the device
 numbers, kinds, ownership and modes match GNU tar and bsdtar. Unprivileged
 extraction ignores ownership by default and reports refused ownership changes.
-CPIO hard-link sets are unsupported. TAR members with the GNU
-sparse type flag or `GNU.sparse.*` pax keys list as unsupported entries and
-extraction refuses them; XSH never extracts a sparse member as its compacted
-bytes.
+CPIO hard-link sets are unsupported. Old GNU and pax 1.0 sparse TAR members
+extract with their holes expanded; other `GNU.sparse.*` pax versions are
+refused, and XSH never extracts a sparse member as its compacted bytes.
 
 For the root reference fixture, create an empty writable directory and run
 `dev/reference/archive-root.sh DIRECTORY`. Run the `rooted` Rust tests as root
@@ -1395,9 +1394,8 @@ renderer and limiter files are pure native tests. `test-syslog-service.xsh`
 starts the real service the way a supervisor does (a readiness descriptor, one
 append-only log for stdout and stderr, signals to stop it) with the socket under
 a test directory, so it needs no namespace. Its senders are XSH, including
-`core/tests/support/syslog_sender.xsh` for floods and numbered or piped
-datagrams, and `core/tests/support/syslog_sender.py` (`python3`), which passes
-descriptors because XSH cannot send ancillary data yet (XSH-406).
+`core/tests/support/syslog_sender.xsh` for floods, numbered or piped
+datagrams, and datagrams that carry descriptors.
 `test-syslog-libc.xsh` builds `core/tests/support/syslog_client.c` with
 the image's `clang-23` (`CC` overrides) and runs it against the service inside
 new user and mount namespaces whose `/dev` is a private tmpfs, because

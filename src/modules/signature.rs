@@ -764,6 +764,7 @@ pub(crate) fn native_static_operation_effect_rule(op: RuntimeOp) -> Option<Nativ
 
 struct ScriptImplementationFacts {
     effects: NativeEffectRule,
+    params: Option<&'static [ParamSig]>,
     return_ty: Option<&'static Type>,
 }
 
@@ -782,9 +783,10 @@ fn script_implementation_facts() -> &'static FxHashMap<(&'static str, &'static s
             facts.entry((implementation.module, implementation.function))
                 .and_modify(|facts| {
                     if facts.effects != effects { facts.effects = NativeEffectRule::OperandDependent; }
+                    if facts.params.is_some_and(|first| !first.iter().map(|parameter| (&parameter.ty, parameter.defaulted)).eq(signature.params.iter().map(|parameter| (&parameter.ty, parameter.defaulted)))) { facts.params = None; }
                     if facts.return_ty.is_some_and(|first| *first != signature.return_ty) { facts.return_ty = None; }
                 })
-                .or_insert(ScriptImplementationFacts { effects, return_ty: Some(&signature.return_ty) });
+                .or_insert(ScriptImplementationFacts { effects, params: Some(&signature.params), return_ty: Some(&signature.return_ty) });
         }
         for facts in facts.values_mut() {
             facts.return_ty = facts.return_ty.filter(|ty| !ty.contains_builtin_parameter() && !ty.contains_inference());
@@ -795,6 +797,11 @@ fn script_implementation_facts() -> &'static FxHashMap<(&'static str, &'static s
 
 pub(crate) fn script_implementation_effect_rule(module: &str, function: &str) -> Option<NativeEffectRule> {
     script_implementation_facts().get(&(module, function)).map(|facts| facts.effects)
+}
+
+/// The public parameters of the one signature an embedded function implements.
+pub(crate) fn script_implementation_parameters(module: &str, function: &str) -> Option<&'static [ParamSig]> {
+    script_implementation_facts().get(&(module, function))?.params
 }
 
 pub(crate) fn script_implementation_return_type(module: &str, function: &str) -> Option<Type> {

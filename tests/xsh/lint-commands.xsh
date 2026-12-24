@@ -50,13 +50,10 @@ proc fixed_by(file: Path, rule: Str, source: Str) [fs, process, env, error] -> R
   file.read_text()
 }
 
-# Requires `file` to check without a diagnostic and to be laid out as
-# `xsht fmt` lays it out.
-proc assert_checks_and_formatted(file: Path) [process, env, error] {
+# Requires `file` to check without a diagnostic.
+proc assert_checks_clean(file: Path) [process, env, error] {
   let checked = run.capture --text "xsht" check $file
   assert checked.status.exited_with(0), checked.stderr
-  let formatted = run.capture --text "xsht" fmt --check $file
-  assert formatted.status.exited_with(0), formatted.stderr
 }
 
 # The replacement each single-line fix of `rule` offers for `source`, in
@@ -84,13 +81,13 @@ test test_single_value_command_fstrings_are_fixed { |ctx|
 }
 """
   file.write(source)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
   let all = lint(file, [])?
   assert "lint.redundant-string-interpolation" not in all.stderr, all.stderr
   assert replacements(file, "lint.redundant-command-fmt", source)? == ["\$name"]
   let fixed = fixed_by(file, "lint.redundant-command-fmt", source)?
   assert fixed == source.replace("print f\"{name}\"", with: "print \$name")
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_redundant_command_interpolations_for_run_args_are_fixed { |ctx|
@@ -101,11 +98,11 @@ test test_redundant_command_interpolations_for_run_args_are_fixed { |ctx|
 }
 """
   file.write(source)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
   assert replacements(file, "lint.redundant-command-interpolation", source)? == ["name.lower()"]
   let fixed = fixed_by(file, "lint.redundant-command-interpolation", source)?
   assert fixed == "proc main(name: Str) {\n  run echo name.lower()\n}\n"
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_path_display_is_dropped_from_command_words { |ctx|
@@ -119,7 +116,7 @@ test test_path_display_is_dropped_from_command_words { |ctx|
 }
 """
   file.write(source)
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 
   # One fix per display.
   assert replacements(file, "lint.redundant-path-display", source)?.len() == 4
@@ -133,7 +130,7 @@ test test_path_display_is_dropped_from_command_words { |ctx|
   print ${foo.parent()}
 }
 """
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_command_path_display_fixes_pass_native_bytes { |ctx|
@@ -188,7 +185,7 @@ test test_fix_repairs_rejected_spellings_without_formatting { |ctx|
   assert file.read_text()? == rejected_spellings
   let fixed = lint(file, ["--fix"])?
   assert "err[" not in fixed.stderr, fixed.stderr
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
   let ran = run.capture --text "xsh" $file
   assert ran.stdout == "full\n", ran.stderr
 }
@@ -205,7 +202,7 @@ print ${rows[0].ran} $limit
     "$status",
     with: "status",
   )
-  assert_checks_and_formatted(file)
+  assert_checks_clean(file)
 }
 
 test test_fix_spells_symbolic_boolean_operators_as_words { |ctx|
@@ -224,7 +221,7 @@ if a or (b) and a { print wide }
   let fixed = lint(file, ["--fix"])?
   assert "err[" not in fixed.stderr, fixed.stderr
   let repaired = file.read_text()?
-  assert "if (a and b) or ! b {" in repaired, repaired
+  assert "if (a and b) or !b {" in repaired, repaired
   assert "if a or (b and a) {" in repaired, repaired
 }
 
