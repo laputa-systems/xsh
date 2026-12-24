@@ -65,7 +65,7 @@ need a better substrate on which to act and reason.
   available when they are the right boundary.
 
 For writing programs, use [agent context](agent-context.md), the
-[porting guides](../README.md#learn) and the installed toolchain. For work on
+[porting guides](../README.md#explore) and the installed toolchain. For work on
 XSH itself, start with [AGENTS.md](../AGENTS.md).
 
 ## Evidence: the loops already closing
