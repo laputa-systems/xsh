@@ -353,15 +353,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-625 · P3 · A canceled download can return before its staging file is gone
-
-- **Area:** Network, tests
-- **Where:** `canceled_download_removes_its_staging_file` in `crates/xsh-net/src/lib.rs`; the cancellation completions (`net-canceled`) in `crates/xsh-net/src/runtime.rs`
-- **Problem:** The test failed once in the full run of 2026-12-24 and in 1 of 60 further runs of the `xsh-net` unit tests on Linux amd64: after `receive` returned `net-canceled`, the directory still held 2 entries instead of 1. Unproven: the runtime completes the operation before the file lane drops the staging file, so a caller that cancels can still see it.
-- **Recommendation:** Decide whether a canceled download promises that its staging file is gone. If so, complete the operation after the cleanup; if not, wait for the cleanup in the test.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
 
 - **Area:** Runtime, verifier
