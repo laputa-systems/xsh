@@ -13,7 +13,13 @@ proc main() [env, error, io] {
   let count = env.int("XSH_CALL_COUNT", 0)?
   let map: Map[Any] = {a: 1}
   let held = fallible
+  let word = b"\x01\x00\x00\x00"
   var total = 0
+  if form == "unpacked" {
+    for _ in range(count) { total += bytes.unpack_signed(word, 0, 4, "little")? }
+    print $total
+    return
+  }
   for index in range(count) {
     total += match form {
       "mapped" => mapped(map)

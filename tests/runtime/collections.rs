@@ -259,6 +259,7 @@ fn calls_and_record_constructions_allocate_only_their_values() {
     let idle_long = call_form_allocations("idle", 1500).0;
     for (form, limit, total) in [
         ("mapped", 0, "1500\n"),
+        ("unpacked", 0, "1500\n"),
         ("fallible", 2, "1125750\n"),
         ("held", 2, "1125750\n"),
         ("record", 3, "1124250\n"),

@@ -275,12 +275,12 @@ if true {
 
 The same happens with `for item in [1, 2] { var levels = []; ... }`.
 
-### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost five times a `byte_at`
+### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost over four times a `byte_at`
 
 - **Area:** Runtime, performance
 - **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
-- **Problem:** `total += bytes.unpack_signed(data, i * 4, 4, "little")?` costs 6,204 instructions, down from 16,889, against 1,151 for `data.byte_at(i)`; in a comprehension it costs 10,750. What is left is the generic native argument list and the `Result`. Making a one-byte value has the same cost: over 200,000 iterations a bare loop takes 0.15 s, with `data[index..index + 1].len()` 1.45 s, with `bytes.from_text("A").len()` 2.5 s, and with `(bytes.from_ints([65]) ?? b"").len()` 3.1 s.
-- **Recommendation:** Give the conversions and constructors a typed entry that skips the generic argument list, and add a benchmark row for a per-byte loop. A bulk conversion is new API and needs the owner.
+- **Problem:** The conversions and constructors now take their arguments without the generic native argument list, and `?` on one takes the value without a boxed `Ok`; the `bytes` pair in `dev/performance/abstraction.xsh` tracks a per-byte loop. Measured on verification builds (`instructions:u` per loop step, 820 of them the loop): `data.byte_at(1) ?? 0` 912, `bytes.unpack_signed(data, 0, 4, "little")?` 4,216 (was 4,754), `bytes.from_text(word).len()` 4,654 (4,764), `(bytes.from_ints([n]) ?? b"").len()` 7,248 (7,371), `data.slice(1, 2).len()` 3,869 (unchanged). What is left in the conversion is spread over decoding the call's row and argument list (about a fifth), evaluating each operand, and the row and range loop; no single part exceeds 12%. In a `match` arm or a comprehension the call still runs on frames and gains nothing.
+- **Recommendation:** The rest is the general cost of a call row, which XSH-558 owns. A loop that needs less wants a bulk conversion such as a list of integers from a `Bytes` value; that is new API and needs the owner.
 - **Fix with:** make-it-fast
 - **Effort:** M
 

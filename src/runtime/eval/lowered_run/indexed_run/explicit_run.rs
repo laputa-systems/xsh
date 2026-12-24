@@ -4948,34 +4948,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                 }
             }
-            FullTag::ExprModuleCall => {
-                let ExprView::ModuleCall { op, call_plan, args, span: value_span } =
-                    ExprView::decode(&execution, tag, payload)
-                        .map_err(|error| indexed_error(error, span))?
-                else {
-                    unreachable!("module call tag has a typed call view")
-                };
-                let mut values = Vec::with_capacity(args.len());
-                for arg in args {
-                    let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else {
-                        values.push(None);
-                        continue;
-                    };
-                    match self.eval_inline_child(index, arg.raw(), value_span)? {
-                        InlineOperand::Value(value) => values.push(Some(value)),
-                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
-                        InlineOperand::Pending => unreachable!("checked inline module argument"),
-                    }
-                }
-                let values = super::super::NativeArgumentValues::new(values);
-                match self.evaluator.eval_indexed_module_call_values(op, values, value_span, call_plan.map(|plan| &**plan))? {
-                    ControlFlow::Continue(value) => Ok(InlineOperand::Value(value)),
-                    ControlFlow::Break(value) => {
-                        self.complete_expression_escape(index, value)?;
-                        Ok(InlineOperand::Escaped)
-                    }
-                }
-            }
+            FullTag::ExprModuleCall => Ok(self.eval_inline_conversion(index, instruction, span)?
+                .map_or(InlineOperand::Escaped, |converted| InlineOperand::Value(converted.into_value()))),
             FullTag::ExprDirectPureCall => {
                 let plan = execution.scalar_call(instruction).expect("verified inline scalar plan");
                 // The callee's body is a statement, so a deadline that passed
@@ -8339,13 +8313,56 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.eval_inline_try(index, value.raw(), span, propagation)
     }
 
+    /// Runs an inline module call, all of which only convert values. Gives
+    /// nothing when an operand left the expression.
+    fn eval_inline_conversion(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+    ) -> Result<Option<super::super::Converted>, RuntimeError> {
+        let execution = self.calls[index].execution.thread_local();
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span)?;
+        let ExprView::ModuleCall { op, args, span: value_span, .. } =
+            ExprView::decode(&execution, tag, payload)
+                .map_err(|error| indexed_error(error, span))?
+        else {
+            unreachable!("module call tag has a typed call view")
+        };
+        let count = args.len();
+        let mut values = [const { None }; super::super::MAX_CONVERSION_ARGUMENTS];
+        for (slot, arg) in values.iter_mut().zip(args) {
+            let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else { continue };
+            match self.eval_inline_child(index, arg.raw(), value_span)? {
+                InlineOperand::Value(value) => *slot = Some(value),
+                InlineOperand::Escaped => return Ok(None),
+                InlineOperand::Pending => unreachable!("checked inline module argument"),
+            }
+        }
+        self.evaluator.observe_indexed_module_call(op, value_span, |_| {
+            super::super::convert_values(op, &values[..count], value_span).map(Some)
+        })
+    }
+
     /// `?` on an operand that is known to run inline.
     fn eval_inline_try(&mut self, index: usize, operand: u32, span: Span, propagation: Span) -> Result<InlineOperand, RuntimeError> {
         self.evaluator.pending_traceback = None;
-        let operand = match self.eval_inline_child(index, operand, span)? {
-            InlineOperand::Value(value) => value,
-            InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
-            InlineOperand::Pending => unreachable!("checked inline try operand"),
+        let execution = &self.calls[index].execution;
+        let (tag, _) = indexed_value(execution.instruction_id(operand), span)?;
+        let operand = if tag == FullTag::ExprModuleCall && !execution.is_in_place(operand) {
+            match self.eval_inline_conversion(index, operand, span)? {
+                Some(super::super::Converted::Result(Ok(value))) if self.evaluator.coverage.is_none() => {
+                    return Ok(InlineOperand::Value(value));
+                }
+                Some(converted) => converted.into_value(),
+                None => return Ok(InlineOperand::Escaped),
+            }
+        } else {
+            match self.eval_inline_child(index, operand, span)? {
+                InlineOperand::Value(value) => value,
+                InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                InlineOperand::Pending => unreachable!("checked inline try operand"),
+            }
         };
         if self.evaluator.coverage.is_some() {
             self.evaluator.coverage_try(self.calls[index].execution.sources(), propagation, &operand);
