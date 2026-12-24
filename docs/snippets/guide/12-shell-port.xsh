@@ -1,10 +1,10 @@
-proc pack(source: Path, target: Path) -> Result[Int] {
-  let logs = source.glob("*.log")?
+proc pack(folder: Path, target: Path) -> Result[Int] {
+  let logs = folder.glob("*.log")?
   return 0 when logs.is_empty()
 
   let staged = fp"{target}.partial"
   defer { staged.remove() }
-  run tar -cf - -C $source @([log.name() for log in logs]) | run gzip -c > $staged
+  run tar -cf - -C $folder @([log.name() for log in logs]) | run gzip -c > $staged
   staged.rename(to: target, overwrite: true)
   logs.len()
 }
