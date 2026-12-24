@@ -409,7 +409,7 @@ export proc evaluate_with(engine: Engine, judge: Judge, arm: Str, task: Task, co
   let commands = external_commands(arm, code)
   if task.id in CASE_DISTINCT_TASKS {
     directory.mkdir()
-    if folds_case(directory)? {
+    if folds_case(directory) {
       let detail = f"{task.id} needs names that differ only by case, and {directory} is on a case-insensitive filesystem; point CODEMODE_RUNS at a case-sensitive one"
       return Ok(evaluation("infra-error", detail, null, null, [], [], commands))
     }

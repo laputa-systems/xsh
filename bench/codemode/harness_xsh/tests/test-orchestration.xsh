@@ -156,7 +156,7 @@ test case_distinct_tasks_are_judged_where_names_keep_their_case { |ctx|
   let task = evaluate.load_task(fp"{paths.bench}/tasks/pre/pre-symlink-audit")?
   let engine = evaluate.Engine(check:, repair: null, variant: run_stub)
   tempdir scratch {
-    if evaluate.folds_case(scratch)? { test.skip("the scratch directory is case-insensitive"); return }
+    if evaluate.folds_case(scratch) { test.skip("the scratch directory is case-insensitive"); return }
     let judged = evaluate.evaluate_with(engine, trial.judge_for(paths), "xsh", task, "repair", scratch)?
     assert judged.status == "rejected", judged.detail
     assert !fp"{scratch}/.case-probe".exists()?
