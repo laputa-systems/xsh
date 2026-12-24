@@ -96,6 +96,7 @@ fn collect_body_type_facts(
     let mut types = Vec::new();
     let mut tail_types = BTreeMap::new();
     while let Some((child, usage)) = pending.pop() {
+        crate::runtime::process::preparation_checkpoint();
         match child {
             ArenaChild::Expr(id) if expressions.insert((id, usage)) => {
                 let expression = arena.expr(id);

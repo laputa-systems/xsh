@@ -209,15 +209,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** XSH-252
 - **Effort:** S
 
-### XSH-355 · P3 · One statement's, function's or module's preparation passes run without a checkpoint
-
-- **Area:** runner, sema, lowering, verification
-- **Where:** src/syntax/parser.rs (inside one top-level statement), src/sema/check (inside one top-level statement or function; scope analysis, module fact publication and projection, public docs check), src/runtime/eval/lower.rs (per-expression work inside one function), src/runtime/eval/indexed/full verification of one function, program_image decode
-- **Problem:** Checkpoints are per top-level statement, function and module. One huge top-level statement has no checkpoint inside its parse or check: 10 MB takes 2.2 s from signal to exit (review); a single 10 MB function takes 4.2 s. One generated module of 8000 procs showed gaps of 0.5 to 3 s under load in whole-module passes (fact publication, analyze_scope, compact projection) and in quadratic per-function work before the per-function check checkpoint (now median 28 ms, max 184 ms). Decoding a 17 MB cached image (about 60 to 100 ms under load) runs before any checkpoint; warm-cache latency reached 327 to 433 ms at signal delays near the end of a 0.38 s warm preparation.
-- **Recommendation:** Add checkpoints inside the parser and checker per nested statement or expression list, at the per-item loops of the whole-module passes and in the image decoder; for one huge function, check once per lowered or verified block. Fix the quadratic work first; it is most of the remaining module gap.
-- **Fix with:** XSH-320
-- **Effort:** M
-
 ### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
 
 - **Area:** sema

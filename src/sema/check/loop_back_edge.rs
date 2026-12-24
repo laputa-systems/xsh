@@ -67,7 +67,7 @@ impl Checker {
         let writes = self.loop_writes(arena, roots);
         for (name, path) in &writes.targets {
             if let Some(binding) = self.lookup(*name).cloned() {
-                self.forget_binding_projection(&binding, path);
+                self.forget_binding_projection(*name, &binding, path);
             }
         }
         if writes.runs_effectful_callable {
@@ -79,19 +79,12 @@ impl Checker {
         }
     }
 
-    pub(super) fn forget_binding_projection(&mut self, selected: &Binding, path: &[Name]) {
+    pub(super) fn forget_binding_projection(&mut self, name: Name, selected: &Binding, path: &[Name]) {
         for scope in &mut self.scopes {
-            if !scope.values().any(|binding| {
+            if scope.get(&name).is_some_and(|binding| {
                 binding.mutable && binding.id == selected.id && binding.proof.same_binding(&selected.proof)
             }) {
-                continue;
-            }
-            for binding in scope.values_mut().filter(|binding| {
-                binding.id == selected.id && binding.proof.same_binding(&selected.proof)
-            }) {
-                if binding.mutable {
-                    binding.forget_narrowing(path);
-                }
+                scope.get_mut(&name).expect("matched binding").forget_narrowing(path);
             }
         }
     }

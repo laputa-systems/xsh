@@ -2792,7 +2792,6 @@ impl Checker {
             .filter(|_| !main_runs_after)
             .map(|&stmt| program.arena.stmt_span(stmt));
         for &stmt in statements {
-            crate::runtime::process::preparation_checkpoint();
             self.check_stmt_arena(program, source, stmt);
         }
         self.check_public_result_types(program, statements);
