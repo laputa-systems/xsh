@@ -335,15 +335,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
-
-- **Area:** Standard library, tests
-- **Where:** `tests/xsh/stdlib/fs_prims.xsh`; `fs.set_times` with `mtime_now` and `atime_now`
-- **Problem:** The test failed in 3 of 25 and 2 of 25 runs on macOS. It sets one timestamp to now and expects the other to keep its value of 1 s. The failing assertion and the cause are not recorded.
-- **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
 - **Area:** Processes, stdlib
