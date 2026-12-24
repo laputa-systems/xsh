@@ -396,6 +396,7 @@ pub(in crate::syntax::parser) fn parse_fmt_interpolation_for(
 
 /// What follows the expression of an f-string interpolation body.
 #[derive(Debug)]
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) enum FmtSpecSplit {
     /// The expression did not parse without diagnostics, so nothing after it
     /// was read.
@@ -406,7 +407,6 @@ pub(crate) enum FmtSpecSplit {
     /// `spec` is `None` when the spec is invalid. Only the lexer corpus reads
     /// `colon`.
     Spec {
-        #[cfg_attr(not(test), allow(dead_code))]
         colon: usize,
         spec: Option<FormatSpec>,
     },
