@@ -68,14 +68,14 @@ test test_guide_prints_the_page_its_topics_and_the_porting_guides {
   let names = [line.split(" ")[0] for line in listed.stdout.lines()]
   assert names == [
     "values", "results", "external", "functions", "processes", "collections", "cleanup", "filesystem", "example",
-    "python", "typescript",
+    "shell", "python", "python-cases", "typescript",
   ]
   for line in listed.stdout.lines() {
     let name = line.split(" ")[0]
     let topic = run.capture --text "xsht" guide $name
     assert topic.status.exited_with(0), topic.stderr
     let title = line[name.count_chars()..].trim()
-    let porting = name in ["python", "typescript"]
+    let porting = name in ["shell", "python", "python-cases", "typescript"]
     assert topic.stdout.starts_with(if porting { f"# {title}\n" } else { f"## {title}\n" }), topic.stdout
     let in_whole = topic.stdout.trim() in whole.stdout
     assert in_whole != porting, name

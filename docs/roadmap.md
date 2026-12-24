@@ -33,8 +33,9 @@ capabilities that Stuff, Buildlib or Laputa need, deficiencies that any approved
 demonstrates, and fixes those consumers find, which proceed immediately. XSH is to become the
 fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
-the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. Still to
-write: a shell-to-XSH porting guide beside [the TypeScript guide](typescript-porting-guide.md).
+the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
+[shell](shell-porting-guide.md), [Python](python-porting-guide.md) and
+[TypeScript](typescript-porting-guide.md) guides say how to port each kind.
 Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first:
 
 | Area | Tickets |

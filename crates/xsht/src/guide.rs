@@ -1,11 +1,13 @@
 //! `xsht guide`: the agent guide and porting guides of the binary that prints
 //! them.
 //!
-//! `make docs` generates all three pages. Topics are the agent guide's own
+//! `make docs` generates every page. Topics are the agent guide's own
 //! sections, so that page is the only place that names them.
 
 const PAGE: &str = include_str!("../../../docs/agent-context.md");
 const PYTHON: &str = include_str!("../../../docs/python-porting-guide.md");
+const PYTHON_CASES: &str = include_str!("../../../docs/python-porting-cases.md");
+const SHELL: &str = include_str!("../../../docs/shell-porting-guide.md");
 const TYPESCRIPT: &str = include_str!("../../../docs/typescript-porting-guide.md");
 
 struct Topic {
@@ -59,7 +61,9 @@ fn sections() -> Vec<Topic> {
 
 fn topics() -> Vec<Topic> {
     let mut topics = sections();
+    topics.push(porting("shell", SHELL));
     topics.push(porting("python", PYTHON));
+    topics.push(porting("python-cases", PYTHON_CASES));
     topics.push(porting("typescript", TYPESCRIPT));
     topics
 }
