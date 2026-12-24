@@ -50,6 +50,7 @@ pure cause(failure: http_transfer.TransferFailure) -> Str {
     http_transfer.TransferFailure.Handshake => "handshake"
     http_transfer.TransferFailure.EmptyReply => "empty-reply"
     http_transfer.TransferFailure.Redirects => "redirects"
+    http_transfer.TransferFailure.RefusedRedirect {scheme} => f"refused-redirect-{scheme}"
     http_transfer.TransferFailure.Status {code} => f"status-{code}"
     http_transfer.TransferFailure.Scheme => "scheme"
     http_transfer.TransferFailure.Write => "write"
@@ -347,6 +348,85 @@ test test_curl_write_out_reports_the_redirect_chain { |ctx|
 
   let chain = curl(ctx, ["-sL", "-o", "/dev/null", "-w", format, f"{fixture.base}/redir/2"])?
   assert chain.stdout == f"200 2 {fixture.base}/redir/0 []", chain.stdout
+}
+
+test test_curl_proto_limits_the_first_protocol { |ctx|
+  for value in ["=https", "-http", "=http,=https", "-all,https", "=HTTPS"] {
+    let denied = curl(ctx, ["-sS", "--proto", value, "http://127.0.0.1:1/"])?
+    assert denied.status == 1, f"{value}: {denied.stderr}"
+    assert denied.stderr == "curl: (1) Protocol \"http\" is disabled\n", f"{value}: {denied.stderr}"
+    let implied = curl(ctx, ["-sS", "--proto", value, "127.0.0.1:1/"])?
+    assert implied.status == 1, f"{value}: {implied.stderr}"
+  }
+  for value in ["=http", "http", "+https", "=https,http", "-https", "=all"] {
+    let allowed = curl(ctx, ["-sS", "--proto", value, "http://127.0.0.1:1/"])?
+    assert allowed.status == 7, f"{value}: {allowed.stderr}"
+  }
+}
+
+test test_curl_proto_rejects_names_it_does_not_know { |ctx|
+  let usage = "curl: try 'curl --help' or 'curl --manual' for more information\n"
+  for option in ["--proto", "--proto-redir"] {
+    let unknown = curl(ctx, ["-sS", option, "=https,bogus", "http://127.0.0.1:1/"])?
+    assert unknown.status == 2
+    assert unknown.stderr == f"curl: unrecognized protocol 'bogus'\ncurl: option {option}: is badly used here\n{usage}", unknown.stderr
+    let bare = curl(ctx, ["-sS", option, "-", "http://127.0.0.1:1/"])?
+    assert bare.status == 2
+    assert bare.stderr == f"curl: unrecognized protocol ''\ncurl: option {option}: is badly used here\n{usage}", bare.stderr
+    let none = curl(ctx, ["-sS", option, "-all", "http://127.0.0.1:1/"])?
+    assert none.status == 2
+    assert none.stderr == f"curl: option {option}: is badly used here\n{usage}", none.stderr
+  }
+}
+
+test test_curl_proto_redir_refuses_a_redirect_before_requesting_it { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let refusal = "curl: (1) Protocol \"http\" is disabled (in redirect)\n"
+
+  let dir = test.temp_dir(ctx, name: "curl-proto")?
+  let refused = curl(ctx, ["-sSL", "--proto-redir", "=https", "-o", "new", f"{fixture.base}/redir/1"], dir:)?
+  assert refused.status == 1, refused.stderr
+  assert refused.stderr == refusal, refused.stderr
+  assert ! fp"{dir}/new".exists()?
+
+  fp"{dir}/kept".write("before\n")
+  let kept = curl(ctx, ["-sSL", "--proto-redir", "-http", "-o", "kept", f"{fixture.base}/redir/1"], dir:)?
+  assert kept.status == 1, kept.stderr
+  assert fp"{dir}/kept".read_text()? == "before\n"
+
+  # A reply that is no redirect, and a redirect nobody asked to follow, pass.
+  let direct = curl(ctx, ["-sSL", "--proto-redir", "=https", f"{fixture.base}/redir/0"])?
+  assert direct.status == 0, direct.stderr
+  assert direct.stdout == "arrived\n"
+  let returned = curl(ctx, ["-sS", "--proto-redir", "=https", f"{fixture.base}/redir/1"])?
+  assert returned.status == 0, returned.stderr
+  assert returned.stdout == "moved\n"
+}
+
+test test_curl_proto_redir_follows_allowed_redirects_like_an_unrestricted_one { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+  let limit = ["--proto-redir", "=http"]
+
+  let format = "%{http_code} %{num_redirects} %{url_effective}"
+  let chain = curl(ctx, ["-sSL", @limit, "-o", "/dev/null", "-w", format, f"{fixture.base}/redir/3"])?
+  assert chain.status == 0, chain.stderr
+  assert chain.stdout == f"200 3 {fixture.base}/redir/0", chain.stdout
+
+  let capped = curl(ctx, ["-sSL", @limit, "--max-redirs", "1", f"{fixture.base}/redir/3"])?
+  assert capped.status == 47
+  assert capped.stderr == "curl: (47) Maximum (1) redirects followed\n", capped.stderr
+
+  let late = curl(ctx, ["-sSL", @limit, "--max-time", "1", f"{fixture.base}/slow"])?
+  assert late.status == 28, late.stderr
+
+  let rewritten = curl(ctx, ["-sSL", @limit, "-d", "a=b", f"{fixture.base}/moved/302"])?
+  assert rewritten.stdout.starts_with("GET /echo\n"), rewritten.stdout
+  let repeated = curl(ctx, ["-sSL", @limit, "-d", "a=b", f"{fixture.base}/moved/307"])?
+  assert repeated.stdout.starts_with("POST /echo\n"), repeated.stdout
 }
 
 test test_curl_redirect_rewrites_post_like_curl { |ctx|

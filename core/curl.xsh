@@ -19,6 +19,8 @@ const OPTIONS: List[Spec] = [
   {long: "verbose", short: "v", value: false, key: "verbose"},
   {long: "location", short: "L", value: false, key: "location"},
   {long: "location-trusted", short: "", value: false, key: "location"},
+  {long: "proto", short: "", value: true, key: "protocols"},
+  {long: "proto-redir", short: "", value: true, key: "redirect_protocols"},
   {long: "insecure", short: "k", value: false, key: "insecure"},
   {long: "compressed", short: "", value: false, key: "compressed"},
   {long: "get", short: "G", value: false, key: "get"},
@@ -73,7 +75,7 @@ const UNSUPPORTED = [
   "trace-ascii", "trace-time", "quote", "Q", "append", "a", "tlsv1.2", "tlsv1.3", "ciphers",
   "capath", "path-as-is", "request-target", "time-cond", "z", "json", "speed-limit", "Y",
   "speed-time", "y", "alt-svc", "hsts", "doh-url", "xattr", "remote-time", "R", "remove-on-error",
-  "fail-early", "no-clobber", "ssl", "ssl-reqd", "tlsv1", "proto", "proto-redir", "libcurl",
+  "fail-early", "no-clobber", "ssl", "ssl-reqd", "tlsv1", "libcurl",
   "no-buffer", "N", "disable", "q", "list-only", "l", "crlf", "ignore-content-length",
   "etag-save", "etag-compare", "variable", "aws-sigv4", "post301", "post302", "post303",
 ]
@@ -89,6 +91,8 @@ type Settings = {
   head: Bool,
   verbose: Bool,
   location: Bool,
+  protocols: List[Str],
+  redirect_protocols: List[Str],
   insecure: Bool,
   compressed: Bool,
   get: Bool,
@@ -149,6 +153,8 @@ const HELP = """Usage: curl [options...] <url>
 const METER_HEADER = "  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current\n                                 Dload  Upload  Total   Spent   Left   Speed\n"
 const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 const ALLOWED_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
+# The protocols this implementation speaks, which `--proto` and `--proto-redir` choose from.
+const PROTOCOLS = ["http", "https"]
 # Statuses curl treats as transient for --retry.
 const TRANSIENT_STATUS = [408, 429, 500, 502, 503, 504]
 
@@ -164,6 +170,7 @@ pure initial() -> Settings {
   {
     urls: [], outputs: [], silent: false, show_error: false, fail: false, fail_with_body: false,
     include: false, head: false, verbose: false, location: false, insecure: false,
+    protocols: PROTOCOLS, redirect_protocols: PROTOCOLS,
     compressed: false, get: false, globoff: false, create_dirs: false, progress_bar: false,
     no_progress: false, method: null, headers: [], data: [], user: null, user_agent: null,
     referer: null, cookies: [], cookie_jar: null, dump_header: null, write_out: null,
@@ -193,6 +200,30 @@ proc whole_number(option: Str, text: Str) [io, error] -> Int {
     fail_usage(f"option {option}: expected a proper numerical parameter")
   }
   parsed
+}
+
+# `--proto` and `--proto-redir` name protocols separated by commas: a bare or
+# `+` name permits one more, `-` denies one and `=` permits only that one.
+proc protocol_set(option: Str, text: Str) [io, error] -> List[Str] {
+  var chosen: List[Str] = PROTOCOLS
+  for token in text.split(",") {
+    let sign = if token.starts_with("+") or token.starts_with("-") or token.starts_with("=") { token.byte_slice(0, 1) } else { "" }
+    let name = token.byte_slice(sign.byte_len()).lower()
+    if name != "all" and name not in PROTOCOLS {
+      io.write_stderr(f"curl: unrecognized protocol '{name}'\n")
+      fail_usage(f"option {option}: is badly used here")
+    }
+    let named = if name == "all" { PROTOCOLS } else { [name] }
+    chosen = if sign == "=" {
+      named
+    } else if sign == "-" {
+      [protocol for protocol in chosen if protocol not in named]
+    } else {
+      [protocol for protocol in PROTOCOLS if protocol in chosen or protocol in named]
+    }
+  }
+  if chosen.is_empty() { fail_usage(f"option {option}: is badly used here") }
+  chosen
 }
 
 proc parse_header(settings: Settings, line: Str) [io, error] -> Settings {
@@ -265,6 +296,8 @@ proc apply(settings: Settings, spec: Spec, option: Str, value: Str) [io, fs, err
     "head" => {...settings, head: true}
     "verbose" => {...settings, verbose: true}
     "location" => {...settings, location: true}
+    "protocols" => {...settings, protocols: protocol_set(option, value)}
+    "redirect_protocols" => {...settings, redirect_protocols: protocol_set(option, value)}
     "insecure" => {...settings, insecure: true}
     "compressed" => {...settings, compressed: true}
     "get" => {...settings, get: true}
@@ -729,6 +762,7 @@ proc describe_failure(failure: http_transfer.TransferFailure, request: Request, 
     http_transfer.TransferFailure.Handshake {message} => {code: 35, message: f"TLS connect error: {message}", again: null}
     http_transfer.TransferFailure.EmptyReply => {code: 52, message: "Empty reply from server", again: "empty reply"}
     http_transfer.TransferFailure.Redirects => {code: 47, message: f"Maximum ({request.redirects}) redirects followed", again: null}
+    http_transfer.TransferFailure.RefusedRedirect {scheme} => {code: 1, message: f"Protocol \"{scheme}\" is disabled (in redirect)", again: null}
     http_transfer.TransferFailure.Status {code} => {code: 22, message: f"The requested URL returned error: {code}", again: if code in TRANSIENT_STATUS { "HTTP error" } else { null }}
     http_transfer.TransferFailure.Scheme {message} => {code: 4, message: message, again: null}
     http_transfer.TransferFailure.Write => {code: 23, message: "client returned ERROR on write", again: null}
@@ -801,6 +835,10 @@ proc transfer(settings: Settings, raw_url: Str, output: Str) [net, fs, process, 
     url = f"http://{url}"
   } else if scheme not in ["http", "https"] {
     show_error(settings, 1, f"Protocol \"{scheme}\" not supported")
+    return 1
+  }
+  if (scheme ?? "http") not in settings.protocols {
+    show_error(settings, 1, f"Protocol \"{scheme ?? "http"}\" is disabled")
     return 1
   }
   if !settings.globoff and (url.find("[") != null or url.find("{") != null) {
@@ -888,12 +926,14 @@ proc transfer(settings: Settings, raw_url: Str, output: Str) [net, fs, process, 
   }
 
   let headers = request_headers_for(settings, url, body, resume_from, jar)
-  let reply_needs_buffer = settings.include or settings.head or resume_from > 0 or settings.compressed or settings.max_filesize != null or settings.dump_header == "-" or settings.cookie_jar != null or settings.write_out != null
+  let followed_protocols = [protocol for protocol in settings.redirect_protocols if protocol in settings.protocols]
+  let restricted = settings.location and followed_protocols != PROTOCOLS
+  let reply_needs_buffer = restricted or settings.include or settings.head or resume_from > 0 or settings.compressed or settings.max_filesize != null or settings.dump_header == "-" or settings.cookie_jar != null or settings.write_out != null
   var left = settings.retries
   var wait_ms = settings.retry_delay ?? 1000
   while true {
     let request: Request = Request(method:, url:, headers:, body:, timeout: settings.max_time, connect_timeout: settings.connect_timeout, idle_timeout: null, redirects: if settings.location { settings.max_redirs } else { 0 }, return_redirects: !settings.location, verify: !settings.insecure, cacert: settings.cacert, fail_status: settings.fail and !settings.fail_with_body and dest != null and !reply_needs_buffer)
-    let result = attempt(settings, request, dest, resume_from, method, jar, reply_needs_buffer)
+    let result = attempt(settings, request, dest, resume_from, method, jar, reply_needs_buffer, if restricted { followed_protocols } else { null })
     return result.code when result.again == null or left == 0
     let reason = result.again
     let eligible = reason in ["HTTP error", "timeout"] or (reason == "connection refused" and settings.retry_connrefused) or settings.retry_all_errors
@@ -929,7 +969,7 @@ proc gunzip(data: Bytes) [fs, error] -> Result[Bytes] {
 
 # Run one request and deliver its output. The returned retry class is set for
 # failures and statuses curl's --retry treats as transient.
-proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int, method: Str, jar: List[Cookie], buffered: Bool) [net, fs, process, io, error, time] -> Attempt {
+proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int, method: Str, jar: List[Cookie], buffered: Bool, redirect_protocols: List[Str]?) [net, fs, process, io, error, time] -> Attempt {
   let host = http_transfer.url_host(request.url)
   let to_terminal = dest == null and unix.isatty(1)
   let meter = !settings.silent and !settings.no_progress and !settings.progress_bar and !to_terminal
@@ -951,7 +991,13 @@ proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int
   if meter { emit(f"{METER_HEADER}\r{meter_line(0, 0, 0, 0)}", settings.stderr_to_stdout) }
 
   let streamed = dest != null and !buffered
-  let result = if streamed { http_transfer.fetch_to(request, dest) } else { http_transfer.fetch(request) }
+  let result = if let schemes = redirect_protocols {
+    http_transfer.fetch_within(request, schemes, started)
+  } else if streamed {
+    http_transfer.fetch_to(request, dest)
+  } else {
+    http_transfer.fetch(request)
+  }
   let elapsed = monotonic.since_ms(started, monotonic.now()?)
 
   match result {
