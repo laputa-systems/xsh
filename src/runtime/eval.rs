@@ -10902,7 +10902,9 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
     let work = std::sync::Mutex::new(Some(f));
+    let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {
+        let _ending = progress.worker();
         let f = work.lock().expect("evaluation work lock").take()
             .expect("evaluation work runs once");
         restore_parent_death_signal(parent_death_signal);
@@ -10916,7 +10918,7 @@ pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Se
             Ok(worker) => {
                 let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
                 routed
-                    .join(worker)
+                    .join(worker, &progress)
                     .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             }
             // A process limit may forbid creating a thread while still allowing
