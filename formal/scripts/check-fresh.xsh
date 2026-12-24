@@ -1,8 +1,10 @@
-##! Run every bundled kernel with a process-group and memory guard.
+##! Recheck the built proofs from scratch with a process-group and memory guard.
 ##!
-##! Builds the Lean project in a scratch copy under `.work/tmp`, then runs Lake's paranoid kernel check,
-##! each in a new session with an 8 GiB address-space limit and a wall-time limit. Exit status 124 means a
-##! limit expired, 128 plus the signal number an interruption, and 2 a missing tool or repository.
+##! Builds the Lean project in a scratch copy under `.work/tmp`. Every bundled kernel then checks the closed
+##! proof roots of `coverage.json` with everything they depend on, and Lean's own kernel rechecks the whole
+##! root `Xsh`. Each step runs in a new session with an 8 GiB address-space limit and a wall-time limit, and
+##! all of them share one 45-minute limit. Exit status 124 means a limit expired, 128 plus the signal number
+##! an interruption, and 2 a missing tool or repository.
 
 use fresh
 
@@ -34,6 +36,13 @@ proc git_output(argv: List[Str]) [process, error, io] -> Result[Str] {
 
 pure fresh_repr(text: Str) -> Str { if "'" in text { "\"" + text + "\"" } else { "'" + text + "'" } }
 
+# Run one step within its own limit and the time left before `deadline`, and exit unless it passes.
+proc step(argv: List[Str], workspace: Path, environment: Map[Str], label: Str, limit_ms: Int, deadline: Int) [fs, process, net, time, env, error, io] {
+  let left = (deadline - time.monotonic()?) / 1000000
+  let status = fresh.run_guarded(argv, workspace, environment, label, if left < limit_ms { left } else { limit_ms }, note: running.path)?
+  if status != 0 { exit status_byte(status) }
+}
+
 proc main() [fs, process, net, time, env, error, io] {
   let formal_dir = process.script_path()?.resolve()?.parent().parent()
   let located = try {
@@ -59,6 +68,8 @@ proc main() [fs, process, net, time, env, error, io] {
   tmp_root.mkdir()
   cache_root.mkdir()
 
+  let deadline = time.monotonic()? + fresh.TOTAL_WALL_LIMIT_MS * 1000000
+  let roots = fresh.closed_roots(fp"{formal_dir}/coverage.json".read_text()?)?
   let limits = fresh.lean_limits(fp"{formal_dir}/lakefile.toml".read_text()?)?
   var environment: Map[Str] = {}
   for variable in env.list()? { environment = environment.set(variable.name, variable.value) }
@@ -80,10 +91,14 @@ proc main() [fs, process, net, time, env, error, io] {
   sandbox.write(fresh.sandbox_wrapper(applet.current_exe()?, fp"{workspace}/check-sandbox.xsh", bwrap, limits), mode: 0o700)
   environment = environment.set("COMPARATOR_BWRAP", sandbox.display())
   let lake = ["lake", f"--dir={workspace}"]
-  let built = fresh.run_guarded([@lake, "build"], workspace, environment, "Lean build", fresh.WALL_LIMIT_MS, note: running.path)?
-  if built != 0 { exit status_byte(built) }
-  let checked = fresh.run_guarded([@lake, "check", "--paranoid"], workspace, environment, "paranoid kernel check", fresh.PARANOID_WALL_LIMIT_MS, note: running.path)?
-  exit status_byte(checked)
+  step([@lake, "build"], workspace, environment, "Lean build", fresh.BUILD_WALL_LIMIT_MS, deadline)
+  let closed = fp"{workspace}/closed-roots.ndjson"
+  # leanexport reports an unknown root by a panic, which exits 0 unless panics abort.
+  step(fresh.export_command(lake, roots, closed), workspace, environment.set("LEAN_ABORT_ON_PANIC", "1"), f"export of {roots.len()} closed proof roots",
+    fresh.EXPORT_WALL_LIMIT_MS, deadline)
+  step([@lake, "check", "--paranoid", f"--from-export={closed}"], workspace, environment, "paranoid kernel check of the closed proof roots",
+    fresh.CLOSED_WALL_LIMIT_MS, deadline)
+  step([@lake, "env", "leanchecker", "--fresh", "Xsh"], workspace, environment, "fresh kernel recheck of Xsh", fresh.TOTAL_WALL_LIMIT_MS, deadline)
 }
 
 # The exit status for a runner result; a signal death, -N, exits as Python's `SystemExit(-N)` does.

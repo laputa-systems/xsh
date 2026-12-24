@@ -1,0 +1,169 @@
+payload-store-v1
+O instruction long 1 both long:1
+O instruction long 1 long long:1
+O instruction long 1 neither undefined
+O instruction long 0 both long:0
+O instruction long 0 long long:0
+O instruction long 0 neither refused
+O instruction short 1 both short:1
+O instruction short 1 long undefined
+O instruction short 1 neither undefined
+O instruction short 0 both short:0
+O instruction short 0 long refused
+O instruction short 0 neither refused
+O pattern long 1 both long:1
+O pattern long 1 long long:1
+O pattern long 1 neither undefined
+O pattern long 0 both long:0
+O pattern long 0 long long:0
+O pattern long 0 neither refused
+O pattern short 1 both short:1
+O pattern short 1 long undefined
+O pattern short 1 neither undefined
+O pattern short 0 both short:0
+O pattern short 0 long refused
+O pattern short 0 neither refused
+O block long 1 both long:1
+O block long 1 long long:1
+O block long 1 neither undefined
+O block long 1 zero undefined
+O block long 0 both long:0
+O block long 0 long long:0
+O block long 0 neither refused
+O block long 0 zero refused
+O block short 1 both short:1
+O block short 1 long undefined
+O block short 1 neither undefined
+O block short 1 zero undefined
+O block short 0 both short:0
+O block short 0 long refused
+O block short 0 neither refused
+O block short 0 zero refused
+R string long 1 long 1 both long
+R string long 1 long 1 long long
+R string long 1 long 1 neither undefined
+R string long 1 long 1 zero undefined
+R string long 1 long 0 both long
+R string long 1 long 0 long long
+R string long 1 long 0 neither undefined
+R string long 1 long 0 zero undefined
+R string long 1 short 1 both long
+R string long 1 short 1 long long
+R string long 1 short 1 neither undefined
+R string long 1 short 1 zero undefined
+R string long 1 short 0 both long
+R string long 1 short 0 long long
+R string long 1 short 0 neither undefined
+R string long 1 short 0 zero undefined
+R string long 0 long 1 both long
+R string long 0 long 1 long long
+R string long 0 long 1 neither refused
+R string long 0 long 1 zero refused
+R string long 0 long 0 both long
+R string long 0 long 0 long long
+R string long 0 long 0 neither refused
+R string long 0 long 0 zero refused
+R string long 0 short 1 both long
+R string long 0 short 1 long long
+R string long 0 short 1 neither refused
+R string long 0 short 1 zero refused
+R string long 0 short 0 both long
+R string long 0 short 0 long long
+R string long 0 short 0 neither refused
+R string long 0 short 0 zero refused
+R string short 1 long 1 both short
+R string short 1 long 1 long undefined
+R string short 1 long 1 neither undefined
+R string short 1 long 1 zero undefined
+R string short 1 long 0 both short
+R string short 1 long 0 long undefined
+R string short 1 long 0 neither undefined
+R string short 1 long 0 zero undefined
+R string short 1 short 1 both short
+R string short 1 short 1 long undefined
+R string short 1 short 1 neither undefined
+R string short 1 short 1 zero undefined
+R string short 1 short 0 both short
+R string short 1 short 0 long undefined
+R string short 1 short 0 neither undefined
+R string short 1 short 0 zero undefined
+R string short 0 long 1 both short
+R string short 0 long 1 long refused
+R string short 0 long 1 neither refused
+R string short 0 long 1 zero refused
+R string short 0 long 0 both short
+R string short 0 long 0 long refused
+R string short 0 long 0 neither refused
+R string short 0 long 0 zero refused
+R string short 0 short 1 both short
+R string short 0 short 1 long refused
+R string short 0 short 1 neither refused
+R string short 0 short 1 zero refused
+R string short 0 short 0 both short
+R string short 0 short 0 long refused
+R string short 0 short 0 neither refused
+R string short 0 short 0 zero refused
+R location long 1 long 1 both long
+R location long 1 long 1 long long
+R location long 1 long 1 neither undefined
+R location long 1 long 1 zero undefined
+R location long 1 long 0 both long
+R location long 1 long 0 long long
+R location long 1 long 0 neither undefined
+R location long 1 long 0 zero undefined
+R location long 1 short 1 both long
+R location long 1 short 1 long long
+R location long 1 short 1 neither undefined
+R location long 1 short 1 zero undefined
+R location long 1 short 0 both long
+R location long 1 short 0 long long
+R location long 1 short 0 neither undefined
+R location long 1 short 0 zero undefined
+R location long 0 long 1 both long
+R location long 0 long 1 long long
+R location long 0 long 1 neither refused
+R location long 0 long 1 zero refused
+R location long 0 long 0 both long
+R location long 0 long 0 long long
+R location long 0 long 0 neither refused
+R location long 0 long 0 zero refused
+R location long 0 short 1 both long
+R location long 0 short 1 long long
+R location long 0 short 1 neither refused
+R location long 0 short 1 zero refused
+R location long 0 short 0 both long
+R location long 0 short 0 long long
+R location long 0 short 0 neither refused
+R location long 0 short 0 zero refused
+R location short 1 long 1 both short
+R location short 1 long 1 long undefined
+R location short 1 long 1 neither undefined
+R location short 1 long 1 zero undefined
+R location short 1 long 0 both short
+R location short 1 long 0 long undefined
+R location short 1 long 0 neither undefined
+R location short 1 long 0 zero undefined
+R location short 1 short 1 both short
+R location short 1 short 1 long undefined
+R location short 1 short 1 neither undefined
+R location short 1 short 1 zero undefined
+R location short 1 short 0 both short
+R location short 1 short 0 long undefined
+R location short 1 short 0 neither undefined
+R location short 1 short 0 zero undefined
+R location short 0 long 1 both short
+R location short 0 long 1 long refused
+R location short 0 long 1 neither refused
+R location short 0 long 1 zero refused
+R location short 0 long 0 both short
+R location short 0 long 0 long refused
+R location short 0 long 0 neither refused
+R location short 0 long 0 zero refused
+R location short 0 short 1 both short
+R location short 0 short 1 long refused
+R location short 0 short 1 neither refused
+R location short 0 short 1 zero refused
+R location short 0 short 0 both short
+R location short 0 short 0 long refused
+R location short 0 short 0 neither refused
+R location short 0 short 0 zero refused

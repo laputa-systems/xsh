@@ -40,10 +40,8 @@ Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
-| Tooling and formal verification | XSH-149 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
 The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
@@ -145,7 +143,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits),
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
@@ -551,14 +549,14 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
 
   A rough scan on 2026-12-12 found these candidates, to verify one by one:
   - **No reference outside Python:** `bench/codemode/probes/*_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py`, `dev/reference/locale_metadata.py`, `scripts/ir-layout.py`, `support/kmod/generate-oid-table.py`, `tools/test-execution-report.py`, and `bench/consolidation/python/{directory,spawn,startup}.py`. The last three may be loaded by a directory glob.
-  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py` (XSH-149 names it), and `tools/copied-product-smoke.py`.
+  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py`, and `tools/copied-product-smoke.py`.
 
   Repeat the scan for `dev/performance/**` harness by harness against the open roadmap items. Many served closed measurements whose numbers are already in this roadmap or `TESTING.md`.
 
   **P0 result (2026-12-12).** The import and reference graph was built from the roots above. String references inside Python count as edges, so a driver that names another file by path keeps it. Deleted, each unreachable with no open item: `bench/codemode/probes/{reset,resume,separation,usage}_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py` with `tooling-runner.xsh`, which only `tooling.py` ran, `core/tests/fixtures/timeout/fork_signal.py`, `scripts/ir-layout.py`, `tools/test-execution-report.py`, and `experiments/millipede-arith/profile.py`, whose timings the experiment's README records. Kept, each for its slice:
   - `dev/reference/locale_metadata.py` generates committed data (`src/modules/locale/data.json`). It is the only way to reproduce it, so P9 ports it. `support/kmod/generate-oid-table.py`, kept then for the same reason, went with the kmod patch (XSH-403).
   - `bench/consolidation/python/*` are the Python baselines. They stay Python on purpose: they are the Python arm of a cross-language benchmark, so Python is the subject of the measurement. The harness that loads them by directory is XSH (P8 result).
-  - `formal/scripts/check-fresh.py` (named by XSH-149) copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
+  - `formal/scripts/check-fresh.py` copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
   - `tools/copied-product-smoke.py` with its test is the copied-product check that `TESTING.md` documents (P9).
   - `showcase/tests/jq-score.py` is the jq conformance scoreboard (P9).
   - The `bench/codemode` task fixtures are loaded by `harness_xsh/tasks.xsh` and judged through `fixture_host.py` from each task directory; see "P8 codemode result".

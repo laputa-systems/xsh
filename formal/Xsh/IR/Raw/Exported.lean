@@ -384,7 +384,7 @@ def exportedDocumentCodes7 : List Nat :=
    48, 48, 48, 48, 48, 48, 48, 49, 34, 93, 125]
 
 def exportedDocumentCodes : List Nat :=
-  exportedDocumentCodes0 ++ exportedDocumentCodes1 ++ exportedDocumentCodes2 ++ exportedDocumentCodes3 ++ exportedDocumentCodes4 ++ exportedDocumentCodes5 ++ exportedDocumentCodes6 ++ exportedDocumentCodes7
+  exportedDocumentCodes0 ++ (exportedDocumentCodes1 ++ (exportedDocumentCodes2 ++ (exportedDocumentCodes3 ++ (exportedDocumentCodes4 ++ (exportedDocumentCodes5 ++ (exportedDocumentCodes6 ++ (exportedDocumentCodes7)))))))
 
 def exportedPointFieldWord : String := "\"000007fb\""
 

@@ -405,7 +405,8 @@ theorem round_magnitude_bits_nearest (n d : Nat) (positive : 0 < d)
       omega
   · rw [ite_eq_right subnormal]
     by_cases carry : 2 ^ 53 ≤ mantissa
-    · rw [ite_eq_left carry]
+    · as_aux_lemma =>
+      rw [ite_eq_left carry]
       have uncapped : exponent ≠ 2045 := fun top => by
         have := toppedCarry top
         omega
