@@ -46,7 +46,8 @@ Follow the [development setup](docs/DEVELOPMENT.md) to build and verify XSH.
   check, run loop and the mistakes the checker catches first.
 - Agents that write XSH programs can load the compact
   [agent context](docs/agent-context.md).
-- Porting a script? Start with the [Python](docs/python-porting-guide.md) or
+- Porting a script? Start with the [shell](docs/shell-porting-guide.md),
+  [Python](docs/python-porting-guide.md) or
   [TypeScript and JavaScript](docs/typescript-porting-guide.md) porting guide.
 - Continue with the [user tour](docs/user-tour.md).
 - [`docs/SPEC.md`](docs/SPEC.md) is the language contract.
