@@ -135,7 +135,7 @@ async-io = "2"
 bytes = "1"
 flate2 = { version = "1.1.9", default-features = false, features = ["zlib-rs"] }
 futures-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
-laputa-h2-futures-lite = { version = "=0.4.20-beta.2", default-features = false }
+laputa-h2-futures-lite = { version = "=0.4.20-beta.3", default-features = false }
 laputa-ptytest = "0.5"
 http = "1"
 proc-macro2 = { version = "1", features = ["span-locations"] }
@@ -225,6 +225,27 @@ codegen-units = 1
 strip = true
 
 [patch.crates-io]
+laputa-async-channel = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-async-executor = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-async-io = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-async-net = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-async-task = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-atomic-waker = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-blocking = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-concurrent-queue = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-event-listener-strategy = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-event-listener = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-fastrand = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-futures-lite = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+h12tiny-client-normalize = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+h12tiny-client = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+h12tiny-core = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+h12tiny-tls-system = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-h2-futures-lite = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-hyper-futures-lite = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-parking = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-piper = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
+laputa-polling = { git = "https://github.com/laputa-systems/smolith", rev = "04be68fc2df2c9865855eb3e960243c2a3d22094" }
 graviola = { path = "crates/oxish-client/vendor/graviola" }
 regex-lite = { path = "third_party/regex-lite" }
 
@@ -233,7 +254,3 @@ laputa-deser-derive = { version = "=0.10.3", registry = "mycrates" }
 laputa-deser-json = { version = "=0.10.3", registry = "mycrates" }
 laputa-deser-value = { version = "=0.10.3", registry = "mycrates" }
 laputa-globset = { version = "=0.4.20", registry = "mycrates" }
-laputa-async-executor = { version = "=0.3.0", registry = "mycrates" }
-laputa-async-io = { version = "=0.3.0", registry = "mycrates" }
-laputa-async-net = { version = "=0.3.0", registry = "mycrates" }
-laputa-futures-lite = { version = "=0.3.0", registry = "mycrates" }
