@@ -16,6 +16,7 @@ pub(super) struct LocalInference {
     script_empty_lists: BTreeMap<BindingId, Span>,
     script_root_empty_lists: BTreeMap<BindingId, Span>,
     script_empty_list_aggregates: BTreeMap<BindingId, ExprId>,
+    script_literal_indexes: BTreeMap<BindingId, ExprId>,
     script_empty_list_uses: BTreeMap<Span, Span>,
     nullable_seed_cells: BTreeSet<TypeVariableId>,
     aggregate_scopes: Vec<AggregateSeedScope>,
@@ -132,6 +133,7 @@ impl LocalInference {
                 && other.script_empty_lists.is_empty()
                 && other.script_root_empty_lists.is_empty()
                 && other.script_empty_list_aggregates.is_empty()
+                && other.script_literal_indexes.is_empty()
                 && other.script_empty_list_uses.is_empty()
                 && other.nullable_seed_cells.is_empty()
                 && other.aggregate_scopes.is_empty()
@@ -220,6 +222,13 @@ impl Checker {
             }
         }
         if !self.in_nested_entry_script_block() { return; }
+        // Keep this diagnostic-only fact local to nested entry bindings. The
+        // shared immutable source resolver intentionally excludes these scopes.
+        if !mutable && *ty == Type::Int
+            && matches!(program.arena.expr_kind(expression), ArenaExprKind::Int(_))
+        {
+            self.local_inference.script_literal_indexes.insert(binding, expression);
+        }
         if untyped_list(ty)
             && let Some(origin) = self.empty_list_query_origin(program, expression, &mut 64)
         {
@@ -314,11 +323,10 @@ impl Checker {
                             arena.stmt_kind(declaration) else { return None; };
                         value
                     } else if self.in_nested_entry_script_block() {
-                        // A same-owner immutable let with a literal initializer
-                        // proves the same index as a literal const. The shared
-                        // source resolver excludes mutable bindings and captures;
-                        // below still require a physical in-bounds Int literal.
-                        self.resolved_bindings.immutable_value_source(program, index)?
+                        // A checked nested immutable declaration establishes only
+                        // this physical literal for the diagnostic, not a shared
+                        // source or materialization fact.
+                        *self.local_inference.script_literal_indexes.get(binding)?
                     } else {
                         return None;
                     }
