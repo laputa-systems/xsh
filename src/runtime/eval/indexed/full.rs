@@ -40445,7 +40445,7 @@ if true {{
         let script = root.join("main.xsh");
         fs::write(
             &script,
-            "use first\nfor index in [1, 2] {\n  print first.handler(value: index)\n}\n",
+            "use first\nif true {\n  for index in [1, 2] { print f\"{index}\" }\n  print first.handler(value: 3)\n}\n",
         )
         .unwrap();
         let (sources, parsed) = crate::loader::parse_script(&script.to_string_lossy()).unwrap();
@@ -40488,15 +40488,21 @@ if true {{
         let each = step_instruction(&program, step, FullTag::StmtFor);
         let mut forged = program.clone();
         let slot_word = payload_start(&forged, each);
-        assert_ne!(forged.store.extra[slot_word], receiver);
-        forged.store.extra[slot_word] = receiver;
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(
-            error
-                .message
-                .contains("overwrites active lexical slot"),
-            "{}",
-            error.message
+        let index = forged.store.extra[slot_word];
+        assert_ne!(index, receiver);
+        let range = program.store.driver_instruction_range(step).unwrap();
+        let reads = range.filter(|&site| program.store.tags[site] == FullTag::ExprParam)
+            .map(|site| payload_start(&program, site))
+            .filter(|&word| program.store.extra[word] == index)
+            .collect::<Vec<_>>();
+        assert_eq!(reads.len(), 1, "the loop body reads its item once");
+        forged.store.in_place.take();
+        for word in reads.into_iter().chain([slot_word]) {
+            forged.store.extra[word] = receiver;
+        }
+        assert_eq!(
+            FullVerifier::verify(&forged).unwrap_err().message,
+            "temporary driver slot has a writer besides its structural initializer",
         );
         fs::remove_dir_all(root).unwrap();
     }
@@ -59307,37 +59313,63 @@ match any {
     }
 
     #[test]
-    fn module_pattern_subject_cannot_prove_its_own_slot() {
+    fn module_pattern_slots_cannot_prove_each_other() {
         let program = fixture(
             "module-pattern-subject-cycle.xsh",
             r#"type M = module { export pure v() -> Int }
 let raw = module.load(p"m.xsh")?
-match raw.require(M) {
-  Ok(m) => match m {
-    n => print f"{n.v()}"
+if true {
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
   }
-  Err(e) => print f"err {e.message}"
+  match raw.require(M) {
+    Ok(m) => match m {
+      n => print f"{n.v()}"
+    }
+    Err(e) => print f"err {e.message}"
+  }
 }
 "#,
         );
         FullVerifier::verify(&program).unwrap();
-        let (pattern, source, bound) = (0..program.store.driver_steps.len())
+        let (step, slots) = (0..program.store.driver_steps.len())
             .find_map(|step| {
                 let decoder = driver_decoder(&program, step);
-                step_matches(&program, step).into_iter().find_map(|instruction| {
+                let slots = step_matches(&program, step).into_iter().filter_map(|instruction| {
                     let schema::StmtView::Match { value, mut arms, .. } = decoder.statement_view(instruction).ok()? else { return None };
                     let Ok(schema::ExprView::Param(source)) = decoder.expression_view(value.raw() as usize) else { return None };
                     let (pattern, _, _) = arms.next()?.ok()?;
                     let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) else { return None };
-                    Some((pattern.raw() as usize, source, slot))
-                })
+                    Some((source as u32, slot as u32))
+                }).collect::<Vec<_>>();
+                (!slots.is_empty()).then_some((step, slots))
             })
-            .expect("the inner match binds its module subject");
+            .expect("the inner matches bind their module subjects");
+        let [(first, first_inner), (second, second_inner)] = slots.as_slice() else { panic!("two inner matches: {slots:?}") };
         let mut forged = program.clone();
-        let words = program.store.pattern_data[pattern].range().bounds(program.store.extra.len()).unwrap();
-        replace_payload_word(&mut forged, words, bound as u32, source as u32);
-        let error = FullVerifier::verify(&forged).unwrap_err();
-        assert!(error.message.contains("overwrites active lexical slot"), "{}", error.message);
+        forged.store.in_place.take();
+        let crossed = |slot: u32| if slot == *first_inner { *second } else if slot == *second_inner { *first } else { slot };
+        for site in program.store.driver_instruction_range(step).unwrap().filter(|&site| program.store.tags[site] == FullTag::ExprParam) {
+            let word = payload_start(&program, site);
+            forged.store.extra[word] = crossed(program.store.extra[word]);
+        }
+        let decoder = driver_decoder(&program, step);
+        for instruction in step_matches(&program, step) {
+            let Ok(schema::StmtView::Match { arms, .. }) = decoder.statement_view(instruction) else { panic!("a match statement") };
+            for arm in arms {
+                let pattern = arm.unwrap().0.raw();
+                if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern)
+                    && crossed(slot as u32) != slot as u32
+                {
+                    let words = program.store.pattern_data[pattern as usize].range().bounds(program.store.extra.len()).unwrap();
+                    replace_payload_word(&mut forged, words, slot as u32, crossed(slot as u32));
+                }
+            }
+        }
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module pattern subjects form a cycle");
     }
 
     #[test]

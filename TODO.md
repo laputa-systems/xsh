@@ -785,15 +785,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** single-source-of-truth
 - **Effort:** S
 
-### XSH-304 · P4 · The temporary-writer and module-pattern-cycle guards have no test that reaches them
-
-- **Area:** Runtime, IR verifier, tests
-- **Where:** `typed_callable_driver_module_receiver_rejects_a_second_writer` and `module_pattern_subject_cannot_prove_its_own_slot` in `src/runtime/eval/indexed/full.rs`; the guards "temporary driver slot has a writer besides its structural initializer" and "temporary module pattern subjects form a cycle" in `verify_schemes/producers.rs`
-- **Problem:** Since lane 81 the driver overwrite check refuses both tests' forgeries first ("overwrites active lexical slot"), so the two later guards are no longer exercised.
-- **Recommendation:** Write forgeries that pass the overwrite check and reach each guard, or show the guards are unreachable and delete them.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-310 · P4 · An entry hit parses the entry source
 
 - **Area:** Prepared cache
