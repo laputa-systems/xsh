@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 624
+Next: 625
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -27,15 +27,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Historical measurements below predate eligible unit linking. Distinct `module.load` preparations reused unchanged imports' parsed and checked forms but still lowered each import's top level and functions for every importing program. O4 measurement gate (2026-11-24, busy host): Verification build at `fadb38504`, temporary `Instant` instrumentation, one successful run per workload. `load3 with 10`: imported function lowering 0.021240 s of 0.092873 s total lower (22.9%); function index 0.000753 s, encoding 0.006767 s, top level 0.000340 s, driver encoding 0.000541 s, finish 0.054995 s. `load2 20 distinct`: imports 0.031572 s of 0.164049 s (19.2%); root functions 0.003128 s, index 0.001353 s, encoding 0.012529 s, top level 0.001371 s, driver encoding 0.001687 s, finish 0.096638 s. Other preparation, including selection, is in the unclassified remainder. M1 fetch completed with 104 of 104 dynamic loads having empty scheme-callable tables; its import lowering was 0.101004 s of 0.539133 s. Both probes miss the required 35% import-lowering gate, so O4 body caching was not implemented. Finish dominates these measurements; investigate its verifier and decoding work before revisiting the design. Measurements: docs/measurements/XSH-188.md. O4 scheme attribution (2026-11-24): At `f4357dc0`, a host verification build with temporary counters loaded `load3 with 10` successfully in five processes. Each of the 50 dynamic loads had 69 ground functions, **zero schemes, zero scheme instantiations, zero generic body facts and zero scheme callable relationships**. The earlier 56.693 µs per function is the enclosing `verify_schemes::verify` phase, not a cost per inferred scheme. The `pm/make.xsh` functions use concrete parameter types. Per load, the instrumented phase counted 43,244 charged work units, 726 charged type-clone traversals, 9,255 explicit `Arc::clone` calls in producer verification, four instrumented type-match calls, zero instrumented module signature-index lookups, and 6,028 decoder owner-range comparisons. These counts do not cover every type comparison, clone or signature lookup. In a further process, the first `ProducerProof::finish` obligation drain took 3.50–4.37 ms of 3.81–4.71 ms in `producers::verify` per load. Timings include instrumentation and host noise. The probe has no schemes to reverify; a per-scheme cost is undefined. Real-workload attribution (2026-11-24, master `9dab2ab3c` verification build): `xsht profile` of Laputa's offline `pm repo plan --all` charges 1.78 s of a 3.04 s critical path to `load_recipe_module`; its 104 `module.load` preparations spent 646 ms checking, 820 ms lowering and verifying and 86 ms parsing. Twenty one-constant probe modules that import `pm.make`, `pm.target`, `pm.types` and `pm.util` cost 6.6 ms checking and 21.3 ms lowering each, against 0.1 ms and 0.02 ms for the same modules without imports, so nearly all of a small recipe's preparation is its imports. A frame-pointer profile of eighty such loads puts 73% in `FullBuilder::build_compact`: 41% in verification (25% in `ProducerProof::finish`) and 29% in function lowering; checking is 22%. Reusing verified imports therefore needs to cover verification, not only import lowering. Progress (2026-11-24): `64f8d4040` lowers and verifies only the import functions a loaded module can reach (name words in reachable code, `alias.name` references, whole modules whose namespace escapes as a value), and keeps earlier entries out of the dynamic load workspace: Laputa world plan -20.4% instructions, 80-load probe -70.6%, identical plan. Linking imports to cached prepared programs is blocked by the verifier: `ExternalCall` accepts only stdlib-registry effects, and each import's callables must be functions of the same program.
 - **Recommendation:** Current units share eligible stateless import code once per workspace/process even with persistent cache off; the old blanket repeated-closure diagnosis is historical. Exact current Laputa catalog on fefd5975 loaded 99 recipes, default/forced identical; six repeated requests yielded three preparations with cache off. Historic 126 eligible edges link. Stateful, generic, escaping callable, stream/resource and contract-incompatible closures deliberately fall back. Reprofile actual remaining fallback costs and avoid altering cache identity or proof/admission assumptions without separately qualified work.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-191 · P2 · Scalar pure helpers remain slower than inline expressions
-
-- **Area:** Runtime performance
-- **Where:** `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; `dev/performance/abstraction/inline-{a,b}.xsh`
-- **Problem:** The 1.25x helper/inline process-CPU target on `inline-a/b` is not yet qualified. The existing slot-only scalar plan admits the exact `inline-b` fixture (`scalar_calls.rs`, named ordinary-source test), executes its 200,000 helper calls without helper allocations, and precedes general frame fallback. A 32-block ABBA/BAAB comparison of sealed Linux x86_64 musl `2c2d92ae` gave paired CPU median 1.111x (range 0.854–1.639, about 17% steal); diagnostic only. #982 reduced the representative scalar/empty-loop instruction counts from 1,313/949 to 1,301/929 in matched optimized x86_64 builds, but this separate workload is not `inline-a/b` timing. Existing typed `LetInt`/`LetBool` temporary lowering already covers larger eligible returns. Boxed/non-scalar calls and record construction are XSH-558.
-- **Recommendation:** Re-run unchanged `inline-a/b` on a quiet native Linux host with the same checksum-verified optimized artifact, cache off, alternating ABBA/BAAB process-CPU pairs and A/A noise control; require exact `40000000000` plus newline, empty stderr, status zero, confirmation of the ordinary scalar route in a separate profile, and stable paired CPU ratio at most 1.25x before retirement. If the target is repeatably missed, attribute residual costs on the existing route before changing representation. Preserve call, cleanup and traceback behavior. Do not revive the parked typed-expression redesign on current evidence.
-- **Fix with:** make-it-fast, lifecycle-concurrency
 - **Effort:** M
 
 ### XSH-233 · P2 · Dynamic module loads prepare functions the caller never calls
@@ -132,6 +123,15 @@ export pure optional_text(entry, key)  {
   null
 }
 ```
+
+### XSH-624 · P2 · Hosted CI never runs the tests of seven crates, and some of them fail
+
+- **Area:** Tests, CI
+- **Where:** the `cargo test` list in `dev/test_workflows.xsh`; `crates/{xshi,xsh-archive,xsh-codec,xsh-fs,xsh-net,xsh-registry,xsh-root}`
+- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, and six failed on master on 2026-12-24: `unsupported_entry_types_are_reported_not_skipped` (xsh-archive), `an_unreadable_directory_is_reported_and_the_rest_is_indexed` (xsh-fs) and four `xshi` parity cases.
+- **Recommendation:** Fix the six, then add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -331,15 +331,6 @@ export pure optional_text(entry, key)  {
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-553 · P3 · The consolidation harness termination-signal test fails intermittently
-
-- **Area:** Dev tooling, tests
-- **Where:** `dev/tests/test-consolidation-harness.xsh`, `test_a_termination_signal_cleans_the_group_of_the_running_child` (line 472)
-- **Problem:** On Threadripper (Linux x86_64, busy host) the test failed 2 of 3 runs on master 9dd11b932 with no change applied. The par-map worker reuse lane (xsh#959) found it during its full native run; the failure is not caused by that change.
-- **Recommendation:** #962 now publishes the complete PID readiness record atomically and waits for process-group verification. The named hosted test and 20 local exact copies passed; the delayed-empty-marker control changed from 0/3 to 3/3. Repeat on the original Threadripper host to establish whether its natural failure is resolved. Do not relax the cleanup assertion.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
 
 - **Area:** Release targets
@@ -384,15 +375,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
 - **Fix with:** make-it-fast
 - **Effort:** M
-
-### XSH-574 · P3 · `xsht check` gets slower beyond about eight workers
-
-- **Area:** Dev tooling, performance
-- **Where:** the worker count of `xsht check`, which is the machine's core count and has no flag
-- **Problem:** On an 18-core Mac the Stuff tree takes 9.3 s with eighteen workers and 6.9 s with eight, and each extra worker costs 70 to 80 MB. User CPU grows from 17.8 s with one worker to 44 s. About 5% of the samples wait on the lock in `checked_entry_domain`; the rest is not separated into slower cores and allocator contention.
-- **Recommendation:** Measure again now that imported files are not roots and root records are released, on Linux too, before choosing a limit. Find the contention rather than hide it if it remains.
-- **Fix with:** make-it-fast
-- **Effort:** S
 
 ### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
 
