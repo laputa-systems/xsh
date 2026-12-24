@@ -90,7 +90,7 @@ export proc native_dist(
   } else {
     environment
   }
-  let build_std = cargo_words(env.get_or(build_std_variable, "-Z build-std=std")?)?
+  let build_std = cargo_words(env.get_or(build_std_variable, targets.build_std_flags)?)?
   let product_argv = [
     "cargo",
     "build",

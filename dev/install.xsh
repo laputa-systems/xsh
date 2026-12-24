@@ -33,7 +33,7 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
     inherited_cflags,
     ctx.darwin_deployment_target,
   )?
-  let build_std_value = env.get_or("INSTALL_BUILD_STD_FLAGS", "-Z build-std=std")?
+  let build_std_value = env.get_or("INSTALL_BUILD_STD_FLAGS", targets.build_std_flags)?
   var build_std = []
 
   if build_std_value.trim() != "" {

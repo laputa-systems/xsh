@@ -14,7 +14,8 @@ profile each test and gate uses.
 | `dist` | shipped products | inherits `release`, fat LTO, one codegen unit, stripped |
 
 `cargo dev dist` builds `dist` products under `target/$TARGET/dist`. It also
-rebuilds the standard library (`-Z build-std=std`) with
+rebuilds the standard library (`build_std_flags` in `dev/targets.xsh`: its [small
+algorithms](roadmap.md#reduce-shipping-code-size), with all else at O2) with
 `-Cpanic=immediate-abort` and `-Zlocation-detail=none`, selects the target CPU in
 `dev/targets.xsh`: `x86-64-v3` for x86_64 and Armv8-A with the crypto extension for
 aarch64. The shipped `xsh` requests `xsh/net xsh/ssh xsh/tools xsh/allocator-bun` and is

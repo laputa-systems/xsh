@@ -230,6 +230,10 @@ export pure darwin_rustflags(target: Target, inherited: Str) -> Str {
   ].join(" ")
 }
 
+## Shipped products rebuild the standard library with its small algorithms. A sort then adds about 0.8 KB
+## for each sorted type instead of 7 KB; docs/roadmap.md has the size and speed measurements.
+export let build_std_flags = "-Z build-std=std -Z build-std-features=optimize_for_size"
+
 ## Produces target-specific Cargo environment overrides without mutating the parent environment.
 export pure distribution_env(
   triple: Str,

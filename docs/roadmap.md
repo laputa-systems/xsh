@@ -711,15 +711,13 @@ Candidates, best first. The byte estimates are from the
 
 | Candidate | Expected on `xsh` |
 | --- | --- |
-| `-Zbuild-std-features=optimize_for_size` for the standard library | **Measured 2026-12-24: 2.21 MB (6.7%)**, see below. Shipping it is the owner's decision |
 | Safe identical-code folding in mold | Unknown; one link shows it |
 | `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
-| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it | 0.8 to 1.5 MB |
-| Name-keyed sorts through one helper | 0.5 to 0.8 MB, and little if the standard library's small sorts are used |
+| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it, or sorted vectors where a map is small or never changes | 0.8 to 1.5 MB |
 | Table-driven host-call errors | 0.2 to 0.4 MB |
 | What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
 
-**The standard library's small algorithms (2026-12-24, `7be068933`).** Two `dist` builds of `xsh` for
+**The standard library's small algorithms (2026-12-24, `7be068933`).** Shipped by the owner's decision. Two `dist` builds of `xsh` for
 x86-64 musl that differ only in `-Zbuild-std-features=optimize_for_size`: 33,210,440 bytes against
 30,996,552. Sorting code falls from 2.25 to 0.24 MB, and nearly all of the saving is there, because every
 sorted type otherwise carries its own copy of the large stable sort. Output was identical in every
@@ -740,7 +738,7 @@ A separate test of 48 key types at the same flags gives the code for each extra 
 6.6 KB, `bbtree` 0.2.2 7.1 KB, a shared `u32` map with a vector 1.1 KB; the standard stable sort 7.0 KB,
 the same with `optimize_for_size` 0.8 KB, one shared index sort 0.9 KB. In that test the small sort was
 about 26% faster at 100 items and 22% slower at 20,000. `bbtree` is rejected: it is no smaller or faster
-here and brings its proof crates along. A shared index sort would add nothing to the flag.
+here and brings its proof crates along. A shared index sort, or a name-keyed sort helper, would add nothing to the flag.
 
 `#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
 feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
@@ -751,8 +749,8 @@ Cargo profile override where a whole crate is cold.
 
 Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
-do not add a size-first build, lower the optimization level for size, or
-remove supported features, verification, or diagnostics to hit a size target.
+the standard library's small algorithms are the one exception. Do not add a
+size-first build, lower the optimization level for size, or remove supported features, verification, or diagnostics to hit a size target.
 
 The [post-cutover Linux x86-64 baseline](RELENG.md#post-cutover-linux-x86-64-size-baseline)
 includes a production linker map matched to both baseline `.text` hashes
