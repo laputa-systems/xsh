@@ -33,6 +33,12 @@ pub(crate) enum MaterializationMapError<E> {
     Mapping(E),
 }
 
+impl<T, I> InstantiationEvidence<T, I> {
+    pub(crate) fn is_module(&self) -> bool {
+        matches!(self, Self::Value(plan) if matches!(plan.shape, Materialization::Module(_)))
+    }
+}
+
 impl<T, I> ValueMaterialization<T, I> {
     pub(crate) fn try_map<C, U, J, E>(
         &self,

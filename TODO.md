@@ -347,15 +347,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
-
-- **Area:** Modules, lowering
-- **Where:** module plans in `src/runtime/eval/indexed/full/value_materialization.rs`; `module_node` in `src/runtime/eval/indexed/full/verify_schemes/materializations.rs`
-- **Problem:** With `plugin` exporting the generic `export pure value(payload, number: Int) -> Int` and `type C = module { export pure value(payload: Str, number: Int) -> Int }`, `let m: C = plugin` at top level loads and runs. The checker also accepts two forms that fail: `pure f(m: C) -> Int { m.value("a", 1) }` called as `f(plugin)` stops at load with `ground producer value disagrees with its checked contract`, and `let m: C = plugin` inside a proc stops at load or fails its schema check at run time. Binding the module at top level first and passing the name works. Part of [#376](https://github.com/laputa-systems/xsh/issues/376).
-- **Recommendation:** Plan the instance at call arguments and at function-local bindings as the top-level `let` does, and extend `module_node` to a caller owner. Failing tests first in `tests/xsh/module-contract-parameters.xsh`, plus altered-IR tests.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-596 · P3 · A generic call on a method of a list literal of reassigned top-level locals fails to load
 
 - **Area:** Lowering, IR verifier
@@ -629,14 +620,14 @@ proc inspect(tag, closed) -> Result[Unit] { closed }
 
 The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
 
-### XSH-622 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
+### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
-- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`, `materializations.rs` in `src/runtime/eval/indexed/full/verify_schemes`
-- **Problem:** With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts each of these and the loader refuses it with `ground producer value disagrees with its checked contract` or `value materialization has incomplete or inconsistent owned evidence`: `let r: List[C] = [wg]`, `var m: C = wg`, `pure get() -> C { wg }`, a default `m: C = wg`, a branch of `let m: C = if ready { wg } else { wg }`, a `C?` parameter, named arguments out of order (`need(k: 5, m: wg)`), and an argument inside an unannotated function. A contract whose entry names a type with a default or a refinement, such as `kinds.Port` with `port: Int = 80`, is refused in every position.
-- **Recommendation:** Decide which positions convert a module for its contract, and refuse the rest in the checker with a message that names the generic export. Take the expected contract in the verifier from the declaration that receives the value, as for an argument.
+- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers now convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker still accepts and the loader refuses: a conversion inside a function with an unannotated parameter (`checked expression type row is neither callable, a structured error, nor a With error source`), an argument or result of a generalized function, a copied binding (`let g = wg`, then `let m: C = g`), a branch that joins `wg` with a value of type `C`, an `exact module` contract outside a `let` or an argument, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80`.
+- **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
 - **Fix with:** architect
-- **Effort:** M
+- **Effort:** L
 
 ### XSH-625 · P3 · A canceled download can return before its staging file is gone
 
@@ -660,10 +651,10 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 
 - **Area:** Modules
 - **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn.
-- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
+- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. On 2026-12-24 the static route was found to fail without any widening: `let m: C = mixed` with `mix(payload: Str, r: A) -> Int` loads, then stops with `prepared callable has no complete runtime signature representation`, while `.require` runs it. `VerifiedCallableSignature::into_erased` in `verify_schemes.rs` rejects any prepared signature that carries a schema, and `module_node` in `materializations.rs` requires the plan's signature to equal the contract's, so both must change before the two routes can agree.
+- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Start with the unwidened static program: retain the export's schemas in the prepared signature. Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
-- **Effort:** S
+- **Effort:** M
 
 ### XSH-310 · P4 · An entry hit parses the entry source
 

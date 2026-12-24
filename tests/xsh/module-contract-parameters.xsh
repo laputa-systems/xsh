@@ -481,3 +481,126 @@ print (other(plugin))
 """, status: 2, env:, stderr: ["[check.type-mismatch]"])?
   assert wrong.stdout == "", wrong.stdout
 }
+
+test test_a_function_binding_supplies_a_static_module_s_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-local-generic")?
+  fp"{root}/plugin.xsh".write("""##! Static generic export.
+let offset = 2
+## Returns its first argument.
+export pure keep(value, number: Int) { let _ = number + offset; value }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use plugin
+type Ints = module { export pure keep(value: Int, number: Int) -> Int }
+type Texts = module { export pure keep(value: Str, number: Int) -> Str }
+pure number(m: Ints) -> Int { m.keep(40, 0) }
+pure both(count: Int) -> Str {
+  let ints: Ints = plugin
+  let texts: Texts = plugin
+  if count == 0 { texts.keep("kept", 0) } else { both(ints.keep(count, 0) - 1) }
+}
+pure inferred(count: Int) { let m: Ints = plugin
+  m.keep(count, 0) }
+proc show(ready: Bool) {
+  if ready {
+    let m: Ints = plugin
+    let keep = m.keep
+    let again = m
+    print (keep(7, 0))
+    print (number(m))
+    print (again.keep(8, 0))
+  }
+}
+print (both(2))
+print (inferred(5))
+show(true)
+""", status: 0, env:)?
+  assert output.stdout == "kept\n5\n7\n40\n8\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, r"""use plugin
+type Other = module { export pure keep(value: Int, number: Int) -> Str }
+pure other() -> Str { let m: Other = plugin
+  m.keep(1, 0) }
+print (other())
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}
+
+# The contract reaches the import through whatever declares it: an element, a
+# field, a return, a branch, a default, an assignment or an optional.
+test test_each_declared_receiver_supplies_a_static_module_s_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-receiver-generic")?
+  fp"{root}/wg.xsh".write("""##! Static generic export.
+let offset = 0
+## Returns its argument.
+export pure wrap(x) { let _ = offset; x }
+""")
+  fp"{root}/plain.xsh".write("""##! Concrete export.
+## Returns the next number.
+export pure wrap(x: Int) -> Int { x + 1 }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use wg
+use plain
+type C = module { export pure wrap(x: Int) -> Int }
+type T = module { export pure wrap(x: Str) -> Str }
+type Row = {m: C, t: T}
+pure tail() -> C { wg }
+pure text() -> T { wg }
+pure present() -> C? { wg }
+pure built() -> Result[C] { Ok(wg) }
+proc early(ready: Bool) -> C {
+  if ready { return wg }
+  plain
+}
+pure defaulted(k: Int, m: C = wg) -> Int { m.wrap(k) }
+pure optional(m: C?, k: Int) -> Int { if m != null { m.wrap(k) } else { 0 } }
+pure ordered(k: Int, m: C, t: T) -> Str { t.wrap(f"{m.wrap(k)}") }
+pure rest(...ms: List[C]) -> Int { ms[1].wrap(4) }
+let items: List[C] = [wg, plain]
+let nested: Map[List[C]] = {a: [wg]}
+let row: Row = {m: wg, t: wg}
+var slot: C = plain
+slot = wg
+let ready = args.len() == 0
+let branch: C = if ready { wg } else { plain }
+let arm: C = match args.len() { 0 => wg
+  else => plain }
+let block: C = { let _ = ready
+  wg }
+print f"{items[0].wrap(1)} {items[1].wrap(1)} {nested["a"][0].wrap(2)} {row.m.wrap(3)} {row.t.wrap("t")}"
+print f"{slot.wrap(4)} {branch.wrap(5)} {arm.wrap(6)} {block.wrap(7)}"
+print f"{tail().wrap(8)} {text().wrap("u")} {early(true).wrap(9)} {early(false).wrap(9)}"
+let found = present()
+if found != null { print (found.wrap(11)) }
+let made = built()?
+print f"{made.wrap(12)} {defaulted(13)} {defaulted(14, m: wg)} {optional(wg, 15)}"
+print f"{optional(k: 16, m: wg)} {ordered(t: wg, m: wg, k: 17)} {rest(plain, wg)}"
+let _: C = wg
+""", status: 0, env:)?
+  assert output.stdout == "1 2 2 3 t\n4 5 6 7\n8 u 9 10\n11\n12 13 14 15\n16 17 4\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let unread = test.expect(ctx, r"""use wg
+type C = module { export pure wrap(x: Int) -> Int }
+pure list(ms: List[C]) -> Int { 1 }
+pure defaulted(ms: List[C] = [wg]) -> Int { 2 }
+pure rest(...ms: List[C]) -> Int { 3 }
+pure bound() -> Int {
+  let ms: List[C] = [wg]
+  4
+}
+let items: List[C] = [wg]
+var slot: List[C] = []
+slot = [wg]
+print f"{list([wg])} {defaulted()} {rest(wg, wg)} {bound()}"
+""", status: 0, env:)?
+  assert unread.stdout == "1 2 3 4\n", unread.stdout
+
+  let wrong = test.expect(ctx, r"""use wg
+type Other = module { export pure wrap(x: Int) -> Str }
+let items: List[Other] = [wg]
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}

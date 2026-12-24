@@ -113,6 +113,10 @@ pub struct CompactBodyFacts {
     pub(crate) scheme_callable_calls: FxHashMap<crate::sema::schemes::InstantiationSite<ExprId>, crate::sema::types::SchemeCallableId>,
     pub(crate) call_instantiations:
         FxHashMap<crate::sema::schemes::InstantiationSite<ExprId>, crate::sema::value_materialization::CheckedInstantiation>,
+    /// Bare identifier tails that supply a static module for a module
+    /// contract, with the instances the contract names.
+    pub(crate) tail_module_materializations:
+        FxHashMap<StmtId, crate::sema::value_materialization::CheckedInstantiation>,
     pub(crate) selected_function_references:
         BTreeMap<Span, (super::CheckedFunctionTarget, Option<Type>)>,
     pub(crate) statically_resolved_calls: FxHashSet<ExprId>,
@@ -397,6 +401,7 @@ pub(super) struct BodyFactRows {
     text_patterns: RowMatches<PatternId>,
     statement_positions: Vec<(StmtId, super::StatementPosition)>,
     optional_binding_guards: Vec<StmtId>,
+    tail_module_materializations: Vec<(StmtId, Span)>,
     collect_yields: Vec<(StmtId, ExprId)>,
     handler_input_types: RowMatches<BlockId>,
     references: Vec<SelectedReference>,
@@ -462,6 +467,11 @@ impl BodyFactRows {
         span_key_sources(&checked.statement_positions, &mut statement_sources);
         span_set_sources(&checked.optional_binding_spans, &mut statement_sources);
         span_key_sources(&checked.collect_yields, &mut statement_sources);
+        let module_plans: std::collections::BTreeSet<Span> = checked.call_instantiations.iter()
+            .filter(|(site, evidence)| site.role == crate::sema::schemes::InstantiationRole::Value && evidence.is_module())
+            .map(|(site, _)| site.source).collect();
+        span_set_sources(&module_plans, &mut statement_sources);
+        let mut tail_module_materializations = Vec::new();
         let mut statement_positions = Vec::with_capacity(checked.statement_positions.len());
         let mut optional_binding_guards = Vec::new();
         let mut collect_yields = Vec::with_capacity(checked.collect_yields.len());
@@ -474,6 +484,9 @@ impl BodyFactRows {
                 && checked.optional_binding_spans.contains(&statement.span)
             {
                 optional_binding_guards.push(id);
+            }
+            if matches!(statement.kind, ArenaStmtKind::TailBareIdent(_)) && module_plans.contains(&statement.span) {
+                tail_module_materializations.push((id, statement.span));
             }
             if matches!(
                 statement.kind,
@@ -548,6 +561,7 @@ impl BodyFactRows {
             text_patterns: RowMatches::collect(checked.text_patterns.keys(), |&span| rows_at(&text_patterns, span)),
             statement_positions,
             optional_binding_guards,
+            tail_module_materializations,
             collect_yields,
             handler_input_types: RowMatches::collect(checked.handler_input_types.keys(), |&span| rows_at(&blocks, span)),
             references,
@@ -757,6 +771,11 @@ impl CompactBodyFacts {
         insert(&mut self.text_patterns, &rows.text_patterns, &checked.text_patterns);
         self.statement_positions.extend(rows.statement_positions.iter().copied());
         self.optional_binding_guards.extend(rows.optional_binding_guards.iter().copied());
+        for &(statement, span) in &rows.tail_module_materializations {
+            if let Some(evidence) = checked.call_instantiations.get(&crate::sema::schemes::InstantiationSite::value(span)) {
+                self.tail_module_materializations.insert(statement, evidence.clone());
+            }
+        }
         self.collect_yields.extend(rows.collect_yields.iter().copied());
         insert(&mut self.handler_input_types, &rows.handler_input_types, &checked.handler_input_types);
     }
