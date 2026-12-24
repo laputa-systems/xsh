@@ -3056,6 +3056,12 @@ impl FullProgram {
         verify_schemes::invocation_callable_type(&self.store, target, &invocation.substitution)
     }
 
+    pub(in crate::runtime::eval) fn invocation_ground_type(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+    ) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+        verify_schemes::invocation_ground_type(&self.store, target, &invocation.substitution)
+    }
+
     pub(in crate::runtime::eval) fn invocation_parameter_types(
         &self, function: usize, invocation: &PreparedInvocationBindings,
     ) -> Result<Option<Vec<Type>>, IrVerifyError> {
