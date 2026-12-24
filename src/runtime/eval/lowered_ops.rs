@@ -3478,7 +3478,9 @@ pub(super) fn lowered_slice_value(
         let distance = index.unsigned_abs();
         if distance >= text.len() as u64 { return if index > 0 { text.len() } else { 0 }; }
         if index > 0 {
-            text.char_indices().nth(distance as usize).map_or(text.len(), |(byte, _)| byte)
+            let mut rest = text.chars();
+            let _ = rest.nth(distance as usize - 1);
+            text.len() - rest.as_str().len()
         } else {
             text.char_indices().nth_back(distance as usize - 1).map_or(0, |(byte, _)| byte)
         }

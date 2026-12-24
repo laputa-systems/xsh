@@ -30,6 +30,18 @@ test test_slice_existing_list_and_unicode_scalar_normalization {
   assert b"abc"[..4294967296] == b"abc"
 }
 
+test test_text_slices_select_the_same_characters_as_split_in_long_text {
+  let text = ["aé漢🦀-" for _ in range(40)].join("")
+  let characters = text.split("")
+  let count = characters.len()
+  assert count == 200
+  for index in range(count + 2) {
+    assert text[index..index + 1] == characters[index..index + 1].join("")
+    assert text[..index] == characters[..index].join("")
+    assert text[7..][index..] == characters[7..][index..].join("")
+  }
+}
+
 test test_slice_bytes_normalization_and_nested_views { |ctx|
   let output = test.run_script(
     ctx,
