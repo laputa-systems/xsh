@@ -639,11 +639,15 @@ test test_uu_cp_cp_xattr_failure_keeps_dest_contents { |ctx|
   let source = fp"/dev/shm/cp_keep_dest_{base}"
   # The destination must live outside tmpfs to exercise its smaller xattr value limit.
   let destination = fp"/var/tmp/cp_keep_dest_{base}"
-  if source.write("kept content") is Err(_) or destination.mkdir() is Err(_) {
+  if source.write("kept content") is Err(_) {
     test.skip("no usable /dev/shm or disk-backed temporary directory")
     return
   }
   defer source.remove()
+  if destination.mkdir() is Err(_) {
+    test.skip("no usable /dev/shm or disk-backed temporary directory")
+    return
+  }
   defer destination.remove()
   let huge = bytes.from_ints([121 for _ in range(9100)])?
   let source_accepts = fs.xattr_set(source, "user.huge", huge) is Ok(_)
