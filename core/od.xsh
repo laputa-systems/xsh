@@ -590,7 +590,7 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
           printed += 1
         }
         if fmt.ascii {
-          let text = [if byte >= 32 and byte <= 126 { bytes.from_ints([byte])?.utf8() ?? "." } else { "." } for byte in [block.byte_at(block_index) ?? 0 for block_index in range(block.len())]].join("")
+          let text = bytes.from_ints([if byte >= 32 and byte <= 126 { byte } else { 46 } for byte in block])?.utf8()?
           let padding = block_width - column
 
           if padding > 1048576 {
