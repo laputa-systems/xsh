@@ -490,7 +490,7 @@ impl FullCheckedExprType {
         if self.function_ref().is_some() {
             return Err(IrVerifyError::new("result constructor fact carries a function reference"));
         }
-        verify_schemes::ensure_substitution_type(ty)?;
+        verify_schemes::ensure_closed_type(ty)?;
         Ok(true)
     }
 }

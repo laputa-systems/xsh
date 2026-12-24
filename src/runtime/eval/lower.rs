@@ -9153,7 +9153,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return None;
         }
         let records_contract = ty.contains_typed_callable() || matches!(ty, Type::Stream(_) | Type::Result(_, _) | Type::Optional(_)) && super::stream_return_item(ty).is_some() || matches!(self.program.arena.expr_kind(id), ArenaExprKind::TempDirScope { .. }) && matches!(ty.unvalidated(), Type::Result(_, _)) || checked_uint_literal
-            || checked_result_constructor.is_some() && !ty.contains_inference() && !ty.contains_recovery() && !ty.contains_any();
+            || checked_result_constructor.is_some() && !ty.contains_inference() && !ty.contains_recovery();
         if !records_contract {
             return Some(lowered);
         }

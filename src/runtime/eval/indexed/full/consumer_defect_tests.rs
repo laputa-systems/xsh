@@ -524,7 +524,7 @@ const DYNAMIC_SUCCESS_BRANCHES: &str = "proc rows(fail: Bool) -> Result[List[Any
 assert rows(false) is Ok(_)\n";
 
 #[test]
-fn uncontracted_success_constructor_is_proved_by_its_payload() {
+fn dynamic_success_constructor_is_proved_by_its_payload() {
     for (name, source) in [
         ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
         ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
@@ -541,6 +541,27 @@ fn uncontracted_success_constructor_is_proved_by_its_payload() {
             "ground producer value disagrees with its checked contract",
             "{name}",
         );
+    }
+}
+
+#[test]
+fn dynamic_success_constructor_carries_its_checked_type() {
+    for (name, source) in [
+        ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
+        ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let range = program.store.function_instruction_range(function_index(&program, "rows")).unwrap();
+        let constructor = |fact: &FullCheckedExprType| {
+            fact.is_contract() && range.contains(&(fact.instruction as usize)) && program.store.tags[fact.instruction as usize] == FullTag::ExprOk
+        };
+        let constructors = range.clone().filter(|&instruction| program.store.tags[instruction] == FullTag::ExprOk).count();
+        assert_eq!(program.store.checked_expr_types.iter().filter(|fact| constructor(fact)).count(), constructors, "{name}");
+        let mut forged = program.clone();
+        forged.store.checked_expr_types.retain(|fact| !constructor(fact));
+        assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{name}");
     }
 }
 
