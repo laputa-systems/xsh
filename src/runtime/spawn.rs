@@ -113,6 +113,7 @@ pub(crate) enum SpawnAction {
     IgnoreHup,
     NewSession,
     ControllingTty(CString),
+    Umask(rfs::Mode),
 }
 
 impl SpawnAction {
@@ -144,6 +145,10 @@ impl SpawnAction {
             }),
             Self::NewSession => Box::new(|| rprocess::setsid().map(drop).map_err(io::Error::from)),
             Self::ControllingTty(tty) => Box::new(move || configure_controlling_tty(&tty)),
+            Self::Umask(mode) => Box::new(move || {
+                rprocess::umask(mode);
+                Ok(())
+            }),
         }
     }
 }
@@ -168,7 +173,8 @@ impl SpawnPlan {
             SpawnAction::Inherit(_)
             | SpawnAction::IgnoreHup
             | SpawnAction::NewSession
-            | SpawnAction::ControllingTty(_) => {}
+            | SpawnAction::ControllingTty(_)
+            | SpawnAction::Umask(_) => {}
         }
         self.actions.push(action);
     }
@@ -202,6 +208,14 @@ impl SpawnPlan {
     }
 
     #[cfg(target_os = "macos")]
+    fn umask(&self) -> Option<rfs::Mode> {
+        self.actions.iter().rev().find_map(|action| match action {
+            SpawnAction::Umask(mode) => Some(*mode),
+            _ => None,
+        })
+    }
+
+    #[cfg(target_os = "macos")]
     fn referenced_fds(&self, fds: &mut BTreeSet<i32>) {
         for action in &self.actions {
             match action {
@@ -213,7 +227,8 @@ impl SpawnPlan {
                 SpawnAction::Inherit(fd) => { fds.insert(fd.raw_fd()); }
                 SpawnAction::IgnoreHup
                 | SpawnAction::NewSession
-                | SpawnAction::ControllingTty(_) => {}
+                | SpawnAction::ControllingTty(_)
+                | SpawnAction::Umask(_) => {}
             }
         }
     }
@@ -386,16 +401,10 @@ impl Command {
         self
     }
 
-    #[cfg(target_os = "linux")]
-    pub(crate) fn child_umask(&mut self, mask: u16) {
-        let mode = rustix::fs::Mode::from_raw_mode(mask.into());
-        // SAFETY: umask is async-signal-safe and changes only this child.
-        unsafe {
-            self.pre_exec(move || {
-                rustix::process::umask(mode);
-                Ok(())
-            });
-        }
+    /// Starts the child with `mask` as its file creation mask; this process keeps its own.
+    pub(crate) fn child_umask(&mut self, mask: u16) -> &mut Self {
+        self.plan.push(SpawnAction::Umask(rfs::Mode::from_raw_mode(mask as rfs::RawMode)));
+        self
     }
 
     /// Lowers both `RLIMIT_AS` bounds in the child, never above its inherited hard bound.
@@ -704,7 +713,7 @@ mod direct {
     }
 
     const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
-    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:2:";
+    const HELPER_MARKER_PREFIX: &[u8] = b"XSH-SPAWN-HELPER:3:";
     const HELPER_TTY_MAX: usize = 1024;
 
     unsafe extern "C" {
@@ -716,6 +725,7 @@ mod direct {
 
     struct HelperMarker {
         ignore_hup: bool,
+        umask: Option<libc::mode_t>,
         error_fd: libc::c_int,
         tty_len: usize,
     }
@@ -732,6 +742,7 @@ mod direct {
         let rest = arg0.strip_prefix(HELPER_MARKER_PREFIX)?;
         let mut parts = rest.split(|&byte| byte == b':');
         let flags = parts.next()?;
+        let umask_octal = parts.next()?;
         let fd = parts.next()?;
         let tty_hex = parts.next()?;
         if parts.next().is_some() || flags.len() != 1 || fd.is_empty() || !tty_hex.len().is_multiple_of(2) {
@@ -742,6 +753,16 @@ mod direct {
             b'1' => true,
             _ => return None,
         };
+        if umask_octal.len() > 3 {
+            return None;
+        }
+        let mut umask = None;
+        for &byte in umask_octal {
+            if !(b'0'..=b'7').contains(&byte) {
+                return None;
+            }
+            umask = Some((umask.unwrap_or(0) << 3) | libc::mode_t::from(byte - b'0'));
+        }
         let mut value: libc::c_int = 0;
         for &byte in fd {
             if !byte.is_ascii_digit() {
@@ -767,6 +788,7 @@ mod direct {
         }
         Some(HelperMarker {
             ignore_hup,
+            umask,
             error_fd: value,
             tty_len,
         })
@@ -816,7 +838,7 @@ mod direct {
         let (marker, program, target_argv) = parsed;
         unsafe {
             // SAFETY: this constructor runs in the fresh single-threaded helper
-            // image. signal is async-signal-safe; F_GETFD establishes that
+            // image. signal and umask are async-signal-safe; F_GETFD establishes that
             // marker.error_fd is open before BorrowedFd::borrow_raw, and the
             // descriptor stays open until the process execs or exits. The tty
             // bytes are NUL-terminated inside this stack buffer. The environment
@@ -826,6 +848,9 @@ mod direct {
             // a NUL-terminated environment string.
             if marker.ignore_hup {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
+            }
+            if let Some(umask) = marker.umask {
+                libc::umask(umask);
             }
             let error_fd = if libc::fcntl(marker.error_fd, libc::F_GETFD) >= 0 {
                 Some(BorrowedFd::borrow_raw(marker.error_fd))
@@ -1064,6 +1089,14 @@ mod direct {
                     }
                 }
                 SpawnAction::NewSession => {}
+                SpawnAction::Umask(_) => {
+                    if !use_helper {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "a child umask needs the spawn helper",
+                        ));
+                    }
+                }
                 SpawnAction::ControllingTty(_) => {
                     if !use_helper {
                         return Err(io::Error::new(
@@ -1190,8 +1223,9 @@ mod direct {
             let helper = if use_helper {
                 let (error_read, error_write) = helper_pipe(&prepared_stdio, &plan, &inherited_fds)?;
                 let marker = format!(
-                    "XSH-SPAWN-HELPER:2:{}:{}:{}",
+                    "XSH-SPAWN-HELPER:3:{}:{}:{}:{}",
                     u8::from(plan.has_ignore_hup()),
+                    plan.umask().map(|mode| format!("{:o}", mode.as_raw_mode())).unwrap_or_default(),
                     error_write.as_raw_fd(),
                     tty_hex
                 );
@@ -1328,11 +1362,10 @@ mod direct {
     }
 
     pub(super) fn spawn(command: Command) -> io::Result<Child> {
-        if command.plan.has_ignore_hup() || command.plan.has_controlling_tty() {
-            spawn_modes(command, true)
-        } else {
-            spawn_modes(command, false)
-        }
+        let use_helper = command.plan.has_ignore_hup()
+            || command.plan.has_controlling_tty()
+            || command.plan.umask().is_some();
+        spawn_modes(command, use_helper)
     }
 
     pub(super) fn spawn_residual(command: Command) -> io::Result<Child> {

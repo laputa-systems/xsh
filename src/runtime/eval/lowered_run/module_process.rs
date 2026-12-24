@@ -20,9 +20,6 @@ pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunErr
     let mask = u16::try_from(mask).ok().filter(|mask| *mask <= 0o777).ok_or_else(|| {
         RunError::new("spawn", "umask must be in 0..=0o777")
     })?;
-    if !cfg!(target_os = "linux") {
-        return Err(RunError::new("spawn", "child umask requires Linux"));
-    }
     Ok(Some(mask))
 }
 

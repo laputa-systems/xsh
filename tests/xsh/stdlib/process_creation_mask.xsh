@@ -14,13 +14,6 @@ test test_child_creation_mask_leaves_parent_and_default_launches_unchanged { |ct
   let masked_stdout = fp"{ctx.temp_root}/masked-stdout"
   let background = fp"{ctx.temp_root}/background"
   let default_after = fp"{ctx.temp_root}/default-after"
-  guard system.uname()?.sysname == "Linux" else {
-    test.error_kind(process.run(create_file(requested), umask: 0o077), "spawn")
-    test.error_kind(process.spawn(create_file(background), umask: 0o077), "spawn")
-    assert ! requested.exists()?
-    assert ! background.exists()?
-    return
-  }
 
   let before = (run.text sh -c "umask").trim()
   assert process.run(create_file(default_before, default_stdout))?.ok
@@ -40,6 +33,21 @@ test test_child_creation_mask_leaves_parent_and_default_launches_unchanged { |ct
   assert process.run(create_file(default_after))?.ok
   assert fs.stat(default_before)?.mode == fs.stat(default_after)?.mode
   assert (run.text sh -c "umask").trim() == before
+}
+
+test test_child_creation_mask_combines_with_a_detached_launch { |ctx|
+  let created = fp"{ctx.temp_root}/detached"
+  let plan = process.command_argv(
+    "sh",
+    ["sh", "-c", ": > \"$1\"", "sh", created],
+    detach: true,
+    new_session: true,
+    ignore_hup: true,
+  )
+  let started = process.spawn(plan, umask: 0o027)?
+  assert started.pid > 0
+  wait until created.exists() within 5s every 10ms
+  assert fs.stat(created)?.mode.bit_and(0o777) == 0o640
 }
 
 test test_child_creation_mask_rejects_out_of_range_without_launch { |ctx|

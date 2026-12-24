@@ -5061,13 +5061,7 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
         .arg0(OsStr::from_bytes(&invocation.argv0))
         .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
     if let Some(mask) = invocation.child_umask {
-        #[cfg(target_os = "linux")]
         command.child_umask(mask);
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = mask;
-            return Err(RunError::new("spawn", "child umask requires Linux"));
-        }
     }
     if let Some(bytes) = invocation.address_space {
         #[cfg(target_os = "linux")]
