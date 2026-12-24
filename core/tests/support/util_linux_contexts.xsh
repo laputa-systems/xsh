@@ -2,6 +2,12 @@
 use util_linux as ul
 use uu
 
+## Runs a command as UID and GID 10002 with empty groups and all capability sets dropped.
+export const identity_launcher = [
+  p"/bin/setpriv", p"--reuid=10002", p"--regid=10002", p"--clear-groups",
+  p"--bounding-set=-all", p"--inh-caps=-all", p"--ambient-caps=-all", p"--no-new-privs",
+]
+
 proc terminal_pair(columns: Int) [process, error] -> Result[UnixPty, Error] {
   assert columns >= 0 and columns <= 512
   let pair = unix.open_pty()?
@@ -96,12 +102,6 @@ export proc terminal_reference(s: uu.Scene, command: Str, args: List[Path], colu
 export proc terminal_candidate(s: uu.Scene, command: Str, args: List[Path], columns = 40, vars: Record = {}) [fs, process, net, time, error] -> Result[ul.Observed, Error] {
   terminal_observe(s, command, args, uu.argv(s, command, args, vars)?, columns, vars)
 }
-
-## Runs a command as UID and GID 10002 with empty groups and all capability sets dropped.
-export const identity_launcher = [
-  p"/bin/setpriv", p"--reuid=10002", p"--regid=10002", p"--clear-groups",
-  p"--bounding-set=-all", p"--inh-caps=-all", p"--ambient-caps=-all", p"--no-new-privs",
-]
 
 ## Starts an owned keeper script under that identity.
 ## The caller owns release and completion through the shared keeper protocol.
