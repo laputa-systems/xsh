@@ -362,15 +362,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
 
-### XSH-310 · P4 · An entry hit parses the entry source
-
-- **Area:** Prepared cache
-- **Where:** `verified_script_dispatch` in `src/runtime/eval/indexed/full.rs`, called by `install_prepared_image` in `src/runtime/eval/prepared_image.rs`
-- **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
-- **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-403 · P4 · Nine Python test helpers need Linux calls that XSH does not have
 
 - **Area:** Tests, Linux host boundary

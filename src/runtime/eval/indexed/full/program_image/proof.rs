@@ -159,13 +159,22 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
     decode_proof(bytes, program, binding).is_ok_and(|(in_place, immediate)| in_place == marks.in_place && immediate == marks.immediate)
 }
 
-/// Decodes a stored entry image and verifies it as `policy` allows.
+/// Decodes a stored image of the script `entry` and verifies it as `policy`
+/// allows. The full verifier's hit also holds the script driver to the entry
+/// source; a trusted proof is of the same image bytes, whose source digests
+/// were matched, so that comparison has already passed.
 pub(in crate::runtime::eval) fn load_entry_image(
-    image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, policy: ProofPolicy<'_>,
+    image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
     let decode = || image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests));
     let (program, state) = decode().ok()?;
     let (program, outcome) = verify_decoded(program, ImageKind::Entry, image, proof, policy, || decode().map(|(program, _)| program))?;
+    let driver = || program.program().verify_script_driver(state.signature_cli.as_ref(), entry);
+    match (&outcome, policy) {
+        (ImageProof::Trusted, ProofPolicy::Trust { oracle: true, .. }) => driver().expect("XSH_PREPARED_CACHE_ORACLE: a trusted image runs the driver its entry source declares"),
+        (ImageProof::Trusted, _) => {}
+        _ => driver().ok()?,
+    }
     Some((program, state, outcome))
 }
 

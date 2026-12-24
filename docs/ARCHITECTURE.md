@@ -1538,7 +1538,11 @@ digest binds a proof, so every hit keeps the full verifier. A trusted module or
 unit is still held to its source and its importers: every hit derives the
 contract of each function from the parsed declaration and the program's own
 signature and schemas, both fixed by the image bytes the proof binds, and
-compares each link's contract before installing it.
+compares each link's contract before installing it. The hit that derives an
+entry's proof also parses the entry source and holds the script driver and the
+command line to it. Both the driver and the digest of that source are image
+bytes, so a hit that trusts the proof does not parse the entry again; the oracle
+still does.
 
 The full verifier guarantees that running a program cannot break an evaluator
 invariant: memory safety, slot and value types, effect and contract checks at

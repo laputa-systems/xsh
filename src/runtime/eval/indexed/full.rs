@@ -2226,6 +2226,11 @@ impl FullStore {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(in crate::runtime::eval::indexed::full) static SCRIPT_DRIVERS_DERIVED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl FullProgram {
     pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
         Arc::clone(&self.sources)
@@ -3834,7 +3839,13 @@ impl FullProgram {
         *self.script_driver = script_driver(arena, root);
     }
 
-    fn verify_script_driver(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<(), IrVerifyError> {
+    /// Whether the script driver and the command line are those the entry
+    /// source declares. The answer depends only on the image bytes, which hold
+    /// the digest of that source.
+    pub(in crate::runtime::eval) fn verify_script_driver(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<(), IrVerifyError> {
+        #[cfg(test)]
+        SCRIPT_DRIVERS_DERIVED.with(|count| count.set(count.get() + 1));
+        let _symbols = self.symbol_owner().enter();
         let signature_cli = cli.is_some();
         let steps = self.driver_step_count()?;
         let source = self.sources.get(entry).ok_or_else(|| IrVerifyError::new("the script entry has no source"))?;
@@ -3970,10 +3981,9 @@ impl FullProgram {
         Ok(())
     }
 
-    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, cli: Option<&program_image::ImageSignatureCli>, entry: SourceId) -> Result<ScriptDispatch, IrVerifyError> {
-        self.verify_script_driver(cli, entry)?;
-        let dispatch = self.script_dispatch(cli.is_some())?;
-        if dispatch.automatic && cli.is_none() {
+    pub(in crate::runtime::eval) fn verified_script_dispatch(&self, signature_cli: bool) -> Result<ScriptDispatch, IrVerifyError> {
+        let dispatch = self.script_dispatch(signature_cli)?;
+        if dispatch.automatic && !signature_cli {
             let main = self.function_view(LoweredFunctionKey::Name(Name::intern("main")), CallableKind::Proc)?
                 .ok_or_else(|| IrVerifyError::new("the automatically invoked main is not lowered"))?;
             if self.function_requires_invocation(main.index)? {

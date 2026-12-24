@@ -873,7 +873,7 @@ fn prepared_from_cache(
         Unread::Refused => Lookup::Rejected,
     };
     let policy = cache.proof_policy();
-    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), policy);
+    let load = |stored: &StoredImage| PreparedImage::load(stored.image(), stored.proof(), sources, entry.digests(), source_id, policy);
     let (stored, (image, proof), mut evaluator) = match entry.read_image(PreparedImageSelection::WholeEntry) {
         Ok(stored) => {
             let loaded = load(&stored).ok_or(Lookup::Rejected)?;
@@ -891,7 +891,7 @@ fn prepared_from_cache(
             (stored, loaded, evaluator)
         }
     };
-    let plan = evaluator.install_prepared_image(image, source_id).ok_or(Lookup::Rejected)?;
+    let plan = evaluator.install_prepared_image(image).ok_or(Lookup::Rejected)?;
     let proof = entry.keep_proof(&stored, proof);
     Ok((PreparedRun {
         evaluator,

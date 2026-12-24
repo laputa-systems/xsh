@@ -93,7 +93,9 @@ fn prepare_from_image(
         return Ok(None);
     }
     let mut evaluator = script_evaluator(path, args, sources, module_roots);
-    let plan = evaluator.install_prepared_image(PreparedImage { program, state }, source_id)
+    program.program().verify_script_driver(state.signature_cli.as_ref(), source_id)
+        .or_else(|error| malformed(format!("the driver disagrees with the loaded source: {}", error.message)))?;
+    let plan = evaluator.install_prepared_image(PreparedImage { program, state })
         .map_or_else(|| malformed("the decoded program does not install over the loaded source"), Ok)?;
     drop(arena);
     Ok(Some((evaluator, plan)))
@@ -181,17 +183,18 @@ const DAMAGED_IMAGE_SAMPLES: usize = 150;
 fn damaged_program_images_decode_without_panicking() {
     super::super::super::tests::run_with_large_stack(|| {
         let image = encode_checked(&prepare_checked(AWK_SCRIPT, &[AWK_PROGRAM])).bytes;
-        let sources = Arc::new(load_entry(AWK_SCRIPT).sources);
+        let LoadedEntry { sources, source_id, .. } = load_entry(AWK_SCRIPT);
+        let sources = Arc::new(sources);
         let digests = source_digests(&sources);
-        assert!(load_entry_image(&image, None, &sources, &digests, ProofPolicy::Full).is_some());
+        assert!(load_entry_image(&image, None, &sources, &digests, source_id, ProofPolicy::Full).is_some());
         let stride = image.len().div_ceil(DAMAGED_IMAGE_SAMPLES);
         for position in (0..image.len()).step_by(stride) {
             for mask in [0x01, 0x80] {
                 let mut damaged = image.clone();
                 damaged[position] ^= mask;
-                let _ = load_entry_image(&damaged, None, &sources, &digests, ProofPolicy::Full);
+                let _ = load_entry_image(&damaged, None, &sources, &digests, source_id, ProofPolicy::Full);
             }
-            assert!(load_entry_image(&image[..position], None, &sources, &digests, ProofPolicy::Full).is_none());
+            assert!(load_entry_image(&image[..position], None, &sources, &digests, source_id, ProofPolicy::Full).is_none());
         }
     });
 }
@@ -225,7 +228,7 @@ fn proof_fixture_of(script: &'static str, args: &'static [&'static str]) -> Proo
     drop(arena);
     let sources = Arc::new(sources);
     let digests = source_digests(&sources);
-    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, trusting(&PROOF_EXECUTABLE, true)) else {
+    let Some((_, _, ImageProof::Derived(proof))) = load_entry_image(&image, None, &sources, &digests, source_id, trusting(&PROOF_EXECUTABLE, true)) else {
         panic!("a first hit derives the proof of its image");
     };
     ProofFixture { script, args, image, sources, digests, source_id, module_roots, proof }
@@ -233,12 +236,12 @@ fn proof_fixture_of(script: &'static str, args: &'static [&'static str]) -> Proo
 
 impl ProofFixture {
     fn load(&self, proof: &[u8], executable: &[u8], oracle: bool) -> (VerifiedProgram, ImageRunState, ImageProof) {
-        load_entry_image(&self.image, Some(proof), &self.sources, &self.digests, trusting(executable, oracle)).expect("the image itself verifies")
+        load_entry_image(&self.image, Some(proof), &self.sources, &self.digests, self.source_id, trusting(executable, oracle)).expect("the image itself verifies")
     }
 
     fn run(&self, program: VerifiedProgram, state: ImageRunState) -> crate::runtime::eval::EvalOutput {
         let mut evaluator = script_evaluator(self.script, self.args, Arc::clone(&self.sources), self.module_roots.clone());
-        let plan = evaluator.install_prepared_image(PreparedImage { program, state }, self.source_id).expect("the program installs");
+        let plan = evaluator.install_prepared_image(PreparedImage { program, state }).expect("the program installs");
         evaluator.eval_installed_compact_indexed_only(plan).unwrap_or_else(|_| panic!("{} runs", self.script))
     }
 
@@ -247,6 +250,25 @@ impl ProofFixture {
         let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image, kind: ImageKind::Entry }).unwrap();
         (program, in_place, immediate)
     }
+}
+
+#[test]
+fn only_a_hit_that_trusts_its_proof_leaves_the_entry_source_unparsed() {
+    super::super::super::tests::run_with_large_stack(|| {
+        let fixture = proof_fixture();
+        let derived = || super::super::super::SCRIPT_DRIVERS_DERIVED.with(std::cell::Cell::get);
+        for (label, proof, executable, oracle, drivers) in [
+            ("trusted", Some(&fixture.proof), PROOF_EXECUTABLE, false, 0),
+            ("trusted under the oracle", Some(&fixture.proof), PROOF_EXECUTABLE, true, 1),
+            ("first", None, PROOF_EXECUTABLE, false, 1),
+            ("another executable's proof", Some(&fixture.proof), [4; 32], false, 1),
+        ] {
+            let before = derived();
+            let policy = trusting(&executable, oracle);
+            assert!(load_entry_image(&fixture.image, proof.map(Vec::as_slice), &fixture.sources, &fixture.digests, fixture.source_id, policy).is_some(), "{label}");
+            assert_eq!(derived() - before, drivers, "{label}");
+        }
+    });
 }
 
 #[test]
@@ -261,9 +283,9 @@ fn a_first_hit_derives_the_proof_a_later_hit_trusts() {
         assert_eq!(trusted.stdout, expected.stdout);
         assert_eq!(trusted.stderr, expected.stderr);
         assert_eq!(trusted.stdout, b"1\n");
-        let (_, _, forced) = load_entry_image(&fixture.image, Some(&fixture.proof), &fixture.sources, &fixture.digests, ProofPolicy::Full).unwrap();
+        let (_, _, forced) = load_entry_image(&fixture.image, Some(&fixture.proof), &fixture.sources, &fixture.digests, fixture.source_id, ProofPolicy::Full).unwrap();
         assert_eq!(forced, ImageProof::Absent, "a forced full verification neither trusts nor derives a proof");
-        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, None, &fixture.sources, &fixture.digests, trusting(&PROOF_EXECUTABLE, false)) else {
+        let Some((_, _, ImageProof::Derived(again))) = load_entry_image(&fixture.image, None, &fixture.sources, &fixture.digests, fixture.source_id, trusting(&PROOF_EXECUTABLE, false)) else {
             panic!("a second derivation derives a proof");
         };
         assert!(again == fixture.proof, "two derivations of one image encode the same proof");

@@ -3,7 +3,7 @@ use super::indexed::full::program_image::{
 };
 use super::indexed::full::{PreparedInvocationBindings, VerifiedProgram};
 use super::{CliPreparationScope, CompactIndexedRunPlan, Evaluator, SignatureCliRunPlan};
-use crate::source::SourceMap;
+use crate::source::{SourceId, SourceMap};
 use super::{CompactIndexedDriverStepPlan, compact_main_functions_lowered, zero_span};
 use std::sync::Arc;
 
@@ -41,7 +41,8 @@ pub(crate) enum ProofPolicy<'a> {
 pub(crate) enum ImageProof {
     /// The full verifier ran and derived no proof to persist.
     Absent,
-    /// The persisted proof was installed after the structural verifier.
+    /// The persisted proof was installed after the structural verifier. Its
+    /// image passed every other check when the proof was derived.
     Trusted,
     /// The full verifier ran on an image without a proof and derived this
     /// proof section of it.
@@ -55,12 +56,12 @@ pub(crate) enum ImageProof {
 }
 
 impl PreparedImage {
-    /// Decodes and verifies a stored entry image. `proof` is the proof section
+    /// Decodes and verifies a stored image of the script `entry`. `proof` is the proof section
     /// stored beside it, which `policy` decides whether to trust.
     pub(crate) fn load(
-        image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, policy: ProofPolicy<'_>,
+        image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, entry: SourceId, policy: ProofPolicy<'_>,
     ) -> Option<(Self, ImageProof)> {
-        let (program, state, outcome) = program_image::load_entry_image(image, proof, sources, digests, policy)?;
+        let (program, state, outcome) = program_image::load_entry_image(image, proof, sources, digests, entry, policy)?;
         Some((Self { program, state }, outcome))
     }
 
@@ -147,11 +148,11 @@ impl Evaluator {
         })
     }
 
-    pub(crate) fn install_prepared_image(&mut self, image: PreparedImage, entry: crate::source::SourceId) -> Option<CompactIndexedRunPlan> {
+    pub(crate) fn install_prepared_image(&mut self, image: PreparedImage) -> Option<CompactIndexedRunPlan> {
         let PreparedImage { program, state } = image;
         let program = program.into_program();
         let _symbols = program.symbol_owner().enter();
-        let dispatch = program.verified_script_dispatch(state.signature_cli.as_ref(), entry).ok()?;
+        let dispatch = program.verified_script_dispatch(state.signature_cli.is_some()).ok()?;
         let signature_cli = match &state.signature_cli {
             None => None,
             Some(cli) => {
