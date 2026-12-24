@@ -452,7 +452,7 @@ fn stopped_pipeline_fixture(second: &str) -> Fixture {
         .executable("bin/nil", &format!("#!/bin/sh\n: > stage-ready\nexec {second}\n"))
         .executable(
             "bin/kill-owned-group",
-            "#!/bin/sh\ncase \"$1\" in CONT|KILL) ;; *) exit 2 ;; esac\ncase \"$2\" in -*) pgid=${2#-} ;; *) exit 2 ;; esac\ncase \"$pgid\" in ''|*[!0-9]*) exit 2 ;; esac\n[ \"$pgid\" -gt 1 ] || exit 2\nkill -s \"$1\" -- \"-$pgid\"\n",
+            "#!/bin/sh\ncase \"$1\" in CONT|KILL) ;; *) exit 2 ;; esac\ncase \"$2\" in -*) pgid=${2#-} ;; *) exit 2 ;; esac\ncase \"$pgid\" in ''|*[!0-9]*) exit 2 ;; esac\n[ \"$pgid\" -gt 1 ] || exit 2\nkill \"-$1\" \"-$pgid\"\n",
         )
 }
 
