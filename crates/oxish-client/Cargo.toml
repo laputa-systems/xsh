@@ -9,7 +9,7 @@ workspace = true
 
 [dependencies]
 data-encoding = "2.10"
-graviola = { path = "vendor/graviola" }
+graviola = { package = "laputa-graviola", path = "vendor/graviola" }
 oxish-graviola = { path = "vendor/oxish-graviola" }
 oxish-proto = { path = "vendor/oxish-proto" }
 rustix = { version = "1.1.4", features = ["event", "fs", "net", "pipe", "process", "time"] }

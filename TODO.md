@@ -11,15 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-627 · P1 · An HTTP/2 peer that stops reading can crash XSH
-
-- **Area:** Networking, dependencies
-- **Where:** `laputa-h2-futures-lite` 0.4.20-beta.2 (`proto/ping_pong.rs:100`, and the same assertion in `settings.rs:84`), pinned in `Cargo.toml`; `net.request` uses it, and so do the HTTP/2 connections (`TcpConnection.http2_client`, `http2_server`)
-- **Problem:** When the peer stops reading and our output stalls, two PINGs hit an assertion in the engine. Release builds abort on a panic, so a remote peer can end the process. Reproduced with the HTTP/2 connections, which are on master. The SETTINGS assertion and `net.request` were read, not run.
-- **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
 
 - **Area:** Release, binary size
