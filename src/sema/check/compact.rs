@@ -397,7 +397,7 @@ pub(super) struct BodyFactRows {
     text_patterns: RowMatches<PatternId>,
     statement_positions: Vec<(StmtId, super::StatementPosition)>,
     optional_binding_guards: Vec<StmtId>,
-    collect_yields: Vec<(StmtId, Option<ExprId>)>,
+    collect_yields: Vec<(StmtId, ExprId)>,
     handler_input_types: RowMatches<BlockId>,
     references: Vec<SelectedReference>,
 }
@@ -478,9 +478,9 @@ impl BodyFactRows {
             if matches!(
                 statement.kind,
                 ArenaStmtKind::Yield(_) | ArenaStmtKind::YieldDelegate(_)
-            ) && let Some(collect) = checked.collect_yields.get(&statement.span)
+            ) && let Some(&collect) = checked.collect_yields.get(&statement.span).and_then(|span| collects.get(span))
             {
-                collect_yields.push((id, collects.get(collect).copied()));
+                collect_yields.push((id, collect));
             }
         }
         let mut block_sources = FxHashSet::default();
@@ -709,8 +709,9 @@ impl CompactBodyFacts {
         facts
     }
 
-    /// Publish `checked`'s body facts onto the rows they name; a fact
-    /// published later for the same row wins.
+    /// Publish `checked`'s body facts onto the rows they name. Each checked
+    /// output names rows of its own source only, and one load checks a source
+    /// under one arguments domain, so no two publications name the same row.
     fn publish_rows(&mut self, rows: &BodyFactRows, checked: &super::CheckOutput) {
         fn insert<'a, Id: Copy + Eq + std::hash::Hash, K: 'a, V: Clone + 'a>(
             target: &mut FxHashMap<Id, V>,
@@ -756,16 +757,7 @@ impl CompactBodyFacts {
         insert(&mut self.text_patterns, &rows.text_patterns, &checked.text_patterns);
         self.statement_positions.extend(rows.statement_positions.iter().copied());
         self.optional_binding_guards.extend(rows.optional_binding_guards.iter().copied());
-        for &(statement, collect) in &rows.collect_yields {
-            match collect {
-                Some(collect) => {
-                    self.collect_yields.insert(statement, collect);
-                }
-                None => {
-                    self.collect_yields.remove(&statement);
-                }
-            }
-        }
+        self.collect_yields.extend(rows.collect_yields.iter().copied());
         insert(&mut self.handler_input_types, &rows.handler_input_types, &checked.handler_input_types);
     }
 }
@@ -844,7 +836,7 @@ mod tests {
     use crate::syntax::parser::Parser;
 
     #[test]
-    fn ordered_inputs_project_shared_spans_onto_all_current_rows() {
+    fn imported_facts_project_shared_spans_onto_all_current_rows() {
         let mut builder = ArenaProgramBuilder::with_token_capacity(8);
         let span = Span::new(SourceId::new(1), 2, 3);
         let other_span = Span::new(SourceId::new(2), 2, 3);
@@ -852,10 +844,8 @@ mod tests {
         let b = builder.push_null_expr(span);
         let other = builder.push_bool_expr(false, other_span);
         let program = builder.finish_with_statements(Default::default());
-        let mut root = super::super::CheckOutput::default();
-        root.expr_types.insert(span, Type::Bool);
+        let root = super::super::CheckOutput::default();
         let mut first = super::super::CheckOutput::default();
-        first.expr_types.insert(span, Type::Str);
         first.expr_types.insert(other_span, Type::Bool);
         let selected_span = Span::new(span.source_id, 5, 6);
         let target = super::super::CheckedFunctionTarget {
