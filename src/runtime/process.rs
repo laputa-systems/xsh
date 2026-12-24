@@ -561,7 +561,12 @@ impl SignalsRoutedToWorker {
     pub(crate) fn join<R: Send>(
         &self,
         worker: std::thread::ScopedJoinHandle<'_, R>,
+        progress: &WorkerProgress,
     ) -> std::thread::Result<R> {
+        #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+        release_free_memory(progress);
+        #[cfg(not(all(target_os = "linux", feature = "allocator-bun")))]
+        let _ = progress;
         #[cfg(target_os = "macos")]
         while !worker.is_finished() {
             self.relay_pending_signals();
@@ -602,6 +607,61 @@ impl SignalsRoutedToWorker {
                 }
             }
         }
+    }
+}
+
+/// Gives the system the free memory of a thread that only waits from now on.
+///
+/// Preparing a script leaves this thread with many partly used pages, and
+/// nothing else returns them while the script runs. The allocator keeps larger
+/// blocks that were just used until its second pass, one interval of 100 ms
+/// later.
+#[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+fn release_free_memory(progress: &WorkerProgress) {
+    for limit in [Duration::from_millis(100), Duration::from_millis(200)] {
+        if progress.ends_within(limit) {
+            return;
+        }
+        xsh_allocator::mi_on_thread_idle();
+    }
+}
+
+pub(crate) struct WorkerEnding<'a>(&'a WorkerProgress);
+
+impl Drop for WorkerEnding<'_> {
+    fn drop(&mut self) {
+        self.0.has_ended.store(true, Ordering::Release);
+        self.0.waiter.unpark();
+    }
+}
+
+/// Lets the thread that started a worker wait for it with a time limit.
+pub(crate) struct WorkerProgress {
+    has_ended: AtomicBool,
+    waiter: std::thread::Thread,
+}
+
+impl WorkerProgress {
+    pub(crate) fn for_this_thread() -> Self {
+        Self { has_ended: AtomicBool::new(false), waiter: std::thread::current() }
+    }
+
+    /// The worker holds the result until it ends, by a panic too.
+    pub(crate) fn worker(&self) -> WorkerEnding<'_> {
+        WorkerEnding(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    fn ends_within(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        while !self.has_ended.load(Ordering::Acquire) {
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::park_timeout(left);
+        }
+        true
     }
 }
 
@@ -5778,6 +5838,52 @@ pub fn path_bytes(path: &Path) -> Vec<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    fn a_thread_that_waits_for_its_worker_gives_back_its_free_memory() {
+        // SAFETY: sysconf takes no pointers.
+        let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
+        let count_resident = |pages: &[usize]| {
+            pages.iter().filter(|&&page| {
+                let mut state = 0u8;
+                // SAFETY: mincore reads no memory at the address and writes one byte for one page.
+                let result = unsafe { libc::mincore(page as *mut libc::c_void, page_size, &mut state) };
+                result == 0 && state & 1 == 1
+            }).count()
+        };
+        let mut blocks: Vec<Box<[u8; 512]>> = (0..40_000).map(|_| Box::new([1; 512])).collect();
+        let mut pages: Vec<usize> = blocks.iter().map(|block| block.as_ptr() as usize & !(page_size - 1)).collect();
+        pages.dedup();
+        assert_eq!(count_resident(&pages), pages.len());
+        let mut index = 0;
+        blocks.retain(|_| {
+            index += 1;
+            index % 128 == 0
+        });
+        let left = crate::runtime::eval::on_stack_of(1 << 20, || {
+            let start = Instant::now();
+            while count_resident(&pages) >= pages.len() / 3 && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            count_resident(&pages)
+        });
+        assert!(left < pages.len() / 3, "{left} of {} pages stayed resident", pages.len());
+        assert!(blocks.iter().all(|block| block.iter().all(|&byte| byte == 1)));
+    }
+
+    #[test]
+    fn the_end_of_a_worker_ends_the_wait_for_it() {
+        let start = Instant::now();
+        for _ in 0..500 {
+            assert_eq!(crate::runtime::eval::on_stack_of(1 << 20, || 7), 7);
+            let panicked = std::panic::catch_unwind(|| {
+                crate::runtime::eval::on_stack_of(1 << 20, || std::panic::resume_unwind(Box::new("worker")))
+            });
+            assert!(panicked.is_err());
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "each wait took its whole time limit");
+    }
 
     #[test]
     fn preparation_ends_on_every_path_out_of_it() {

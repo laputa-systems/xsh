@@ -3475,7 +3475,7 @@ impl FullProgram {
                 instances: IrRange::default(), children: IrRange::default(), constructor_instruction: IR_NONE,
                 ground_return_function: None, ground_parameter_function: None, ground_parameter_slot: IR_NONE,
                 scheme_owner: IR_NONE, scheme_parameter: IR_NONE, requirement_owner: IR_NONE,
-                constructor_template: IR_NONE, constructor_defaults: Arc::from([]),
+                constructor_template: IR_NONE, constructor_defaults: Arc::default(),
             };
             store.scheme_schema_expectations.push(row.clone());
             let instances_start = store.scheme_schema_instances.len();
