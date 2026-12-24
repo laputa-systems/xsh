@@ -13,7 +13,7 @@ the topic owner below. For capability or architecture work, apply the
 userspace growth remove machinery rather than duplicate its responsibilities.
 
 For Ubuntu bootstrap and default verification, see [Development](docs/DEVELOPMENT.md).
-Start with the [Python](docs/python-porting-guide.md) or
+Start with the [shell](docs/shell-porting-guide.md), [Python](docs/python-porting-guide.md) or
 [TypeScript and JavaScript](docs/typescript-porting-guide.md) porting guide
 and add any reusable lessons from your port.
 
