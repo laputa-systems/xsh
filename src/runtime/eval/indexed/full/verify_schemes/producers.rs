@@ -8210,7 +8210,7 @@ impl<'a> ProducerProof<'a> {
                             (initializer, Some(value))
                         } else { (value, None) }
                     }
-                    _ => return Err(missing()),
+                    _ => return self.captured_inferred_source_errors(decoder, input.raw(), !pulls[0].never, errors),
                 };
                 let schema::ExprView::Param(slot) = decoder.expression_view(read as usize)? else { return Err(missing()); };
                 if owner.binding(self.store, decoder.owner, read as usize, slot)? != ProducerBinding::HeaderParameter(slot) {
@@ -8243,12 +8243,17 @@ impl<'a> ProducerProof<'a> {
         if let Some(source) = self.need_context(decoder, instruction)? {
             return self.captured_source_errors(decoder, instruction, source, true, errors);
         }
-        let missing = || IrVerifyError::new("captured zip input has no executable contract");
+        self.captured_inferred_source_errors(decoder, other, true, errors)
+    }
+
+    /// The errors of a source whose type names a parameter of its owner.
+    fn captured_inferred_source_errors(&mut self, decoder: &FullDecoder<'a>, source: u32, pulls: bool, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        let missing = || IrVerifyError::new("captured iteration source has no executable contract");
         if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
         let scopes = self.index.scheme_scopes(self.store)?;
-        let (source, scope) = super::scoped_expression_in_scope(self.store, decoder, other, &scopes.scopes, &mut self.budget)?.ok_or_else(missing)?;
+        let (source, scope) = super::scoped_expression_in_scope(self.store, decoder, source, &scopes.scopes, &mut self.budget)?.ok_or_else(missing)?;
         let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
-        self.captured_iteration_errors(iteration, true, errors)
+        self.captured_iteration_errors(iteration, pulls, errors)
     }
 
     /// The `Err` of a `Result` source leaves whether or not a stage pulls.
@@ -8501,6 +8506,10 @@ impl<'a> ProducerProof<'a> {
                     let source = match self.need_context(decoder, value)? {
                         Some(source) => Some(source),
                         None if use_kind == CapturedResultUse::Discard && Self::expression_never_completes(decoder, value)? => None,
+                        None if use_kind == CapturedResultUse::Iterate => {
+                            self.captured_inferred_source_errors(decoder, value as u32, true, &mut errors)?;
+                            None
+                        }
                         None => return Err(IrVerifyError::new("captured propagation has no executable source contract")),
                     };
                     if let Some(source) = source {

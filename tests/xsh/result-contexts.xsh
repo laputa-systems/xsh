@@ -463,6 +463,32 @@ let _ = total(late)
   assert plain.stdout == "", plain.stdout
 }
 
+test test_a_captured_pipeline_takes_any_source_of_an_inferred_parameter { |ctx|
+  let output = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+let late: Result[List[Int], Narrow] = Err(Narrow.Late("late"))
+proc shown(result: Result[Int]) {
+  match result {
+    Ok(total) => print $total
+    Err(e) => print $e.message
+  }
+}
+proc whole(x) { let r = try { [x] |> count() }; r }
+proc field(x) { let r = try { x.items |> count() }; r }
+proc listed(x) { let r = try { [y for y in x] |> count() }; r }
+proc looped(x) -> Result[Int, Narrow] { try { for y in x { let _ = y }; 1 } }
+shown(whole(1))
+shown(field({items: [1, 2]}))
+shown(field({items: late}))
+shown(field({items: bad_input()}))
+shown(listed([1, 2, 3]))
+shown(listed(late))
+assert looped([1]) == Ok(1)
+assert looped(late) is Err(Narrow.Late)
+""", status: 0)?
+  assert output.stdout == "1\n2\nlate\noriginal input failure\n3\nlate\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
 test test_a_declared_capture_error_bounds_every_pipeline_source { |ctx|
   for case in [
     {body: "source |> count()", found: "found Narrow"},

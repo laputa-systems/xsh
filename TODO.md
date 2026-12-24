@@ -150,15 +150,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-637 · P3 · A pipeline in a `try` whose source is computed from an inferred parameter fails in lowering
-
-- **Area:** Verifier
-- **Where:** `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `proc f(x) { let r = try { [x] |> count() }; r }` ends with `compact.indexed-build` (captured pipeline input has no executable contract), and so do the sources `x.id` and `[y for y in x]`. The verifier reads the source's contract only where the source is the bare parameter. A `for` loop over the parameter in a `try` with a declared error fails too (captured propagation has no executable source contract). The same sources work outside a `try`, and as the right side of `zip`, where `captured_zip_errors` reads the scoped type and its iteration contract.
-- **Recommendation:** Read the scoped type of any source expression as `captured_zip_errors` does, and take a closed list or collection as a source that cannot fail.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
