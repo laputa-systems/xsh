@@ -25,6 +25,21 @@ test test_signed_fields {
   test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
 }
 
+test test_unpack_signed_respects_endian_view_bounds {
+  let data = b"z\x80\0z"[1..3]
+  let big = "  big ".trim()
+  let little = " little  ".trim()
+  assert bytes.unpack_signed(data, 0, 2, big)? == -32768
+  assert bytes.unpack_signed(data, 0, 2, little)? == 128
+  let invalid = bytes.unpack_signed(data, -1, 0, " native ".trim())
+  test.error_kind(invalid, "bytes-unpack")
+  if let Err(error) = invalid {
+    assert error.message == "endian must be little or big"
+  } else {
+    assert false
+  }
+}
+
 test test_module_arguments_resume_in_order_and_stop_at_control_flow { |ctx|
   let output = test.expect(
     ctx,

@@ -7101,11 +7101,21 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::BytesUnpackSigned if values.len() == 4 => {
-                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.unpack_signed", span)?;
+                let endian_value = values.pop();
+                let endian = match endian_value.as_ref() {
+                    Some(value) => lowered_str_value(value).ok_or_else(|| {
+                        RuntimeError::new(
+                            "type-error",
+                            format!("bytes.unpack_signed expected Str, found {}", value.type_name()),
+                        )
+                        .with_span(span)
+                    })?,
+                    None => "",
+                };
                 let width = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
                 let offset = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
                 let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_signed", span)?;
-                match bytes_module::unpack_signed(data, offset, width, &endian, span) {
+                match bytes_module::unpack_signed(data, offset, width, endian, span) {
                     Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
                     Err(error) => lowered_result_err_value(error),
                 }
