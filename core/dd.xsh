@@ -432,7 +432,7 @@ proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monoto
     let current = unix.fd_info(1)?
     unix.set_fd_flags(1, current.flags + opts.output_flags)
     output_fd = 1
-    if let Ok(entry) = fs.stat(p"/dev/fd/1", follow_symlinks: true) {
+    if let Ok(entry) = unix.fd_stat(1) {
       if entry.kind == "file" { output_kind = 8 }
     }
   }

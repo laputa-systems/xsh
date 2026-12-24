@@ -310,7 +310,7 @@ proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, 
 
       yield chunk
       offset += chunk.len()
-      break when source.mode == "device" and spec.bytes and ! spec.from_start and offset >= spec.value
+      break when source.kind == 2 and spec.bytes and ! spec.from_start and offset >= spec.value
     }
   }
 
@@ -348,8 +348,8 @@ proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: 
 
 # Polling hangup only applies to pipes and sockets; regular output files never
 # become readable just because their reader closed.
-proc stdout_pollable() [fs, error] -> Result[Bool] {
-  let metadata = fs.stat(fp"/dev/fd/1", follow_symlinks: true)?
+proc stdout_pollable() [process, error] -> Result[Bool] {
+  let metadata = unix.fd_stat(1)?
   Ok(metadata.kind in ["fifo", "socket"])
 }
 
@@ -390,8 +390,8 @@ proc warn(message: Str) [process, env, io] {
 
 # Whether the regular file behind `fd` is now shorter than the `offset` already
 # read from it. Other kinds (such as /dev/null) have no size to shrink below.
-proc descriptor_truncated(fd: Int, offset: Int) [fs, error] -> Bool {
-  let entry = fs.stat(fp"/dev/fd/{fd}", follow_symlinks: true)?
+proc descriptor_truncated(fd: Int, offset: Int) [process, error] -> Bool {
+  let entry = unix.fd_stat(fd)?
   entry.kind == "file" and entry.size < offset
 }
 
@@ -687,10 +687,10 @@ proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int
 # How an operand is classed for the --debug report. GNU chooses the follow
 # implementation from all operands together. Standard input that is a pipe is
 # never followed, so it returns "pipe" and is left out of that choice.
-proc classify_operand(name: Str, source: tio.Source) [fs] -> Str {
+proc classify_operand(name: Str, source: tio.Source) [fs, process] -> Str {
   if name == "-" {
     # An unstattable standard input cannot be watched, so it counts as unwatchable.
-    guard let entry = fs.stat(fp"/dev/fd/0", follow_symlinks: true) else {
+    guard let entry = unix.fd_stat(0) else {
       return "unwatchable"
     }
 

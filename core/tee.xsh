@@ -65,8 +65,8 @@ type Output = {name: Bytes, fd: Int, active: Bool, pollable: Bool}
 
 # Only pipes and sockets use hangup/error readiness for broken readers.
 # Device errors are reported by the actual write, even in nopipe modes.
-proc output_pollable(fd: Int) [fs, error] -> Result[Bool] {
-  let metadata = fs.stat(fp"/dev/fd/{fd}", follow_symlinks: true)?
+proc output_pollable(fd: Int) [process, error] -> Result[Bool] {
+  let metadata = unix.fd_stat(fd)?
   Ok(metadata.kind in ["fifo", "socket"])
 }
 
