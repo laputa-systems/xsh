@@ -6897,8 +6897,11 @@ impl<'a> ProducerProof<'a> {
             })?;
             let literal_list = matches!(view, schema::ExprView::List(_) | schema::ExprView::ListBuild(_))
                 && expected_list_item(container, true).is_some();
-            let fresh_comprehension = self.store.tags[instruction] == FullTag::ExprListComp
-                && matches!((actual.unvalidated(), container.unvalidated()), (Type::List(_), Type::List(_)));
+            let fresh_comprehension = match self.store.tags[instruction] {
+                FullTag::ExprListComp => matches!((actual.unvalidated(), container.unvalidated()), (Type::List(_), Type::List(_))),
+                FullTag::ExprMapComp => matches!((actual.unvalidated(), container), (Type::Map(_, _), Type::Map(_, _))),
+                _ => false,
+            };
             let literal_record = self.store.tags[instruction] == FullTag::ExprRecord
                 && matches!(actual.as_ref(), Type::Record(_) | Type::ErasedRecord) && matches!(container, Type::Record(_));
             let record_branches = actual.as_ref() == &Type::ErasedRecord && matches!(container, Type::Record(_))
