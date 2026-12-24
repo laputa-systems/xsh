@@ -1,6 +1,7 @@
 # Trailing blocks passed to library functions
 
-Status: rejected 2026-12-23 by its own [consumer gate](#consumer-gate-result-2026-12-23)
+Status: rejected 2026-12-23 for cleanup, transactions and polling by its own
+[consumer gate](#consumer-gate-result-2026-12-23); not decided for libraries designed around blocks
 
 ## Summary
 
@@ -35,4 +36,7 @@ back silently.
 
 ## Decision
 
-Rejected. Reopen only for a program where the named-callback form fails.
+Rejected for cleanup, transactions and polling, the only uses the three programs measured.
+
+Not decided for libraries designed around blocks. Reopen with a paper study of such a library,
+compared with its best form in today's XSH.
