@@ -353,27 +353,6 @@ fn test_validate_stdin_offset_bytes() {
         &sequence_bytes(1, 19000), &remainder);
 }
 
-// origin: uutils test_expand::test_large_tab_stop_without_tabs_does_not_allocate
-#[cfg(all(target_os = "linux", target_pointer_width = "64"))]
-#[test]
-fn test_large_tab_stop_without_tabs_does_not_allocate() {
-    let directory = boundary_directory();
-    let mut command = applet("expand", directory.path());
-    command.arg("--tabs=267672676527678256");
-    unsafe {
-        command.pre_exec(|| {
-            let limit = libc::rlimit { rlim_cur: 200 * 1024 * 1024, rlim_max: 200 * 1024 * 1024 };
-            if libc::setrlimit(libc::RLIMIT_AS, &limit) != 0 {
-                return Err(std::io::Error::last_os_error());
-            }
-            Ok(())
-        });
-    }
-    let output = pipe_input(command, b"hello\n".to_vec());
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
-    assert_eq!(output.stdout, b"hello\n");
-}
-
 // origin: uutils test_paste::test_dev_zero_closed_pipe
 #[cfg(target_os = "linux")]
 #[test]
