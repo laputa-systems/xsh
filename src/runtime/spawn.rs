@@ -860,7 +860,7 @@ mod direct {
                 libc::signal(libc::SIGHUP, libc::SIG_IGN);
             }
             if let Some(umask) = marker.umask {
-                libc::umask(umask);
+                rustix::process::umask(rustix::fs::Mode::from_raw_mode(umask));
             }
             let error_fd = if libc::fcntl(marker.error_fd, libc::F_GETFD) >= 0 {
                 Some(BorrowedFd::borrow_raw(marker.error_fd))

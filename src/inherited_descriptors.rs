@@ -61,7 +61,9 @@ fn duplicate_outside(fd: i32, reserved: &BTreeSet<i32>) -> io::Result<Option<Own
 fn inheritable(fd: i32) -> bool {
     // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
-    flags >= 0 && flags & libc::FD_CLOEXEC == 0
+    let cloexec = rustix::io::FdFlags::from_bits_retain(flags as u32)
+        .contains(rustix::io::FdFlags::CLOEXEC);
+    flags >= 0 && !cloexec
 }
 
 struct Registry {
