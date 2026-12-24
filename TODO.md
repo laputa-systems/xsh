@@ -191,15 +191,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
-
-- **Area:** fs, signals
-- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
-- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
-- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
-- **Fix with:** XSH-252
-- **Effort:** S
-
 ### XSH-355 · P3 · One statement's, function's or module's preparation passes run without a checkpoint
 
 - **Area:** runner, sema, lowering, verification

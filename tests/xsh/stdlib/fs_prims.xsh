@@ -1174,7 +1174,8 @@ test test_copy_file_from_a_stalled_fifo_ends_on_term_and_int { |ctx|
 }
 
 test test_copy_file_cancel_before_fifo_peer_opens { |ctx|
-  if system.uname()?.sysname != "Linux" or ! p"/proc/self/fd".exists() {
+  let linux = system.uname()?.sysname == "Linux"
+  if linux and ! p"/proc/self/fd".exists() {
     test.skip("requires Linux procfs to observe the copy's source descriptor")
   }
   for side in ["source", "destination"] {
@@ -1187,10 +1188,11 @@ test test_copy_file_cancel_before_fifo_peer_opens { |ctx|
       regular.write("preserve")
       let source = if side == "source" { fifo } else { regular }
       let dest = if side == "source" { regular } else { fifo }
+      let ready = fp"{root}/ready"
       let script = fp"{root}/copy.xsh"
-      script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\", force: true)?\n")
+      script.write("Path(args[2]).write(\"x\")\nlet _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\", force: true)?\n")
       let copier = spawn process.command_argv(
-        ctx.xsh_bin, [ctx.xsh_bin, script, source, dest], root, {}, b"", fp"{root}/stdout", stderr,
+        ctx.xsh_bin, [ctx.xsh_bin, script, source, dest, ready], root, {}, b"", fp"{root}/stdout", stderr,
       )?
       defer {
         if let Ok(_) = process.kill(copier.pid, signal: "0") {
@@ -1203,12 +1205,18 @@ test test_copy_file_cancel_before_fifo_peer_opens { |ctx|
       let started = time.now()
       var opened = false
       while ! opened {
-        for fd in fs.children(fp"/proc/{copier.pid}/fd")? {
-          if let Ok(target) = fd.path.readlink() {
-            if target == expected {
-              opened = true
+        if linux {
+          for fd in fs.children(fp"/proc/{copier.pid}/fd")? {
+            if let Ok(target) = fd.path.readlink() {
+              if target == expected {
+                opened = true
+              }
             }
           }
+        } else if ready.exists() {
+          # macOS shows no descriptors of another process, so give the open time to block.
+          time.sleep(100ms)
+          opened = true
         }
         if time.now() - started > 5000 {
           test.fail(f"copy never opened {source}: {stderr.read_text()?}")
@@ -1230,9 +1238,6 @@ test test_copy_file_cancel_before_fifo_peer_opens { |ctx|
 }
 
 test test_copy_file_empty_fifo_peer_is_eof { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("Linux FIFO peer detection")
-  }
   let root = test.temp_dir(ctx, name: "fs-copy-empty-peer")?
   let fifo = fp"{root}/in"
   let dest = fp"{root}/out"
@@ -1272,9 +1277,6 @@ test test_copy_file_empty_fifo_peer_is_eof { |ctx|
 }
 
 test test_copy_file_cancels_a_full_connected_fifo { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO queue capacity")
-  }
   let found = process.which("perl")
   if found is Err(is NotFound) {
     test.skip("requires perl for the FIFO readiness fixture")
@@ -1293,7 +1295,7 @@ test test_copy_file_cancels_a_full_connected_fifo { |ctx|
     let err = fp"{root}/stderr"
     fs.mkfifo(fifo, 0o600)
     let fixture = fp"{root}/reader.pl"
-    fixture.write("use strict;\nuse warnings;\nuse Fcntl qw(O_RDONLY O_NONBLOCK);\nopen(my $source, '>', $ARGV[0]) or die $!;\nprint {$source} 'x' x (8 * 1024 * 1024) or die $!;\nclose($source) or die $!;\nsysopen(my $pipe, $ARGV[1], O_RDONLY | O_NONBLOCK) or die $!;\n# Linux F_GETPIPE_SZ and FIONREAD. Read no bytes from the pipe.\nmy $capacity = fcntl($pipe, 1032, 0) or die $!;\nfor (1..500) {\n    my $queued = pack('i', 0);\n    ioctl($pipe, 0x541b, $queued) or die $!;\n    if (unpack('i', $queued) == $capacity) {\n        open(my $ready, '>', $ARGV[2]) or die $!;\n        close($ready) or die $!;\n        for (1..1000) {\n            if (-e $ARGV[3]) {\n                fcntl($pipe, 4, 0) or die $!; # F_SETFL; clear O_NONBLOCK.\n                my $total = 0;\n                while (1) {\n                    my $n = read($pipe, my $chunk, 65536);\n                    defined($n) or die $!;\n                    last if !$n;\n                    $chunk eq ('x' x $n) or die \"corrupt FIFO bytes\";\n                    $total += $n;\n                }\n                $total == 8 * 1024 * 1024 or die \"incorrect byte count: $total\";\n                exit 0;\n            }\n            select(undef, undef, undef, 0.01);\n        }\n        die \"never cleared FIFO backpressure\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"FIFO never filled\\n\";\n")
+    fixture.write("use strict;\nuse warnings;\nuse Fcntl qw(O_RDONLY O_NONBLOCK);\nopen(my $source, '>', $ARGV[0]) or die $!;\nprint {$source} 'x' x (8 * 1024 * 1024) or die $!;\nclose($source) or die $!;\nsysopen(my $pipe, $ARGV[1], O_RDONLY | O_NONBLOCK) or die $!;\n# Read no bytes from the pipe. Linux reports its capacity (F_GETPIPE_SZ);\n# elsewhere the pipe is full once its byte count has stopped growing.\nmy $linux = $^O eq 'linux';\nmy $capacity = $linux ? (fcntl($pipe, 1032, 0) or die $!) : 0;\nmy $fionread = $linux ? 0x541b : 0x4004667f;\nmy ($last, $steady) = (0, 0);\nfor (1..500) {\n    my $queued = pack('i', 0);\n    ioctl($pipe, $fionread, $queued) or die $!;\n    my $count = unpack('i', $queued);\n    $steady = $count && $count == $last ? $steady + 1 : 0;\n    $last = $count;\n    if ($linux ? $count == $capacity : $steady >= 20) {\n        open(my $ready, '>', $ARGV[2]) or die $!;\n        close($ready) or die $!;\n        for (1..1000) {\n            if (-e $ARGV[3]) {\n                fcntl($pipe, 4, 0) or die $!; # F_SETFL; clear O_NONBLOCK.\n                my $total = 0;\n                while (1) {\n                    my $n = read($pipe, my $chunk, 65536);\n                    defined($n) or die $!;\n                    last if !$n;\n                    $chunk eq ('x' x $n) or die \"corrupt FIFO bytes\";\n                    $total += $n;\n                }\n                $total == 8 * 1024 * 1024 or die \"incorrect byte count: $total\";\n                exit 0;\n            }\n            select(undef, undef, undef, 0.01);\n        }\n        die \"never cleared FIFO backpressure\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"FIFO never filled\\n\";\n")
     let reader = spawn run $perl $fixture $regular $fifo $full $drain ?
     defer { reader.cancel(signal: "KILL", kill_after: 0ms) }
     let started = time.now()
@@ -1353,9 +1355,6 @@ test test_copy_file_cancels_a_full_connected_fifo { |ctx|
 }
 
 test test_copy_file_cancels_an_idle_connected_fifo_source { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO readiness")
-  }
   let found = process.which("perl")
   if found is Err(is NotFound) {
     test.skip("requires perl for the FIFO readiness fixture")
