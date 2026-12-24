@@ -29,11 +29,16 @@ proc number(value: Str, what: Str, minimum: Int, maximum: Int) -> Int {
   }
 }
 
-proc check_style(style: Str, section: Str) {
+proc checked_pattern(style: Str, section: Str) -> Regex? {
   if style not in ["a", "t", "n"] and ! style.starts_with("p") {
     gnu.usage_error(f"invalid {section} numbering style: {gnu.quote_value(style)}")
   }
-  if style.starts_with("p") { if let Err(_) = regex.compile(style.byte_slice(1)) { gnu.error("Invalid regular expression"); exit 1 } }
+  if style.starts_with("p") {
+    if let Ok(pattern) = regex.compile(style.byte_slice(1)) { return pattern }
+    gnu.error("Invalid regular expression")
+    exit 1
+  }
+  null
 }
 
 pure formatted(value: Int, width: Int, style: Str) -> Str {
@@ -75,7 +80,9 @@ proc main(...argv: List[Bytes]) {
   })?
   if opts.help { gnu.help("Usage: nl [OPTION]... [FILE]...\nNumber lines of files or standard input."); return }
   if opts.version { gnu.version("nl"); return }
-  check_style(opts.body, "body"); check_style(opts.header, "header"); check_style(opts.footer, "footer")
+  let body_pattern = checked_pattern(opts.body, "body")
+  let header_pattern = checked_pattern(opts.header, "header")
+  let footer_pattern = checked_pattern(opts.footer, "footer")
   if opts.format not in ["ln", "rn", "rz"] { gnu.usage_error(f"invalid line numbering format: {gnu.quote_value(opts.format)}") }
   let width = number(opts.width, "line number field width", 1, 2147483647)
   let increment = number(opts.increment, "line number increment", -9223372036854775807 - 1, 9223372036854775807)
@@ -100,13 +107,14 @@ proc main(...argv: List[Bytes]) {
   var value = start
   var overflow = false
   var style = opts.body
+  var pattern: Regex? = body_pattern
   var empty = 0
+  let body_section = bytes.concat([delimiter, delimiter])
+  let header_section = bytes.concat([body_section, delimiter])
   for line in lines {
-    let decoded = line.utf8() ?? ""
-    let body_section = bytes.concat([delimiter, delimiter])
-    let header_section = bytes.concat([body_section, delimiter])
     if delimiter != b"" and line in [delimiter, body_section, header_section] {
       style = if line == delimiter { opts.footer } else if line == body_section { opts.body } else { opts.header }
+      pattern = if line == delimiter { footer_pattern } else if line == body_section { body_pattern } else { header_pattern }
       if ! opts.no_reset { value = start; overflow = false }
       gnu.write_text("\n")
       continue
@@ -124,7 +132,7 @@ proc main(...argv: List[Bytes]) {
         if numbered { empty = 0 }
       }
     }
-    if style.starts_with("p") { numbered = regex.compile(style.byte_slice(1))?.matches(decoded) }
+    if let selected = pattern { numbered = selected.matches(line.utf8() ?? "") }
     if numbered {
       if overflow { gnu.error("line number overflow"); exit 1 }
       gnu.write_bytes(bytes.concat([bytes.from_text(formatted(value, width, opts.format)), separator]))

@@ -93,3 +93,74 @@ test cp_absolute_paths_from_deleted_cwd_with_new_target { |ctx|
   }
   cp_from_deleted_cwd(ctx, false)
 }
+
+
+# The original two boundary tests use child-only RLIMIT_NOFILE before exec.
+# Keep the same limits and applet arguments, without changing the native
+# runner's resource limit or relying on a shell/high-FD test shim.
+proc descriptor_limited_applet(ctx: TestContext, root: Path, util: Str, args: List[Path], limit: Int) -> Result[Captured] {
+  let launcher = fp"{root}/limit.xsh"
+  launcher.write(r"""proc main(...words: List[Bytes]) {
+  let limit = """ + f"{limit}" + r"""
+  process.set_rlimit("nofile", soft: limit, hard: limit)
+  let applied = process.rlimit("nofile")?
+  assert applied.soft == limit and applied.hard == limit
+  let command = [word as Path for word in words]
+  unix.exec(process.command_argv(command[0], command))
+}
+""")
+  var reference = null
+  for entry in env.entries()? {
+    reference = entry.value as Path when entry.name == b"XSH_CORE_COMPAT_REFERENCE_DIR"
+  }
+  let argv = if let directory = reference {
+    let tool = if directory.bytes() == b"" { fp"{util}" } else { fp"{directory}/{util}" }
+    [tool].extend(args)
+  } else {
+    [ctx.xsh_bin, fp"{ctx.core_dir}/{util}.xsh", p"--"].extend(args)
+  }
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, launcher, p"--"].extend(argv), root,
+    {LC_ALL: "C"}, p"/dev/null", out, err, timeout: 10s)
+  let status = process.run(plan)?
+  {code: status.exit_code()?, stdout: out.read_bytes()?, stderr: err.read_bytes()?}
+}
+
+# origin: uutils test_cat::test_closes_file_descriptors
+test test_cat_closes_file_descriptors_under_limit { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the original cat descriptor-budget fixture requires Linux")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "cat-fd-limit")?
+  let content = b"abcde\nfghij\nklmno\npqrst\nuvwxyz\n"
+  fp"{root}/alpha.txt".write(content)
+  let result = descriptor_limited_applet(ctx, root, "cat", [p"alpha.txt" for _ in range(5)], 9)?
+  assert result.code == 0, result.stderr as Str
+  assert result.stdout == bytes.concat([content for _ in range(5)])
+}
+
+# origin: uutils test_cp::test_closes_file_descriptors
+test test_cp_closes_file_descriptors_under_limit { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("the original cp descriptor-budget fixture requires Linux procfs")
+    return
+  }
+  let root = test.temp_dir(ctx, name: "cp-fd-limit")?
+  let source = fp"{root}/dir_with_10_files"
+  let target = fp"{root}/dir_with_10_files_new"
+  source.mkdir()
+  for number in range(10) {
+    fp"{source}/{number}".write(b"")
+  }
+  # Match the original budget: the parent's current descriptor count,
+  # including the enumeration directory, plus nine copy descriptors.
+  let limit = (fs.children(p"/proc/self/fd")? |> count()) + 9
+  let result = descriptor_limited_applet(ctx, root, "cp", [p"-r", p"--reflink=auto", p"dir_with_10_files/", p"dir_with_10_files_new/"], limit)?
+  assert result.code == 0, result.stderr as Str
+  assert (fs.children(target)? |> count()) == 10
+  for number in range(10) {
+    assert fp"{target}/{number}".read_bytes()? == b""
+  }
+}
