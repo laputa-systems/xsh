@@ -434,10 +434,11 @@ impl Checker {
             {
                 self.check_expr_arena(arena, source, base, None);
             }
-            let contract = self.function_call_contract(&alias.signature, span);
+            let mut contract = self.function_call_contract(&alias.signature, span);
             if matches!(&call_source, super::method::HostCallSource::Expression(_)) {
                 self.record_function_call_target(span, contract.definition_target);
             }
+            contract.definition_target = None;
             self.record_callable_alias(arena.arena.expr_span(callee), &alias);
             if let ArenaExprKind::Field { base, name } = callee_kind
                 && name == "call"

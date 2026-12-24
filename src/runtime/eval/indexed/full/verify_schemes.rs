@@ -5253,6 +5253,10 @@ fn verify_instantiated_call_arguments(
                     Some(actual) => actual,
                     None => match annotated_local_argument_type(store, &decoder, value.raw() as usize, materialization)? {
                         Some(actual) => actual,
+                        None if producer_proof.fresh_collection_argument(decoder.owner, value.raw() as usize, &expected)? => {
+                            materialization.charge_clone(&expected)?;
+                            expected.clone()
+                        }
                         None => checked_record_argument_type(store, &decoder, value.raw() as usize, &expected, materialization, &mut |field| producer_proof.derived_argument_type(decoder.owner, field))?
                             .ok_or_else(|| IrVerifyError::new("generic call argument has no closed checked type"))?,
                     },
@@ -5274,7 +5278,8 @@ fn verify_instantiated_call_arguments(
         }
         if let CheckedArgumentType::Known(stored) = &actual
             && !stored.matches_expected(&expected)
-            && producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
+            && (producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
+                || producer_proof.validated_argument(decoder.owner, value.raw() as usize, stored, &expected)?)
         {
             materialization.charge_clone(&expected)?;
             producer_contract = Some(expected.clone());
@@ -5991,6 +5996,20 @@ fn checked_argument_type_inner<'store>(
             }).transpose();
         }
 
+        schema::ExprView::Record(entries) if super::driver_owner_index(decoder.owner).is_some() => {
+            for entry in entries {
+                materialization.charge(1)?;
+                let (super::decode::RecordEntryView::Field(_, value) | super::decode::RecordEntryView::Spread(value)) = entry?;
+                let value = value.raw() as usize;
+                let unproven = match decoder.expression_view(value)? {
+                    schema::ExprView::Param(slot) => decoder.is_driver_block_local(slot, &mut |amount| materialization.charge(amount))?,
+                    schema::ExprView::Record(_) | schema::ExprView::List(_) =>
+                        checked_argument_type(store, decoder, use_instruction, value, materialization, depth + 1)?.is_none(),
+                    _ => false,
+                };
+                if unproven { return Ok(None); }
+            }
+        }
         schema::ExprView::EmptyMap => return Ok(Some(CheckedArgumentType::EmptyMap)),
         schema::ExprView::MapLiteral(mut entries) => {
             let mut key_type = None;

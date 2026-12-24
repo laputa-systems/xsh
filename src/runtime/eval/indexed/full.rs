@@ -10877,7 +10877,11 @@ impl<'a> FullDecoder<'a> {
                 let Some(actual_type) = actual_type else {
                     return Ok(CheckedBindingWriterType::Resolved(None));
                 };
-                if self.semantic_type(expected_type_id)? == actual_type {
+                let expected_type = self.semantic_type(expected_type_id)?;
+                let widens = matches!(expected_type, Type::Callable(_))
+                    && annotation.as_ref() == Some(&expected_type)
+                    && self.checked_type_fits(&actual_type, &expected_type);
+                if expected_type == actual_type || widens {
                     Ok(CheckedBindingWriterType::Resolved(Some(expected_type_id)))
                 } else {
                     Ok(CheckedBindingWriterType::Resolved(None))
@@ -11386,10 +11390,13 @@ impl<'a> FullDecoder<'a> {
         }
         for instruction in self.instruction_range.clone() {
             charge(1)?;
-            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool) { continue; }
-            let (schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
-                | schema::StmtView::LetBool { slot: bound, .. }) = self.statement_view(instruction)? else { continue };
-            if bound == slot { return Ok(true); }
+            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtLetRecord) { continue; }
+            let bound = match self.statement_view(instruction)? {
+                schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. } | schema::StmtView::LetBool { slot: bound, .. } => bound == slot,
+                schema::StmtView::LetRecord { target, .. } => comprehension_target_binds(&target.materialize()?, slot),
+                _ => false,
+            };
+            if bound { return Ok(true); }
         }
         Ok(false)
     }
@@ -12460,6 +12467,12 @@ impl<'a> FullDecoder<'a> {
                     }
                     let Some(initializer) = self.local_immutable_let_initializer(source)?.1 else { return Ok(None) };
                     iterable = initializer;
+                }
+                schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. }
+                    if check.schema.is_none()
+                        && matches!(self.expression_view(value.raw() as usize)?, schema::ExprView::List(values) if values.len() == 0) =>
+                {
+                    return check.ty.materialize().map(Some);
                 }
                 schema::ExprView::List(_) => return self.derive_checked_expression_type(iterable),
                 schema::ExprView::ListBuild(_) => return self.derive_driver_module_list_build_type(iterable),
@@ -40401,17 +40414,17 @@ if true {
     #[test]
     fn generic_arguments_prove_every_writer_of_a_driver_block_local() {
         run_with_large_stack(|| {
-            for argument in [
+            for (argument, declaration) in [
                 "identity(local).len()", "identity(local[0])", "identity(local[-1])", "identity(local[0..1]).len()",
                 "identity(local.len())", "pair(1, b: local)", "local |> identity(_)",
                 "[identity(item) for item in local].len()", "[identity(item.len()) for item in [local]].len()",
-            ] {
+            ].into_iter().flat_map(|argument| [(argument, "var local = [1]"), (argument, "var {local} = {local: [1]}")]) {
                 let program = fixture("driver-local-writers.xsh", &format!(r#"pure identity(value) {{ value }}
 pure pair(a, b) {{ a }}
 if true {{
   let numbers = [5]
   let words = ["a"]
-  var local = [1]
+  {declaration}
   local = numbers
   let _ = {argument}
   let _ = words.len()
@@ -40433,6 +40446,199 @@ if true {{
                 forged.store.extra[*assigned] = strings;
                 let error = FullVerifier::verify(&forged).unwrap_err();
                 assert_eq!(error.message, "ground producer value disagrees with its checked contract", "{argument}");
+            }
+        });
+    }
+
+    /// Verifies `source`, whose block binds its locals in order, then once more
+    /// with one read or write of local `from` moved to local `to`.
+    fn block_local_forgery(source: &str, tag: FullTag, nth: usize, from: usize, to: usize) -> String {
+        let program = fixture("block-local-forgery.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let driver = (0..program.store.driver_steps.len())
+            .filter_map(|step| program.store.driver_instruction_range(step).ok())
+            .find(|range| program.store.tags[range.clone()].iter().any(|tag| matches!(tag, FullTag::StmtLet | FullTag::StmtLetInt))).unwrap();
+        let words = |tag| driver.clone().filter(|&instruction| program.store.tags[instruction] == tag)
+            .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
+        let lets = driver.clone().filter(|&instruction| matches!(program.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt))
+            .map(|instruction| program.store.extra[payload_start(&program, instruction)]).collect::<Vec<_>>();
+        let site = words(tag).into_iter().filter(|&word| program.store.extra[word] == lets[from]).nth(nth).unwrap();
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        forged.store.extra[site] = lets[to];
+        FullVerifier::verify(&forged).expect_err(source).message.clone()
+    }
+
+    #[test]
+    fn driver_block_local_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let module_loop = "type C = module { export pure item() -> Int }
+if true {
+  let numbers = [1]
+  let modules: List[C] = []
+  let _ = numbers.len()
+  for item in modules { print \"unreachable\" }
+}
+";
+            let stream = "stream values(value, count) { for _ in range(count) { yield value } }
+if true {
+  let word = \"row\"
+  let number = [5]
+  let _ = number.len()
+  let producer = values(word, 2)
+  for item in producer { print ${item.byte_len()} }
+}
+";
+            let null_test = "pure accept(s: Str) -> Bool { s != \"\" }
+if true {
+  var other: Str? = null
+  let x: Str? = \"ready\"
+  let _ = other
+  let missing = x == null
+  other = null
+  print ${missing or accept(x)}
+}
+";
+            let record = "if true {
+  let numbers = {inert: [], typed: [1, 2]}
+  let words = {inert: [], typed: [\"a\"]}
+  let _ = words
+  var changed = {inert: [], typed: [1]}
+  changed = numbers
+  print ${changed.typed.len()}
+}
+";
+            let empty_list = "if true {
+  let input: Any = 1
+  let number = 2
+  let _ = input
+  let opaque: List[Int] = [].push(number)
+  print ${opaque.len()}
+}
+";
+            for (label, source, tag, nth, from, to, expected) in [
+                ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
+                ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
+                ("write after the test", null_test, FullTag::StmtAssign, 0, 0, 1, "checked optional field receiver has no non-null branch proof"),
+                ("later record writer", record, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("pushed item", empty_list, FullTag::ExprParam, 0, 1, 0, "ground method arguments do not match a registered contract"),
+            ] {
+                let message = block_local_forgery(source, tag, nth, from, to);
+                assert!(message.starts_with(expected), "{label}: {message}");
+            }
+
+            let program = fixture("block-local-forgery.xsh", module_loop);
+            let lists = (0..program.store.tags.len()).filter(|&instruction| program.store.tags[instruction] == FullTag::ExprList).collect::<Vec<_>>();
+            let [filled, empty] = lists.as_slice() else { panic!("the block has two list literals: {lists:?}") };
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            forged.store.data.swap(*filled, *empty);
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module slot has no unique local initializer");
+        });
+    }
+
+    #[test]
+    fn inferred_argument_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let built_list = "pure count(items) { items.len() }
+if true {
+  let number = 3
+  let word = \"a\"
+  let _ = word.byte_len()
+  print ${count([].push(number))}
+}
+";
+            let refined = "type Port = Int range 1..=65535
+pure widen(port) { port }
+if true {
+  let number = 8080
+  let other = 70000
+  print $other
+  if number is Port { print ${widen(number)} }
+}
+";
+            let optional_field = "proc label(row) { if row.node == null { print \"none\" } else { print \"some\" } }
+if true {
+  let missing: Str? = null
+  let number = [5]
+  let _ = number.len()
+  label({node: missing})
+}
+";
+            let list_literal = "pure identity(v) { v }
+if true {
+  let number = [5]
+  let text = \"b\"
+  var s = \"a\"
+  s = text
+  let _ = number.len()
+  let _ = identity([s, \"x\"].join(s))
+}
+";
+            let map_literal = list_literal.replace("[s, \"x\"].join(s)", "{[s]: 1}.len()");
+            let map_literal = map_literal.as_str();
+            for (label, source, nth, from, to, expected) in [
+                ("pushed item", built_list, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("refined read", refined, 1, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("type test", refined, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("optional field", optional_field, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("list element", list_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key", map_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key writer", map_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
+                ("list element writer", list_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
+            ] {
+                let message = block_local_forgery(source, FullTag::ExprParam, nth, from, to);
+                assert_eq!(message, expected, "{label}");
+            }
+        });
+    }
+
+    #[test]
+    fn stored_callable_proofs_refuse_another_target() {
+        run_with_large_stack(|| {
+            let generic_alias = "pure twice(value: Int) -> Int { value * 2 }
+pure shout(value: Str) -> Str { value }
+pure keep(f, value) { let _ = f(value); f }
+let alias = keep
+let doubled = alias(twice, 1)
+let other = shout
+print ${doubled(...{value: 7})}
+";
+            let widened = "type Wide = proc(n: Int) [fs, error] -> Int
+type Narrow = proc(n: Int) [error] -> Int
+type Loud = proc(n: Int) [process, error] -> Int
+type Box = {step: Narrow, loud: Loud}
+proc same(n: Int) [error] -> Int { n }
+let box: Box = {step: same, loud: same}
+let wide: Wide = box.step
+let loud: Loud = box.loud
+print ${wide(1)}
+";
+            for (label, source, tag, expected) in [
+                ("generic alias argument", generic_alias, FullTag::ExprFunctionRef, "generic call argument does not match its checked parameter slot"),
+                ("widened field", widened, FullTag::ExprField, "materialized callable has no immutable function reference source"),
+            ] {
+                let program = fixture("stored-callable-forgery.xsh", source);
+                FullVerifier::verify(&program).unwrap();
+                let sites = (0..program.store.driver_steps.len())
+                    .flat_map(|step| program.store.driver_instruction_range(step).unwrap())
+                    .filter(|&instruction| program.store.tags[instruction] == tag).collect::<Vec<_>>();
+                let [.., from, to] = sites[..] else { panic!("{label}: {sites:?}") };
+                let mut forged = program.clone();
+                forged.store.in_place.take();
+                forged.store.extra[payload_start(&program, from) + 1] = program.store.extra[payload_start(&program, to) + 1];
+                let targets = &mut forged.store.checked_call_targets;
+                let position = |instruction: usize| targets.iter().position(|target| target.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) { targets[from].function = targets[to].function; }
+                let facts = &mut forged.store.checked_expr_types;
+                let position = |instruction: usize| facts.iter().position(|fact| fact.instruction as usize == instruction);
+                if let (Some(from), Some(to)) = (position(from), position(to)) {
+                    let instruction = facts[from].instruction;
+                    facts[from] = facts[to];
+                    facts[from].instruction = instruction;
+                }
+                assert_eq!(FullVerifier::verify(&forged).expect_err(label).message, expected, "{label}");
             }
         });
     }
