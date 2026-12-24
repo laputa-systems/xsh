@@ -1068,10 +1068,6 @@ test test_fs_lock_applies_mode_only_at_creation { |ctx|
 }
 
 test test_fs_lock_create_mode_respects_child_umask { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("child umask override requires Linux")
-    return
-  }
   let dir = test.temp_dir(ctx, name: "lock-create-umask")?
   let script = fp"{dir}/lock.xsh"
   script.write("""

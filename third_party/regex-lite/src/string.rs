@@ -4,7 +4,7 @@ use alloc::{
 };
 
 use crate::{
-    error::{BacktrackLimitExceeded, Error},
+    error::{Error, Interrupt, SearchStopped},
     hir::{self, Hir},
     int::NonMaxUsize,
     interpolate,
@@ -940,10 +940,10 @@ impl Regex {
     }
 }
 
-/// Searches that report a backtracking limit. A pattern with look-around or
+/// Searches that can end without an answer. A pattern with look-around or
 /// backreferences needs these: its searches can give up, and every other
-/// method of [`Regex`] panics when one does. For any other pattern they are
-/// the infallible method and never fail.
+/// method of [`Regex`] panics when one does. For any other pattern only the
+/// caller's [`Interrupt`] ends a search early.
 impl Regex {
     /// Returns true if the pattern has look-around or backreferences, so that
     /// its searches backtrack.
@@ -951,56 +951,68 @@ impl Regex {
         self.pikevm.nfa().is_backtracking()
     }
 
-    /// [`Regex::is_match`], reporting the backtracking limit.
-    pub fn try_is_match(
+    fn try_search(
         &self,
         haystack: &str,
-    ) -> Result<bool, BacktrackLimitExceeded> {
-        if !self.is_backtracking() {
-            return Ok(self.is_match(haystack));
+        earliest: bool,
+        slots: &mut [Option<NonMaxUsize>],
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
+        let bytes = haystack.as_bytes();
+        if let Some(matched) = self.pikevm.try_fast_search(
+            bytes,
+            0,
+            bytes.len(),
+            slots,
+            interrupt,
+        )? {
+            return Ok(matched);
         }
         let mut cache = self.pool.get();
         self.pikevm.try_search(
             &mut cache,
-            haystack.as_bytes(),
+            bytes,
             0,
-            haystack.len(),
-            true,
-            &mut [],
+            bytes.len(),
+            earliest,
+            slots,
+            interrupt,
         )
     }
 
-    /// [`Regex::captures_read`], reporting the backtracking limit.
+    /// [`Regex::is_match`], reporting why the search stopped.
+    pub fn try_is_match(
+        &self,
+        haystack: &str,
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<bool, SearchStopped> {
+        self.try_search(haystack, true, &mut [], interrupt)
+    }
+
+    /// [`Regex::captures_read`], reporting why the search stopped.
     pub fn try_captures_read<'h>(
         &self,
         locs: &mut CaptureLocations,
         haystack: &'h str,
-    ) -> Result<Option<Match<'h>>, BacktrackLimitExceeded> {
-        if !self.is_backtracking() {
-            return Ok(self.captures_read(locs, haystack));
-        }
-        let mut cache = self.pool.get();
-        let matched = self.pikevm.try_search(
-            &mut cache,
-            haystack.as_bytes(),
-            0,
-            haystack.len(),
-            false,
-            &mut locs.0,
-        )?;
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Match<'h>>, SearchStopped> {
+        let matched =
+            self.try_search(haystack, false, &mut locs.0, interrupt)?;
         Ok(locs
             .get(0)
             .filter(|_| matched)
             .map(|(start, end)| Match::new(haystack, start, end)))
     }
 
-    /// [`Regex::captures`], reporting the backtracking limit.
+    /// [`Regex::captures`], reporting why the search stopped.
     pub fn try_captures<'h>(
         &self,
         haystack: &'h str,
-    ) -> Result<Option<Captures<'h>>, BacktrackLimitExceeded> {
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Captures<'h>>, SearchStopped> {
         let mut slots = self.capture_locations();
-        let matched = self.try_captures_read(&mut slots, haystack)?.is_some();
+        let matched =
+            self.try_captures_read(&mut slots, haystack, interrupt)?.is_some();
         Ok(matched.then(|| Captures {
             haystack,
             slots,
@@ -1008,24 +1020,40 @@ impl Regex {
         }))
     }
 
-    /// [`Regex::replace_all`] with a replacement string, reporting the
-    /// backtracking limit.
+    /// [`Regex::replace_all`] with a replacement string, reporting why the
+    /// search stopped.
     pub fn try_replace_all<'h>(
         &self,
         haystack: &'h str,
         replacement: &str,
-    ) -> Result<Cow<'h, str>, BacktrackLimitExceeded> {
-        if !self.is_backtracking() {
-            return Ok(self.replace_all(haystack, replacement));
-        }
-        let mut matches = self.captures_iter(haystack);
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Cow<'h, str>, SearchStopped> {
         let mut new = String::new();
         let mut last_match = None;
-        while let Some(captures) = matches.try_next()? {
-            let found = captures.get(0).expect("group 0 spans every match");
-            new.push_str(&haystack[last_match.unwrap_or(0)..found.start()]);
-            captures.expand(replacement, &mut new);
-            last_match = Some(found.end());
+        let mut replacer = replacement;
+        // As in `replacen`, a literal replacement needs no capture groups.
+        if let Some(literal) = replacer.no_expansion() {
+            let mut matches = self.find_iter(haystack);
+            while let Some(found) = matches.try_next(interrupt)? {
+                if last_match.is_none() {
+                    new.reserve(haystack.len());
+                }
+                new.push_str(&haystack[last_match.unwrap_or(0)..found.start()]);
+                new.push_str(&literal);
+                last_match = Some(found.end());
+            }
+        } else {
+            let mut matches = self.captures_iter(haystack);
+            while let Some(captures) = matches.try_next(interrupt)? {
+                if last_match.is_none() {
+                    new.reserve(haystack.len());
+                }
+                let found =
+                    captures.get(0).expect("group 0 spans every match");
+                new.push_str(&haystack[last_match.unwrap_or(0)..found.start()]);
+                captures.expand(replacement, &mut new);
+                last_match = Some(found.end());
+            }
         }
         Ok(match last_match {
             None => Cow::Borrowed(haystack),
@@ -1156,7 +1184,7 @@ impl Regex {
     /// ```
     #[inline]
     pub fn is_match_at(&self, haystack: &str, start: usize) -> bool {
-        if let Some(matched) = self.pikevm.try_fast_search(
+        if let Some(matched) = self.pikevm.fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
@@ -1209,7 +1237,7 @@ impl Regex {
         start: usize,
     ) -> Option<Match<'h>> {
         let mut slots = [None, None];
-        let matched = match self.pikevm.try_fast_search(
+        let matched = match self.pikevm.fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
@@ -1273,7 +1301,7 @@ impl Regex {
             slots: self.capture_locations(),
             pikevm: Arc::clone(&self.pikevm),
         };
-        let matched = match self.pikevm.try_fast_search(
+        let matched = match self.pikevm.fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
@@ -1378,7 +1406,7 @@ impl Regex {
         haystack: &'h str,
         start: usize,
     ) -> Option<Match<'h>> {
-        let matched = match self.pikevm.try_fast_search(
+        let matched = match self.pikevm.fast_search(
             haystack.as_bytes(),
             start,
             haystack.len(),
@@ -2306,11 +2334,12 @@ pub struct Matches<'r, 'h> {
 }
 
 impl<'r, 'h> Matches<'r, 'h> {
-    /// The next match, reporting the backtracking limit.
+    /// The next match, reporting why the search stopped.
     pub fn try_next(
         &mut self,
-    ) -> Result<Option<Match<'h>>, BacktrackLimitExceeded> {
-        let found = self.it.try_next()?;
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Match<'h>>, SearchStopped> {
+        let found = self.it.try_next(interrupt)?;
         Ok(found.map(|(s, e)| Match::new(self.haystack, s, e)))
     }
 }
@@ -2354,11 +2383,12 @@ pub struct CaptureMatches<'r, 'h> {
 }
 
 impl<'r, 'h> CaptureMatches<'r, 'h> {
-    /// The next match, reporting the backtracking limit.
+    /// The next match, reporting why the search stopped.
     pub fn try_next(
         &mut self,
-    ) -> Result<Option<Captures<'h>>, BacktrackLimitExceeded> {
-        let found = self.it.try_next()?;
+        interrupt: &mut Interrupt<'_>,
+    ) -> Result<Option<Captures<'h>>, SearchStopped> {
+        let found = self.it.try_next(interrupt)?;
         Ok(found.map(|slots| Captures {
             haystack: self.haystack,
             slots: CaptureLocations(slots),

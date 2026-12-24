@@ -687,7 +687,6 @@ pub(crate) fn copy_file(
 // A FIFO writer cannot poll a descriptor before open succeeds. A reader can
 // poll, but gets no event when an idle writer connects. Bound those two
 // probes by the signal wake pipe instead of sleeping through cancellation.
-#[cfg(target_os = "linux")]
 pub(crate) fn wait_fifo_peer<T>(
     canceled: &mut dyn FnMut() -> Option<i32>,
     mut probe: impl FnMut() -> std::io::Result<Option<T>>,
@@ -712,8 +711,84 @@ pub(crate) fn wait_fifo_peer<T>(
     }
 }
 
+/// Whether `metadata` names a file under `/dev/fd` where opening one duplicates
+/// the descriptor, as on Darwin. Such an open never waits for a peer, a pipe
+/// opened there has another identity than its path, and status flags set on it
+/// reach every holder of the descriptor. Linux reopens the file instead.
+pub(crate) fn opens_a_duplicate(metadata: &std::fs::Metadata) -> bool {
+    !cfg!(target_os = "linux")
+        && std::fs::metadata("/dev/fd").is_ok_and(|descriptors| descriptors.dev() == metadata.dev())
+}
+
+/// Opens a FIFO for reading as a blocking open does: it returns once a writer
+/// has connected, also one that has closed again without writing. `check`
+/// judges what was opened, and `canceled` ends the wait.
 #[cfg(target_os = "linux")]
-pub(crate) fn wait_fifo_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
+pub(crate) fn open_fifo_reader(
+    path: &Path,
+    check: impl Fn(&std::fs::Metadata) -> std::io::Result<()>,
+    canceled: &mut dyn FnMut() -> Option<i32>,
+) -> std::io::Result<File> {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    check(&metadata)?;
+    if metadata.file_type().is_fifo() {
+        wait_fifo_writer(&file, canceled)?;
+    }
+    restore_blocking(&file)?;
+    Ok(file)
+}
+
+// On Darwin only a blocking open sees every writer: once a nonblocking read has
+// returned zero, neither select, poll nor kqueue reports a writer that opened
+// and closed the FIFO without writing (seen on macOS 27.3). The open therefore
+// blocks on its own thread, and cancellation ends it by connecting a writer.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn open_fifo_reader(
+    path: &Path,
+    check: impl Fn(&std::fs::Metadata) -> std::io::Result<()>,
+    canceled: &mut dyn FnMut() -> Option<i32>,
+) -> std::io::Result<File> {
+    let target = path.to_owned();
+    let opening = std::thread::Builder::new().name("fifo-open".to_owned()).spawn(move || {
+        std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOCTTY).open(target)
+    })?;
+    if let Err(error) = wait_fifo_peer(canceled, || Ok(opening.is_finished().then_some(()))) {
+        release_fifo_reader(path, &opening);
+        return Err(error);
+    }
+    let file = opening.join().map_err(|_| std::io::Error::other("the FIFO open thread panicked"))??;
+    check(&file.metadata()?)?;
+    Ok(file)
+}
+
+/// Ends a blocked read-side open by connecting a writer. A FIFO that was
+/// unlinked or that this process may not write cannot be released: its thread
+/// keeps waiting and closes the descriptor when a writer comes.
+#[cfg(not(target_os = "linux"))]
+fn release_fifo_reader(path: &Path, opening: &std::thread::JoinHandle<std::io::Result<File>>) {
+    while !opening.is_finished() {
+        if !std::fs::metadata(path).is_ok_and(|metadata| metadata.file_type().is_fifo()) {
+            return;
+        }
+        let writer = std::fs::OpenOptions::new()
+            .write(true)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK)
+            .open(path);
+        match writer {
+            Ok(writer) => drop(writer),
+            Err(error) if matches!(error.raw_os_error(), Some(libc::ENXIO | libc::EINTR)) => {}
+            Err(_) => return,
+        }
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wait_fifo_writer(input: &File, canceled: &mut dyn FnMut() -> Option<i32>) -> std::io::Result<()> {
     use rustix::event::{PollFd, PollFlags, poll};
     use rustix::pipe::{PipeFlags, SpliceFlags, pipe_with, tee};
     // Probe without consuming any source bytes. An idle writer returns
@@ -731,7 +806,6 @@ pub(crate) fn wait_fifo_writer(input: &File, canceled: &mut dyn FnMut() -> Optio
     })
 }
 
-#[cfg(target_os = "linux")]
 pub(crate) fn restore_blocking(file: &File) -> std::io::Result<()> {
     rfs::fcntl_setfl(file, rfs::fcntl_getfl(file)? - rfs::OFlags::NONBLOCK)?;
     Ok(())
@@ -758,6 +832,8 @@ fn copy_file_unnamed(
     if !(kind.is_file() || kind.is_fifo() || kind.is_char_device() || kind.is_block_device()) {
         return Err(fail("source is not a regular file, FIFO, or device"));
     }
+    let source_shared = opens_a_duplicate(&source_metadata);
+    let mut destination_shared = false;
     let mut destination_fifo = None;
     let mut existed = match std::fs::metadata(&dest) {
         Ok(existing) => {
@@ -765,6 +841,7 @@ fn copy_file_unnamed(
                 return Err(fail("source and destination are the same file"));
             }
             let kind = existing.file_type();
+            destination_shared = opens_a_duplicate(&existing);
             destination_fifo = kind.is_fifo().then_some((existing.dev(), existing.ino()));
             if !(kind.is_file() || kind.is_fifo() || kind.is_char_device() || kind.is_block_device()) {
                 return Err(fail("destination is not a regular file, FIFO, or device"));
@@ -789,26 +866,21 @@ fn copy_file_unnamed(
     // A clone request never transfers bytes, so opening a FIFO must not wait
     // for its peer: the kernel's refusal (or ENXIO without a reader) is the
     // answer.
-    let open_flags = |fifo| if options.reflink == Policy::Always || (cfg!(target_os = "linux") && fifo) {
-        libc::O_NONBLOCK
+    let open_flags = |fifo| if options.reflink == Policy::Always || fifo { libc::O_NONBLOCK } else { 0 };
+    let input = if kind.is_fifo() && options.reflink != Policy::Always {
+        open_fifo_reader(&source, |_| Ok(()), canceled)
+            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?
     } else {
-        0
+        std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(open_flags(false))
+            .open(&source)
+            .map_err(host)?
     };
-    let input = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(open_flags(kind.is_fifo()))
-        .open(&source)
-        .map_err(host)?;
     let metadata = input.metadata().map_err(host)?;
     let opened_kind = metadata.file_type();
     if !(opened_kind.is_file() || opened_kind.is_fifo() || opened_kind.is_char_device() || opened_kind.is_block_device()) {
         return Err(fail("source is not a regular file, FIFO, or device"));
-    }
-    #[cfg(target_os = "linux")]
-    if opened_kind.is_fifo() && options.reflink != Policy::Always {
-        wait_fifo_writer(&input, canceled)
-            .and_then(|()| restore_blocking(&input))
-            .map_err(|error| canceled_copy(&error).unwrap_or_else(|| host(error)).with_span(span))?;
     }
     let len = metadata.len();
     let mode = options
@@ -826,7 +898,6 @@ fn copy_file_unnamed(
     };
     let mut destination_replaced = false;
     let opened = open_destination();
-    #[cfg(target_os = "linux")]
     let opened = if let Some(identity) = destination_fifo
         && options.reflink != Policy::Always
         && opened.as_ref().is_err_and(|error| error.raw_os_error() == Some(libc::ENXIO))
@@ -890,18 +961,16 @@ fn copy_file_unnamed(
     if !(destination_kind.is_file() || destination_kind.is_fifo() || destination_kind.is_char_device() || destination_kind.is_block_device()) {
         return Err(fail("destination is not a regular file, FIFO, or device"));
     }
-    let cancellable_fifo_input = cfg!(target_os = "linux")
-        && opened_kind.is_fifo()
+    let cancellable_fifo_input = opened_kind.is_fifo()
         && destination_kind.is_fifo()
-        && options.reflink != Policy::Always;
-    #[cfg(target_os = "linux")]
+        && options.reflink != Policy::Always
+        && !source_shared;
     if cancellable_fifo_input {
         rfs::fcntl_getfl(&input)
             .and_then(|flags| rfs::fcntl_setfl(&input, flags | rfs::OFlags::NONBLOCK))
             .map_err(|error| host(error.into()))?;
     }
-    #[cfg(target_os = "linux")]
-    if destination_kind.is_fifo() && options.reflink != Policy::Always {
+    if destination_kind.is_fifo() && options.reflink != Policy::Always && !destination_shared {
         rfs::fcntl_getfl(&output)
             .and_then(|flags| rfs::fcntl_setfl(&output, flags | rfs::OFlags::NONBLOCK))
             .map_err(|error| host(error.into()))?;
@@ -918,7 +987,6 @@ fn copy_file_unnamed(
         clone_always(&input, &output, &dest, false, len, span)
     } else {
         copy_special_destination(&input, &output, cancellable_fifo_input, canceled, |output, bytes, canceled| {
-            #[cfg(target_os = "linux")]
             if destination_kind.is_fifo() {
                 return write_copy_fifo(output, bytes, canceled);
             }
@@ -1373,7 +1441,6 @@ fn punch_hole(file: &File, start: u64, length: u64) -> std::io::Result<()> {
 
 // The opened Linux FIFO stays nonblocking after its reader has connected:
 // an idle connected reader can otherwise trap the copy in write(2).
-#[cfg(target_os = "linux")]
 fn write_copy_fifo(
     mut output: &File,
     mut bytes: &[u8],

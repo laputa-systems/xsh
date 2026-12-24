@@ -7173,7 +7173,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             Some(checked),
                         )
                     }
-                    None => (None, None, None),
+                    None => match self.inferred_script_let_type(id, initializer) {
+                        Some(checked) => {
+                            let lowered = lowered_checked_type(&checked)?;
+                            (Some(lowered), compact_type_check(lowered, &checked, checked.to_string().into()), Some(checked))
+                        }
+                        None => (None, None, None),
+                    },
                 };
                 let mut slots = self.top_level_slots(id, known);
                 let checked = self.lower_binding_checked_type(annotation, value);
@@ -7803,6 +7809,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             mutable,
             slot: true,
         }
+    }
+
+    /// The type a script `let` takes from later uses because its initializer
+    /// holds an empty list and so cannot show it.
+    fn inferred_script_let_type(&self, id: StmtId, initializer: ArenaExprOrRun) -> Option<Type> {
+        let ArenaStmtKind::Let { target, .. } = self.program.arena.stmt_kind(id) else { return None; };
+        if !crate::sema::check::seeds_empty_list(self.program, target, initializer) { return None; }
+        self.declarations.local_binding_types.get(&self.program.arena.stmt_span(id))
+            .filter(|ty| !ty.contains_any() && !ty.contains_inference() && !ty.contains_recovery())
+            .map(|ty| self.canonicalize_checked_type(ty.clone()))
     }
 
     #[cfg(all(test, debug_assertions))]

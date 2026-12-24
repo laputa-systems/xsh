@@ -357,7 +357,11 @@ impl Checker {
                     {
                         let before = self.annotation_facts.len();
                         let reported = self.diagnostics.len();
-                        let annotated = ty.map(|id| self.type_from_arena(program, id));
+                        let mutable = matches!(kind, ArenaStmtKind::Var { .. });
+                        let annotated = match ty {
+                            Some(id) => Some(self.type_from_arena(program, id)),
+                            None => self.local_binding_expectation(program, target, initializer, mutable, decl.span),
+                        };
                         let actual = self.without_pending_call_instantiations(|checker| {
                             checker.check_expr_or_run_arena(
                                 program,
@@ -367,7 +371,10 @@ impl Checker {
                             )
                         });
                         self.diagnostics.truncate(reported);
-                        let ty = annotated.unwrap_or(actual);
+                        let ty = match annotated {
+                            Some(annotated) => annotated,
+                            None => self.infer_local_binding(program, target, initializer, mutable, decl.span, actual),
+                        };
                         let origin = match initializer {
                             ArenaExprOrRun::Expr(expression) => self.stream_expr_origin(program, expression),
                             ArenaExprOrRun::Run(_) => super::stream_origins::StreamOrigins::unproven(&ty),
@@ -379,7 +386,7 @@ impl Checker {
                             program,
                             target,
                             &ty,
-                            matches!(kind, ArenaStmtKind::Var { .. }),
+                            mutable,
                             decl.span,
                             &origin,
                         );
@@ -447,6 +454,7 @@ impl Checker {
                 let body_span = program.arena.span(program.arena.block(def.body).span);
                 self.inferred_returns = Some(Vec::new());
                 self.inferred_propagations.clear();
+                self.inferred_pulls.clear();
                 self.inference_reachable = true;
                 self.check_body_before_callers(program, source, decl, &visibility, def);
                 let candidates = self.inferred_returns.take().unwrap();
@@ -506,6 +514,8 @@ impl Checker {
                         _ => {}
                     }
                 }
+                let pulls = std::mem::take(&mut self.inferred_pulls);
+                self.finish_inferred_pulls(&ty, pulls);
                 self.function_return_types.insert(body_span, ty.clone());
                 self.update_pending_return_type(program, def, ty.clone());
                 self.update_pending_return_schema(program, def, schema);
@@ -569,6 +579,7 @@ impl Checker {
             }
             self.inferred_returns = Some(Vec::new());
             self.inferred_propagations.clear();
+            self.inferred_pulls.clear();
             self.inference_reachable = true;
             self.return_conflicts = (declaration.kind() == Some(CallableKind::Proc)).then(Vec::new);
             self.check_body_before_callers(program, source, declaration, visibility, def);
@@ -579,6 +590,7 @@ impl Checker {
                 inferred_dynamic_returns.insert(self.effect_declaration_id(program, def.body));
             }
             let errors = std::mem::take(&mut self.inferred_propagations);
+            let pulls = std::mem::take(&mut self.inferred_pulls);
             let body = program.arena.span(program.arena.block(def.body).span);
             let original = self.function_return_types[&body].clone();
             if declaration.kind() == Some(CallableKind::Proc) {
@@ -596,7 +608,7 @@ impl Checker {
                 for candidate in candidates {
                     self.expect_type(&original, &candidate.ty, candidate.span);
                 }
-                propagations.push((original, errors));
+                propagations.push((original, errors, pulls));
             }
         }
         if let Err(error) = self.solve_host_obligations(program) {
@@ -608,8 +620,9 @@ impl Checker {
             let span = declarations[component[0]].span;
             self.error(span, &format!("recursive callable application requirement failed: {error}"), DiagnosticCode::CheckCallableMismatch);
         }
-        for (ty, errors) in propagations {
+        for (ty, errors, pulls) in propagations {
             let ty = self.type_constraints.resolve(&ty).unwrap_or(Type::Invalid);
+            self.finish_inferred_pulls(&ty, pulls);
             for (error, span) in errors {
                 match &ty {
                     Type::Result(_, expected) => self.expect_type(expected, &error, span),

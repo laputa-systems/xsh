@@ -1,5 +1,5 @@
 use crate::sema::types::Composite;
-use super::{BTreeMap, BTreeSet, BindingId, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
+use super::{BTreeMap, BTreeSet, CheckBundleView, Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::constraints::TypeVariableId;
 use crate::syntax::arena::{
@@ -13,11 +13,9 @@ pub(super) struct LocalInference {
     pub(super) host_obligations: super::method::HostObligations,
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, LocalBindingInference>,
-    script_empty_lists: BTreeMap<BindingId, Span>,
-    script_root_empty_lists: BTreeMap<BindingId, Span>,
-    script_empty_list_aggregates: BTreeMap<BindingId, ExprId>,
-    script_literal_indexes: BTreeMap<BindingId, ExprId>,
-    script_empty_list_uses: BTreeMap<Span, Span>,
+    probed_script_lists: BTreeSet<Span>,
+    script_list_types: BTreeMap<Span, Type>,
+    untyped_lists_queried: bool,
     nullable_seed_cells: BTreeSet<TypeVariableId>,
     aggregate_scopes: Vec<AggregateSeedScope>,
     fixed_storage_checks: Vec<FixedStorageCheck>,
@@ -130,11 +128,9 @@ impl LocalInference {
         assert!(
             !other.collecting
                 && other.bindings.is_empty()
-                && other.script_empty_lists.is_empty()
-                && other.script_root_empty_lists.is_empty()
-                && other.script_empty_list_aggregates.is_empty()
-                && other.script_literal_indexes.is_empty()
-                && other.script_empty_list_uses.is_empty()
+                && other.probed_script_lists.is_empty()
+                && other.script_list_types.is_empty()
+                && !other.untyped_lists_queried
                 && other.nullable_seed_cells.is_empty()
                 && other.aggregate_scopes.is_empty()
                 && other.fixed_storage_checks.is_empty()
@@ -178,251 +174,26 @@ impl LocalInference {
 }
 
 impl Checker {
-    fn in_nested_entry_script_block(&self) -> bool {
-        self.boundary.block_depth > 0 && self.in_entry_script()
+    pub(super) fn begin_script_probe(&mut self, declarations: &[Span]) -> LocalBodyConstraints {
+        self.local_inference.probed_script_lists.extend(declarations.iter().copied());
+        self.begin_local_body_constraints()
     }
 
-    fn in_entry_script(&self) -> bool {
-        self.boundary.current_return.is_none()
-            && self.current_namespace.is_none()
-            && self.module_depth == 0
-            && self.options.interactive_commands.is_none()
+    pub(super) fn inferred_binding_type(&self, declaration: Span) -> Option<Type> {
+        let inference = self.local_inference.bindings.get(&declaration)?;
+        self.type_constraints.resolve(&inference.ty).ok().filter(|ty| !ty.contains_inference() && !ty.contains_recovery())
     }
 
-    pub(super) fn record_script_empty_list(
-        &mut self,
-        program: &ArenaProgram,
-        target: BindingTargetId,
-        initializer: ArenaExprOrRun,
-        declaration: Span,
-        mutable: bool,
-    ) {
-        let ArenaExprOrRun::Expr(expression) = initializer else { return; };
-        if !self.in_entry_script()
-            || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
-        {
-            return;
-        }
-        let Some(binding) = self.resolved_bindings.target(target) else { return; };
-        let Some(ty) = self.local_inference.checked_bindings.get(&declaration) else { return; };
-        let untyped_list = |ty: &Type| matches!(ty, Type::List(item) if item.as_ref() == &Type::Unknown);
-        // Root script slots deliberately retain their existing inert, len and
-        // is_empty behavior. Track exact origins separately for TextJoin, which
-        // needs a concrete element contract, even through a nested script alias.
-        if untyped_list(ty) {
-            let root_origin = match program.arena.expr_kind(expression) {
-                ArenaExprKind::List(items) if items.is_empty() && !self.in_nested_entry_script_block() =>
-                    Some(program.arena.expr_span(expression)),
-                ArenaExprKind::Ident(_) => self.resolved_bindings.expressions.get(&expression)
-                    .and_then(|binding| self.local_inference.script_root_empty_lists.get(binding).copied()),
-                _ => None,
-            };
-            if let Some(origin) = root_origin {
-                self.local_inference.script_root_empty_lists.insert(binding, origin);
-            }
-        }
-        if !self.in_nested_entry_script_block() { return; }
-        // Keep this diagnostic-only fact local to nested entry bindings. The
-        // shared immutable source resolver intentionally excludes these scopes.
-        if !mutable && *ty == Type::Int
-            && matches!(program.arena.expr_kind(expression), ArenaExprKind::Int(_))
-        {
-            self.local_inference.script_literal_indexes.insert(binding, expression);
-        }
-        if untyped_list(ty)
-            && let Some(origin) = self.empty_list_query_origin(program, expression, &mut 64)
-        {
-            self.local_inference.script_empty_lists.insert(binding, origin);
-        } else if !mutable
-            && match (program.arena.expr_kind(expression), ty) {
-                (ArenaExprKind::List(_), Type::List(item)) => untyped_list(item),
-                (ArenaExprKind::Record(_), Type::Record(fields)) => fields.values().any(untyped_list),
-                _ => false,
-            }
-        {
-            // The projection may need this exact producer, not another field
-            // with a similarly shaped list or a container that can be replaced.
-            self.local_inference.script_empty_list_aggregates.insert(binding, expression);
-        }
+    pub(super) fn keep_script_list_type(&mut self, declaration: Span, ty: Type) {
+        self.local_inference.script_list_types.insert(declaration, ty);
     }
 
-    fn empty_list_query_container(&self, program: &ArenaProgram, expression: ExprId) -> ExprId {
-        if !matches!(program.arena.expr_kind(expression), ArenaExprKind::Ident(_)) {
-            return expression;
-        }
-        self.resolved_bindings.expressions.get(&expression)
-            .and_then(|binding| self.local_inference.script_empty_list_aggregates.get(binding).copied())
-            .or_else(|| self.resolved_bindings.immutable_value_source(program, expression))
-            .unwrap_or(expression)
+    pub(super) fn query_untyped_lists(&mut self) {
+        self.local_inference.untyped_lists_queried = true;
     }
 
-    pub(super) fn record_script_empty_list_iteration(
-        &mut self, program: &ArenaProgram, target: BindingTargetId, iterable: ExprId, item: &Type,
-    ) {
-        if !self.in_entry_script()
-            || !matches!(item, Type::List(element) if element.as_ref() == &Type::Unknown)
-            || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
-        { return; }
-        let ArenaExprKind::List(elements) = program.arena.expr_kind(iterable) else { return; };
-        // Every iteration must deliver a physically empty list before the
-        // loop variable can own this one untyped origin. Mixed, spliced,
-        // empty, and large outer iterables prove nothing here.
-        if elements.is_empty() || elements.len() > 64 || !program.arena.list_elements(elements).all(|element| {
-            element.splice_span.is_none()
-                && matches!(program.arena.expr_kind(element.value), ArenaExprKind::List(items) if items.is_empty())
-        }) { return; }
-        if let Some(binding) = self.resolved_bindings.target(target) {
-            self.local_inference.script_empty_lists.insert(binding, program.arena.expr_span(iterable));
-        }
-    }
-
-    // Only explain an origin the checker can follow exactly. The shared walk
-    // budget charges inspected branches, fields and list items; unsupported or
-    // exhausted shapes remain untouched.
-    fn empty_list_query_origin(
-        &self, program: &ArenaProgram, expression: ExprId, remaining: &mut usize,
-    ) -> Option<Span> {
-        *remaining = remaining.checked_sub(1)?;
-        let arena = &program.arena;
-        match arena.expr_kind(expression) {
-            ArenaExprKind::List(items) if items.is_empty() => Some(arena.expr_span(expression)),
-            ArenaExprKind::Ident(_) if self.in_nested_entry_script_block() => {
-                let binding = self.resolved_bindings.expressions.get(&expression)?;
-                self.local_inference.script_empty_lists.get(binding).copied()
-            }
-            ArenaExprKind::If { branches, else_value } => arena.if_expr_branches(branches)
-                .iter().map(|branch| branch.value).chain([else_value])
-                .all(|value| self.empty_list_query_origin(program, value, remaining).is_some())
-                .then(|| arena.expr_span(expression)),
-            ArenaExprKind::Match { arms, .. } => {
-                let arms = arena.match_expr_arms(arms);
-                (!arms.is_empty() && arms.iter().all(|arm|
-                    self.empty_list_query_origin(program, arm.value, remaining).is_some()))
-                    .then(|| arena.expr_span(expression))
-            }
-            ArenaExprKind::ValueBlock(block) => {
-                let statements = arena.block(block).statements;
-                if statements.len() != 1 { return None; }
-                let statement = arena.stmt_ids(statements).next()?;
-                let ArenaStmtKind::Expr(value) = arena.stmt_kind(statement) else { return None; };
-                self.empty_list_query_origin(program, value, remaining)
-            }
-            ArenaExprKind::Field { base, name } => {
-                let producer = self.empty_list_query_container(program, base);
-                let ArenaExprKind::Record(fields) = arena.expr_kind(producer) else { return None; };
-                let mut selected = None;
-                for field in arena.record_fields(fields) {
-                    *remaining = remaining.checked_sub(1)?;
-                    let ArenaRecordFieldKind::Named { name: field_name, value, .. } = field.kind else { return None; };
-                    if field_name == name && selected.replace(value).is_some() { return None; }
-                }
-                self.empty_list_query_origin(program, selected?, remaining)
-            }
-            ArenaExprKind::Index { base, index, guarded: false } => {
-                let producer = self.empty_list_query_container(program, base);
-                let ArenaExprKind::List(items) = arena.expr_kind(producer) else { return None; };
-                // Only a syntactic negative literal indexes from the end.
-                // A negative value obtained through an identifier does not.
-                if let Some(&distance) = self.from_end_indexes.get(&arena.expr_span(expression)) {
-                    let position = items.len().checked_sub(usize::try_from(distance).ok()?)?;
-                    let mut selected = None;
-                    // The entire literal must have a known length: even a
-                    // splice after the selected element changes its distance.
-                    for (index, item) in arena.list_elements(items).enumerate() {
-                        *remaining = remaining.checked_sub(1)?;
-                        if item.splice_span.is_some() { return None; }
-                        if index == position {
-                            selected = Some(item.value);
-                        }
-                    }
-                    return self.empty_list_query_origin(program, selected?, remaining);
-                }
-                let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
-                    *remaining = remaining.checked_sub(1)?;
-                    let binding = self.resolved_bindings.expressions.get(&index)?;
-                    if let Some(declaration) = self.resolved_bindings.constant(*binding) {
-                        let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
-                            arena.stmt_kind(declaration) else { return None; };
-                        value
-                    } else if self.in_nested_entry_script_block() {
-                        // A checked nested immutable declaration establishes only
-                        // this physical literal for the diagnostic, not a shared
-                        // source or materialization fact.
-                        *self.local_inference.script_literal_indexes.get(binding)?
-                    } else {
-                        return None;
-                    }
-                } else {
-                    index
-                };
-                let ArenaExprKind::Int(index) = arena.expr_kind(index) else { return None; };
-                let index = usize::try_from(arena.int_literal(index).value()?).ok()?;
-                if index >= items.len() { return None; }
-                for (position, item) in arena.list_elements(items).enumerate() {
-                    *remaining = remaining.checked_sub(1)?;
-                    if item.splice_span.is_some() { return None; }
-                    if position == index {
-                        return self.empty_list_query_origin(program, item.value, remaining);
-                    }
-                }
-                None
-            }
-            _ => None,
-        }
-    }
-
-    /// Report the unsupported material use without turning inert lists into
-    /// holes or changing the selected operation's type and effects.
-    pub(super) fn note_script_empty_list_method(
-        &mut self,
-        program: &ArenaProgram,
-        receiver: ExprId,
-        call: Span,
-        root_join: bool,
-    ) {
-        if self.options.interactive_commands.is_some() { return; }
-        let origin = self.empty_list_query_origin(program, receiver, &mut 64)
-            .or_else(|| {
-                if !root_join || !self.in_entry_script()
-                    || !matches!(program.arena.expr_kind(receiver), ArenaExprKind::Ident(_))
-                { return None; }
-                let binding = self.resolved_bindings.expressions.get(&receiver)?;
-                self.local_inference.script_root_empty_lists.get(binding).copied()
-            });
-        if let Some(origin) = origin {
-            self.local_inference.script_empty_list_uses.entry(origin).or_insert(call);
-        }
-    }
-
-    /// Material updates to an untyped nested script receiver still need an
-    /// annotation on that receiver, even when the argument fixes the result.
-    /// Do not apply the nested policy to working root or callable locals.
-    pub(super) fn note_nested_empty_list_update(
-        &mut self,
-        program: &ArenaProgram,
-        receiver: ExprId,
-        call: Span,
-    ) {
-        if self.in_nested_entry_script_block() {
-            self.note_script_empty_list_method(program, receiver, call, false);
-        }
-    }
-
-    pub(super) fn report_script_empty_list_uses(&mut self) {
-        if self.local_inference.script_empty_list_uses.is_empty()
-            || self.diagnostics.iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error)
-        {
-            return;
-        }
-        for (&initializer, &call) in &self.local_inference.script_empty_list_uses {
-            self.diagnostics.push(
-                Diagnostic::error("local type needs an annotation")
-                    .with_code(DiagnosticCode::CheckLocalInference)
-                    .with_label(Label::primary(initializer, "no unique concrete type is established for this initializer"))
-                    .with_label(Label::secondary(call, "this list method requires a concrete receiver type"))
-                    .with_note("give the empty list the intended element type where it is created, for example `let values: List[Int] = []`"),
-            );
-        }
+    pub(super) fn untyped_lists_queried(&self) -> bool {
+        self.local_inference.untyped_lists_queried
     }
 
     pub(super) fn seeded_local_inference_type(&self, initializer: Span) -> Option<Type> {
@@ -970,7 +741,8 @@ impl Checker {
         mutable: bool,
         span: Span,
     ) -> Option<Type> {
-        let aggregate = self.boundary.current_return.is_some()
+        if let Some(ty) = self.local_inference.script_list_types.get(&span) { return Some(ty.clone()); }
+        let aggregate = (self.boundary.current_return.is_some() || self.local_inference.probed_script_lists.contains(&span))
             && (matches!(initializer, ArenaExprOrRun::Expr(expression) if matches!(program.arena.expr_kind(expression), ArenaExprKind::Record(_)))
                 || matches!(local_seed_kind(program, target, initializer, mutable), Some(LocalSeed::Aggregate)));
         if aggregate {
@@ -1403,7 +1175,11 @@ impl Checker {
         span: Span,
         ordinary: Type,
     ) -> Type {
-        if self.boundary.current_return.is_none() {
+        if let Some(ty) = self.local_inference.script_list_types.get(&span).cloned() {
+            self.record_expr_type(super::expr::expr_or_run_span_arena(program, initializer), ty.clone());
+            return ty;
+        }
+        if self.boundary.current_return.is_none() && !self.local_inference.probed_script_lists.contains(&span) {
             return ordinary;
         }
         let aggregate_scope = if self.local_inference.aggregate_scopes.last().is_some_and(|scope| scope.initializer == super::expr::expr_or_run_span_arena(program, initializer)) {
@@ -1600,6 +1376,10 @@ fn local_seed_kind(
         }
         _ => None,
     }
+}
+
+pub(crate) fn seeds_empty_list(program: &ArenaProgram, target: BindingTargetId, initializer: ArenaExprOrRun) -> bool {
+    matches!(local_seed_kind(program, target, initializer, false), Some(LocalSeed::List | LocalSeed::Aggregate))
 }
 
 fn collect_empty_constructors(program: &ArenaProgram, expression: ExprId, output: &mut BTreeMap<ExprId, crate::sema::schemes::NonmaterialConstructor>) {

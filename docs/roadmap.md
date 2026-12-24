@@ -40,10 +40,7 @@ Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-235 |
-| Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
-| Tooling and formal verification | XSH-149 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
 The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
@@ -145,7 +142,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits),
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow
@@ -551,14 +548,14 @@ Port only what still earns its keep. Every slice starts by deleting, and P0 runs
 
   A rough scan on 2026-12-12 found these candidates, to verify one by one:
   - **No reference outside Python:** `bench/codemode/probes/*_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py`, `dev/reference/locale_metadata.py`, `scripts/ir-layout.py`, `support/kmod/generate-oid-table.py`, `tools/test-execution-report.py`, and `bench/consolidation/python/{directory,spawn,startup}.py`. The last three may be loaded by a directory glob.
-  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py` (XSH-149 names it), and `tools/copied-product-smoke.py`.
+  - **Referenced only from docs:** the compression backend, gzip-level and report drivers in `dev/performance/compression/` (P7d ported two to XSH and retired the gzip-level driver), `experiments/millipede-arith/profile.py`, `formal/scripts/check-fresh.py`, and `tools/copied-product-smoke.py`.
 
   Repeat the scan for `dev/performance/**` harness by harness against the open roadmap items. Many served closed measurements whose numbers are already in this roadmap or `TESTING.md`.
 
   **P0 result (2026-12-12).** The import and reference graph was built from the roots above. String references inside Python count as edges, so a driver that names another file by path keeps it. Deleted, each unreachable with no open item: `bench/codemode/probes/{reset,resume,separation,usage}_proof.py`, `bench/stdlib-port/{hash-verify-file,tooling}.py` with `tooling-runner.xsh`, which only `tooling.py` ran, `core/tests/fixtures/timeout/fork_signal.py`, `scripts/ir-layout.py`, `tools/test-execution-report.py`, and `experiments/millipede-arith/profile.py`, whose timings the experiment's README records. Kept, each for its slice:
   - `dev/reference/locale_metadata.py` generates committed data (`src/modules/locale/data.json`). It is the only way to reproduce it, so P9 ports it. `support/kmod/generate-oid-table.py`, kept then for the same reason, went with the kmod patch (XSH-403).
   - `bench/consolidation/python/*` are the Python baselines. They stay Python on purpose: they are the Python arm of a cross-language benchmark, so Python is the subject of the measurement. The harness that loads them by directory is XSH (P8 result).
-  - `formal/scripts/check-fresh.py` (named by XSH-149) copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
+  - `formal/scripts/check-fresh.py` copies `check-sandbox.py` into its workspace; `formal/tests/test_check_fresh.py` covers both (P6).
   - `tools/copied-product-smoke.py` with its test is the copied-product check that `TESTING.md` documents (P9).
   - `showcase/tests/jq-score.py` is the jq conformance scoreboard (P9).
   - The `bench/codemode` task fixtures are loaded by `harness_xsh/tasks.xsh` and judged through `fixture_host.py` from each task directory; see "P8 codemode result".
@@ -1431,6 +1428,10 @@ Whole-core expansion is paused again as of 2026-12-02. The accepted inventory at
 
 The kept [semantic-soundness plan](../xsh-lean.md) contains the decisions, baseline, sequence G0–G10, connected milestone, acceptance commands and proof limits. It remains at its original path because the inventory checker and its tests parse it. Its status and links to the former campaign and roadmap are historical; this roadmap is the resume point. Resume broad work only when campaign priority changes. The L2 item in **Sequence** covers obligations needed by performance work.
 
+### Deferred pilot: one contract, two byte searches
+
+Owner decision, 2026-12-24: deferred until XSH is stable. The question is whether one Lean contract can let an implementation be replaced without a change to its users. Byte search is the candidate, because the fleet already has two: `find_bytes` in [`text_bytes.rs`](../src/runtime/text_bytes.rs) uses the `memchr` crate, and Crabc has its own `memmem`. [`Search.lean`](../formal/Xsh/Strings/Search.lean) defines `findByteOffset` and proves that it returns the first match, but nothing links it to either implementation. The pilot holds both to that contract with one shared corpus, exchanges one, and stops if the contract finds nothing that the two test suites miss. No package resolver, new language feature or proof of machine code belongs to it.
+
 ### Needs environment, execution boundary and non-goals
 
 Use the proof and host-boundary requirements in the kept plan and formal README. Do not claim universal refinement from finite differential agreement. Preserve the existing language and host contracts; a proof or functional-core extraction does not authorize new syntax or a replacement runtime.
@@ -1618,9 +1619,7 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
-| XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
 | XSH-376: module identity loss | Sound static linking and specialization |
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |

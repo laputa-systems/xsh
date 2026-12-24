@@ -1034,13 +1034,6 @@ test nested_script_empty_list_queries_need_an_initializer_annotation { |ctx|
 """,
     r"""for i in [1] { let values = []; print f"{values.is_empty()}" }
 """,
-    r"""let text = if true { let values = []; values.join() } else { "else" }
-print $text
-""",
-    r"""if true { let values = []; print f"joined:{values.join(",")}" }
-""",
-    r"""if true { let values = []; print f"joined:{values.join(separator: ",")}" }
-""",
   ] {
     let output = test.expect(ctx, source, status: 2)?
     assert "check.local-inference" in output.stderr, output.stderr
@@ -1115,8 +1108,6 @@ test nested_script_empty_list_alias_queries_preserve_initializer_origin { |ctx|
 """,
     r"""if true { var values = []; let first = values; var second = first; print f"{second.is_empty()}" }
 """,
-    r"""if true { let values = []; if true { let alias = values; print f"{alias.join(",")}" } }
-""",
     r"""let n = if true { let values = []; let alias = values; alias.len() } else { 1 }
 print $n
 """,
@@ -1157,25 +1148,7 @@ global:1
 
 test nested_script_empty_list_updates_need_a_receiver_annotation { |ctx|
   for source in [
-    r"""if true { let values = []; let out = values.push(7); print ${out.len()} }
-""",
-    r"""if true { let values = []; let out = values.extend([7]); print ${out.len()} }
-""",
-    r"""if true { let values = []; let out: List[Int] = values.push(item: 7); print ${out.len()} }
-""",
-    r"""if true { let values = []; let out: List[Int] = values.extend(other: [7]); print ${out.len()} }
-""",
-    r"""if true { let values = []; let _ = values.push(7) }
-""",
-    r"""if true { let values = []; let alias = values; let out = alias.extend([7]); print ${out.len()} }
-""",
     r"""if true { let values = if true { [] } else { [] }; let out = values.push(7); print ${out.len()} }
-""",
-    r"""if true { let row = {values: []}; let out = row.values.push(7); print ${out.len()} }
-""",
-    r"""if true { let row = [[]]; let out = row[0].extend([7]); print ${out.len()} }
-""",
-    r"""if true { let out = [].extend([7]); print ${out.len()} }
 """,
     r"""for row in [[]] { let out = row.push(7); print ${out.len()} }
 """,
@@ -1184,8 +1157,6 @@ test nested_script_empty_list_updates_need_a_receiver_annotation { |ctx|
     r"""if true { let out = (if true { [] } else { [] }).push(7); print ${out.len()} }
 """,
     r"""if true { let out = { [] }.push(7); print ${out.len()} }
-""",
-    r"""if true { const i = 0; let rows = [[]]; let out = rows[i].extend([7]); print ${out.len()} }
 """,
   ] {
     let output = test.expect(ctx, source, status: 2)?
@@ -1289,19 +1260,18 @@ type EmptyListUpdateLabel = {
 }
 type EmptyListUpdateDiagnostic = {code: Str, severity: Str, labels: List[EmptyListUpdateLabel]}
 
-test nested_script_empty_list_updates_keep_the_original_span { |ctx|
+test nested_script_empty_list_queries_keep_the_original_span { |ctx|
   let file = test.temp_file(ctx, name: "reassigned.xsh", contents: bytes.from_text(r"""if true {
   var values = []
-  values = [7]
   let alias = values
-  let _ = alias.push(7)
-  let _ = alias.extend([8])
+  let _ = alias.len()
+  let _ = alias.is_empty()
 }
 """))?
   let checked = run.capture --text "xsht" check --format json $file
   assert checked.status.exited_with(2), checked.stderr
   let lines = checked.stdout.lines()
-  # Two update calls through the same alias name one material origin.
+  # Two queries through the same alias name one material origin.
   assert lines.len() == 1, checked.stdout
   let found = json.decode(lines[0])?.require(EmptyListUpdateDiagnostic)?
   assert found.code == "check.local-inference" and found.severity == "error", lines[0]
@@ -1311,7 +1281,7 @@ test nested_script_empty_list_updates_keep_the_original_span { |ctx|
   assert [primary.start_line, primary.start_column, primary.end_line, primary.end_column] == [2, 16, 2, 18], lines[0]
   let secondary = found.labels[1]
   assert secondary.style == "secondary" and secondary.text == "this list method requires a concrete receiver type", lines[0]
-  assert [secondary.start_line, secondary.start_column, secondary.end_line, secondary.end_column] == [5, 11, 5, 24], lines[0]
+  assert [secondary.start_line, secondary.start_column, secondary.end_line, secondary.end_column] == [4, 11, 4, 22], lines[0]
 }
 
 test nested_script_other_material_list_methods_keep_existing_errors { |ctx|
@@ -1331,38 +1301,81 @@ test nested_script_other_material_list_methods_keep_existing_errors { |ctx|
   }
 }
 
-test root_script_empty_list_join_needs_an_initializer_annotation { |ctx|
-  for source in [
-    r"""var seen = []
+test script_list_methods_that_fix_the_element_type_are_accepted { |ctx|
+  for forced in [false, true] {
+    for case in [
+      {source: r"""if true { const i = 1; let row = [[], []]; print f"{row[i].join(",")}" }
+""", stdout: "\n"},
+      {source: r"""for item in [1] { let i = 1; let rows = [[], []]; print f"{rows[i].join(",")}" }
+""", stdout: "\n"},
+      {source: r"""if true { let rows = [[]]; let i = 0; let _ = rows[i].push(7) }
+""", stdout: ""},
+      {source: r"""if true { let rows = [[], []]; print f"{rows[-1].join(",")}" }
+""", stdout: "\n"},
+      {source: r"""if true { let rows = [[]]; let _ = rows[-1].push(7) }
+""", stdout: ""},
+      {source: r"""if true { let r = {v: []}; print f"{r.v.join(",")}" }
+""", stdout: "\n"},
+      {source: r"""if true { let values = []; if true { let alias = values; print f"{alias.join(",")}" } }
+""", stdout: "\n"},
+      {source: r"""let text = if true { let values = []; values.join() } else { "else" }
+print $text
+""", stdout: "\n"},
+      {source: r"""if true { let values = []; print f"joined:{values.join(",")}" }
+""", stdout: "joined:\n"},
+      {source: r"""if true { let values = []; print f"joined:{values.join(separator: ",")}" }
+""", stdout: "joined:\n"},
+      {source: r"""if true { let values = []; let out = values.push(7); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let values = []; let out = values.extend([7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let values = []; let out: List[Int] = values.push(item: 7); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let values = []; let out: List[Int] = values.extend(other: [7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let values = []; let _ = values.push(7) }
+""", stdout: ""},
+      {source: r"""let row = {values: []}
+print ${row.values.join(",")}
+""", stdout: "\n"},
+      {source: r"""if true { let out = [].extend([7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let values = []; let alias = values; let out = alias.extend([7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let row = {values: []}; let out = row.values.push(7); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { let row = [[]]; let out = row[0].extend([7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""if true { const i = 0; let rows = [[]]; let out = rows[i].extend([7]); print ${out.len()} }
+""", stdout: "1\n"},
+      {source: r"""var seen = []
 seen += ["a"]
 print ${seen.join(",")}
-""",
-    r"""var seen = []
+""", stdout: "a\n"},
+      {source: r"""var seen = []
 seen = ["a"]
 print ${seen.join()}
-""",
-    r"""let seen = []
+""", stdout: "a\n"},
+      {source: r"""let seen = []
 print ${seen.join(separator: ",")}
-""",
-    r"""var seen = []
+""", stdout: "\n"},
+      {source: r"""var seen = []
 seen += ["a"]
 let alias = seen
 print ${alias.join(",")}
-""",
-    r"""var seen = []
+""", stdout: "a\n"},
+      {source: r"""var seen = []
 seen += ["a"]
 if true { print ${seen.join(",")} }
-""",
-    r"""var seen = []
+""", stdout: "a\n"},
+      {source: r"""var seen = []
 seen += ["a"]
 if true { let alias = seen; print ${alias.join(",")} }
-""",
-  ] {
-    let output = test.expect(ctx, source, status: 2)?
-    assert "check.local-inference" in output.stderr, output.stderr
-    assert "local type needs an annotation" in output.stderr, output.stderr
-    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
-    assert !("compact.indexed-build" in output.stderr), output.stderr
+""", stdout: "a\n"},
+    ] {
+      let output = local_inference_run_route(ctx, case.source, 0, forced)?
+      assert output.stdout == case.stdout and output.stderr == "", case.source
+    }
   }
 }
 
@@ -1432,8 +1445,6 @@ test nested_empty_list_queries_follow_exact_branches_and_projections { |ctx|
 """,
     r"""if true { let v = []; let r = {v: v}; print f"{r.v.is_empty()}" }
 """,
-    r"""if true { let r = {v: []}; print f"{r.v.join(",")}" }
-""",
     r"""if true { let v = []; let r = [v]; print f"{r[0].len()}" }
 """,
     r"""if true { let r = [[]]; print f"{r[0].len()}" }
@@ -1452,8 +1463,6 @@ test empty_list_queries_follow_literal_constant_indexes { |ctx|
 """,
     r"""const i = 8
 if true { const i = 0; let row = [[], []]; print f"{row[i].is_empty()}" }
-""",
-    r"""if true { const i = 1; let row = [[], []]; print f"{row[i].join(",")}" }
 """,
   ] {
     let output = test.expect(ctx, source, status: 2)?
@@ -1499,12 +1508,8 @@ proc check_immutable_literal_index_route(ctx: TestContext, forced: Bool) [fs, pr
     r"""let i = 8
 if true { let i = 0; let rows = [[], []]; print f"{rows[i].is_empty()}" }
 """,
-    r"""for item in [1] { let i = 1; let rows = [[], []]; print f"{rows[i].join(",")}" }
-""",
     r"""let n = if true { let i = 0; let rows = [[]]; rows[i].len() } else { 1 }
 print $n
-""",
-    r"""if true { let rows = [[]]; let i = 0; let _ = rows[i].push(7) }
 """,
   ] {
     let output = local_inference_run_route(ctx, source, 2, forced)?
@@ -1551,11 +1556,7 @@ test empty_list_queries_follow_direct_negative_indexes { |ctx|
 """,
       r"""if true { let rows = [[], []]; print f"{rows[-2].is_empty()}" }
 """,
-      r"""if true { let rows = [[], []]; print f"{rows[-1].join(",")}" }
-""",
-      r"""if true { let rows = [[]]; let _ = rows[-1].push(7) }
-""",
-      r"""print f"{[[]][-1].len()}"
+          r"""print f"{[[]][-1].len()}"
 """,
     ] {
       let output = local_inference_run_route(ctx, source, 2, forced)?
@@ -1596,7 +1597,7 @@ test empty_list_queries_follow_direct_negative_indexes { |ctx|
 
     let splice = local_inference_run_route(ctx, r"""if true { let other = [[]]; let rows = [[], @other]; print f"{rows[-1].len()}" }
 """, 2, forced)?
-    assert ! ("check.local-inference" in splice.stderr), splice.stderr
+    assert "check.local-inference" in splice.stderr and ! ("compact.indexed-build" in splice.stderr), splice.stderr
   }
 }
 
@@ -1898,4 +1899,92 @@ for row in wrong { print f"{row.len()}" }
     stderr: ["check.validated-literal", "an empty list literal is not a NonEmpty[Int]"],
   )?
   assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
+}
+
+test script_list_takes_its_element_type_from_any_use { |ctx|
+  let output = test.expect(
+    ctx,
+    r"""var early = []
+proc count() [] -> Int { early.len() }
+early += [1]
+print f"{count()}:{(early + [2]).len()}:{([2] + early).len()}:{([early] + [[2]]).len()}"
+print f"{(if true { early } else { [2] }).len()}:{(match 1 { 1 => early, else => [2] }).len()}"
+print f"{[2].extend(early).len()}:{(collect { yield early }).len()}"
+var total = [0]
+total += early
+print f"{total.len()}"
+
+var filled = []
+proc fill(value: Int) { filled += [value] }
+fill(4)
+fill(5)
+for value in filled { print f"{value}" }
+
+var pushed = []
+proc push(value: Str) [] -> Int { pushed = pushed.push(value)
+  pushed.len() }
+let _ = push("a")
+print f"{push("b")}:{pushed.join(",")}"
+
+if true {
+  var item = []
+  print f"{[@item, 1].len()}"
+  var passed = []
+  let typed: List[Int] = passed
+  print f"{typed.len()}"
+  var grown = []
+  grown = grown.push(7)
+  print f"{grown.len()}"
+}
+""",
+    status: 0,
+  )?
+  assert output.stdout == "1:2:2:2\n1:1\n2:1\n2\n4\n5\n2:a,b\n1\n0\n1\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
+test script_list_without_an_element_type_is_refused_at_every_use { |ctx|
+  for read in [
+    "[v for v in x].len()",
+    "(x |> collect()).len()",
+    "(x |> where true |> collect()).len()",
+    "x[0..0].len()",
+    "(x + x).len()",
+    "[@x].len()",
+    "[x].len()",
+    "(if true { x } else { [] }).len()",
+    "(collect { yield x }).len()",
+  ] {
+    for source in [f"var x = []\nlet n = {read}\n", f"if true {{ var x = []; let n = {read} }}\n"] {
+      let output = test.expect(ctx, source, status: 2, stderr: ["check.local-inference", "no unique concrete type is established"])?
+      assert "compact.indexed-build" not in output.stderr, output.stderr
+    }
+  }
+  test.expect(ctx, "var x = []\nfor item in x { print $item }\n", status: 2, stderr: ["check.local-inference"])?
+  test.expect(ctx, "var x = []\nx += [1]\nx += [\"a\"]\n", status: 2, stderr: ["check.type-mismatch", "expected Int, found Str"])?
+}
+
+test script_list_inference_leaves_exports_records_and_factories_as_they_are { |ctx|
+  for source in [
+    "export let deps = []\n",
+    "export let deps = []\nfor dep in deps { print $dep }\n",
+    "let row = {a: []}\n",
+    "var row = {a: []}\nrow.a += [1]\nassert row.a.len() == 1\n",
+    "var row = {a: []}\nrow = {a: [1]}\nassert row.a.len() == 1\n",
+    "var entries = map.empty()\nentries[\"a\"] = 1\nassert entries.len() == 1\n",
+  ] {
+    let output = test.expect(ctx, source, status: 0)?
+    assert output.stderr == "", output.stderr
+  }
+  for source in [
+    "export let deps = []\nlet n = deps.len()\n",
+    "export let deps = []\nlet n = (deps + [1]).len()\n",
+    "let row = {a: []}\nlet n = row.a.len()\n",
+    "let entries = map.empty()\n",
+    "let entries = map.empty()\nlet n = entries.len()\n",
+    "let seen = set.empty()\n",
+  ] {
+    let output = test.expect(ctx, source, status: 2, stderr: ["check.local-inference"])?
+    assert "compact.indexed-build" not in output.stderr, output.stderr
+  }
 }

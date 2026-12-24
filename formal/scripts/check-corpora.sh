@@ -30,6 +30,7 @@ corpora=(
   OrdinaryIterationCases
   OrdinaryJoinCases
   OrdinaryScopeCases
+  PayloadStoreCases
   ProducerCallbackCases
   ProfileCases
   QuantifiedRowCases

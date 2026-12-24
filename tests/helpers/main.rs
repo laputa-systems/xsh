@@ -22,6 +22,8 @@ mod owner_exit;
 mod semaphores;
 mod show_fds;
 #[cfg(target_os = "linux")]
+mod sysv;
+#[cfg(target_os = "linux")]
 mod unprivileged;
 
 use std::ffi::OsString;

@@ -76,8 +76,7 @@ use xsh_fs::remove::{Access, empty_directory};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
 mod prims;
-#[cfg(target_os = "linux")]
-pub(crate) use prims::{canceled_signal, restore_blocking, wait_fifo_peer, wait_fifo_writer};
+pub(crate) use prims::{canceled_signal, open_fifo_reader, opens_a_duplicate, restore_blocking, wait_fifo_peer};
 mod control;
 mod meta;
 mod discover;

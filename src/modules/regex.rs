@@ -132,6 +132,27 @@ mod tests {
     }
 
     #[test]
+    fn searches_ask_whether_to_stop_between_bounded_amounts_of_text() {
+        let text = "ab".repeat(3 << 19);
+        for pattern in ["(?:a|b)*c", "a", "(?=a)a", "(?=b)(?:a|b)*c", "^[ab]*c"] {
+            let regex = regex_lite::Regex::new(pattern).unwrap();
+            let mut asked = 0;
+            let mut stop = || { asked += 1; asked == 2 };
+            let mut interrupt = regex_lite::Interrupt::new(&mut stop);
+            let mut matches = regex.find_iter(&text);
+            let stopped = loop {
+                match matches.try_next(&mut interrupt) {
+                    Ok(Some(_)) => {}
+                    Ok(None) => panic!("{pattern} read the whole text"),
+                    Err(stopped) => break stopped,
+                }
+            };
+            assert_eq!(stopped, regex_lite::SearchStopped::Interrupted, "{pattern}");
+            assert_eq!(asked, 2, "{pattern}");
+        }
+    }
+
+    #[test]
     fn anchored_linear_regex_matches_unicode_crlf_and_boundaries() {
         let cap_re = regex_lite::Regex::new(
             r"^#define[ \t]+(CAP_[A-Z0-9_]+)[ \t]+([0-9]+)[ \t]*$",

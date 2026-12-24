@@ -2,7 +2,7 @@ type Row = {name: Str}
 proc configured(row) [] -> Unit { [row] |> table.print(columns: ["name"]) }
 proc defaults(row) [] -> Unit { [row] |> table.print() }
 proc missing(row) [] -> Unit { [row] |> table.print(columns: ["absent"]) }
-proc from_source(rows) [] -> Unit { rows |> table.print(columns: ["name"]) }
+proc from_source(rows) [error] -> Unit { rows |> table.print(columns: ["name"]) }
 stream streamed() [] -> Stream[Row] { defer { print "closed" }; yield {name: "stream"} }
 
 configured({name: "alpha", extra: [1, 2]})

@@ -2266,6 +2266,10 @@ impl Checker {
         false
     }
 
+    pub(super) fn stream_pipeline_never_pulls(&self, arena: &ArenaProgram, stages: ArenaRange) -> bool {
+        pipeline_downstream_pulls(arena, &pipeline_flow_stages(arena, stages, true), &self.checked_flow_facts())[0].never
+    }
+
     pub(super) fn stream_loop_body_may_enter(&self, arena: &ArenaProgram, kind: super::stream_origins::StreamLoopKind) -> bool {
         match kind {
             super::stream_origins::StreamLoopKind::For(iter) => expression_cardinality(arena, iter, &self.checked_flow_facts()) != StreamCardinality::Empty,
@@ -3535,9 +3539,6 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, false, stmt.span);
-                if ty.is_none() {
-                    self.record_script_empty_list(arena, target, initializer, stmt.span, false);
-                }
                 self.record_discardable_binding(arena, target, ty, initializer, stmt.span);
             }
             ArenaStmtKind::Const {
@@ -3573,9 +3574,6 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, true, stmt.span);
-                if ty.is_none() {
-                    self.record_script_empty_list(arena, target, initializer, stmt.span, true);
-                }
             }
             ArenaStmtKind::Assign { target, op, value } => {
                 self.check_assignment_arena(arena, source, target, op, value, stmt.span);
@@ -4492,28 +4490,70 @@ impl Checker {
 
     pub(super) fn checked_iteration_item(&mut self, ty: &Type, span: Span) -> Option<Type> {
         let Type::Inference(variable) = ty else { return ty.iteration_item_type() };
-        use crate::sema::schemes::{IterationPolicy, IterationRequirement, IterationSourceKind};
+        use crate::sema::schemes::{IterationRequirement, IterationSourceKind};
         let level = self.type_constraints.type_level(*variable).expect("a resolved iteration source belongs to its inference problem");
         let item = self.type_constraints.fresh_at_level(span, level);
-        let policy = if self.boundary.retry_attempt_depth > 0 {
-            IterationPolicy::IterablePropagates(Type::Error)
-        } else if self.boundary.current_effects.as_ref().is_some_and(|effects| !Self::effects_covers(effects, &super::Effect::Error)) {
-            IterationPolicy::IterableInfallible
-        } else {
-            match &self.boundary.current_return {
-                Some(super::ReturnContext::Function(Type::Result(_, error))) => IterationPolicy::IterablePropagates((**error).clone()),
-                Some(super::ReturnContext::Producer) | None => IterationPolicy::IterablePropagates(Type::Error),
-                Some(super::ReturnContext::Function(Type::Unknown)) if !self.boundary.in_pure => IterationPolicy::IterablePropagates(Type::Error),
-                Some(super::ReturnContext::Function(_)) => IterationPolicy::IterableInfallible,
-            }
-        };
-        if let IterationPolicy::IterablePropagates(error) = &policy {
-            self.check_propagation(&Type::Result(Box::new(Type::Unit), Box::new(error.clone())), span);
-        }
-        match self.type_constraints.require_iteration(ty, &IterationRequirement { item: item.clone(), policy, source_kind: IterationSourceKind::DirectOrResult }, span) {
+        let policy = self.inferred_iteration_policy(span);
+        match self.require_inferred_pull(ty, IterationRequirement { item: item.clone(), policy, source_kind: IterationSourceKind::DirectOrResult }, span) {
             Ok(()) => Some(self.type_constraints.resolve(&item).expect("a checked iteration item has a resolvable relationship")),
             Err(_) => None,
         }
+    }
+
+    /// The errors a source of unknown type may fail with here: none where the
+    /// effect clause leaves `error` out, the declared `Err` of a function that
+    /// returns a `Result`, and any where a failure fails the call instead.
+    fn admitted_iteration_failure(&self) -> Option<Type> {
+        if self.boundary.retry_attempt_depth > 0 { return Some(Type::Error); }
+        if self.boundary.current_effects.as_ref().is_some_and(|effects| !Self::effects_covers(effects, &super::Effect::Error)) { return None; }
+        Some(match &self.boundary.current_return {
+            Some(super::ReturnContext::Function(Type::Result(_, error))) => (**error).clone(),
+            Some(super::ReturnContext::Function(Type::Unknown)) if !self.boundary.in_pure => Type::Error,
+            Some(super::ReturnContext::Function(_)) => Type::Any,
+            Some(super::ReturnContext::Producer) | None => Type::Error,
+        })
+    }
+
+    pub(super) fn inferred_iteration_policy(&mut self, span: Span) -> crate::sema::schemes::IterationPolicy<Type> {
+        use crate::sema::schemes::IterationPolicy;
+        let Some(error) = self.admitted_iteration_failure() else { return IterationPolicy::IterableInfallible };
+        self.check_propagation(&Self::iteration_failure(&error), span);
+        IterationPolicy::IterablePropagates(error)
+    }
+
+    pub(super) fn inferred_pipeline_policy(&mut self, span: Span) -> crate::sema::schemes::IterationPolicy<Type> {
+        use crate::sema::schemes::IterationPolicy;
+        let Some(error) = self.admitted_iteration_failure() else { return IterationPolicy::PipelineInfallible };
+        self.check_pull_propagation(&Self::iteration_failure(&error), span, "a pipeline over an inferred source");
+        IterationPolicy::PipelinePropagates(error)
+    }
+
+    pub(super) fn require_inferred_pull(&mut self, source: &Type, required: crate::sema::schemes::IterationRequirement<Type>, span: Span) -> Result<(), crate::sema::constraints::ConstraintConflict> {
+        self.type_constraints.require_iteration(source, &required, span)?;
+        if required.policy.error() == Some(&Type::Any) && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown)) {
+            self.inferred_pulls.push((source.clone(), required, span));
+        }
+        Ok(())
+    }
+
+    /// Holds the pulls of a pure function to the error of its inferred return.
+    pub(super) fn finish_inferred_pulls(&mut self, returned: &Type, pulls: Vec<(Type, crate::sema::schemes::IterationRequirement<Type>, Span)>) {
+        let Type::Result(_, error) = returned else { return };
+        for (source, mut required, span) in pulls {
+            required.policy = if required.policy.is_pipeline() {
+                crate::sema::schemes::IterationPolicy::PipelinePropagates((**error).clone())
+            } else {
+                crate::sema::schemes::IterationPolicy::IterablePropagates((**error).clone())
+            };
+            if let Err(conflict) = self.type_constraints.require_iteration(&source, &required, span) {
+                self.report_inferred_type_conflict(conflict);
+            }
+        }
+    }
+
+    fn iteration_failure(admitted: &Type) -> Type {
+        let error = if *admitted == Type::Any { Type::Error } else { admitted.clone() };
+        Type::Result(Box::new(Type::Unit), Box::new(error))
     }
 
     pub(super) fn check_iteration_propagation_arena(
@@ -4555,15 +4595,7 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_failure(&mut self, span: Span) {
-        if self.boundary.retry_attempt_depth > 0 { return; }
-        let Some(super::ReturnContext::Function(Type::Result(_, error))) = &self.boundary.current_return else { return };
-        if error.contains_inference() || Type::Error.matches_expected(error) { return; }
-        let label = format!("cannot propagate {} from function returning {error}", Type::Error);
-        self.diagnostics.push(
-            Diagnostic::error("incompatible propagated error")
-                .with_code(DiagnosticCode::CheckTryError)
-                .with_label(Label::primary(span, label)),
-        );
+        self.check_pull_propagation(&Type::Result(Box::new(Type::Unit), Box::new(Type::Error)), span, "pulling a stream that can fail");
     }
 
     fn check_for_arena(
@@ -4602,7 +4634,6 @@ impl Checker {
         self.push_scope();
         let item_origin = self.stream_iteration_origin(arena, iter, &iter_ty);
         self.define_binding_target_arena(arena, target, &item_ty, false, span, &item_origin);
-        self.record_script_empty_list_iteration(arena, target, iter, &item_ty);
         self.enter_stream_loop(arena, block, super::stream_origins::StreamLoopKind::For(iter));
         self.boundary.loop_depth += 1;
         self.check_block_arena(arena, source, block);
