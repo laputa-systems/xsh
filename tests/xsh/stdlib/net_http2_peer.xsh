@@ -81,14 +81,23 @@ proc read_frame(conn: TcpConnection) [net, error] -> Result[Frame?] {
   Ok(found)
 }
 
+proc answer(conn: TcpConnection, goal: Str, reply: Bytes) [net, error] {
+  let sent = conn.send(reply)
+  return when goal == "close" and sent is Err(.Io {..})
+  sent?
+}
+
 # Reads until a ping comes back, the end of stream 1, or the end of the
 # connection, and answers what must be answered. The answer to a ping follows
-# everything that the window lets out.
+# everything that the window lets out. When the end is the goal, a reset is one
+# too: the other side can be gone before it has read an answer.
 proc read_until(conn: TcpConnection, goal: Str, before: Account) [net, error] -> Result[Account] {
   var {events, body, ended} = before
   if goal == "ping" { conn.send(frame(6, 0, 0, b"barrier!")?) }
   while true {
-    let next = read_frame(conn)?
+    let found = read_frame(conn)
+    break when goal == "close" and found is Err(NetError.Io {..})
+    let next = found?
     break when next == null
     match next.kind {
       0 => {
@@ -98,10 +107,10 @@ proc read_until(conn: TcpConnection, goal: Str, before: Account) [net, error] ->
         }
       }
       1 => if next.id == 1 and next.flags % 2 == 1 { ended = true }
-      4 => if next.flags == 0 { conn.send(frame(4, 1, 0, b"")?) }
+      4 => if next.flags == 0 { answer(conn, goal, frame(4, 1, 0, b"")?) }
       6 => {
         if next.flags == 0 {
-          conn.send(frame(6, 1, 0, next.payload)?)
+          answer(conn, goal, frame(6, 1, 0, next.payload)?)
         } else {
           break when goal == "ping"
         }
