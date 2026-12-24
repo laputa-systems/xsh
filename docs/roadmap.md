@@ -700,10 +700,18 @@ Candidates, best first. The byte estimates are from the
 | Candidate | Expected on `xsh` |
 | --- | --- |
 | Safe identical-code folding in mold | Unknown; one link shows it |
+| `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
 | Fewer `BTreeMap` types on cold paths | 0.8 to 1.5 MB |
 | Name-keyed sorts through one helper | 0.5 to 0.8 MB |
 | Table-driven host-call errors | 0.2 to 0.4 MB |
 | What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+`#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
+feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
+10 with `#[optimize(size)]`. The opposite does not follow: at `-Os`, the same loop
+with `#[optimize(speed)]` was 11 instructions and not unrolled. So mark cold functions
+in the speed-optimized build, rather than hot ones in a size-optimized build. Use a
+Cargo profile override where a whole crate is cold.
 
 Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
