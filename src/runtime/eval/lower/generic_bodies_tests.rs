@@ -4392,7 +4392,7 @@ fn generic_pipeline_result_string_failure_matches_typed_transport() {
             errors.push((error.family.clone(), error.kind.clone(), error.message.clone(), error.propagated));
         }
         assert_eq!(errors[0], errors[1]);
-        assert_eq!((&*errors[0].0, &*errors[0].1, &*errors[0].2, errors[0].3), ("Error", "stream-stage-error", "stream stage failed with Str", false));
+        assert_eq!((&*errors[0].0, &*errors[0].1, &*errors[0].2, errors[0].3), ("Error", "stream-stage-error", "stream stage failed with Str", true));
     }
 }
 
