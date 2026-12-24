@@ -416,7 +416,7 @@ impl Evaluator {
             if deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                 return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Null)));
             }
-            await_any_exit(exit_fds.as_deref(), deadline);
+            self.await_exit_or_stop(exit_fds.as_deref(), deadline, span)?;
         }
     }
 
@@ -561,12 +561,22 @@ impl Evaluator {
                 )));
             }
 
-            await_any_exit(exit_fds.as_deref(), None);
+            self.await_exit_or_stop(exit_fds.as_deref(), None, span)?;
         }
     }
 }
 
 impl Evaluator {
+    /// Waits like `await_any_exit`. A signal, a cancellation or a `within` deadline that arrived ends the wait.
+    fn await_exit_or_stop(
+        &mut self, exit_fds: Option<&[OwnedFd]>, until: Option<Instant>, span: Span,
+    ) -> Result<(), RuntimeError> {
+        self.service_pending_signal(span)?;
+        self.blocking_wait_abort(span)?;
+        await_any_exit(exit_fds, until);
+        Ok(())
+    }
+
     /// One exit descriptor per child, or `None` when some child has none to wait on.
     fn exit_fds(&self, ids: impl Iterator<Item = u64>) -> Option<Vec<OwnedFd>> {
         ids.map(|id| self.process_handles.get(&id).and_then(|live| open_child_exit_fd(live.child.pid))).collect()
