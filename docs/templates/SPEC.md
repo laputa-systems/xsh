@@ -1925,12 +1925,12 @@ The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the pa
 A `??` beside `and` or `or` is grouped only where a literal shows which operand
 the fallback belongs to; `flag ?? other and ready` gets no fix, because
 `(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
-with `xsht lint --fix --only <code>`, or every repair that has one meaning with
+with `xsht lint --fix --only <code>`, or every exact repair of an error with
 `--only exact`.
 
-Parentheses are legal only where removing them would change the parse or break
-one of these grouping rules (`check.redundant-parens`, whose fix removes
-them). Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
+Parentheses that neither change the parse nor satisfy one of these grouping
+rules have no effect; `xsht fmt` and `lint.redundant-parens` remove
+them. Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
 `(x?).name` (otherwise `?.`), `(-x).abs()`, `-(text as Int)` and
 `(text as Int).float()` (a conversion is looser than a prefix and takes no
 suffix), a command form followed by more of
@@ -2524,7 +2524,7 @@ A statement that begins with a name or a `.name` chain followed by a word is
 a command (10.1), except where the word continues an expression: an operator,
 `is`, or `as`. `count as UInt` alone on a line is therefore a conversion and
 never runs a command named `count`, and the grouping `(count as UInt)` is
-redundant there as it is anywhere else (`check.redundant-parens`). A command
+redundant there as it is anywhere else (`lint.redundant-parens`). A command
 that takes the text `as` as its first argument quotes it or uses `run`:
 `run label "as" draft`.
 

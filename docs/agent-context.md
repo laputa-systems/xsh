@@ -35,7 +35,7 @@ For ports, start with the [Python](python-porting-guide.md) or
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
-- Parentheses that change nothing are a check error (`check.redundant-parens`): write
+- Parentheses that change nothing are accepted, and `xsht fmt` removes them: write
   `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
   `()` is the Unit value: `Ok(_) => ()`.
 - `Str` has `byte_len()` and `count_chars()`, not `len()`; lists have `len()`. Loop over
