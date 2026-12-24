@@ -70,8 +70,8 @@ Linux first: disjoint fixes in parallel, a reproduction before the change, and a
 actually affected. Leave macOS-dependent fixes parked, and do not turn this into a backlog burn-down
 or a language redesign. Land the small [redesign preflight](#performance-redesign-preflight) before
 integrating invasive performance work; then refresh the shipping baseline and start the
-[performance checkpoint](#next-performance-checkpoint) and the
-[binary-size campaign](#reduce-shipping-code-size). No new release gate.
+[performance checkpoint](#next-performance-checkpoint). The
+[binary-size work](#reduce-shipping-code-size) waits for stabilization. No new release gate.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every
 normative rule moves into Lean or into a table in code that a test ties to the implementation, and
@@ -676,8 +676,8 @@ and speed separately from correctness; no new runner or full-system gate.
 Start only after the [Linux allocator cutover](#bun-derived-allocator-experiment).
 Refresh the shipping baseline on the replacement allocator, then run the
 [redesign preflight](#performance-redesign-preflight) before integrating invasive
-changes. Run [shipping binary-size attribution](#reduce-shipping-code-size)
-alongside this checkpoint; keep shipping settings speed-optimized.
+changes. Keep shipping settings speed-optimized; the
+[binary-size work](#reduce-shipping-code-size) waits for stabilization.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -693,8 +693,22 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-Start after the Linux allocator cutover, alongside the next performance
-checkpoint. Keep the
+**Owner direction, 2026-12-24:** fold `xshi` into `xsh` first (XSH-630). The
+rest of this section is side work for after stabilization, not part of the next
+performance checkpoint. It has no size target yet; set one from the refreshed size map.
+
+Candidates, best first. The byte estimates are from the
+[2026-10-29 investigation](RELENG.md#size-investigation-2026-10-29) and have not been refreshed.
+
+| Candidate | Expected on `xsh` |
+| --- | --- |
+| Safe identical-code folding in mold | Unknown; one link shows it |
+| Fewer `BTreeMap` types on cold paths | 0.8 to 1.5 MB |
+| Name-keyed sorts through one helper | 0.5 to 0.8 MB |
+| Table-driven host-call errors | 0.2 to 0.4 MB |
+| What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+Keep the
 speed-optimized shipping profile (O2, fat LTO, one codegen unit, stripped);
 do not add a size-first build, lower the optimization level for size, or
 remove supported features, verification, or diagnostics to hit a size target.
