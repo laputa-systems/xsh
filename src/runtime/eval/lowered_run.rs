@@ -1972,7 +1972,8 @@ fn exports_run_under_verified_signatures(
     exported_functions: &[(Name, CallableKind)],
 ) -> bool {
     use crate::sema::check::CheckedFunctionKind;
-    declarations.functions.values().all(|declaration| {
+    let lowered = |&(name, kind): &(Name, CallableKind)| program.function_view(LoweredFunctionKey::Name(name), kind).is_ok_and(|function| function.is_some());
+    exported_functions.iter().all(lowered) && declarations.functions.values().all(|declaration| {
         let kind = match declaration.kind {
             CheckedFunctionKind::Pure => CallableKind::Pure,
             CheckedFunctionKind::Proc => CallableKind::Proc,
@@ -10912,6 +10913,36 @@ export let tuned = tune
             let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
             assert_eq!((warm.status, warm.stdout.as_slice(), warm.diagnostics.len(), warm.traceback.is_none()), (0, b"2\n".as_slice(), 0, true),
                 "the resealed function ran under its source signature: stdout {:?} {:?} {:?}", String::from_utf8_lossy(&warm.stdout), warm.diagnostics, warm.traceback);
+        });
+    }
+
+    #[test]
+    fn an_image_without_a_generic_export_of_its_source_is_a_miss() {
+        on_large_stack(|| {
+            let honest = "##! Plugin.\n\n## Same value.\nexport pure same(x) { x }\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let forged = "##! Plugin.\n\n## Work.\nexport proc work(x: Int) [] -> Int { x + 1 }\n";
+            let host = "type Plugin = module { export pure same(x: Int) -> Int }\nlet p = module.load(p\"PLUGIN\")?.require(Plugin)?\nprint (p.same(2))\n";
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let (plugin, roots) = module_fixture(&directory, honest);
+            let (cache, other_cache) = (root.path().join("cache"), root.path().join("other-cache"));
+            let warm_receipts = || {
+                let prepared = crate::prepared_cache::PreparedCache::in_directory(cache.clone());
+                let (_, receipts) = receipt::capture_module_receipts(|| prepare(&plugin, &roots, &prepared));
+                forget_prepared(&directory, &roots);
+                receipts
+            };
+            let cold = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((cold.status, cold.stdout.as_slice()), (0, b"2\n".as_slice()), "{}", String::from_utf8_lossy(&cold.stderr));
+            assert_eq!(warm_receipts(), [(Lookup::HitChecked, Store::Unattempted)], "an honest image of a generic export is a hit");
+            std::fs::write(&plugin, forged).unwrap();
+            drop(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(other_cache.clone())));
+            forget_prepared(&directory, &roots);
+            std::fs::write(&plugin, honest).unwrap();
+            reseal_module_program(&plugin, &cache, forged, &roots, &other_cache);
+            assert_eq!(warm_receipts(), [(Lookup::Rejected, Store::Stored)], "an image without the generic export is rebuilt");
+            let warm = run_host(&plugin, &roots, host, &cache);
+            assert_eq!((warm.status, warm.stdout.as_slice(), warm.traceback.is_none()), (0, b"2\n".as_slice(), true), "{:?}", warm.traceback);
         });
     }
 
