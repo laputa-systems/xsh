@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 630
+Next: 631
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
+
+- **Area:** Release, binary size
+- **Where:** `crates/xshi`, `dev/targets.xsh`, `dev/release.xsh`, `docs/RELENG.md` (Size record); Laputa's seed and image, usr's and other consumers' locks
+- **Problem:** `xshi` was a 46 KB stub until `5ccfb8e02` (2026-12-20). It is now a complete program of 34,793,112 bytes beside the 33,492,504 bytes of `xsh` (x86_64 Linux, `4a325019f`), and both contain the same runtime. The x86_64 archive grew from 22.1 MB to 34.1 MB, and a system that installs both holds about 33 MB twice.
+- **Recommendation:** Build one executable that acts as `xsh` or `xshi` by the name it was started with, and install the second name as a link. Keep `xsht` apart, because it alone has the test seams. `xshi` is built today without `ssh` and without the Bun allocator, so measure its startup, memory and behaviour before and after. Keep the published asset names until every consumer's lock has moved. Start once the open issue lanes have landed.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
