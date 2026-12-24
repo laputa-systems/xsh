@@ -74,15 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
-
-- **Area:** Runtime processes, macOS
-- **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
-- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
 - **Area:** Runtime · calls

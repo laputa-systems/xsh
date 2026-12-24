@@ -1,6 +1,6 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
-use std::os::fd::{AsRawFd, BorrowedFd};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd};
 use std::sync::{Mutex, MutexGuard};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -26,16 +26,42 @@ fn live_descriptor(fd: i32) -> io::Result<Option<(DescriptorIdentity, bool)>> {
     }
     // SAFETY: F_GETFD established that the descriptor is open.
     let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let stat = rustix::fs::fstat(borrowed).map_err(io::Error::from)?;
-    let identity = DescriptorIdentity {
+    let cloexec = rustix::io::FdFlags::from_bits_retain(flags as u32)
+        .contains(rustix::io::FdFlags::CLOEXEC);
+    Ok(Some((identity(borrowed)?, cloexec)))
+}
+
+fn identity(fd: BorrowedFd<'_>) -> io::Result<DescriptorIdentity> {
+    let stat = rustix::fs::fstat(fd)?;
+    Ok(DescriptorIdentity {
         device: stat.st_dev as u64,
         inode: stat.st_ino as u64,
         kind: (stat.st_mode as u32) & (libc::S_IFMT as u32),
         generation: stat.st_gen,
-    };
-    let cloexec = rustix::io::FdFlags::from_bits_retain(flags as u32)
-        .contains(rustix::io::FdFlags::CLOEXEC);
-    Ok(Some((identity, cloexec)))
+    })
+}
+
+/// Duplicates `fd` to a number outside `reserved`, or returns `None` when it
+/// is closed.
+fn duplicate_outside(fd: i32, reserved: &BTreeSet<i32>) -> io::Result<Option<OwnedFd>> {
+    let mut min = libc::STDERR_FILENO + 1;
+    loop {
+        // SAFETY: F_DUPFD_CLOEXEC takes the descriptor by number and reports a closed one as EBADF.
+        let duplicate = unsafe { rustix::io::fcntl_dupfd_cloexec(BorrowedFd::borrow_raw(fd), min) };
+        match duplicate {
+            Ok(duplicate) if reserved.contains(&duplicate.as_raw_fd()) => min = duplicate.as_raw_fd() + 1,
+            Ok(duplicate) => return Ok(Some(duplicate)),
+            Err(rustix::io::Errno::BADF) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
+/// Whether `fd` is open now and an exec would keep it open.
+fn inheritable(fd: i32) -> bool {
+    // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    flags >= 0 && flags & libc::FD_CLOEXEC == 0
 }
 
 struct Registry {
@@ -90,16 +116,42 @@ pub(crate) struct Snapshot {
     registry: MutexGuard<'static, Registry>,
 }
 
+/// A registered descriptor as one spawn passes it on: the child gets `source`
+/// at `target`.
+pub(crate) struct Pinned {
+    pub(crate) source: OwnedFd,
+    pub(crate) target: i32,
+}
+
 impl Snapshot {
-    pub(crate) fn fds(&mut self) -> Vec<i32> {
+    /// Pins every registered descriptor that is still open, inheritable and the
+    /// file it was registered as, and forgets the others. An owner on another
+    /// thread can close or replace the number at any time without the registry
+    /// lock, so the identity is checked on a duplicate and the child gets that
+    /// duplicate. Drop the pins once the child exists: a duplicate that lived
+    /// longer would keep a pipe open after its owner closed it.
+    pub(crate) fn pin(&mut self, reserved: &BTreeSet<i32>) -> io::Result<Vec<Pinned>> {
         let registry = &mut *self.registry;
-        registry.fds.retain(|&fd, identity| {
-            matches!(
-                live_descriptor(fd),
-                Ok(Some((current, false))) if current == *identity
-            )
-        });
-        registry.fds.keys().copied().collect()
+        let mut reserved = reserved.clone();
+        reserved.extend(registry.fds.keys());
+        let mut pinned = Vec::with_capacity(registry.fds.len());
+        let mut stale = Vec::new();
+        for (&target, registered) in &registry.fds {
+            let source = duplicate_outside(target, &reserved)?;
+            match source {
+                Some(source)
+                    if identity(source.as_fd())? == *registered
+                        && inheritable(target) =>
+                {
+                    pinned.push(Pinned { source, target });
+                }
+                _ => stale.push(target),
+            }
+        }
+        for fd in stale {
+            registry.fds.remove(&fd);
+        }
+        Ok(pinned)
     }
 }
 

@@ -701,9 +701,19 @@ mod direct {
     use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
     use std::os::unix::ffi::OsStrExt;
     use std::process::{ChildStderr, ChildStdin, ChildStdout};
+    use crate::inherited_descriptors::Pinned;
     use rustix::process::WaitOptions;
 
     pub(super) const SUPPORTED: bool = true;
+
+    #[cfg(test)]
+    type BeforeSpawn = Box<dyn FnOnce() -> OwnedFd>;
+
+    #[cfg(test)]
+    thread_local! {
+        pub(super) static BEFORE_SPAWN: std::cell::Cell<Option<BeforeSpawn>> =
+            const { std::cell::Cell::new(None) };
+    }
 
     pub(super) fn standard_descriptors_open() -> bool {
         (0..=libc::STDERR_FILENO).all(|fd| {
@@ -994,11 +1004,7 @@ mod direct {
         Dup2 { source: i32, target: i32 },
     }
 
-    fn helper_pipe(
-        prepared_stdio: &[PreparedStdio],
-        plan: &SpawnPlan,
-        inherited_fds: &[i32],
-    ) -> io::Result<(OwnedFd, OwnedFd)> {
+    fn referenced_fds(prepared_stdio: &[PreparedStdio], plan: &SpawnPlan) -> BTreeSet<i32> {
         let mut referenced = BTreeSet::from([0, 1, 2]);
         for entry in prepared_stdio {
             if let PreparedStdio::Dup2 { source, .. } = entry {
@@ -1006,28 +1012,24 @@ mod direct {
             }
         }
         plan.referenced_fds(&mut referenced);
-        referenced.extend(inherited_fds.iter().copied());
+        referenced
+    }
+
+    fn helper_pipe(referenced: &BTreeSet<i32>, inherited: &[Pinned]) -> io::Result<(OwnedFd, OwnedFd)> {
+        let mut referenced = referenced.clone();
+        referenced.extend(inherited.iter().map(|pinned| pinned.target));
         let (read, write) = pipe()?;
         let read = ensure_high_cloexec(read, &referenced)?;
         let write = ensure_high_cloexec(write, &referenced)?;
         Ok((read, write))
     }
 
-    fn append_inherited_fds(actions: &mut FileActions, inherited_fds: &[i32]) -> io::Result<()> {
-        for &fd in inherited_fds {
-            if fd <= 2 {
-                continue;
-            }
-            // SAFETY: F_GETFD reads descriptor flags without dereferencing pointers.
-            if unsafe { libc::fcntl(fd, libc::F_GETFD) } < 0 {
-                let error = io::Error::last_os_error();
-                if error.raw_os_error() == Some(libc::EBADF) {
-                    continue;
-                }
-                return Err(error);
-            }
-            // SAFETY: the actions are initialized and fd is a descriptor number.
-            check(unsafe { posix_spawn_file_actions_addinherit_np(&mut actions.0, fd) })?;
+    fn append_inherited_fds(actions: &mut FileActions, inherited: &[Pinned]) -> io::Result<()> {
+        for pinned in inherited {
+            // SAFETY: the actions are initialized and the pin holds its source open past the spawn.
+            check(unsafe {
+                libc::posix_spawn_file_actions_adddup2(&mut actions.0, pinned.source.as_raw_fd(), pinned.target)
+            })?;
         }
         Ok(())
     }
@@ -1217,11 +1219,12 @@ mod direct {
         // SAFETY: the attributes were initialized.
         check(unsafe { libc::posix_spawnattr_setflags(&mut attributes.0, flags as _) })?;
 
+        let referenced = referenced_fds(&prepared_stdio, &plan);
         let pid = retry_busy_executable(|| -> io::Result<libc::pid_t> {
-            let mut inherited = crate::inherited_descriptors::snapshot()?;
-            let inherited_fds = inherited.fds();
+            let mut registered = crate::inherited_descriptors::snapshot()?;
+            let inherited = registered.pin(&referenced)?;
             let helper = if use_helper {
-                let (error_read, error_write) = helper_pipe(&prepared_stdio, &plan, &inherited_fds)?;
+                let (error_read, error_write) = helper_pipe(&referenced, &inherited)?;
                 let marker = format!(
                     "XSH-SPAWN-HELPER:3:{}:{}:{}:{}",
                     u8::from(plan.has_ignore_hup()),
@@ -1248,8 +1251,8 @@ mod direct {
                 .collect();
 
             let mut actions = FileActions::new()?;
-            append_inherited_fds(&mut actions, &inherited_fds)?;
-            let mut open_targets: BTreeSet<i32> = BTreeSet::new();
+            append_inherited_fds(&mut actions, &inherited)?;
+            let mut open_targets: BTreeSet<i32> = inherited.iter().map(|pinned| pinned.target).collect();
             for entry in &prepared_stdio {
                 match *entry {
                     PreparedStdio::Inherit(target) => {
@@ -1303,6 +1306,8 @@ mod direct {
                 check(unsafe { libc::posix_spawn_file_actions_addchdir_np(&mut actions.0, cwd.as_ptr()) })?;
             }
 
+            #[cfg(test)]
+            let _replacement = BEFORE_SPAWN.take().map(|replace| replace());
             let mut pid: libc::pid_t = 0;
             // SAFETY: every pointer refers to storage that lives until the call returns,
             // and the argument and environment arrays are null-terminated.
@@ -1318,6 +1323,7 @@ mod direct {
             };
             check(code)?;
             drop(inherited);
+            drop(registered);
 
             if let Some((error_read, error_write)) = error_pipe {
                 drop(error_write);
@@ -1930,6 +1936,90 @@ mod tests {
         let mut child = command.spawn().expect("helper exec waits for the writer to close");
         assert!(child.wait().unwrap().success());
         release.join().unwrap();
+    }
+
+    struct Registered(i32);
+
+    impl Drop for Registered {
+        fn drop(&mut self) {
+            crate::inherited_descriptors::forget(self.0);
+        }
+    }
+
+    fn register(owner: &impl AsRawFd) -> Registered {
+        let raw = owner.as_raw_fd();
+        // SAFETY: F_SETFD changes only the flags of the caller's open descriptor.
+        assert_eq!(unsafe { libc::fcntl(raw, libc::F_SETFD, 0) }, 0);
+        crate::inherited_descriptors::mark(raw);
+        Registered(raw)
+    }
+
+    #[test]
+    fn owner_drop_after_validation_cannot_redirect_inheritance() {
+        use rustix::io::{FdFlags, fcntl_dupfd_cloexec, fcntl_setfd};
+        use std::io::{Seek, SeekFrom};
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("same-inode");
+        let other = directory.path().join("other-inode");
+        std::fs::write(&path, b"unrelated-original").unwrap();
+        std::fs::write(&other, b"unrelated").unwrap();
+        for (helper, replacement, cloexec) in [
+            (false, &path, false),
+            (true, &path, false),
+            (false, &other, true),
+            (true, &other, true),
+        ] {
+            let mut original = std::fs::File::open(&path).unwrap();
+            original.seek(SeekFrom::Start(10)).unwrap();
+            let owner = std::fs::File::from(fcntl_dupfd_cloexec(&original, 160).unwrap());
+            let registered = register(&owner);
+            let raw = registered.0;
+            let reopened = std::fs::File::open(replacement).unwrap();
+            super::direct::BEFORE_SPAWN.set(Some(Box::new(move || {
+                std::thread::spawn(move || {
+                    drop(owner);
+                    let replaced = fcntl_dupfd_cloexec(reopened, raw).unwrap();
+                    assert_eq!(replaced.as_raw_fd(), raw);
+                    if !cloexec {
+                        fcntl_setfd(&replaced, FdFlags::empty()).unwrap();
+                    }
+                    replaced
+                })
+                .join()
+                .unwrap()
+            })));
+            let mut command = Command::new("/bin/sh");
+            command.args(["-c", &format!("cat <&{raw}")]).stdout(ChildStdio::Piped);
+            command.env("PATH", "/bin:/usr/bin");
+            if helper {
+                command.ignore_hup();
+            }
+            let mut child = command.spawn().unwrap();
+            let mut output = String::new();
+            child.stdout.take().unwrap().read_to_string(&mut output).unwrap();
+            assert!(child.wait().unwrap().success());
+            assert_eq!(output, "original", "helper={helper} cloexec={cloexec}");
+        }
+    }
+
+    #[test]
+    fn a_spawn_does_not_keep_a_registered_pipe_open_after_its_owner_drops() {
+        let (mut reader, writer) = std::io::pipe().unwrap();
+        let registered = register(&writer);
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", &format!("printf child >&{}", registered.0)]);
+        assert!(command.spawn().unwrap().wait().unwrap().success());
+        drop(writer);
+        // Another test's child can inherit the registered descriptor and hold it until it exits.
+        let (ended, end) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut received = String::new();
+            reader.read_to_string(&mut received).unwrap();
+            ended.send(received).unwrap();
+        });
+        let received = end.recv_timeout(std::time::Duration::from_secs(20)).expect("the reader never saw end of file");
+        assert_eq!(received, "child");
     }
 
     #[test]
