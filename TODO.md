@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 626
+Next: 627
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -682,6 +682,15 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Where:** `canceled_download_removes_its_staging_file` in `crates/xsh-net/src/lib.rs`; the cancellation completions (`net-canceled`) in `crates/xsh-net/src/runtime.rs`
 - **Problem:** The test failed once in the full run of 2026-12-24 and in 1 of 60 further runs of the `xsh-net` unit tests on Linux amd64: after `receive` returned `net-canceled`, the directory still held 2 entries instead of 1. Unproven: the runtime completes the operation before the file lane drops the staging file, so a caller that cancels can still see it.
 - **Recommendation:** Decide whether a canceled download promises that its staging file is gone. If so, complete the operation after the cleanup; if not, wait for the cleanup in the test.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
+
+- **Area:** Runtime, verifier
+- **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** Both read only the values of `break value` and ignore `loop_unit_exits`. An indexed program whose loop has a reachable bare `break` beside `break value` is proven with the value type, although the bare exit yields Unit. The checker refuses such source, so only a forged or corrupt image reaches it. The generic proof in `verify_schemes/body.rs` already refuses the shape.
+- **Recommendation:** Refuse a ground loop whose bare exit is incompatible with its expected type, as `body.rs` does, and add a forged-image test. Found by review of the collected-list fix; read in the source, not run.
 - **Fix with:** root-cause
 - **Effort:** S
 
