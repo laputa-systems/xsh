@@ -2927,7 +2927,7 @@ impl Checker {
             _ => (None, None),
         };
         self.push_scope();
-        self.begin_error_boundary();
+        self.begin_error_boundary(expected_error);
         let body = self.check_tail_block_arena(arena, source, block, expected_ok);
         let error = self.end_error_boundary(expected_error, span);
         self.pop_scope();
@@ -2996,12 +2996,12 @@ impl Checker {
             self.end_narrowings_the_loop_can_overwrite(arena, &[crate::syntax::arena::ArenaChild::Block(block)]);
         }
         self.push_scope();
-        self.begin_error_boundary();
-        self.boundary.retry_block_depth += 1;
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
             _ => (None, None),
         };
+        self.begin_error_boundary(expected_error);
+        self.boundary.retry_block_depth += 1;
         let body_ty = self.check_tail_block_arena(arena, source, block, expected_ok);
         self.boundary.retry_block_depth -= 1;
         let error_ty = self.end_error_boundary(expected_error, span);

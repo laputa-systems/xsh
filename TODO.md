@@ -141,15 +141,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
-
-- **Area:** Runtime, checker
-- **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
-- **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
-- **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints

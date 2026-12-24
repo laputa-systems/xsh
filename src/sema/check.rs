@@ -1938,6 +1938,8 @@ struct BoundaryContext {
     /// The `collect` expression a `yield` here appends to.
     collect_scope: Option<collect::CollectScope>,
     error_boundary_errors: Vec<Vec<(super::wrapper_operation::WrapperErrorContribution<Type>, Span)>>,
+    /// What an inferred source may fail with inside each error boundary.
+    error_boundary_admits: Vec<Type>,
     retry_attempt_depth: usize,
     /// `retry` attempts are a subset of the error boundaries.
     retry_block_depth: usize,

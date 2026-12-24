@@ -34,6 +34,8 @@ struct UnknownDestructuredField {
     shorthand: bool,
 }
 
+const STREAM_PULL: &str = "pulling a stream that can fail";
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum TailCheckingPurpose { Value, ProcCompletion }
 
@@ -1141,8 +1143,8 @@ fn materialized_pipeline_control_flow(
     let pipeline_stages = pipeline_flow_stages(arena, stages, structured);
     let downstream_pulls = pipeline_downstream_pulls(arena, &pipeline_stages, facts);
     if flow.completes
-        && !downstream_pulls[0].never
-        && latent_stream_error_source(arena, input, facts)
+        && (result_iteration_source(arena, input, facts)
+            || !downstream_pulls[0].never && latent_stream_error_source(arena, input, facts))
     {
         flow.propagates = true;
     }
@@ -4500,11 +4502,12 @@ impl Checker {
         }
     }
 
-    /// The errors a source of unknown type may fail with here: none where the
-    /// effect clause leaves `error` out, the declared `Err` of a function that
-    /// returns a `Result`, and any where a failure fails the call instead.
+    /// The errors a source of unknown type may fail with here: the declared
+    /// `Err` of the enclosing `try` or `retry`, none where the effect clause
+    /// leaves `error` out, the declared `Err` of a function that returns a
+    /// `Result`, and any where a failure fails the call instead.
     fn admitted_iteration_failure(&self) -> Option<Type> {
-        if self.boundary.retry_attempt_depth > 0 { return Some(Type::Error); }
+        if let Some(admitted) = self.boundary.error_boundary_admits.last() { return Some(admitted.clone()); }
         if self.boundary.current_effects.as_ref().is_some_and(|effects| !Self::effects_covers(effects, &super::Effect::Error)) { return None; }
         Some(match &self.boundary.current_return {
             Some(super::ReturnContext::Function(Type::Result(_, error))) => (**error).clone(),
@@ -4524,7 +4527,7 @@ impl Checker {
     pub(super) fn inferred_pipeline_policy(&mut self, span: Span) -> crate::sema::schemes::IterationPolicy<Type> {
         use crate::sema::schemes::IterationPolicy;
         let Some(error) = self.admitted_iteration_failure() else { return IterationPolicy::PipelineInfallible };
-        self.check_pull_propagation(&Self::iteration_failure(&error), span, "a pipeline over an inferred source");
+        self.check_pipeline_source_propagation(&Self::iteration_failure(&error), span, "a pipeline over an inferred source");
         IterationPolicy::PipelinePropagates(error)
     }
 
@@ -4571,13 +4574,31 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_arena(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) {
-        if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return; }
         if let Some(span) = self.fallible_stream_pull(arena, source, source_ty) {
             self.check_stream_pull_failure(span);
         }
     }
 
+    /// Charges the failures of a pipeline source of known type. A source of
+    /// unknown type carries them in its iteration requirement instead. The
+    /// `Err` of a `Result` leaves whether or not a stage pulls.
+    pub(super) fn check_pipeline_input_pull(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: &Type, span: Span, pulls: bool) {
+        let Ok(ty) = self.type_constraints.resolve(ty) else { return };
+        if ty.is_result_iteration_source() {
+            self.check_pipeline_source_propagation(&ty, span, "a pipeline over a `Result` source");
+        }
+        if !pulls { return; }
+        let failing = match source {
+            Some(source) => self.fallible_stream_pull(arena, source, &ty),
+            None => matches!(ty.result_ok().unwrap_or(&ty).unvalidated(), Type::Stream(_)).then_some(span),
+        };
+        if let Some(span) = failing {
+            self.check_pipeline_source_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
+        }
+    }
+
     fn fallible_stream_pull(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) -> Option<Span> {
+        if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return None; }
         let stream = matches!(source_ty.result_ok().unwrap_or(source_ty).unvalidated(), Type::Stream(_));
         let span = arena.arena.expr_span(source);
         let origin = if source_ty.is_result() {
@@ -4595,7 +4616,7 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_failure(&mut self, span: Span) {
-        self.check_pull_propagation(&Type::Result(Box::new(Type::Unit), Box::new(Type::Error)), span, "pulling a stream that can fail");
+        self.check_pull_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
     }
 
     fn check_for_arena(

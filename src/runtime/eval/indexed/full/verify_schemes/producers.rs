@@ -8150,6 +8150,7 @@ impl<'a> ProducerProof<'a> {
         let pulls = super::super::indexed_pipeline_downstream_pulls(decoder, &stages, &mut query)?;
         let completes = super::super::indexed_expr_can_complete(decoder, input.raw() as usize, 0)?;
         let mut cardinality = query.expression(input.raw() as usize)?;
+        let mut zipped = Vec::new();
         for (position, stage) in stages.into_iter().enumerate() {
             self.budget.charge(1)?;
             let stage = super::super::StageView::decode(super::super::DecodeContext::from_decoder(decoder), stage)?;
@@ -8159,9 +8160,13 @@ impl<'a> ProducerProof<'a> {
                 self.budget.charge(roots.len())?;
                 skipped.extend(roots);
             }
+            if completes && let super::super::StageView::Zip { other } = &stage
+                && query.expression(other.raw() as usize)? != super::super::IndexedCardinality::Empty
+            { zipped.push(other.raw()); }
             cardinality = query.stage(cardinality, &stage)?;
         }
         self.budget.charge(query.memo.len())?;
+        for other in zipped { self.captured_zip_errors(decoder, other, errors)?; }
         if completes {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
@@ -8224,35 +8229,58 @@ impl<'a> ProducerProof<'a> {
                 // verification, rather than inventing a ground source type.
                 let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
                 if !iteration.policy.is_pipeline() { return Err(missing()); }
-                if !pulls[0].never {
-                    use crate::sema::schemes::IterationPolicy;
-                    // A stream's latent error domain is Error. A closed
-                    // narrower iteration bound can admit an outer Result
-                    // without admitting a stream. The outer Result is not
-                    // captured here, and an open bound proves no exclusion.
-                    let may_pull_error = match iteration.policy {
-                        IterationPolicy::PipelineInfallible => false,
-                        IterationPolicy::PipelinePropagates(bound) => {
-                            self.budget.charge_scheme_clone(&bound)?;
-                            match bound.closed_ground_type() {
-                                Some(bound) => super::body_type_matches(
-                                    &super::SchemeType::Ground(Type::Error),
-                                    &super::SchemeType::Ground(bound),
-                                    &mut self.budget,
-                                )?,
-                                None => true,
-                            }
-                        }
-                        _ => return Err(missing()),
-                    };
-                    if may_pull_error { errors.push(Type::Error); }
-                }
-                return Ok(());
+                return self.captured_iteration_errors(iteration, !pulls[0].never, errors);
             };
-            if matches!(source.unvalidated(), Type::Stream(_)) {
-                if !pulls[0].never && self.stream_may_propagate_error(decoder, StreamProducer::Value(source_instruction))? { errors.push(Type::Error); }
-                self.expression(decoder.owner, source_instruction, source, false);
+            self.captured_source_errors(decoder, source_instruction, source, !pulls[0].never, errors)?;
+        }
+        Ok(())
+    }
+
+    /// The right side of `zip` is drained before the first pair.
+    fn captured_zip_errors(&mut self, decoder: &FullDecoder<'a>, other: u32, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        self.budget.charge(1)?;
+        let instruction = other as usize;
+        if let Some(source) = self.need_context(decoder, instruction)? {
+            return self.captured_source_errors(decoder, instruction, source, true, errors);
+        }
+        let missing = || IrVerifyError::new("captured zip input has no executable contract");
+        if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
+        let scopes = self.index.scheme_scopes(self.store)?;
+        let (source, scope) = super::scoped_expression_in_scope(self.store, decoder, other, &scopes.scopes, &mut self.budget)?.ok_or_else(missing)?;
+        let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
+        self.captured_iteration_errors(iteration, true, errors)
+    }
+
+    /// The `Err` of a `Result` source leaves whether or not a stage pulls.
+    fn captured_source_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, source: Arc<Type>, pulls: bool, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        let producer = match source.unvalidated() {
+            Type::Result(ok, error) => {
+                self.budget.charge_clone(error)?;
+                errors.push((**error).clone());
+                matches!(ok.unvalidated(), Type::Stream(_)).then_some(StreamProducer::ResultSuccess(instruction))
             }
+            Type::Stream(_) => Some(StreamProducer::Value(instruction)),
+            _ => return Ok(()),
+        };
+        if pulls && let Some(producer) = producer
+            && self.stream_may_propagate_error(decoder, producer)?
+        { errors.push(Type::Error); }
+        self.expression(decoder.owner, instruction, source, false);
+        Ok(())
+    }
+
+    /// An outer `Result` fails within the bound of its iteration contract, and
+    /// a pulled stream with any `Error`. A closed narrower bound excludes the
+    /// stream, and an open bound proves no exclusion.
+    fn captured_iteration_errors(&mut self, iteration: crate::sema::schemes::IterationRequirement<super::SchemeType>, pulls: bool, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        let Some(bound) = iteration.policy.error() else { return Ok(()) };
+        self.budget.charge_scheme_clone(bound)?;
+        let bound = match bound.closed_ground_type() {
+            Some(Type::Any) | None => Type::Error,
+            Some(bound) => bound,
+        };
+        if iteration.source_kind == crate::sema::schemes::IterationSourceKind::DirectOrResult || pulls && Type::Error.matches_expected(&bound) {
+            errors.push(bound);
         }
         Ok(())
     }
