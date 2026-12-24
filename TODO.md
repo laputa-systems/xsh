@@ -299,15 +299,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-572 · P3 · `xsht check` still lowers a shared module once for every root that imports it
-
-- **Area:** Dev tooling, performance
-- **Where:** `crates/xsht/src/cli/check.rs` (each root lowers through `CompactRootScope::from_view` in `src/lower.rs`, which links none of its imports)
-- **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
-- **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-605 · P3 · `xsht lint --fix --only exact` skips exact edits of codes that can also be inexact
 
 - **Area:** Tooling, agents

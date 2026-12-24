@@ -1620,7 +1620,11 @@ module's functions, keyed by the text and import resolution of every module in
 its closure, and stored in the prepared cache as a `.unit.xshprep` image.
 Building a unit reads the module, the imports it copies and its linked imports,
 not the modules below a linked import, and its image lists the modules the
-program names, so a chain of units costs its length. A
+program names, so a chain of units costs its length. The roots of one
+`xsht check` share units the same way, without the prepared cache: a module's
+functions are lowered in its unit, a module that has none is lowered whole in
+every root that loads it, and a root whose linked build fails is lowered again
+with its own copy of every import, so its diagnostics are those of that build. A
 unit is obtained only for an import the importer calls into, and only when
 the checker's declaration of every function it calls there could be offered
 and the importer's reachable code never names the module as a value, such as

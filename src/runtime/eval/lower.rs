@@ -895,18 +895,16 @@ impl<'a> CompactRootScope<'a> {
     /// This scope reached with as many of `candidates`, by key, linked as
     /// can be: each that no statement it reaches names as a value once the
     /// others are linked. Its links are added once their units are obtained.
-    /// `unit` names the module a unit scope lowers whole and gives the
-    /// scope's modules for the ones it links.
+    /// It keeps every function of the modules `whole`, by key. `modules`
+    /// gives a unit scope its modules for the ones it links.
     pub(in crate::runtime::eval) fn reachable_linking(
         mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap,
-        unit: Option<(&str, &dyn Fn(&FxHashSet<String>) -> Vec<&'a ArenaUserModule>)>,
-        candidates: FxHashSet<String>,
+        whole: &[&str], modules: Option<&dyn Fn(&FxHashSet<String>) -> Vec<&'a ArenaUserModule>>, candidates: FxHashSet<String>,
     ) -> Self {
-        let unit_root = unit.map(|(root, _)| root);
         self.linked_modules = Rc::new(candidates);
         loop {
-            if let Some((_, modules)) = unit { self.modules = modules(&self.linked_modules); }
-            let (unreachable, escaped) = reachable_imports::unreachable_and_escaped(program, bodies, &self, sources, unit_root);
+            if let Some(modules) = modules { self.modules = modules(&self.linked_modules); }
+            let (unreachable, escaped) = reachable_imports::unreachable_and_escaped(program, bodies, &self, sources, whole);
             if escaped.is_empty() {
                 self.unreachable_functions = Rc::new(unreachable);
                 return self;
@@ -926,17 +924,10 @@ impl<'a> CompactRootScope<'a> {
         self
     }
 
-    /// This root scope calling `links` in other units instead of lowering
-    /// the functions of `linked_modules`. `None` when a linked module escapes.
-    pub(in crate::runtime::eval) fn reachable_with_links(
-        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap,
-        links: FxHashMap<QualifiedName, super::indexed::full::LinkContract>, linked_modules: FxHashSet<String>,
-    ) -> Option<Self> {
-        self.links = Rc::new(links);
-        self.linked_modules = Rc::new(linked_modules);
-        let (unreachable, escaped) = reachable_imports::unreachable_with_links(program, bodies, &self, sources, None);
-        self.unreachable_functions = Rc::new(unreachable);
-        (!escaped).then_some(self)
+    /// The keys of this scope's modules that are not standard-library
+    /// implementation.
+    pub(in crate::runtime::eval) fn user_modules(&self) -> impl Iterator<Item = &'a str> {
+        self.modules.iter().filter(|module| !module.internal).map(|module| module.key.as_str())
     }
 
     /// The schemas a unit may own: those its modules declare and those its

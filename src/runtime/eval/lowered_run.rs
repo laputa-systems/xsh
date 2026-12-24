@@ -84,6 +84,8 @@ mod module_sqlite;
 mod module_test;
 mod module_unix;
 mod units;
+pub use units::SharedUnits;
+pub(super) use units::{CheckedContracts, build_sharing_units, checked_contracts};
 pub(super) mod module_utils;
 pub(super) use module_utils::UtilsCacheKey;
 use module_linux::with_linux_call_rows;
@@ -1675,15 +1677,7 @@ fn prepare_dynamic_module(
         let check = |records: &crate::sema::check::SharedModuleRecords, profile: &mut Option<Box<ProfileState>>| {
             let (checked, contracts) = profile_prepare_phase(profile, SiteKind::PrepareCheck, span, &module, || {
                 let checked = records.check_compact_root(&type_program, &module_sources, program.statements, module_source_id, byte_script_arguments);
-                let contracts = checked.declarations().functions.values().filter_map(|declaration| {
-                    let kind = match declaration.kind {
-                        crate::sema::check::CheckedFunctionKind::Pure => CallableKind::Pure,
-                        crate::sema::check::CheckedFunctionKind::Proc => CallableKind::Proc,
-                        crate::sema::check::CheckedFunctionKind::Stream => CallableKind::Stream,
-                        crate::sema::check::CheckedFunctionKind::CliMain => return None,
-                    };
-                    Some(((declaration.namespace, declaration.name, kind), declaration.callable_contract()?))
-                }).collect::<FxHashMap<_, _>>();
+                let contracts = units::checked_contracts(checked.declarations());
                 (checked, contracts)
             });
             let errors = checked.errors();
@@ -1698,7 +1692,8 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
-        let units = units::Units::new(program, &shared_sources, module_roots, &owner, byte_script_arguments, cache);
+        let shared_units = units::shared_dynamic_units(module_roots, &owner);
+        let units = units::Units::new(program, &shared_sources, &shared_units, byte_script_arguments, cache);
         let mut hit_lower_samples = None;
         let mut kept_proof = None;
         let hit = image.and_then(|stored| {
@@ -1807,21 +1802,9 @@ fn prepare_dynamic_module(
                         scope,
                     );
                     let root_scope = super::lower::CompactRootScope::from_view(&view).without_dynamic_tests(program);
-                    let (root_units, reached) = units.root_units(
-                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope,
-                    );
-                    let (linking, unlinked) = match reached {
-                        Some(reached) if root_units.is_empty() => (None, Some(reached)),
-                        Some(reached) => (Some(reached.with_links(root_units.links())), None),
-                        None => ((!root_units.is_empty()).then(|| root_scope.clone()
-                            .reachable_with_links(program, &declarations.bodies, &module_sources, root_units.links(), root_units.linked_modules()))
-                            .flatten(), None),
-                    };
-                    let linked = linking.and_then(|scope| build(&scope).ok()).filter(|built| root_units.install(built));
-                    let built = match linked {
-                        Some(built) => built,
-                        None => build(&unlinked.unwrap_or_else(|| root_scope.reachable_from_root(program, &declarations.bodies, &module_sources)))?,
-                    };
+                    let built = units.build_root(
+                        module_source_id, units::Checked { declarations: &declarations, contracts: &contracts }, &root_scope, &[], build,
+                    )?;
                     let interface = checked_module_interface(program, &declarations, contracts, &exported_functions, &built);
                     let store = if let Some((store, layout)) = publication
                         && let Ok(bytes) = super::indexed::full::program_image::encode_module_image(&built, store.image.digests(), layout)
@@ -11038,6 +11021,88 @@ export let tuned = tune
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&first, &roots, LINK_HOST, &root.path().join("cache"));
             assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    /// Lowers the roots `names` of one workspace as `xsht check` does. Gives,
+    /// for each, the units it verified, its diagnostics, and those of a build
+    /// that copies every import.
+    fn check_roots(directory: &std::path::Path, names: &[&str]) -> Vec<(usize, Vec<crate::diagnostic::Diagnostic>, Vec<crate::diagnostic::Diagnostic>)> {
+        use crate::sema::check::{CheckOptions, CheckSession, Checker};
+        let inputs = names.iter().map(|name| {
+            let path = directory.join(name);
+            crate::loader::ArenaEntryInput {
+                file: path.to_string_lossy().into_owned(), bytes: std::fs::read(&path).unwrap(), path: Some(path), module_roots: vec![directory.to_path_buf()],
+            }
+        }).collect();
+        let loaded = crate::loader::parse_load_entries_shared_arena_only(inputs);
+        let session = CheckSession::new(Arc::clone(&loaded.program), Arc::clone(&loaded.sources));
+        let units = SharedUnits::new(&loaded.program);
+        loaded.entries.iter().map(|entry| {
+            assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+            let view = session.view_for_root(entry.statements, entry.source_id);
+            let checked = session.check_view(&view, CheckOptions::for_check_cli());
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+            let declarations = Checker::compact_declarations(view.program(), checked.clone());
+            let copied = view.program().symbol_owner().with_current(|| {
+                Evaluator::new_with_shared_sources_and_command(Vec::new(), Arc::clone(&loaded.sources), "root".to_owned())
+                    .prepare_checked_compact_indexed_only_with_view(&view, entry.source_id, true, declarations, None)
+                    .err().into_iter().collect()
+            });
+            let verified = units_verified();
+            let diagnostics = Evaluator::compact_lowerability_diagnostics_with_view(
+                &view, entry.source_id, Arc::clone(&loaded.sources), checked, Some(&units), Vec::new(), "root".to_owned(),
+            );
+            (units_verified() - verified, diagnostics, copied)
+        }).collect()
+    }
+
+    #[test]
+    fn a_check_verifies_a_shared_import_once_and_reports_what_copying_it_does() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let base = "##! Base.
+
+## Base.
+export pure base(x: Int) -> Int { x + 1 }
+
+## Unused by the roots.
+export pure idle(x: Int) -> Int { x }
+";
+            let first = "use middle
+
+print (middle.value(1))
+";
+            let second = "use middle
+use base
+
+print (middle.value(base.base(1)))
+";
+            for (label, base, middle, units, defects) in [
+                ("stateless", base.to_owned(), "", [2, 0], 0),
+                ("an importer with module state", base.to_owned(), "let state = 1
+", [1, 0], 0),
+                ("a defect no root reaches", base.replace("-> Int { x }", "-> Int { let seen = reveal_type(x)
+  x }"), "", [1, 0], 1),
+            ] {
+                let directory = root.path().join(label);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join("base.xsh"), base).unwrap();
+                std::fs::write(directory.join("middle.xsh"), format!("##! Middle.
+use base
+
+{middle}
+## Value.
+export pure value(x: Int) -> Int {{ base.base(x) }}
+")).unwrap();
+                std::fs::write(directory.join("first.xsh"), first).unwrap();
+                std::fs::write(directory.join("second.xsh"), second).unwrap();
+                for ((verified, shared, copied), units) in check_roots(&directory, &["first.xsh", "second.xsh"]).into_iter().zip(units) {
+                    assert_eq!(copied.len(), defects, "{label}: {copied:?}");
+                    assert_eq!(shared, copied, "{label}: sharing units changed the diagnostics");
+                    assert_eq!(verified, units, "{label}: the units verified");
+                }
+            }
         });
     }
 

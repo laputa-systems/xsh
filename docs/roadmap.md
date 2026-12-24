@@ -13,7 +13,7 @@ effect handlers, generational references and a query-based compiler. Approved, i
 1. **Exhaustive model checking as a library.** Done for the first consumer
    ([iac #28](https://github.com/joshuarli/iac/pull/28), `tests/support/explore.xsh`). Move it to a
    shared place only when a second project uses it.
-2. **Profile the checker before designing anything.** Done; XSH-572 holds the rest. A query
+2. **Profile the checker before designing anything.** Done. A query
    engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
    they take 0.7% of test time.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):

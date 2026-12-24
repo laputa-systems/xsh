@@ -26855,12 +26855,12 @@ run true
             Arc::new(program.clone()),
         );
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-        let declarations = Checker::compact_declarations(&program, checked);
         let diagnostics = Evaluator::compact_lowerability_diagnostics_with_view(
             &view,
             alpha_id,
             Arc::clone(&sources),
-            declarations,
+            checked,
+            None,
             Vec::new(),
             "alpha".to_string(),
         );

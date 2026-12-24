@@ -22,7 +22,7 @@ use crate::runtime::value::{
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
-use crate::sema::check::{BindingId, CheckBundleView, Checker, CompactDeclOutput};
+use crate::sema::check::{BindingId, CheckBundleView, CheckOutput, Checker, CompactDeclOutput};
 use crate::sema::schemes::{CallInstantiation, SchemeBodyFacts, SchemeType, TypeScheme};
 use crate::sema::types::{CallableType, Type};
 use crate::source::{SourceId, SourceMap, Span};
@@ -82,6 +82,7 @@ pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
 #[cfg(feature = "net")]
 pub(crate) use lowered_run::Http2Socket;
+pub use lowered_run::SharedUnits;
 mod module_contract;
 mod prepared_image;
 pub(crate) use prepared_image::{
@@ -6588,6 +6589,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            None,
         )
     }
 
@@ -6608,6 +6610,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::SelectedEntry,
+            None,
         )
     }
 
@@ -6617,6 +6620,7 @@ impl Evaluator {
         source_id: SourceId,
         allow_checker_only: bool,
         declarations: CompactDeclOutput,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if let Some(diagnostic) = declarations
             .diagnostics
@@ -6633,6 +6637,7 @@ impl Evaluator {
             declarations,
             &scope,
             CliLowering::EveryEntry,
+            shared,
         )
     }
 
@@ -6641,9 +6646,10 @@ impl Evaluator {
         program: &ArenaProgram,
         source_id: SourceId,
         allow_checker_only: bool,
-        declarations: CompactDeclOutput,
+        mut declarations: CompactDeclOutput,
         scope: &lower::CompactRootScope<'_>,
         cli_lowering: CliLowering,
+        shared: Option<(&SharedUnits, &lowered_run::CheckedContracts)>,
     ) -> Result<CompactIndexedRunPlan, Diagnostic> {
         if !allow_checker_only
             && let Some(span) = compact_reveal_type_call_span(program, scope)
@@ -6656,13 +6662,13 @@ impl Evaluator {
         }
         // Text-only embedding APIs supply UTF-8 words; a checked byte entry
         // exposes their exact bytes through both main and imported args readers.
-        if !self.interactive
-            && crate::sema::check::byte_argument_main_for_root(
-                program,
-                scope.root_statements(),
-                &declarations.parameter_types,
-            )
-        {
+        let byte_script_arguments = crate::sema::check::byte_argument_main_for_root(
+            program,
+            scope.root_statements(),
+            &declarations.parameter_types,
+        );
+        declarations.loaded_with_byte_arguments = byte_script_arguments;
+        if !self.interactive && byte_script_arguments {
             self.expose_byte_script_arguments()?;
         }
         let entry_source_id = source_id;
@@ -6688,7 +6694,7 @@ impl Evaluator {
             (None, CliLowering::EveryEntry) => None,
         };
         let scope = selected_scope.as_ref().unwrap_or(scope);
-        let indexed = FullBuilder::build_compact_with_scope(
+        let build = |scope: &lower::CompactRootScope<'_>| FullBuilder::build_compact_with_scope(
             program,
             &declarations,
             source,
@@ -6697,10 +6703,16 @@ impl Evaluator {
             allow_checker_only,
             crate::runtime::eval::lower::StdlibLowerLinkage::Local,
             scope,
-        )
-        .map_err(|error| {
-            compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
-        })?;
+        );
+        let linked = shared.and_then(|(units, contracts)| lowered_run::build_sharing_units(
+            program, &self.sources, units, byte_script_arguments, &declarations, contracts, entry_source_id, scope, build,
+        ));
+        let indexed = match linked {
+            Some(linked) => linked,
+            None => build(scope).map_err(|error| {
+                compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
+            })?,
+        };
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
         let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
             .and_then(|definition| {
@@ -7008,22 +7020,29 @@ impl Evaluator {
         })
     }
 
+    /// The diagnostics of lowering a checked root and every module it loads.
+    /// The roots of one workspace pass the same `units`, which lowers and
+    /// verifies each stateless module they import once for all of them; a root
+    /// checked alone passes `None`.
     pub fn compact_lowerability_diagnostics_with_view(
         view: &CheckBundleView<'_>,
         source_id: SourceId,
         sources: Arc<SourceMap>,
-        declarations: CompactDeclOutput,
+        checked: CheckOutput,
+        units: Option<&SharedUnits>,
         argv: Vec<String>,
         command_name: String,
     ) -> Vec<Diagnostic> {
         view.program().symbol_owner().with_current(|| {
             let mut evaluator =
                 Self::new_with_shared_sources_and_command(argv, sources, command_name);
+            let shared = units.map(|units| (units, lowered_run::checked_contracts(&checked.checked_declarations)));
             match evaluator.prepare_checked_compact_indexed_only_with_view(
                 view,
                 source_id,
                 true,
-                declarations,
+                Checker::compact_declarations(view.program(), checked),
+                shared.as_ref().map(|(units, contracts)| (*units, contracts)),
             ) {
                 Ok(_) => Vec::new(),
                 Err(diagnostic) => vec![diagnostic],
@@ -7755,6 +7774,7 @@ impl Evaluator {
                 source_id,
                 false,
                 declarations,
+                None,
             )
         })?;
         let script_span = plan.script_span;
