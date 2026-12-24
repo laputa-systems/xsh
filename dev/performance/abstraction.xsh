@@ -221,7 +221,7 @@ export proc expected_output(name: Str, size: Int) [error] -> Result[Str, Error] 
     "at-limit" => 16 * size * (size - 1) / 2
     "above-limit" => 17 * size * (size - 1) / 2
     "stage" => size * (size + 1) / 2
-    "bytes" => 10 * (size / 4) + (size % 4) * (size % 4 + 1) / 2
+    "bytes" => 10 * (size / 4) + size % 4 * (size % 4 + 1) / 2
     "pipeline" => size * size - 3 * ((size + 1) / 3) * ((size + 1) / 3)
     else => size * size
   }
