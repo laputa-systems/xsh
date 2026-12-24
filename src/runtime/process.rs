@@ -561,7 +561,12 @@ impl SignalsRoutedToWorker {
     pub(crate) fn join<R: Send>(
         &self,
         worker: std::thread::ScopedJoinHandle<'_, R>,
+        progress: &WorkerProgress,
     ) -> std::thread::Result<R> {
+        #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+        release_free_memory(progress);
+        #[cfg(not(all(target_os = "linux", feature = "allocator-bun")))]
+        let _ = progress;
         #[cfg(target_os = "macos")]
         while !worker.is_finished() {
             self.relay_pending_signals();
@@ -602,6 +607,61 @@ impl SignalsRoutedToWorker {
                 }
             }
         }
+    }
+}
+
+/// Gives the system the free memory of a thread that only waits from now on.
+///
+/// Preparing a script leaves this thread with many partly used pages, and
+/// nothing else returns them while the script runs. The allocator keeps larger
+/// blocks that were just used until its second pass, one interval of 100 ms
+/// later.
+#[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+fn release_free_memory(progress: &WorkerProgress) {
+    for limit in [Duration::from_millis(100), Duration::from_millis(200)] {
+        if progress.ends_within(limit) {
+            return;
+        }
+        xsh_allocator::mi_on_thread_idle();
+    }
+}
+
+pub(crate) struct WorkerEnding<'a>(&'a WorkerProgress);
+
+impl Drop for WorkerEnding<'_> {
+    fn drop(&mut self) {
+        self.0.has_ended.store(true, Ordering::Release);
+        self.0.waiter.unpark();
+    }
+}
+
+/// Lets the thread that started a worker wait for it with a time limit.
+pub(crate) struct WorkerProgress {
+    has_ended: AtomicBool,
+    waiter: std::thread::Thread,
+}
+
+impl WorkerProgress {
+    pub(crate) fn for_this_thread() -> Self {
+        Self { has_ended: AtomicBool::new(false), waiter: std::thread::current() }
+    }
+
+    /// The worker holds the result until it ends, by a panic too.
+    pub(crate) fn worker(&self) -> WorkerEnding<'_> {
+        WorkerEnding(self)
+    }
+
+    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    fn ends_within(&self, limit: Duration) -> bool {
+        let start = Instant::now();
+        while !self.has_ended.load(Ordering::Acquire) {
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return false;
+            }
+            std::thread::park_timeout(left);
+        }
+        true
     }
 }
 
@@ -1154,6 +1214,8 @@ pub struct ProcessInvocation {
     pub cpu_max: Option<i64>,
     /// Optional creation mask installed only in the new child.
     pub child_umask: Option<u16>,
+    /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
+    pub address_space: Option<u64>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
     pub namespaces: Option<crate::runtime::namespace::NamespaceEntry>,
@@ -1796,6 +1858,7 @@ pub fn run_pipeline_capture_with_policy(
                 drain_capture_fd(
                     fd,
                     &mut captured_stdout,
+                    CAPTURE_LIMIT,
                     &mut capture_limit_hit,
                     group,
                     &started.children,
@@ -1806,6 +1869,7 @@ pub fn run_pipeline_capture_with_policy(
                 drain_capture_fd(
                     fd,
                     &mut captured_stderr,
+                    CAPTURE_LIMIT,
                     &mut capture_limit_hit,
                     group,
                     &started.children,
@@ -1836,7 +1900,7 @@ pub fn run_pipeline_capture_with_policy(
                 return Err(with_optional_cleanup(canceled.error(None), cleanup));
             }
             let mut pollfds = Vec::new();
-            for fd in [stdout_fd, stderr_fd].into_iter().flatten() {
+            for fd in [stdout_fd, stderr_fd].into_iter().flatten().filter(|_| !capture_limit_hit) {
                 let fd = unsafe { BorrowedFd::borrow_raw(fd) };
                 pollfds.push(revent::PollFd::from_borrowed_fd(fd, revent::PollFlags::IN));
             }
@@ -1876,31 +1940,40 @@ pub fn run_pipeline_capture_with_policy(
 
 pub fn run_capture(invocation: &ProcessInvocation) -> Result<ProcessOutput, RunError> {
     let mut policy = DefaultCancellationPolicy;
-    run_capture_stdio(invocation, false, &mut policy)
+    run_capture_stdio(invocation, false, CAPTURE_LIMIT, &mut policy)
 }
 
 pub fn run_capture_with_stderr(invocation: &ProcessInvocation) -> Result<ProcessOutput, RunError> {
     let mut policy = DefaultCancellationPolicy;
-    run_capture_stdio(invocation, true, &mut policy)
+    run_capture_stdio(invocation, true, CAPTURE_LIMIT, &mut policy)
 }
 
 pub fn run_capture_with_policy(
     invocation: &ProcessInvocation,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
-    run_capture_stdio(invocation, false, policy)
+    run_capture_stdio(invocation, false, CAPTURE_LIMIT, policy)
 }
 
 pub fn run_capture_with_stderr_policy(
     invocation: &ProcessInvocation,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
-    run_capture_stdio(invocation, true, policy)
+    run_capture_stdio(invocation, true, CAPTURE_LIMIT, policy)
+}
+
+pub(crate) fn run_capture_with_limit(
+    invocation: &ProcessInvocation,
+    limit: usize,
+    policy: &mut dyn CancellationPolicy,
+) -> Result<ProcessOutput, RunError> {
+    run_capture_stdio(invocation, true, limit, policy)
 }
 
 fn run_capture_stdio(
     invocation: &ProcessInvocation,
     capture_stderr: bool,
+    limit: usize,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<ProcessOutput, RunError> {
     let executable = invocation_program(invocation)?;
@@ -1965,10 +2038,14 @@ fn run_capture_stdio(
 
     let status = loop {
         feed_input(&mut input).map_err(abandon)?;
+        // Look before draining, so the drain gets all that an exited child
+        // wrote, and without reaping, so an overflow can still kill its group.
+        let exited = !matches!(identity.observe(), Ok(ChildIdentityObservation::Running));
         if let Some(stdout_fd) = stdout_fd {
             drain_capture_fd(
                 stdout_fd,
                 &mut captured_stdout,
+                limit,
                 &mut capture_limit_hit,
                 group,
                 std::slice::from_ref(&identity),
@@ -1979,6 +2056,7 @@ fn run_capture_stdio(
             drain_capture_fd(
                 stderr_fd,
                 &mut captured_stderr,
+                limit,
                 &mut capture_limit_hit,
                 group,
                 std::slice::from_ref(&identity),
@@ -1989,31 +2067,10 @@ fn run_capture_stdio(
         // Keep the group leader unreaped until cancellation has escalated.
         // Otherwise a leader that exits on the first signal can leave a
         // descendant alive, and its group ID is no longer safe to signal.
-        if (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed_at.is_some()))
+        if exited
+            && (capture_limit_hit || cancellation.as_ref().is_none_or(|state| state.killed_at.is_some()))
             && let Some((status, usage)) = identity.poll_exit()?
         {
-            if !capture_limit_hit {
-                if let Some(stdout_fd) = stdout_fd {
-                    drain_capture_fd(
-                        stdout_fd,
-                        &mut captured_stdout,
-                        &mut capture_limit_hit,
-                        group,
-                        std::slice::from_ref(&identity),
-                        &mut buf,
-                    );
-                }
-                if let Some(stderr_fd) = stderr_fd {
-                    drain_capture_fd(
-                        stderr_fd,
-                        &mut captured_stderr,
-                        &mut capture_limit_hit,
-                        group,
-                        std::slice::from_ref(&identity),
-                        &mut buf,
-                    );
-                }
-            }
             break process_status(status, 0, &invocation.target, pid, usage);
         }
 
@@ -2047,14 +2104,14 @@ fn run_capture_stdio(
         if let Some(writer) = input.as_ref().and_then(|input| input.writer.as_ref()) {
             pollfds.push(revent::PollFd::new(writer, revent::PollFlags::OUT));
         }
-        if let Some(stdout_fd) = stdout_fd {
+        if let Some(stdout_fd) = stdout_fd.filter(|_| !capture_limit_hit) {
             let stdout = unsafe { BorrowedFd::borrow_raw(stdout_fd) };
             pollfds.push(revent::PollFd::from_borrowed_fd(
                 stdout,
                 revent::PollFlags::IN,
             ));
         }
-        if let Some(stderr_fd) = stderr_fd {
+        if let Some(stderr_fd) = stderr_fd.filter(|_| !capture_limit_hit) {
             let stderr = unsafe { BorrowedFd::borrow_raw(stderr_fd) };
             pollfds.push(revent::PollFd::from_borrowed_fd(
                 stderr,
@@ -2069,17 +2126,16 @@ fn run_capture_stdio(
         }
     };
 
+    policy.process_group_finished(group);
     if capture_limit_hit && cancellation.is_none() {
         return Err(RunError::new(
             "capture-limit",
-            "captured stdout exceeded the capture limit",
+            format!("captured output exceeded the capture limit of {limit} bytes"),
         ));
     }
     if let Some(cancellation) = cancellation {
-        policy.process_group_finished(group);
         return Err(cancellation.error(Some(status)));
     }
-    policy.process_group_finished(group);
     if let Some(error) = completion_error(&status, &[invocation.accepted_exit_codes], false) {
         return Err(error);
     }
@@ -2097,12 +2153,13 @@ fn run_capture_stdio(
 fn drain_capture_fd<M: Borrow<TimedChildIdentity>>(
     fd: RawFd,
     captured: &mut Vec<u8>,
+    limit: usize,
     capture_limit_hit: &mut bool,
     group: ProcessGroup,
     members: &[M],
     buf: &mut [u8],
 ) {
-    loop {
+    while !*capture_limit_hit {
         let fd = unsafe { BorrowedFd::borrow_raw(fd) };
         let Ok(n) = rio::read(fd, &mut *buf) else {
             break;
@@ -2110,10 +2167,7 @@ fn drain_capture_fd<M: Borrow<TimedChildIdentity>>(
         if n == 0 {
             break;
         }
-        if *capture_limit_hit {
-            continue;
-        }
-        if captured.len() + n > CAPTURE_LIMIT {
+        if captured.len() + n > limit {
             *capture_limit_hit = true;
             signal_owned_children(members, group, libc::SIGKILL);
         } else {
@@ -5015,6 +5069,15 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
             return Err(RunError::new("spawn", "child umask requires Linux"));
         }
     }
+    if let Some(bytes) = invocation.address_space {
+        #[cfg(target_os = "linux")]
+        command.child_address_space(bytes);
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = bytes;
+            return Err(RunError::new("spawn", "a child address space limit requires Linux"));
+        }
+    }
     Ok(command)
 }
 
@@ -5777,6 +5840,51 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
+    fn a_thread_that_waits_for_its_worker_gives_back_its_free_memory() {
+        let page_size = rustix::param::page_size();
+        let count_resident = |pages: &[usize]| {
+            pages.iter().filter(|&&page| {
+                let mut state = 0u8;
+                // SAFETY: mincore reads no memory at the address and writes one byte for one page.
+                let result = unsafe { libc::mincore(page as *mut libc::c_void, page_size, &mut state) };
+                result == 0 && state & 1 == 1
+            }).count()
+        };
+        let mut blocks: Vec<Box<[u8; 512]>> = (0..40_000).map(|_| Box::new([1; 512])).collect();
+        let mut pages: Vec<usize> = blocks.iter().map(|block| block.as_ptr() as usize & !(page_size - 1)).collect();
+        pages.dedup();
+        assert_eq!(count_resident(&pages), pages.len());
+        let mut index = 0;
+        blocks.retain(|_| {
+            index += 1;
+            index % 128 == 0
+        });
+        let left = crate::runtime::eval::on_stack_of(1 << 20, || {
+            let start = Instant::now();
+            while count_resident(&pages) >= pages.len() / 3 && start.elapsed() < Duration::from_secs(30) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            count_resident(&pages)
+        });
+        assert!(left < pages.len() / 3, "{left} of {} pages stayed resident", pages.len());
+        assert!(blocks.iter().all(|block| block.iter().all(|&byte| byte == 1)));
+    }
+
+    #[test]
+    fn the_end_of_a_worker_ends_the_wait_for_it() {
+        let start = Instant::now();
+        for _ in 0..500 {
+            assert_eq!(crate::runtime::eval::on_stack_of(1 << 20, || 7), 7);
+            let panicked = std::panic::catch_unwind(|| {
+                crate::runtime::eval::on_stack_of(1 << 20, || std::panic::resume_unwind(Box::new("worker")))
+            });
+            assert!(panicked.is_err());
+        }
+        assert!(start.elapsed() < Duration::from_secs(30), "each wait took its whole time limit");
+    }
+
+    #[test]
     fn preparation_ends_on_every_path_out_of_it() {
         let failed: Result<(), &str> = (|| {
             let _preparing = Preparation::begin();
@@ -5805,6 +5913,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -5999,6 +6108,30 @@ mod tests {
         assert!(!marker.exists(), "capture launched without a reaper reservation");
         run_capture(&invocation).unwrap();
         assert!(marker.exists(), "admitted control did not launch child");
+    }
+
+    #[test]
+    fn capture_overflow_releases_its_process_group() {
+        #[derive(Default)]
+        struct Groups { seen: Option<ProcessGroup>, finished: Option<ProcessGroup> }
+        impl CancellationPolicy for Groups {
+            fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
+                self.seen = Some(group);
+                CancellationDecision::Continue
+            }
+            fn process_group_finished(&mut self, group: ProcessGroup) {
+                self.finished = Some(group);
+            }
+        }
+        let mut invocation = sleep_invocation();
+        invocation.target = b"/bin/sh".to_vec();
+        invocation.argv0 = invocation.target.clone();
+        invocation.argv = vec![b"-c".to_vec(), b"/bin/sleep 0.1; echo over; /bin/sleep 30".to_vec()];
+        let mut policy = Groups::default();
+        let error = run_capture_with_limit(&invocation, 4, &mut policy).unwrap_err();
+        assert_eq!(error.kind, "capture-limit");
+        assert!(policy.seen.is_some());
+        assert_eq!(policy.finished, policy.seen);
     }
 
     #[test]
@@ -6600,6 +6733,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6672,6 +6806,7 @@ mod tests {
                 timeout: None,
                 cpu_max: None,
                 child_umask: None,
+                address_space: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -6807,6 +6942,7 @@ mod tests {
             timeout: None,
             cpu_max: None,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

@@ -62,8 +62,8 @@ then `List[Host]`.
 - A binding cannot reuse a standard module's name: `path`, `map`, `set`,
   `time`, `user`, `group`, `json`, `fs` and the other modules
   `xsht api summary` lists are taken.
-- Parentheses that change nothing are a check error
-  (`check.redundant-parens`): write `total += size + 1`, not
+- Parentheses that change nothing are accepted, and `xsht fmt` removes them
+  (`lint.redundant-parens`): write `total += size + 1`, not
   `total += (size + 1)`.
 - `Str` has `byte_len()` and `count_chars()`; lists have `len()`. Count with
   `for i in range(n)`: `for i in 0..n` does not parse, while slices such as

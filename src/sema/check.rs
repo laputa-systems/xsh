@@ -2713,7 +2713,7 @@ impl Checker {
         records.install(self, program);
         let statements = records.root().statements();
         self.diagnostics
-            .extend(crate::syntax::grouping::grouping_diagnostics_in_range(
+            .extend(crate::syntax::grouping::grouping_errors(
                 program,
                 bundle.root_statements,
                 source,

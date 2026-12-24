@@ -1271,10 +1271,14 @@ test test_copy_file_cancels_a_full_connected_fifo { |ctx|
   if system.uname()?.sysname != "Linux" {
     test.skip("requires Linux FIFO queue capacity")
   }
-  let probe = try run.text perl -e "print 1"
-  if probe is Err(_) {
+  let found = process.which("perl")
+  if found is Err(is NotFound) {
     test.skip("requires perl for the FIFO readiness fixture")
+    return
   }
+  let perl = found?
+  let probe = run.text $perl -e "print 1"
+  assert probe == "1", "the Perl fixture probe must print 1"
   for signal in ["continue", "TERM", "INT"] {
     let root = test.temp_dir(ctx, name: f"fs-copy-full-fifo-{signal}")?
     let fifo = fp"{root}/pipe"
@@ -1286,7 +1290,7 @@ test test_copy_file_cancels_a_full_connected_fifo { |ctx|
     fs.mkfifo(fifo, 0o600)
     let fixture = fp"{root}/reader.pl"
     fixture.write("use strict;\nuse warnings;\nuse Fcntl qw(O_RDONLY O_NONBLOCK);\nopen(my $source, '>', $ARGV[0]) or die $!;\nprint {$source} 'x' x (8 * 1024 * 1024) or die $!;\nclose($source) or die $!;\nsysopen(my $pipe, $ARGV[1], O_RDONLY | O_NONBLOCK) or die $!;\n# Linux F_GETPIPE_SZ and FIONREAD. Read no bytes from the pipe.\nmy $capacity = fcntl($pipe, 1032, 0) or die $!;\nfor (1..500) {\n    my $queued = pack('i', 0);\n    ioctl($pipe, 0x541b, $queued) or die $!;\n    if (unpack('i', $queued) == $capacity) {\n        open(my $ready, '>', $ARGV[2]) or die $!;\n        close($ready) or die $!;\n        for (1..1000) {\n            if (-e $ARGV[3]) {\n                fcntl($pipe, 4, 0) or die $!; # F_SETFL; clear O_NONBLOCK.\n                my $total = 0;\n                while (1) {\n                    my $n = read($pipe, my $chunk, 65536);\n                    defined($n) or die $!;\n                    last if !$n;\n                    $chunk eq ('x' x $n) or die \"corrupt FIFO bytes\";\n                    $total += $n;\n                }\n                $total == 8 * 1024 * 1024 or die \"incorrect byte count: $total\";\n                exit 0;\n            }\n            select(undef, undef, undef, 0.01);\n        }\n        die \"never cleared FIFO backpressure\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"FIFO never filled\\n\";\n")
-    let reader = spawn run perl $fixture $regular $fifo $full $drain ?
+    let reader = spawn run $perl $fixture $regular $fifo $full $drain ?
     defer { reader.cancel(signal: "KILL", kill_after: 0ms) }
     let started = time.now()
     # The regular file exists before the helper finishes writing it; wait for
@@ -1348,10 +1352,14 @@ test test_copy_file_cancels_an_idle_connected_fifo_source { |ctx|
   if system.uname()?.sysname != "Linux" {
     test.skip("requires Linux FIFO readiness")
   }
-  let probe = try run.text perl -e "print 1"
-  if probe is Err(_) {
+  let found = process.which("perl")
+  if found is Err(is NotFound) {
     test.skip("requires perl for the FIFO readiness fixture")
+    return
   }
+  let perl = found?
+  let probe = run.text $perl -e "print 1"
+  assert probe == "1", "the Perl fixture probe must print 1"
   for signal in ["continue", "TERM", "INT"] {
     let root = test.temp_dir(ctx, name: f"fs-copy-idle-source-{signal}")?
     let source = fp"{root}/source"
@@ -1364,7 +1372,7 @@ test test_copy_file_cancels_an_idle_connected_fifo_source { |ctx|
     fs.mkfifo(dest, 0o600)
     let fixture = fp"{root}/peers.pl"
     fixture.write("use strict;\nuse warnings;\nuse Errno qw(EAGAIN EINTR ENXIO);\nuse Fcntl qw(O_RDONLY O_WRONLY O_NONBLOCK);\nmy (\$source, \$dest, \$ready, \$finish) = @ARGV;\nsysopen(my \$reader, \$dest, O_RDONLY | O_NONBLOCK) or die \$!;\nmy \$writer;\nfor (1..500) {\n    last if sysopen(\$writer, \$source, O_WRONLY | O_NONBLOCK);\n    die \$! unless \$! == ENXIO;\n    select(undef, undef, undef, 0.01);\n}\ndefined(fileno(\$writer)) or die \"source never connected\";\nmy \$expected = \"source-connected\\x00binary\\xff\\n\";\nsyswrite(\$writer, \$expected) == length(\$expected) or die \"sentinel write failed\";\nmy \$seen = \"\";\nfor (1..500) {\n    my \$n = sysread(\$reader, my \$bytes, 1024);\n    if (defined(\$n)) { \$seen .= \$bytes; }\n    elsif (\$! != EAGAIN && \$! != EINTR) { die \$!; }\n    last if length(\$seen) >= length(\$expected);\n    select(undef, undef, undef, 0.01);\n}\n\$seen eq \$expected or die \"sentinel mismatch\";\nopen(my \$marker, '>', \$ready) or die \$!;\nclose(\$marker) or die \$!;\nfor (1..1000) {\n    if (-e \$finish) {\n        close(\$writer) or die \$!;\n        for (1..500) {\n            my \$n = sysread(\$reader, my \$extra, 1024);\n            if (defined(\$n)) { exit 0 if !\$n; die \"extra FIFO bytes\"; }\n            die \$! unless \$! == EAGAIN || \$! == EINTR;\n            select(undef, undef, undef, 0.01);\n        }\n        die \"destination did not reach EOF\";\n    }\n    select(undef, undef, undef, 0.01);\n}\ndie \"source writer was not released\";\n")
-    let peers = spawn run perl $fixture $source $dest $ready $finish ?
+    let peers = spawn run $perl $fixture $source $dest $ready $finish ?
     defer { peers.cancel(signal: "KILL", kill_after: 0ms) }
     let script = fp"{root}/copy.xsh"
     script.write("let _ = fs.copy_file(Path(args[0]), Path(args[1]), reflink: \"never\")?\nprint \"completed\"\n")
