@@ -58,10 +58,10 @@ print ${opaque.len()} ${table.len()}
     },
   ] {
     let prefix = fixture.declarations + "\n"
-    assert_output(ctx, prefix + fixture.body, fixture.output)?
-    assert_output(ctx, prefix + "if true {\n" + fixture.body + "}\n", fixture.output)?
-    assert_output(ctx, prefix + "for _ in range(1) {\n" + fixture.body + "}\n", fixture.output)?
-    assert_output(ctx, prefix + "proc go() {\n" + fixture.body + "}\ngo()\n", fixture.output)?
+    assert_output(ctx, prefix + fixture.body, fixture.output)
+    assert_output(ctx, prefix + "if true {\n" + fixture.body + "}\n", fixture.output)
+    assert_output(ctx, prefix + "for _ in range(1) {\n" + fixture.body + "}\n", fixture.output)
+    assert_output(ctx, prefix + "proc go() {\n" + fixture.body + "}\ngo()\n", fixture.output)
   }
 }
 
@@ -76,5 +76,5 @@ test test_block_local_records_with_an_empty_list_field_are_reassigned { |ctx|
   let copy = changed
   print ${copy.typed.len()} ${row.typed[0]}
 }
-""", "1\n2\n3 1\n")?
+""", "1\n2\n3 1\n")
 }

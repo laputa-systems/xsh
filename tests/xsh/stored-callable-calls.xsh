@@ -12,9 +12,9 @@ pure keep(f, value) { let _ = f(value); f }
 let doubled = alias(twice, 1)
 print ${doubled(4)} ${doubled(...{value: 7})}
 """
-  assert_output(ctx, prefix + body, "8 14\n")?
-  assert_output(ctx, prefix + "if true {\n" + body + "}\n", "8 14\n")?
-  assert_output(ctx, prefix + "proc go() {\n" + body + "}\ngo()\n", "8 14\n")?
+  assert_output(ctx, prefix + body, "8 14\n")
+  assert_output(ctx, prefix + "if true {\n" + body + "}\n", "8 14\n")
+  assert_output(ctx, prefix + "proc go() {\n" + body + "}\ngo()\n", "8 14\n")
 }
 
 test test_a_stored_callable_binds_to_a_wider_signature { |ctx|
@@ -29,9 +29,9 @@ let field: Wide = box.step
 let item: Wide = steps[0]
 print ${field(1)} ${item(2)}
 """
-  assert_output(ctx, prefix + body, "1 2\n")?
-  assert_output(ctx, prefix + "if true {\n" + body + "}\n", "1 2\n")?
-  assert_output(ctx, prefix + "proc go() [fs, error] {\n" + body + "}\ngo()\n", "1 2\n")?
+  assert_output(ctx, prefix + body, "1 2\n")
+  assert_output(ctx, prefix + "if true {\n" + body + "}\n", "1 2\n")
+  assert_output(ctx, prefix + "proc go() [fs, error] {\n" + body + "}\ngo()\n", "1 2\n")
 }
 
 test test_an_alias_of_main_takes_only_a_splice_of_known_length { |ctx|
@@ -44,6 +44,6 @@ let names = ["a"]
     assert !rejected.success, call
     assert "[check.splice-target]" in rejected.stderr, call + rejected.stderr
   }
-  assert_output(ctx, prefix + "start(@[\"b\"])\n", "b\nnone\n")?
-  assert_output(ctx, prefix + "main(@names)\n", "a\nnone\n")?
+  assert_output(ctx, prefix + "start(@[\"b\"])\n", "b\nnone\n")
+  assert_output(ctx, prefix + "main(@names)\n", "a\nnone\n")
 }

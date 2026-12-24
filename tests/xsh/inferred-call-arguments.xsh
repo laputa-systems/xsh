@@ -49,8 +49,8 @@ print ${identity([@[s], "y"].len())} ${identity({[s]: n}.len())}
     },
   ] {
     let prefix = fixture.declarations + "\n"
-    assert_output(ctx, prefix + fixture.body, fixture.output)?
-    assert_output(ctx, prefix + "if true {\n" + fixture.body + "}\n", fixture.output)?
-    assert_output(ctx, prefix + "proc go() {\n" + fixture.body + "}\ngo()\n", fixture.output)?
+    assert_output(ctx, prefix + fixture.body, fixture.output)
+    assert_output(ctx, prefix + "if true {\n" + fixture.body + "}\n", fixture.output)
+    assert_output(ctx, prefix + "proc go() {\n" + fixture.body + "}\ngo()\n", fixture.output)
   }
 }

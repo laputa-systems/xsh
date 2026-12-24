@@ -150,8 +150,7 @@ export proc entry(flag = true) {}
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == r"""
-##! Annotation fixture module.
+  assert file.read_text()? == "\n" + r"""##! Annotation fixture module.
 
 let count=1
 var names=["a", "b"]
@@ -180,8 +179,7 @@ let command = process.command_argv("echo", names)
   assert annotated.status.exited_with(0), annotated.stderr
   assert annotated.stdout == ""
   assert diagnostics(annotated.stderr) == "", annotated.stderr
-  assert file.read_text()? == """
-let count = 1
+  assert file.read_text()? == "\n" + """let count = 1
 let names: List[Str] = ["a", "b"]
 let command: Command = process.command_argv("echo", names)
 """
@@ -336,7 +334,7 @@ test test_check_annotate_keeps_the_layout_of_the_file { |ctx|
 
 let names   =   [ "a" ]   # kept
 """
-  let root = project(ctx, {"xsht-config.ini": "[format]\nline-width = 20\n", "main.xsh": source})?
+  let root = project(ctx, {"xsht-config.ini": "[check]\nannotate = locals\n  params\n\n[format]\nline-width = 20\n", "main.xsh": source})?
   cd (root) {
     let annotated = run.capture --text "xsht" check --annotate main.xsh
     assert annotated.status.exited_with(0), annotated.stderr
