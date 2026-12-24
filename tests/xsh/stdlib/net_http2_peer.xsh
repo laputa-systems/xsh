@@ -162,6 +162,13 @@ proc peer(conn: TcpConnection, gate: TcpListener, setup: Setup) [net, error] -> 
       conn.send(reset(1, if setup.scenario == "stop during" { 0 } else { 8 })?)
       seen = read_until(conn, "ping", seen)?
     }
+    "pings during" => {
+      # The other side reads both pings while it can't write an answer.
+      let signal = gate.accept(timeout: 10s)?
+      conn.send(bytes.concat([frame(6, 0, 0, b"question")?, frame(6, 0, 0, b"question")?, reset(1, 8)?]))
+      assert signal.recv(1, timeout: 10s)? == b"."
+      seen = read_until(conn, "ping", seen)?
+    }
     "no trailers" => while seen.body < 1000 { seen = read_until(conn, "ping", seen)? }
     "whole" => seen = read_until(conn, "end", seen)?
     "reset before" => {
@@ -239,7 +246,7 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     assert conn.send(1, b"late", timeout: 10s) is Err(.Io {..})
   } else {
     if setup.part == "server" { conn.respond(1, 200) }
-    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during"] {
+    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during", "pings during"] {
       let block = b"x".repeat(262144)?
       while let Ok(count) = conn.send_some(1, block, timeout: 100ms) { body += count }
     } else {
@@ -259,6 +266,7 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     let event = name(conn.next_event(timeout: 10s))
     events += [event]
     if event == "request 3" { conn.respond(3, 204, end: true) }
+    if setup.scenario == "pings during" and event == "reset 1 code 8" { opened.send(b".") }
     break when event.starts_with("closed") or event in ["lost", "another failure"]
   }
 
@@ -338,6 +346,10 @@ test test_http2_peer_resets_around_an_answer { |ctx|
   check("reset during", files, ["reset 1 code 8", "closed 0"])
   check("reset held back", files, ["reset 1 code 8", "closed 0"])
   check("reset after", files, ["closed 0"])
+}
+
+test test_http2_peer_pings_while_it_reads_nothing { |ctx|
+  check("pings during", fixtures(ctx.file), ["reset 1 code 8", "closed 0"])
 }
 
 test test_http2_peer_stops_an_upload_with_code_zero { |ctx|
