@@ -1901,7 +1901,7 @@ fn ambiguous_grouping(arena: &AstArena, operand: ExprId, source: &str) -> Diagno
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }
 
 /// The `n ?? 0` of `ready and n ?? 0 > 2 and open` or of `ready and 2 < n ?? 0`,
@@ -2025,5 +2025,5 @@ fn mixed_logical(span: Span, source: &str) -> Diagnostic {
             span,
             "add parentheses",
             format!("({text})"),
-        ))
+        ).exact())
 }

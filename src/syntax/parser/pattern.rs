@@ -155,7 +155,7 @@ impl<'a> Parser<'a> {
                     .with_label(crate::diagnostic::Label::primary(span, "use `if` here"))
                     .with_edit(
                         self.source,
-                        crate::diagnostic::FixHint::replacement(span, "write `if`", "if"),
+                        crate::diagnostic::FixHint::replacement(span, "write `if`", "if").exact(),
                     ),
             );
         }

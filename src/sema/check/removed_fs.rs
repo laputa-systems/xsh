@@ -231,7 +231,7 @@ impl Checker {
                 if let Some(fix) =
                     method_call_head(&arena.arena, source, span, operand, name, label)
                 {
-                    diagnostic = diagnostic.with_fix_hint(fix);
+                    diagnostic = diagnostic.with_fix_hint(fix.exact());
                 }
             } else if *ty.unvalidated() == Type::Str {
                 diagnostic = diagnostic.with_note(format!(

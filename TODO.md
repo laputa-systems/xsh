@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 630
+Next: 631
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -19,6 +19,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
+
+- **Area:** Release, binary size
+- **Where:** `crates/xshi`, `dev/targets.xsh`, `dev/release.xsh`, `docs/RELENG.md` (Size record); Laputa's seed and image, usr's and other consumers' locks
+- **Problem:** `xshi` was a 46 KB stub until `5ccfb8e02` (2026-12-20). It is now a complete program of 34,793,112 bytes beside the 33,492,504 bytes of `xsh` (x86_64 Linux, `4a325019f`), and both contain the same runtime. The x86_64 archive grew from 22.1 MB to 34.1 MB, and a system that installs both holds about 33 MB twice.
+- **Recommendation:** Build one executable that acts as `xsh` or `xshi` by the name it was started with, and install the second name as a link. Keep `xsht` apart, because it alone has the test seams. `xshi` is built today without `ssh` and without the Bun allocator, so measure its startup, memory and behaviour before and after. Keep the published asset names until every consumer's lock has moved. Start once the open issue lanes have landed.
+- **Fix with:** reference-parity
+- **Effort:** M
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
@@ -100,15 +109,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-624 · P2 · Hosted CI never runs the tests of seven crates
-
-- **Area:** Tests, CI
-- **Where:** the `cargo test` list in `dev/test_workflows.xsh`; `crates/{xshi,xsh-archive,xsh-codec,xsh-fs,xsh-net,xsh-registry,xsh-root}`
-- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, so a failure there can stay unnoticed on master.
-- **Recommendation:** Add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-628 · P2 · A recursive pair of procs without return types loses the type of a caught error
 
@@ -301,15 +301,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
-
-- **Area:** Release targets
-- **Where:** `dev/targets.xsh` (`aarch64-unknown-linux-musl`: `target-cpu=neoverse-n2`, `-sve,-sve2`); Graviola's `low/aarch64/cpu.rs` `dit::maybe_enable`
-- **Problem:** The aarch64 Linux release is compiled for Neoverse N2, so `is_aarch64_feature_detected!("dit")` and other N2 features are compile-time true. The released `xsht` executes `mrs`/`msr DIT` (offset 0x5475c0) with no runtime check, and the compiler may emit other Armv8.2+ instructions anywhere. An Armv8-A CPU with AES, PMULL and SHA2 but no DIT (Neoverse N1/Graviton2, Cortex-A72-class boards) gets SIGILL at the first TLS handshake or earlier, with no message. The arm64emu-user fork hit this and implemented FEAT_DIT; its guest profile is the fleet's Armv8-A-with-crypto floor. Unproven on real N1 hardware.
-- **Recommendation:** Build for the [fleet's CPU floor](https://github.com/laputa-systems/stuff/blob/main/docs/platform-floor.md), which is Armv8-A with the crypto extension, and keep faster paths behind runtime detection. Record the cost of the lower target on the performance rows; if it is large, raise the fleet's floor on purpose instead of in one product. Prove it by running the release under arm64emu-user without FEAT_DIT.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
 
 - **Area:** Checker · lowering
@@ -344,15 +335,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Problem:** A file that another root imports is no longer a root of its own, which cut a check of Stuff from 43.6 to 17.6 s of user CPU (2026-12-23). The remaining roots still each lower and verify their own copy of every shared module.
 - **Recommendation:** Link imports as shared units, as `module.load` does (`lowered_run/units.rs`). Unit building is quadratic on long import chains; settle that first. Measure the remaining share of lowering before starting.
 - **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-605 · P3 · `xsht lint --fix --only exact` skips exact edits of codes that can also be inexact
-
-- **Area:** Tooling, agents
-- **Where:** `EXACT_REPAIRS` in `crates/xsht/src/app.rs`, `DiagnosticCode::exact`, and the exact edits in `src/sema/check`
-- **Problem:** The `exact` profile selects whole codes, so an error with one exact edit is left out when its code also covers errors without one. `let s: Shape = Shape.Dot` reports `check.unresolved-name` with the edit that writes `Dot`; `--fix --only exact` changes nothing and exits 0.
-- **Recommendation:** Mark the edit as exact and not the code, and let the profile apply every edit so marked. Keep style rules out of it. Measure it with the agent mistake corpus.
-- **Fix with:** design
 - **Effort:** M
 
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
