@@ -69,10 +69,10 @@ test test_try_capture_local_read_preserves_fallback_results { |ctx|
     ReadCase(contents: "invalid", expected: "8080\n"),
     ReadCase(contents: null, expected: "8080\n"),
   ] {
-    if case.contents == null {
-      port.remove()
+    if let contents = case.contents {
+      port.write(contents)
     } else {
-      port.write(case.contents ?? "")
+      port.remove()
     }
     let before = cd (root) { run.capture --text "xsh" $original }?
     let after = cd (root) { run.capture --text "xsh" $repaired }?
