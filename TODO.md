@@ -344,15 +344,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
-
-- **Area:** Processes, stdlib
-- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
-- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
-- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
-- **Fix with:** direct
-- **Effort:** M
-
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
 - **Area:** Checker, verifier
