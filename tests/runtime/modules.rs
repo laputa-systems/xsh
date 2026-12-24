@@ -2436,6 +2436,119 @@ fn local_https_config_with_protocol_versions(
         .expect("local HTTPS certificate")
 }
 
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
+fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
+    use std::os::fd::AsRawFd;
+
+    let root = temp_path("fs-range-posix-locks");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("data");
+    std::fs::write(&file, b"0123456789abcdefghijklmnopqrstuvwxyz").unwrap();
+
+    let setlk = |fd: libc::c_int, kind: libc::c_short, offset: i64, len: i64| -> Result<(), libc::c_int> {
+        let request = libc::flock {
+            l_type: kind,
+            l_whence: libc::SEEK_SET as libc::c_short,
+            l_start: offset as libc::off_t,
+            l_len: len as libc::off_t,
+            l_pid: 0,
+        };
+        let result = unsafe { libc::fcntl(fd, libc::F_SETLK, &request) };
+        if result == 0 {
+            Ok(())
+        } else {
+            Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(0))
+        }
+    };
+    let conflicts = |errno: libc::c_int| errno == libc::EAGAIN || errno == libc::EACCES;
+
+    // Another process holds a plain POSIX F_SETLK record lock; the XSH range
+    // lock conflicts with it and leaves nonoverlapping ranges free.
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    setlk(held.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
+    let source = format!(
+        "let path = Path({})\n\
+         let lock = fs.open_ranges(path)?\n\
+         assert fs.range_blocked(lock, 10, 20, .Exclusive)?\n\
+         assert ! fs.range_blocked(lock, 40, 10, .Exclusive)?\n\
+         assert fs.set_range(lock, 10, 20, .Exclusive) is Err(is WouldBlock)\n\
+         fs.set_range(lock, 40, 10, .Shared)?\n\
+         fs.unlock(lock)\n",
+        xsh_string_literal(&file.display().to_string()),
+    );
+    let output = run_temp_script("fs-range-posix-held", &source);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    drop(held);
+
+    // An XSH child holds an exclusive range while opening and closing another
+    // descriptor of the same file (bytes.read_at). The OFD lock survives that
+    // close, and another process's plain F_SETLK conflicts with it.
+    let ready = root.join("ready");
+    let script = write_temp_script(
+        "fs-range-posix-holder",
+        &format!(
+            "let path = Path({})\n\
+             let lock = fs.open_ranges(path)?\n\
+             fs.set_range(lock, 10, 20, .Exclusive)?\n\
+             let _ = bytes.read_at(path, 0, 1)?\n\
+             Path({}).write(\"ready\")\n\
+             let _ = io.stdin_line()?\n\
+             fs.unlock(lock)\n",
+            xsh_string_literal(&file.display().to_string()),
+            xsh_string_literal(&ready.display().to_string()),
+        ),
+    );
+    let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn range lock holder");
+    wait_for_path(&ready, Duration::from_secs(10), &mut child);
+
+    let probe = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    let errno = setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap_err();
+    assert!(conflicts(errno), "plain F_SETLK errno was {errno}");
+    setlk(probe.as_raw_fd(), libc::F_WRLCK as libc::c_short, 40, 10).unwrap();
+    setlk(probe.as_raw_fd(), libc::F_UNLCK as libc::c_short, 40, 10).unwrap();
+    drop(probe);
+
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"\n")
+        .expect("release range lock holder");
+    let status = child.wait().expect("wait for range lock holder");
+    assert!(status.success(), "range lock holder failed: {status}");
+    let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_file(&ready);
+
+    let after = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&file)
+        .unwrap();
+    setlk(after.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
+    drop(after);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[cfg(feature = "net")]
 fn handle_local_https_connection(
     stream: std::net::TcpStream,

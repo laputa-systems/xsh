@@ -4631,7 +4631,7 @@ impl OwnedHostCounts {
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
 struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
-enum HostCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
+enum HostCapability { Root(Box<FsRootHandle>), Lock { file: std::fs::File, ranges: bool }, Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -8852,7 +8852,13 @@ impl Evaluator {
         let owned: Vec<usize> = self.host_capabilities.iter().rev()
             .filter(|(_, live)| live.owner_scope == scope).map(|(index, _)| *index).collect();
         for index in owned {
-            if let Some(HostCapability::Lock(file)) = self.take_host_capability(index) { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+            if let Some(HostCapability::Lock { file, ranges }) = self.take_host_capability(index) {
+                if ranges {
+                    let _ = crate::modules::fs::unlock_ranges_file(&file, zero_span());
+                } else {
+                    let _ = crate::modules::fs::unlock_file(&file, zero_span());
+                }
+            }
         }
         for _ in crate::modules::ssh::take_scope(&self.resource_owner, scope) {
             self.forget_owned_resource(scope, ResourceKind::Capability);

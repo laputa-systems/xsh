@@ -2287,6 +2287,46 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "open_ranges",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    default_param("writable", Type::Bool),
+                ],
+                result(fs_lock_type()),
+                false,
+                RuntimeOp::FsOpenRanges,
+            ),
+        ),
+        (
+            "set_range",
+            sig(
+                vec![
+                    param("lock", fs_lock_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Unit),
+                false,
+                RuntimeOp::FsSetRange,
+            ),
+        ),
+        (
+            "range_blocked",
+            sig(
+                vec![
+                    param("lock", fs_lock_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsRangeBlocked,
+            ),
+        ),
+        (
             "rewrite_locked",
             sig(
                 vec![param("lock", fs_lock_type()), param("data", Type::Bytes)],

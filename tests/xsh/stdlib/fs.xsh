@@ -1194,3 +1194,255 @@ test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
   fs.unlock(again)
   assert victim.read_text()? == "keep"
 }
+
+test test_fs_range_locks_cover_modes_independent_ranges_and_zero_length { |ctx|
+  let dir = test.temp_dir(ctx, name: "range-lock-modes")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdefghijklmnopqrstuvwxyz")
+  let a = fs.open_ranges(path)?
+  let b = fs.open_ranges(path)?
+  assert a.path == path and ! a.shared
+  assert b.path == path and ! b.shared
+
+  fs.set_range(a, 0, 10, .Shared)?
+  fs.set_range(b, 0, 10, .Shared)?
+  assert fs.range_blocked(b, 0, 10, .Shared)? == false
+  assert fs.range_blocked(b, 0, 10, .Exclusive)?
+  assert fs.range_blocked(b, 0, 10, .Unlocked)? == false
+  assert fs.set_range(b, 0, 10, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 20, 10, .Exclusive)?
+  assert fs.range_blocked(b, 20, 10, .Shared)?
+  assert fs.range_blocked(b, 20, 10, .Exclusive)?
+  assert fs.range_blocked(b, 30, 10, .Shared)? == false
+  fs.set_range(b, 30, 10, .Shared)?
+
+  fs.set_range(b, 0, 10, .Unlocked)?
+  fs.set_range(b, 30, 10, .Unlocked)?
+  fs.set_range(a, 0, 30, .Exclusive)?
+  assert fs.range_blocked(b, 5, 1, .Shared)?
+  assert fs.set_range(b, 5, 1, .Shared) is Err(is WouldBlock)
+  fs.set_range(a, 0, 30, .Shared)?
+  assert fs.range_blocked(b, 5, 1, .Shared)? == false
+  assert fs.set_range(b, 5, 1, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 25, 0, .Exclusive)?
+  assert fs.range_blocked(b, 25, 1, .Shared)?
+  assert fs.range_blocked(b, 100, 1, .Shared)?
+  assert fs.set_range(b, 30, 0, .Exclusive) is Err(is WouldBlock)
+  fs.set_range(a, 25, 0, .Unlocked)?
+  assert fs.range_blocked(b, 25, 1, .Shared)? == false
+  fs.set_range(b, 50, 5, .Unlocked)?
+
+  let readonly = fs.open_ranges(path, writable: false)?
+  fs.set_range(readonly, 45, 5, .Shared)?
+  test.error_kind(fs.set_range(readonly, 45, 5, .Exclusive), "fs-lock")
+  fs.unlock(readonly)
+
+  let a_alias = a
+  let b_alias = b
+  fs.unlock(b)
+  fs.unlock(a)
+  test.error_kind(fs.set_range(a_alias, 0, 1, .Shared), "fs-lock", message: "lock handle is not active")
+  test.error_kind(fs.range_blocked(b_alias, 0, 1, .Shared), "fs-lock", message: "lock handle is not active")
+}
+
+test test_fs_range_lock_scope_release_errors_and_killed_holder { |ctx|
+  let dir = test.temp_dir(ctx, name: "range-lock-scope")?
+  let path = fp"{dir}/data"
+  path.write("payload")
+  let other = fs.open_ranges(path)?
+
+  with held = fs.open_ranges(path)? {
+    fs.set_range(held, 0, 0, .Exclusive)?
+    assert fs.range_blocked(other, 0, 1, .Shared)?
+    assert fs.set_range(other, 0, 1, .Shared) is Err(is WouldBlock)
+  }?
+  fs.set_range(other, 0, 1, .Exclusive)?
+  fs.set_range(other, 0, 1, .Unlocked)?
+
+  let early = fs.open_ranges(path)?
+  fs.set_range(early, 0, 3, .Exclusive)?
+  fs.unlock(early)
+  fs.set_range(other, 0, 3, .Exclusive)?
+  fs.set_range(other, 0, 3, .Unlocked)?
+
+  let plain = fs.lock(fp"{dir}/plain")?
+  test.error_kind(fs.set_range(plain, 0, 1, .Shared), "fs-lock", message: "fs.set_range requires a handle from fs.open_ranges")
+  test.error_kind(fs.range_blocked(plain, 0, 1, .Shared), "fs-lock", message: "fs.range_blocked requires a handle from fs.open_ranges")
+  fs.unlock(plain)
+
+  let range = fs.open_ranges(path)?
+  fs.set_range(range, 0, 0, .Exclusive)?
+  test.error_kind(fs.rewrite_locked(range, bytes.from_text("new")), "fs-lock", message: "rewrite_locked does not accept a range lock handle")
+  fs.unlock(range)
+
+  assert fs.open_ranges(fp"{dir}/missing") is Err(is NotFound)
+  test.error_kind(fs.open_ranges(dir), "fs-lock", message: "range lock requires an existing regular file")
+  fp"{dir}/link".symlink(to: p"data")
+  let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
+  let linked = fs.open_ranges(fp"{dir}/link")
+  test.error_kind(linked, "fs-lock", message: "range lock path is a symlink")
+  if let Err(failure) = linked { assert failure.errno == eloop }
+
+  let ready = fp"{dir}/ready"
+  let script = fp"{dir}/holder.xsh"
+  script.write("""
+let path = Path(args[0])
+let ready = Path(args[1])
+let lock = fs.open_ranges(path)?
+fs.set_range(lock, 0, 0, .Exclusive)?
+ready.write("ready")
+time.sleep(30s)
+""")
+  let stderr = fp"{dir}/stderr"
+  let holder = spawn process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, script, path, ready],
+    dir,
+    {},
+    b"",
+    fp"{dir}/stdout",
+    stderr,
+  )?
+  defer {
+    if let Ok(_) = process.kill(holder.pid, signal: "0") {
+      holder.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let started = time.now()
+  while ! ready.exists()? {
+    if time.now() - started > 10000 {
+      test.fail(f"range lock holder did not start: {stderr.read_text()?}")
+    }
+    time.sleep(10ms)
+  }
+  assert fs.range_blocked(other, 0, 1, .Shared)?
+  assert fs.set_range(other, 0, 1, .Exclusive) is Err(is WouldBlock)
+  process.kill(holder.pid, signal: "KILL")
+  let finished = process.wait_timeout([holder], 5s)?
+  guard let done = finished else { fail "range lock holder did not exit" }
+  assert done.status.signaled()
+  fs.set_range(other, 0, 1, .Exclusive)?
+  assert ! fs.range_blocked(other, 0, 1, .Shared)?
+  fs.unlock(other)
+}
+
+proc run_posix_fcntl_helper(
+  python: Path,
+  helper: Path,
+  path: Path,
+  mode: Str,
+  offset: Int,
+  length: Int,
+  marker: Path,
+  cwd: Path,
+  stdout: Path,
+  stderr: Path,
+) [process, fs, error] -> Result[Unit, Error] {
+  let plan = process.command_argv(
+    python,
+    [python, helper, Path(mode), path, Path(f"{offset}"), Path(f"{length}"), marker],
+    cwd,
+    {},
+    b"",
+    stdout,
+    stderr,
+  )
+  let status = process.run(plan)?
+  guard status.exited_with(0) else { fail stderr.read_text()? }
+}
+
+test test_fs_range_lock_interoperates_with_posix_fcntl_locks { |ctx|
+  let python = match process.which("python3") {
+    Ok(python) => python,
+    Err(_) => {
+      test.skip("requires python3 for the POSIX fcntl lock helper")
+      return
+    }
+  }
+  let dir = test.temp_dir(ctx, name: "range-lock-posix")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdefghijklmnopqrstuvwxyz")
+  let helper = fp"{dir}/posix_lock.py"
+  helper.write("""
+import fcntl, os, sys, time
+mode, path, offset, length, marker = sys.argv[1:6]
+offset = int(offset)
+length = int(length)
+fd = os.open(path, os.O_RDWR)
+try:
+    flag = fcntl.LOCK_SH if mode == "probe-sh" else fcntl.LOCK_EX
+    if mode == "hold-ex":
+        fcntl.lockf(fd, flag | fcntl.LOCK_NB, length, offset, os.SEEK_SET)
+        with open(marker, "w") as ready:
+            ready.write("ready")
+        stop = marker + ".stop"
+        while not os.path.exists(stop):
+            time.sleep(0.01)
+    else:
+        try:
+            fcntl.lockf(fd, flag | fcntl.LOCK_NB, length, offset, os.SEEK_SET)
+            result = "acquired"
+        except OSError:
+            result = "blocked"
+        with open(marker, "w") as out:
+            out.write(result)
+finally:
+    os.close(fd)
+""")
+  let stdout = fp"{dir}/python-stdout"
+  let stderr = fp"{dir}/python-stderr"
+  let ready = fp"{dir}/ready"
+  let holder = spawn process.command_argv(
+    python,
+    [python, helper, p"hold-ex", path, p"10", p"20", ready],
+    dir,
+    {},
+    b"",
+    stdout,
+    stderr,
+  )?
+  defer {
+    if let Ok(_) = process.kill(holder.pid, signal: "0") {
+      holder.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let started = time.now()
+  while ! ready.exists()? {
+    if time.now() - started > 10000 {
+      test.fail(f"POSIX lock helper did not start: {stderr.read_text()?}")
+    }
+    time.sleep(10ms)
+  }
+  let lock = fs.open_ranges(path)?
+  assert fs.range_blocked(lock, 10, 20, .Exclusive)?
+  assert fs.range_blocked(lock, 10, 20, .Shared)?
+  assert ! fs.range_blocked(lock, 40, 10, .Exclusive)?
+  assert fs.set_range(lock, 10, 20, .Exclusive) is Err(is WouldBlock)
+  fs.set_range(lock, 40, 10, .Shared)?
+  fs.set_range(lock, 40, 10, .Unlocked)?
+
+  fp"{ready}.stop".write("stop")
+  let finished = process.wait_timeout([holder], 5s)?
+  guard let done = finished else { fail "POSIX lock helper did not exit" }
+  assert done.status.exited_with(0), stderr.read_text()?
+  fs.set_range(lock, 10, 20, .Exclusive)?
+
+  let probe_result = fp"{dir}/probe-result"
+  run_posix_fcntl_helper(python, helper, path, "probe-ex", 10, 20, probe_result, dir, stdout, stderr)?
+  assert probe_result.read_text()? == "blocked"
+  let other = fs.open_ranges(path)?
+  assert fs.range_blocked(other, 10, 20, .Exclusive)?
+  fs.set_range(lock, 10, 20, .Shared)?
+  run_posix_fcntl_helper(python, helper, path, "probe-ex", 10, 20, probe_result, dir, stdout, stderr)?
+  assert probe_result.read_text()? == "blocked"
+  run_posix_fcntl_helper(python, helper, path, "probe-sh", 10, 20, probe_result, dir, stdout, stderr)?
+  assert probe_result.read_text()? == "acquired"
+  run_posix_fcntl_helper(python, helper, path, "probe-ex", 40, 10, probe_result, dir, stdout, stderr)?
+  assert probe_result.read_text()? == "acquired"
+  fs.unlock(lock)
+  run_posix_fcntl_helper(python, helper, path, "probe-ex", 10, 20, probe_result, dir, stdout, stderr)?
+  assert probe_result.read_text()? == "acquired"
+  fs.unlock(other)
+}

@@ -1281,6 +1281,7 @@ pub struct FsLockValue {
     pub(crate) owner: Arc<()>,
     pub(crate) path: PathValue,
     pub(crate) shared: bool,
+    pub(crate) ranges: bool,
 }
 
 impl PartialEq for FsLockValue {

@@ -2958,6 +2958,177 @@ pub(crate) fn unlock_file(file: &std::fs::File, span: Span) -> Result<(), Runtim
         .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RangeMode {
+    Shared,
+    Exclusive,
+    Unlocked,
+}
+
+impl RangeMode {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Shared" => Some(Self::Shared),
+            "Exclusive" => Some(Self::Exclusive),
+            "Unlocked" => Some(Self::Unlocked),
+            _ => None,
+        }
+    }
+
+    fn lock_type(self) -> libc::c_short {
+        match self {
+            Self::Shared => libc::F_RDLCK as libc::c_short,
+            Self::Exclusive => libc::F_WRLCK as libc::c_short,
+            Self::Unlocked => libc::F_UNLCK as libc::c_short,
+        }
+    }
+}
+
+pub(crate) fn open_ranges(
+    path: PathBuf,
+    writable: bool,
+    span: Span,
+) -> Result<std::fs::File, RuntimeError> {
+    let access = if writable { rfs::OFlags::RDWR } else { rfs::OFlags::RDONLY };
+    let flags = access | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC | rfs::OFlags::NONBLOCK;
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::empty());
+    let file = match opened {
+        Ok(descriptor) => std::fs::File::from(descriptor),
+        Err(rustix::io::Errno::ISDIR) => {
+            return Err(RuntimeError::new(
+                "fs-lock",
+                "range lock requires an existing regular file",
+            )
+            .with_span(span));
+        }
+        Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
+            if std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()) =>
+        {
+            let error = std::io::Error::from(rustix::io::Errno::LOOP);
+            return Err(RuntimeError::new("fs-lock", format!("range lock path is a symlink: {error}"))
+                .with_host_facet(&error)
+                .with_span(span));
+        }
+        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+    };
+    let metadata = file
+        .metadata()
+        .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))?;
+    if !metadata.is_file() {
+        return Err(RuntimeError::new(
+            "fs-lock",
+            "range lock requires an existing regular file",
+        )
+        .with_span(span));
+    }
+    Ok(file)
+}
+
+fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {
+    if offset < 0 || length < 0 {
+        return Err(RuntimeError::new("fs-lock", "range offset and length must not be negative")
+            .with_span(span));
+    }
+    Ok((offset, length))
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const F_OFD_SETLK: libc::c_int = libc::F_OFD_SETLK;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+const F_OFD_GETLK: libc::c_int = libc::F_OFD_GETLK;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const F_OFD_SETLK: libc::c_int = 0;
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+const F_OFD_GETLK: libc::c_int = 0;
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn ofd_fcntl(
+    file: &std::fs::File,
+    command: libc::c_int,
+    offset: i64,
+    length: i64,
+    lock_type: libc::c_short,
+    span: Span,
+) -> Result<libc::flock, RuntimeError> {
+    let mut request: libc::flock = unsafe { std::mem::zeroed() };
+    request.l_type = lock_type;
+    request.l_whence = libc::SEEK_SET as libc::c_short;
+    request.l_start = offset as libc::off_t;
+    request.l_len = length as libc::off_t;
+    request.l_pid = 0;
+    let result = unsafe { libc::fcntl(file.as_raw_fd(), command, &mut request as *mut libc::flock) };
+    if result < 0 {
+        let error = std::io::Error::last_os_error();
+        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
+        if command == F_OFD_SETLK {
+            let errno = error.raw_os_error().unwrap_or(0);
+            if errno == libc::EAGAIN || errno == libc::EACCES {
+                failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+            }
+        }
+        Err(failure)
+    } else {
+        Ok(request)
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+fn ofd_fcntl(
+    _file: &std::fs::File,
+    _command: libc::c_int,
+    _offset: i64,
+    _length: i64,
+    _lock_type: libc::c_short,
+    span: Span,
+) -> Result<libc::flock, RuntimeError> {
+    Err(RuntimeError::new("fs-lock", "range locks are not supported on this platform").with_span(span))
+}
+
+pub(crate) fn set_range(
+    file: &std::fs::File,
+    offset: i64,
+    length: i64,
+    mode: RangeMode,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let (offset, length) = range_extents(offset, length, span)?;
+    ofd_fcntl(
+        file,
+        F_OFD_SETLK,
+        offset,
+        length,
+        mode.lock_type(),
+        span,
+    )
+    .map(|_| ())
+}
+
+pub(crate) fn range_blocked(
+    file: &std::fs::File,
+    offset: i64,
+    length: i64,
+    mode: RangeMode,
+    span: Span,
+) -> Result<bool, RuntimeError> {
+    let (offset, length) = range_extents(offset, length, span)?;
+    if mode == RangeMode::Unlocked {
+        return Ok(false);
+    }
+    let request = ofd_fcntl(
+        file,
+        F_OFD_GETLK,
+        offset,
+        length,
+        mode.lock_type(),
+        span,
+    )?;
+    Ok(request.l_type != libc::F_UNLCK as libc::c_short)
+}
+
+pub(crate) fn unlock_ranges_file(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    ofd_fcntl(file, F_OFD_SETLK, 0, 0, libc::F_UNLCK as libc::c_short, span).map(|_| ())
+}
+
 /// The longest file name the staged names of the atomic writers may have: the
 /// `NAME_MAX` of common Unix filesystems. The directory's own limit is not
 /// asked for.

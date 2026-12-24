@@ -417,9 +417,24 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "open_ranges") => Some((
+            "Opens an existing regular file for byte-range locks and returns an opaque FsLock.",
+            "Uses open file description locks (F_OFD_SETLK and F_OFD_GETLK on Linux and macOS), so closing another descriptor of the file in this process leaves the held ranges in place. writable defaults to true and opens the file read-write; false opens it read-only, where exclusive ranges fail. The path must name an existing regular file; a missing path, a directory or another kind of file fails with fs-lock, and a final symlink fails with ELOOP. No flock is taken on the descriptor. path is readable and shared is false because each range carries its own mode. The owning scope releases the handle after its defers; fs.unlock releases it early and closes the descriptor, releasing every range. fs.set_range and fs.range_blocked operate on this handle; fs.rewrite_locked and range operations on a handle from fs.lock fail with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "set_range") => Some((
+            "Sets, changes or clears one byte range's mode on a handle from fs.open_ranges.",
+            "offset and length are bytes from the start of the file; length 0 extends to the end of the file. mode is fs.RangeMode: Shared, Exclusive or Unlocked. Changing a range is atomic and never conflicts with ranges the same handle holds. A conflicting lock held by another open file description, in this process or another, makes the nonblocking call return Err(is WouldBlock) and keep the host errno; other failures are host or fs-lock errors. A handle from fs.lock, a released handle or a foreign evaluator's handle fails with fs-lock. Closing or unlocking the handle releases every range.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "range_blocked") => Some((
+            "Reports whether another lock would block a mode on a byte range without changing any lock.",
+            "Uses F_OFD_GETLK on a handle from fs.open_ranges with the same offset and length rules as fs.set_range, where length 0 extends to the end of the file. It returns true when a conflicting lock held by another open file description exists and false otherwise; Unlocked has nothing to acquire and always returns false. A handle from fs.lock, a released handle or a foreign evaluator's handle fails with fs-lock.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "rewrite_locked") => Some((
             "Rewrites and syncs the regular file behind an active exclusive lock.",
-            "Writes the bytes at offset zero, removes any old suffix and syncs the file through the locked descriptor without reopening its path or releasing the lock. The rewrite is not an atomic replacement and errors can leave partial changes. A shared, directory, released or foreign lock fails with fs-lock.",
+            "Writes the bytes at offset zero, removes any old suffix and syncs the file through the locked descriptor without reopening its path or releasing the lock. The rewrite is not an atomic replacement and errors can leave partial changes. A shared, directory, range lock, released or foreign lock fails with fs-lock.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "lock_identity") => Some((
@@ -1198,7 +1213,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "unlock") => Some((
             "Releases an opaque filesystem lock handle.",
-            "Unlock consumes the handle and fails with fs-lock when it has already been released or belongs to another evaluator. Its owning scope unlocks it after the body's defers; use with when the release failure must be returned.",
+            "Unlock consumes the handle and fails with fs-lock when it has already been released or belongs to another evaluator. Closing a handle from fs.open_ranges releases every range without taking flock. Its owning scope unlocks it after the body's defers; use with when the release failure must be returned.",
             &["filesystem", "locking", "ownership"],
         )),
         ("group", "current") => Some((

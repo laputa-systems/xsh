@@ -2,7 +2,7 @@ use super::{
     Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp, Span,
     fs_module, lowered_bool_arg_or, lowered_bytes_arg, lowered_bytes_or_str_owned, lowered_fs_root_dir,
     lowered_fs_root_read_result, lowered_int_arg, lowered_int_arg_or, lowered_optional_int_arg,
-    lowered_path_arg, lowered_path_list_arg, lowered_record_arg, lowered_result_err_value,
+    lowered_path_arg, lowered_path_list_arg, lowered_range_mode_arg, lowered_record_arg, lowered_result_err_value,
     lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_runtime_stream_result,
     lowered_str_arg_owned,
     lowered_unit_result, lowered_value_from_runtime_any, pathbuf_from_path_value, record_int_field,
@@ -69,7 +69,7 @@ impl Evaluator {
                         None => lowered_result_err_value(
                             RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                         ),
-                        Some(super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
+                        Some(super::super::HostCapability::Lock { .. } | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
                     }
                 }
                 None => lowered_result_err_value(
@@ -627,14 +627,58 @@ impl Evaluator {
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
+            if op == RuntimeOp::FsSetRange || op == RuntimeOp::FsRangeBlocked {
+                let operation = if op == RuntimeOp::FsSetRange { "fs.set_range" } else { "fs.range_blocked" };
+                let offset = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let mode = lowered_range_mode_arg(values.get(3), operation, span)?;
+                return match self.host_capabilities.get(&index).map(|entry| &entry.value) {
+                    Some(super::super::HostCapability::Lock { file, ranges: true }) => {
+                        if op == RuntimeOp::FsSetRange {
+                            Ok(ControlFlow::Continue(lowered_unit_result(
+                                fs_module::set_range(file, offset, length, mode, span),
+                            )))
+                        } else {
+                            match fs_module::range_blocked(file, offset, length, mode, span) {
+                                Ok(blocked) => Ok(ControlFlow::Continue(lowered_result_ok(
+                                    LoweredValue::Bool(blocked),
+                                ))),
+                                Err(error) => {
+                                    Ok(ControlFlow::Continue(lowered_result_err_value(error)))
+                                }
+                            }
+                        }
+                    }
+                    Some(super::super::HostCapability::Lock { .. }) if !lock.ranges => {
+                        Ok(ControlFlow::Continue(lowered_result_err_value(
+                            RuntimeError::new(
+                                "fs-lock",
+                                format!("{operation} requires a handle from fs.open_ranges"),
+                            )
+                            .with_span(span),
+                        )))
+                    }
+                    _ => Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
+                    ))),
+                };
+            }
             if op == RuntimeOp::FsRewriteLocked {
                 let Some(data) = values.get(1) else {
                     return Err(RuntimeError::new("type-error", "expected Bytes").with_span(span));
                 };
                 let data = lowered_bytes_arg(data, "fs.rewrite_locked", span)?;
                 let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
-                    Some(super::super::HostCapability::Lock(file)) => {
-                        fs_module::rewrite_locked_file(file, lock.shared, data, span)
+                    Some(super::super::HostCapability::Lock { file, ranges }) => {
+                        if *ranges {
+                            Err(RuntimeError::new(
+                                "fs-lock",
+                                "rewrite_locked does not accept a range lock handle",
+                            )
+                            .with_span(span))
+                        } else {
+                            fs_module::rewrite_locked_file(file, lock.shared, data, span)
+                        }
                     }
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
@@ -642,13 +686,13 @@ impl Evaluator {
             }
             if op == RuntimeOp::FsLockIdentity {
                 let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
-                    Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),
+                    Some(super::super::HostCapability::Lock { file, .. }) => fs_module::lock_identity(file, span),
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
                 return Ok(ControlFlow::Continue(lowered_runtime_result(result, span)?));
             }
-            let file = match self.take_host_capability(index) {
-                Some(super::super::HostCapability::Lock(file)) => file,
+            let (file, ranges) = match self.take_host_capability(index) {
+                Some(super::super::HostCapability::Lock { file, ranges }) => (file, ranges),
                 Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
                 None => {
                 if op == RuntimeOp::FsUnlockIfHeld {
@@ -659,7 +703,11 @@ impl Evaluator {
                 )));
                 }
             };
-            lowered_unit_result(fs_module::unlock_file(&file, span))
+            if ranges {
+                lowered_unit_result(fs_module::unlock_ranges_file(&file, span))
+            } else {
+                lowered_unit_result(fs_module::unlock_file(&file, span))
+            }
         };
         Ok(ControlFlow::Continue(value))
     }
