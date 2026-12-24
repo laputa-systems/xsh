@@ -714,6 +714,10 @@ test test_wait_ready_names_every_socket_that_can_be_used {
   let joining = net.connect("127.0.0.1", listener.port, timeout: 5s)?
   first.client.close()
   second.client.send(b"again")
+  # Each event arrives on its own, and stays until it is taken.
+  assert net.wait_ready([first.server], timeout: 5s)?.readable == [0]
+  assert net.wait_ready([second.server], timeout: 5s)?.readable == [0]
+  assert net.wait_ready([], listeners: [listener], timeout: 5s)?.listeners == [0]
   let ready = net.wait_ready(servers, writable: [joining, second.server], listeners: [listener], timeout: 5s)?
   assert ready == {readable: [0, 1], writable: [0, 1], listeners: [0], http2: []}
   assert first.server.recv(16, timeout: 0ms)? == b""
