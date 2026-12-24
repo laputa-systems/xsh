@@ -2,7 +2,7 @@ use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
     AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
-    highlight_script, lint_files_timed, refactor_scripts, trace_script,
+    highlight_script, lint_files_selected_timed, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
 use crate::xsht::guide;
@@ -71,9 +71,10 @@ pub fn main() -> ExitCode {
             fix,
             runless,
             only,
+            exact,
             deny_notes,
         }) => finish_timed("lint", |timings| {
-            lint_files_timed(&files, fix, runless, only, deny_notes, timings)
+            lint_files_selected_timed(&files, fix, runless, only, exact, deny_notes, timings)
         }),
         Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
@@ -152,6 +153,7 @@ enum Command {
         fix: bool,
         runless: bool,
         only: Option<Vec<DiagnosticCode>>,
+        exact: bool,
         deny_notes: bool,
     },
     Ast {
@@ -735,17 +737,18 @@ fn parse_trace(args: &[String]) -> Result<Command, String> {
     })
 }
 
-/// The `--only` name for every code whose fix is exact.
+/// The `--only` name for repairs individually marked exact.
 const EXACT_REPAIRS: &str = "exact";
 
 fn parse_lint(args: &[String]) -> Result<Command, String> {
     parse_command("lint", args, |parsed| {
         let mut only: Option<Vec<DiagnosticCode>> = None;
+        let mut exact = false;
         for selection in parsed.values("--only") {
             for name in selection.split(',') {
                 if name == EXACT_REPAIRS {
-                    let exact = DiagnosticCode::ALL.iter().copied().filter(|code| code.exact());
-                    only.get_or_insert_with(Vec::new).extend(exact);
+                    exact = true;
+                    only.get_or_insert_with(Vec::new);
                     continue;
                 }
                 let code = DiagnosticCode::from_name(name)
@@ -780,6 +783,7 @@ fn parse_lint(args: &[String]) -> Result<Command, String> {
             fix,
             runless,
             only,
+            exact,
             deny_notes,
         })
     })
@@ -1000,21 +1004,14 @@ mod tests {
     fn lint_only_exact_selects_no_repair_that_chooses_for_the_author() {
         let selected = |only: &str| {
             let args = ["--fix", "--only", only].map(str::to_string);
-            let Ok(Command::Lint { only: Some(codes), .. }) = parse_lint(&args) else {
+            let Ok(Command::Lint { only: Some(codes), exact, .. }) = parse_lint(&args) else {
                 panic!("--only {only} is a valid selection");
             };
-            codes.iter().map(|code| code.name()).collect::<Vec<_>>()
+            (exact, codes.iter().map(|code| code.name()).collect::<Vec<_>>())
         };
-        let exact = selected("exact");
-        assert!(exact.contains(&"parse.detached-else"));
-        for judged in ["check.bool-statement", "check.dynamic-boundary", "check.ignored-result"] {
-            assert!(!exact.contains(&judged), "{judged}");
-        }
-        assert!(exact.iter().all(|name| !name.starts_with("lint.")));
-
-        let widened = selected("exact,lint.prefer-in");
-        assert_eq!(widened.len(), exact.len() + 1);
-        assert!(widened.contains(&"lint.prefer-in"));
+        assert_eq!(selected("exact"), (true, vec![]));
+        assert_eq!(selected("exact,lint.prefer-in"), (true, vec!["lint.prefer-in"]));
+        assert_eq!(selected("check.ignored-result"), (false, vec!["check.ignored-result"]));
     }
 
     #[test]

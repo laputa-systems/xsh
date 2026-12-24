@@ -1912,7 +1912,7 @@ pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap
             Span::new(file.id(), offset, offset),
             format!("add `use {namespace}` at the top of the file"),
             format!("use {namespace}\n{}", if on_import { "" } else { "\n" }),
-        ));
+        ).exact());
     }
 }
 

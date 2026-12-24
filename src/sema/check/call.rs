@@ -2233,7 +2233,7 @@ impl Checker {
                             span,
                             "use the `exit` statement",
                             format!("exit {text}"),
-                        ));
+                        ).exact());
                     }
                     Some(_) => {
                         diagnostic = diagnostic.with_note(

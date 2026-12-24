@@ -6,7 +6,7 @@ use crate::xsht::cli::{
 use crate::xsht::config::FileToolConfig;
 use crate::xsht::edit::{
     SourceEdit, apply_cst_guarded_edits, migration_lint_code,
-    repair_rejected_spelling,
+    repair_rejected_spelling, selected_diagnostic, selected_fix_hint,
 };
 use crate::xsht::export_analysis::{self, ExportModule};
 use crate::xsht::lint::{
@@ -55,6 +55,18 @@ pub fn lint_files_timed(
     deny_notes: bool,
     timings: &StageTimings,
 ) -> CliOutput {
+    lint_files_selected_timed(files, fix, runless, only, false, deny_notes, timings)
+}
+
+pub(crate) fn lint_files_selected_timed(
+    files: &[String],
+    fix: bool,
+    runless: bool,
+    only: Option<Vec<DiagnosticCode>>,
+    exact: bool,
+    deny_notes: bool,
+    timings: &StageTimings,
+) -> CliOutput {
     if let Some(output) = cancellation_output() {
         return output;
     }
@@ -93,6 +105,7 @@ pub fn lint_files_timed(
     };
 
     discovered.only = only;
+    discovered.exact = exact;
     let config_cache = ConfigCache::default();
     if fix
         && let Err(message) = timings.time(Stage::Fix, || {
@@ -211,7 +224,7 @@ fn repair_rejected_files(
         let Ok(text) = fs::read_to_string(file) else {
             continue;
         };
-        let repaired = repair_rejected_spelling(&text, discovered.only.as_deref());
+        let repaired = repair_rejected_spelling(&text, discovered.only.as_deref(), discovered.exact);
         // A pending signal ends the command, which then writes no file.
         if cancellation_output().is_some() {
             return Ok(());
@@ -258,6 +271,7 @@ struct LintDiscovery {
     files: Vec<String>,
     explicit_roots: FxHashSet<String>,
     only: Option<Vec<DiagnosticCode>>,
+    exact: bool,
 }
 
 fn discover_lint_files(files: &[String], cwd_config: &XshConfig) -> Result<LintDiscovery, String> {
@@ -281,6 +295,7 @@ fn discover_lint_files(files: &[String], cwd_config: &XshConfig) -> Result<LintD
         files,
         explicit_roots,
         only: None,
+        exact: false,
     })
 }
 
@@ -371,6 +386,7 @@ enum FixedTextValidationError {
 #[derive(Clone)]
 struct ResolvedLintConfig {
     lint_options: LintOptions,
+    exact: bool,
     line_width: usize,
     module_roots: Vec<PathBuf>,
     /// `[dead-code] public-api`: this module's exports are a published
@@ -570,6 +586,7 @@ fn lint_workspace_with_parallelism(
     let mut program = builder.finish();
     for module in modules.values_mut() {
         module.config.lint_options.only.clone_from(&discovery.only);
+        module.config.exact = discovery.exact;
     }
     let explicit_roots = discovery
         .explicit_roots
@@ -1054,6 +1071,7 @@ fn finish_lint_workspace_root(
 ) -> Vec<LintResult> {
     let checked_diagnostics = pending.checked_diagnostics;
     let only = workspace.modules[root].config.lint_options.only.as_deref();
+    let exact = workspace.modules[root].config.exact;
     let mut results = Vec::new();
     for (key, mut linted) in pending.modules {
         if cancellation_output().is_some() {
@@ -1097,7 +1115,7 @@ fn finish_lint_workspace_root(
         }
         let excluded_rules = &module.config.lint_options.excluded_rules;
         linted.diagnostics.retain(|diagnostic| {
-            lint_code_selected(only, diagnostic.code)
+            selected_diagnostic(only, exact, diagnostic)
                 && !diagnostic
                     .code
                     .is_some_and(|code| excluded_rules.contains(&code))
@@ -1113,7 +1131,7 @@ fn finish_lint_workspace_root(
             .collect::<Vec<_>>();
         let check_diagnostics = file_check_diagnostics
             .iter()
-            .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
+            .filter(|diagnostic| selected_diagnostic(only, exact, diagnostic))
             .cloned()
             .collect::<Vec<_>>();
         let result = if fix {
@@ -1647,10 +1665,11 @@ fn lint_workspace_node_with_fixes(
     sources: &SourceMap,
     is_module: bool,
 ) -> LintResult {
-    let mut fixes = collect_fix_spans_for_source(lint_diagnostics, module.source_id);
-    fixes.extend(collect_fix_spans_for_source(
+    let mut fixes = collect_selected_fix_spans_for_source(lint_diagnostics, module.source_id, &module.config);
+    fixes.extend(collect_selected_fix_spans_for_source(
         check_diagnostics,
         module.source_id,
+        &module.config,
     ));
     if fixes.is_empty() {
         let mut diagnostics = render_diagnostics_with_keys(check_diagnostics, sources);
@@ -1880,6 +1899,7 @@ fn lint_config_for_file(
     };
     Ok(ResolvedLintConfig {
         lint_options,
+        exact: false,
         line_width,
         module_roots,
         public_api: is_path_excluded(
@@ -2090,7 +2110,7 @@ fn validate_fixed_text(
     let selected = checked
         .diagnostics
         .iter()
-        .filter(|diagnostic| lint_code_selected(only, diagnostic.code))
+        .filter(|diagnostic| selected_diagnostic(only, config.exact, diagnostic))
         .cloned()
         .collect::<Vec<_>>();
     Ok(render_diagnostics_with_keys(
@@ -2221,10 +2241,10 @@ fn apply_cst_fixes(
         let mut selected_checks = checked.diagnostics.clone();
         selected_checks.retain(|diagnostic| {
             let revealed = known.as_mut().is_some_and(|known| !take_known_check_diagnostic(known, diagnostic));
-            revealed || lint_code_selected(only, diagnostic.code)
+            revealed || selected_diagnostic(only, config.exact, diagnostic)
         });
         remaining_diagnostics = Some(render_diagnostics_with_keys(&selected_checks, &sources));
-        selected_checks.retain(|diagnostic| lint_code_selected(only, diagnostic.code));
+        selected_checks.retain(|diagnostic| selected_diagnostic(only, config.exact, diagnostic));
         if migrating_syntax {
             return Ok(Some(ValidatedFixedText {
                 text: candidate,
@@ -2250,10 +2270,11 @@ fn apply_cst_fixes(
                 config.line_width,
             )
         };
-        fixes = collect_fix_spans_for_source(&linted.diagnostics, snapshot.source_id);
-        fixes.extend(collect_fix_spans_for_source(
+        fixes = collect_selected_fix_spans_for_source(&linted.diagnostics, snapshot.source_id, config);
+        fixes.extend(collect_selected_fix_spans_for_source(
             &selected_checks,
             snapshot.source_id,
+            config,
         ));
         if fixes.is_empty() {
             return Ok(Some(ValidatedFixedText {
@@ -2294,7 +2315,20 @@ fn collect_fix_spans_for_source(
     collect_fix_spans_filtered(
         diagnostics,
         |_| true,
-        |hint| hint.span.is_some_and(|span| span.source_id == source_id),
+        |_, hint| hint.span.is_some_and(|span| span.source_id == source_id),
+    )
+}
+
+fn collect_selected_fix_spans_for_source(
+    diagnostics: &[Diagnostic],
+    source_id: SourceId,
+    config: &ResolvedLintConfig,
+) -> Vec<(usize, usize, String)> {
+    collect_fix_spans_filtered(
+        diagnostics,
+        |_| true,
+        |diagnostic, hint| hint.span.is_some_and(|span| span.source_id == source_id)
+            && selected_fix_hint(config.lint_options.only.as_deref(), config.exact, diagnostic, hint),
     )
 }
 
@@ -2303,19 +2337,21 @@ fn collect_fix_spans_by_code(
     diagnostics: &[Diagnostic],
     include: impl Fn(&Diagnostic) -> bool,
 ) -> Vec<(usize, usize, String)> {
-    collect_fix_spans_filtered(diagnostics, include, |_| true)
+    collect_fix_spans_filtered(diagnostics, include, |_, _| true)
 }
 
 fn collect_fix_spans_filtered(
     diagnostics: &[Diagnostic],
     include: impl Fn(&Diagnostic) -> bool,
-    include_hint: impl Fn(&xsh::diagnostic::FixHint) -> bool,
+    include_hint: impl Fn(&Diagnostic, &xsh::diagnostic::FixHint) -> bool,
 ) -> Vec<(usize, usize, String)> {
     let mut fixes: Vec<_> = diagnostics
         .iter()
         .filter(|d| include(d))
-        .flat_map(|d| d.fix_hints.iter())
-        .filter(|hint| include_hint(hint))
+        .flat_map(|d| {
+            let include_hint = &include_hint;
+            d.fix_hints.iter().filter(move |hint| include_hint(d, hint))
+        })
         .filter(|h| !h.dangerous)
         .filter_map(|h| {
             let span = h.span?;
@@ -2425,7 +2461,7 @@ fn diagnostic_key(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
 mod tests {
     use crate::xsht::cli::lint::{
         CallableEdgeFactStore, ConfigCache, LintResultKind, LintWorkspace, ResolvedLintConfig,
-        workspace_modules, apply_cst_fixes, collect_fix_spans, discover_lint_files,
+        workspace_modules, apply_cst_fixes, collect_fix_spans, collect_selected_fix_spans_for_source, discover_lint_files,
         lint_config_for_file, lint_one_file_with_fixes, lint_workspace, unapplied_fixes_reason,
     };
     use crate::xsht::cli::timing::StageTimings;
@@ -2445,10 +2481,34 @@ mod tests {
     fn config() -> ResolvedLintConfig {
         ResolvedLintConfig {
             lint_options: LintOptions::default(),
+            exact: false,
             line_width: DEFAULT_LINE_WIDTH,
             module_roots: Vec::<PathBuf>::new(),
             public_api: false,
         }
+    }
+
+    #[test]
+    fn exact_admission_is_per_edit_and_explicit_codes_widen_it() {
+        let id = SourceId::new(0);
+        let span = |start| Span::new(id, start, start + 1);
+        let diagnostic = Diagnostic::error("mixed repair")
+            .with_code(DiagnosticCode::CheckUnresolvedName)
+            .with_fix_hint(FixHint::replacement(span(0), "exact", "x").exact())
+            .with_fix_hint(FixHint::replacement(span(2), "inexact", "y"))
+            .with_fix_hint(FixHint::replacement(span(4), "dangerous", "z").exact().dangerous());
+        let mut config = config();
+        config.exact = true;
+        config.lint_options.only = Some(Vec::new());
+        assert_eq!(
+            collect_selected_fix_spans_for_source(std::slice::from_ref(&diagnostic), id, &config),
+            vec![(0, 1, "x".to_owned())],
+        );
+        config.lint_options.only = Some(vec![DiagnosticCode::CheckUnresolvedName]);
+        assert_eq!(
+            collect_selected_fix_spans_for_source(&[diagnostic], id, &config),
+            vec![(0, 1, "x".to_owned()), (2, 3, "y".to_owned())],
+        );
     }
 
     /// A repaired private clause names exactly its inferred effects, so the

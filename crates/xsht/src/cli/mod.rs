@@ -121,6 +121,7 @@ pub use fmt::format_files;
 pub use grep::grep_scripts;
 pub use highlight::highlight_script;
 pub use lint::{lint_files, lint_files_timed};
+pub(crate) use lint::lint_files_selected_timed;
 pub use refactor::refactor_scripts;
 pub use profile::{ProfileOptions, profile_script};
 pub use syntax_tree::ast_script;

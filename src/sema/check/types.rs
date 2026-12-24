@@ -1802,7 +1802,7 @@ impl Checker {
                 "the rule: `??` binds looser than a comparison, so without parentheses the fallback for this {value} is the comparison's Bool"
             ));
         if let Some(text) = source.get(grouped.range()) {
-            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")));
+            diagnostic = diagnostic.with_edit(source, FixHint::replacement(grouped, "add parentheses", format!("({text})")).exact());
         }
         self.diagnostics.push(diagnostic);
     }
