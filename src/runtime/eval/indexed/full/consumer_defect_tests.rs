@@ -924,21 +924,26 @@ fn a_proc_field_read_after_an_early_exit_needs_an_arm_that_cannot_complete() {
 
 #[test]
 fn a_proc_field_read_in_a_pipeline_stage_needs_every_stage_to_leave_the_record_unchanged() {
-    let program = narrowed_proc_field_program("pipeline-stage-writer.xsh", "proc go(registry: Registry, second: Registry) -> Int {\n\
+    let pipeline = "[1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }";
+    for (name, body) in [
+        ("pipeline-stage-writer.xsh", format!("if registry.watch != null {{ {pipeline} }}")),
+        ("guard-around-loop.xsh", format!("if registry.watch != null {{ for n in [1, 2] {{ {pipeline} }} }}")),
+        ("guard-inside-loop.xsh", format!("for n in [1, 2] {{ if registry.watch != null {{ {pipeline} }} }}")),
+    ] {
+        let program = narrowed_proc_field_program(name, &format!("proc go(registry: Registry, second: Registry) -> Int {{\n\
   var other = second\n\
-  if registry.watch != null {\n\
-    [1, 2] |> map { |i| offers(registry) + i } |> each { |i| other = second }\n\
-  }\n\
+  {body}\n\
   offers(other)\n\
-}\nassert go(shared, shared) == 0\n");
-    let owner = function_index(&program, "go");
-    let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
-    let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
-    let registry = 0;
-    assert_ne!(program.store.extra[slot], registry);
-    let mut forged = program.clone();
-    forged.store.extra[slot] = registry;
-    assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED);
+}}\nassert go(shared, shared) == 0\n"));
+        let owner = function_index(&program, "go");
+        let assignment = instruction_with_tag(&program, owner, FullTag::StmtAssign, 0);
+        let slot = program.store.data[assignment].range().bounds(program.store.extra.len()).unwrap().start;
+        let registry = 0;
+        assert_ne!(program.store.extra[slot], registry);
+        let mut forged = program.clone();
+        forged.store.extra[slot] = registry;
+        assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, NARROWED_READ_REFUSED, "{name}");
+    }
 }
 
 #[test]

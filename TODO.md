@@ -483,15 +483,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** make-it-fast
 - **Effort:** S
 
-### XSH-582 · P3 · The verifier's list-pipeline rule has no test against altered IR
-
-- **Area:** IR verifier
-- **Where:** `src/runtime/eval/indexed/full.rs` (the `ListPipeline` arm of the binding-path preservation check)
-- **Problem:** The arm covers a write in any stage that can run before a read in another, but nothing covers a pipeline inside a loop body, and no test alters the IR to show that the verifier refuses the unsafe form. Found by review of #1147; no wrong result is known.
-- **Recommendation:** Add an altered-IR test for a stage write that follows a cached read, inside and outside a loop. Add the loop-body check if the first fails.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
 
 - **Area:** Modules, lowering
