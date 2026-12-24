@@ -92,6 +92,12 @@ struct AggregateSeedScope {
     open_spread_override: bool,
 }
 
+fn holds_null(ty: &Type) -> bool {
+    let mut found = *ty == Type::Null;
+    ty.for_each_child(|child| found |= holds_null(child));
+    found
+}
+
 fn prepare_record_payloads(
     constraints: &mut crate::sema::constraints::TypeConstraints,
     program: &ArenaProgram,
@@ -561,7 +567,7 @@ impl Checker {
     /// A null establishes no item type, so an item of a local list is compared
     /// with the type that the rest of the body establishes.
     pub(super) fn record_unanchored_list_input_check(&mut self, expected: &Type, actual: &Type, contribution: Span) {
-        if !self.local_inference.collecting || actual.contains_inference() || actual.contains_recovery() { return; }
+        if !self.local_inference.collecting || !holds_null(actual) || actual.contains_inference() || actual.contains_recovery() { return; }
         let Some(owner) = self.local_inference_owner() else { return };
         let Ok(resolved) = self.type_constraints.resolve(expected) else { return };
         let item = match (&resolved, actual) {

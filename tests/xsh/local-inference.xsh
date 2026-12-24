@@ -2023,3 +2023,21 @@ f(2)
 """, status: 0)?
   assert output.stdout == "2\n", output.stdout
 }
+
+# Each read is validated, so the list may hold what the later items do not say.
+test local_empty_list_takes_unchecked_items_beside_known_ones { |ctx|
+  let output = test.expect(ctx, r"""pure total(raw: Any) -> Int {
+  var names = []
+  if let Ok(items) = raw.require(List[Any]) { names += items }
+  names += [name for name in ["ab"]]
+  var count = 0
+  for name in names {
+    guard let text = name.require(Str) else { continue }
+    count += text.count_chars()
+  }
+  count
+}
+print ${total([1])}
+""", status: 0)?
+  assert output.stdout == "2\n", output.stdout
+}
