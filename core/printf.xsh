@@ -302,6 +302,9 @@ pure byte_character(value: Int) -> Result[Bytes] {
 }
 
 pure lossless_text(data: Bytes) -> Result[Str] {
+  # With no replacement character, the whole native decode was lossless.
+  let decoded = data.decode_lossy()
+  return decoded when "\u{fffd}" not in decoded
   var output = ""
   var at = 0
   while at < data.len() {
