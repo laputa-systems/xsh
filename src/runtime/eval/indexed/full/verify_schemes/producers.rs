@@ -6971,6 +6971,12 @@ impl<'a> ProducerProof<'a> {
                 }.into_iter().map(|value| value.map(|value| value.raw() as usize)).collect();
                 self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
             }
+            schema::ExprView::FsList { op, path, stat, ordered, .. } => {
+                let result = FullDecoder::registered_api_operation_return_type(op)?;
+                if !result.matches_expected(&expected) { return Err(IrVerifyError::new("filesystem stream producer disagrees with its result contract")); }
+                let arguments = [Some(path), stat, ordered].into_iter().map(|value| value.map(|value| value.raw() as usize)).collect();
+                self.verify_native_call(&decoder, instruction, op, None, arguments, &result)
+            }
             schema::ExprView::TypedCall { callee, signature, kind, .. } => {
                 let targets = self.call_targets(&decoder, callee.raw() as usize)?.functions;
                 let contract = self.contract_type(signature.id)?;
