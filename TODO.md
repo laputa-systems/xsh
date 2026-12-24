@@ -331,15 +331,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-437 · P3 · A consumer defect test expects a stale rejection message
-
-- **Area:** Runtime verifier tests
-- **Where:** `consumer_defect_tests::named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract` (the former `named_populated_map_source_must_stay_a_map_literal` was replaced in `13f41008b`, PR #196)
-- **Problem:** The failing test was replaced rather than repaired: the replacement forges the parameter contract to `List[Any]` and asserts "ground producer value disagrees with its checked contract", so no forged store now passes function ownership to reach the map-literal rule. The rejection itself is covered; the map-literal rule's own message is still untested.
-- **Recommendation:** Forge the IR so it passes the function-ownership check and reaches the map-literal rule, then assert that rule's message. Do not just update the expected text.
-- **Fix with:** test-audit
-- **Effort:** S
-
 ### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
 
 - **Area:** Tooling, test runner

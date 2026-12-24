@@ -196,6 +196,19 @@ fn named_populated_map_reaches_a_dynamic_map_only_through_a_map_contract() {
 }
 
 #[test]
+fn a_map_literal_without_a_type_of_its_own_needs_a_map_contract() {
+    for argument in ["vars: {[\"k\"]: []}", "{[\"k\"]: []}"] {
+        let source = format!("pure size(vars: Map[Str, List[Any]]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
+        let program = checked_program("untyped-map-literal.xsh", &source);
+        FullVerifier::verify(&program).unwrap();
+        let forged = reissued(&program, function_index(&program, "size"), |callable| {
+            callable.params[0].ty = Type::List(Box::new(Type::Any));
+        });
+        assert_eq!(refusal(&forged), "ground map literal has no map contract", "{argument}");
+    }
+}
+
+#[test]
 fn populated_map_arguments_cannot_forge_key_or_value_types() {
     for argument in ["vars: {[\"k\"]: 1}", "{[\"k\"]: 1}"] {
         let source = format!("pure size(vars: Map[Str, Any]) -> Int {{ vars.len() }}\npure named() -> Int {{ size({argument}) }}\nassert named() == 1\n");
