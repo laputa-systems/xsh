@@ -1651,6 +1651,42 @@ test h_pass { assert true }
     }
 
     #[test]
+    fn only_a_files_own_process_prepares_it() {
+        let root = fixture(&[
+            ("tests/ended.xsh", "let ended = run.capture --text sh -c r\"kill -KILL $PPID\"\ntest never { assert ended.status.ok }\n"),
+            ("tests/marked.xsh", "let setup = run.capture --text sh -c r\"echo ready >> setup.log\"\ntest marked { assert setup.status.ok }\n"),
+            ("tests/peer.xsh", "test peer { assert true }\n"),
+        ]);
+        let output = run(root.path(), true, &["--jobs", "1"]);
+        let (stdout, stderr) = (text(&output.stdout), text(&output.stderr));
+        assert_eq!(output.status.code(), Some(2), "{stdout}{stderr}");
+        assert!(stdout.ends_with("test result: INCOMPLETE. 2 passed; 0 failed; 0 skipped\n"), "{stdout}");
+        assert_eq!(stderr, "xsht: tests/ended.xsh: the test process was ended by SIGKILL (signal 9) without a complete receipt\n");
+        assert_eq!(fs::read_to_string(root.path().join("setup.log")).unwrap(), "ready\n");
+        assert_no_leftovers(root.path());
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_prepared_keeps_its_diagnostic_and_status() {
+        let root = fixture(&[
+            ("tests/peer.xsh", "test peer { assert true }\n"),
+            ("tests/revealed.xsh", "test revealed { let _ = reveal_type(1) }\n"),
+        ]);
+        for (args, status) in [
+            (&["tests/peer.xsh::", "tests/revealed.xsh::"][..], 1),
+            (&["--exact-id", "tests/peer.xsh::peer", "--exact-id", "tests/revealed.xsh::revealed"][..], 2),
+        ] {
+            for isolate in [false, true] {
+                let output = run(root.path(), isolate, args);
+                let printed = text(&output.stdout) + &text(&output.stderr);
+                assert_eq!(output.status.code(), Some(status), "{args:?} {isolate}: {printed}");
+                assert!(printed.contains("`reveal_type` is available only through `xsht check`"), "{args:?} {isolate}: {printed}");
+            }
+        }
+        assert_no_leftovers(root.path());
+    }
+
+    #[test]
     fn isolated_output_and_failure_details_are_whole() {
         let root = fixture(&[("tests/large.xsh", r#"test a_large {
   for _ in range(30000) { print "0123456789012345678901234567890123456789" }

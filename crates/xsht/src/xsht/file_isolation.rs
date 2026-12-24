@@ -8,10 +8,10 @@
 //! it does once the evaluator's descendants are gone.
 
 use super::{
-    CASE_FINISHED, CASE_STARTED, CaseLifecycle, CoverageTrace, RUN_FINISHED, RUN_STARTED,
-    TestCase, TestOptions, TestOutcome, TestOutcomeKind, TestRunEvent, TestTerminal,
+    CASE_FINISHED, CASE_STARTED, CaseLifecycle, CliOutput, CoverageTrace, NativeTestCase, RUN_FINISHED,
+    RUN_STARTED, TestCase, TestOptions, TestOutcome, TestOutcomeKind, TestRunEvent, TestTerminal,
     format_test_duration, json_number, json_string, remove_native_test_directory,
-    test_event_record, test_failure, test_jobs,
+    test_event_record, test_failure, test_input_error, test_jobs,
 };
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
@@ -41,6 +41,8 @@ const FILE: &str = "file";
 const EVALUATOR_STATUS: &str = "evaluator.status";
 /// The running test's own limit in milliseconds, when `test.timeout` set one.
 const LIMIT: &str = "limit";
+/// Why the evaluator could not prepare the worker's test file.
+const PREPARATION: &str = "preparation";
 const DETAIL: &str = "case.detail";
 const STDOUT: &str = "case.stdout";
 const STDERR: &str = "case.stderr";
@@ -118,6 +120,14 @@ pub(super) fn write_outcome(directory: &Path, outcome: &TestOutcome) -> Result<(
         }
     }
     Ok(())
+}
+
+/// Leaves the reason that no test of the worker's file can start for the runner.
+pub(super) fn report_unprepared(directory: &Path, message: &str) -> CliOutput {
+    match fs::write(directory.join(PREPARATION), message) {
+        Ok(()) => CliOutput { status: 2, stdout: Vec::new(), stderr: Vec::new(), trace_text: String::new(), syscall_summary: None },
+        Err(error) => test_input_error(format!("cannot write file worker {PREPARATION}: {error}")),
+    }
 }
 
 /// The worker's test file. A file whose name is not UTF-8 has a test ID that
@@ -448,6 +458,14 @@ impl FileWorker {
         self.directory.as_ref().map(TempDir::path).ok_or_else(|| "missing file worker directory".into())
     }
 
+    /// Why this worker could not prepare its file, with the tests that it
+    /// therefore never started.
+    fn take_unprepared(&mut self) -> Option<(String, BTreeSet<String>)> {
+        let message = take_text(self.directory().ok()?, PREPARATION).ok().filter(|message| !message.is_empty())?;
+        self.explained = true;
+        Some((message, std::mem::take(&mut self.unstarted)))
+    }
+
     fn stop(&mut self) -> Result<(), FileProblem> {
         if self.stop || self.reaped.is_some() { return Ok(()); }
         self.stop = true;
@@ -663,12 +681,12 @@ fn plan_files(cases: Vec<TestCase>) -> Result<VecDeque<Work>, String> {
     let mut invalid = Vec::new();
     for case in cases {
         match case {
-            TestCase::Native(case) => {
-                let slot = *slots.entry(case.file.clone()).or_insert_with(|| {
-                    files.push((case.file, Vec::new()));
+            TestCase::Native(NativeTestCase { id, file, .. }) | TestCase::Listed { id, file } => {
+                let slot = *slots.entry(file.clone()).or_insert_with(|| {
+                    files.push((file, Vec::new()));
                     files.len() - 1
                 });
-                files[slot].1.push(case.id);
+                files[slot].1.push(id);
             }
             TestCase::Invalid { id, message, .. } => invalid.push((files.len(), Work::Invalid { id, message })),
         }
@@ -747,8 +765,17 @@ pub(super) fn run_files(cases: Vec<TestCase>, options: &TestOptions, on_event: &
                         results.record(&worker.file, FileProblem::Runner("file receipt did not reach EOF after its supervisor exited".into()));
                         worker.broken = true;
                     }
-                    if let Some(worker) = current.take() {
+                    if let Some(mut worker) = current.take() {
                         let file = worker.file.clone();
+                        match worker.take_unprepared() {
+                            Some((message, _)) if !options.exact_ids.is_empty() => {
+                                results.record(&file, FileProblem::Runner(format!("invalid selected native test module:\n{message}")));
+                            }
+                            Some((message, ids)) => {
+                                for id in ids.into_iter().rev() { work.push_front(Work::Invalid { id, message: message.clone() }); }
+                            }
+                            None => {}
+                        }
                         let (left, proceed) = worker.finish(status, halted, options, &mut results, on_event);
                         halted |= !proceed;
                         if !left.is_empty() {

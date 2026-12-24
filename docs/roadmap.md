@@ -43,7 +43,7 @@ Open tickets by area:
 | Runtime integrity | XSH-235 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
-| Tooling and formal verification | XSH-443, XSH-149 |
+| Tooling and formal verification | XSH-149 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
 The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and

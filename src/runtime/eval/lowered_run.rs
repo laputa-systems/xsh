@@ -2653,7 +2653,7 @@ pub(super) fn lowered_int_list_arg(
     Ok(ints)
 }
 
-fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
+fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<LoweredValue, RuntimeError>, RuntimeError> {
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
@@ -2675,10 +2675,7 @@ fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<LoweredVa
         let LoweredValue::Int(value) = item else { unreachable!("validated integer list") };
         *value
     });
-    Ok(match bytes_module::from_ints(ints, span) {
-        Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes)),
-        Err(error) => lowered_result_err_value(error),
-    })
+    Ok(bytes_module::from_ints(ints, span).map(LoweredValue::Bytes))
 }
 
 fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -2709,6 +2706,102 @@ fn lowered_bytes_concat(value: &LoweredValue, span: Span) -> Result<Vec<u8>, Run
         }
     }
     Ok(chunks.concat())
+}
+
+/// What a call that only turns numbers, text and bytes into each other gives:
+/// a value, or the language `Result` of one that can refuse its input.
+enum Converted {
+    Value(LoweredValue),
+    Result(Result<LoweredValue, RuntimeError>),
+}
+
+impl Converted {
+    fn into_value(self) -> LoweredValue {
+        match self {
+            Self::Value(value) => value,
+            Self::Result(Ok(value)) => lowered_result_ok(value),
+            Self::Result(Err(error)) => lowered_result_err_value(error),
+        }
+    }
+}
+
+const MAX_CONVERSION_ARGUMENTS: usize = 4;
+
+/// Runs one of the calls `converts_values` names on borrowed arguments.
+fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
+    let int = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(LoweredValue::Int(value))) => Ok(*value),
+        other => lowered_int_arg(other.cloned().flatten(), operation, span),
+    };
+    let text = |index: usize, operation: &str| match values.get(index) {
+        Some(Some(value)) => lowered_str_value(value).ok_or_else(|| {
+            RuntimeError::new("type-error", format!("{operation} expected Str, found {}", value.type_name())).with_span(span)
+        }),
+        _ => Ok(""),
+    };
+    let data = |operation: &str| {
+        let value = values.first().and_then(Option::as_ref).expect("checked value length");
+        lowered_bytes_arg(value, operation, span)
+    };
+    let bytes = |value: Vec<u8>| LoweredValue::Bytes(value.into());
+    let float = |value: f64| LoweredValue::Float(crate::runtime::value::FloatValue::new(value));
+    Ok(match (op, values.len()) {
+        (RuntimeOp::ErrorFailure, 1) => Converted::Value(lowered_runtime_value(
+            error_constructor("validation", text(0, "error.failure")?.to_owned()),
+            span,
+        )?),
+        (RuntimeOp::BytesFromText, 1) => Converted::Value(LoweredValue::Bytes(bytes_module::from_text(text(0, "bytes.from_text")?))),
+        (RuntimeOp::BytesConcat, 1) => {
+            Converted::Value(bytes(lowered_bytes_concat(values[0].as_ref().expect("checked value length"), span)?))
+        }
+        (RuntimeOp::BytesFromInts, 1) => {
+            Converted::Result(lowered_bytes_from_ints(values[0].as_ref().expect("checked value length"), span)?)
+        }
+        (RuntimeOp::BytesPackLe, 2) => Converted::Result(
+            bytes_module::pack_int_le(int(0, "bytes.pack_le")?, int(1, "bytes.pack_le")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesPackBe, 2) => Converted::Result(
+            bytes_module::pack_int_be(int(0, "bytes.pack_be")?, int(1, "bytes.pack_be")?, span).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_le")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_le(data("bytes.unpack_le")?, offset, int(1, "bytes.unpack_le")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesUnpackBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.unpack_be")? } else { 0 };
+            Converted::Result(
+                bytes_module::unpack_int_be(data("bytes.unpack_be")?, offset, int(1, "bytes.unpack_be")?, span).map(LoweredValue::Int),
+            )
+        }
+        (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
+            bytes_module::pack_signed(
+                int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
+            ).map(bytes),
+        ),
+        (RuntimeOp::BytesUnpackSigned, 4) => Converted::Result(
+            bytes_module::unpack_signed(
+                data("bytes.unpack_signed")?, int(1, "bytes.unpack_signed")?, int(2, "bytes.unpack_signed")?,
+                text(3, "bytes.unpack_signed")?, span,
+            ).map(LoweredValue::Int),
+        ),
+        (RuntimeOp::BytesPackFloat, 3) => {
+            let Some(LoweredValue::Float(value)) = &values[0] else {
+                return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
+            };
+            Converted::Result(
+                bytes_module::pack_float(value.0, text(1, "bytes.pack_float")?, text(2, "bytes.pack_float")?, span).map(bytes),
+            )
+        }
+        (RuntimeOp::BytesUnpackFloat, 4) => Converted::Result(
+            bytes_module::unpack_float(
+                data("bytes.unpack_float")?, int(1, "bytes.unpack_float")?, text(2, "bytes.unpack_float")?,
+                text(3, "bytes.unpack_float")?, span,
+            ).map(float),
+        ),
+        _ => return Err(RuntimeError::new("unsupported-call", "unsupported lowered module call").with_span(span)),
+    })
 }
 
 fn lowered_record_arg(
@@ -6944,21 +7037,10 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::BytesFromText if values.len() == 1 => {
-                let value = &values[0];
-                let Some(text) = lowered_str_value(value) else {
-                    return Err(RuntimeError::new(
-                        "type-error",
-                        format!("bytes.from_text expected Str, found {}", value.type_name()),
-                    )
-                    .with_span(span));
-                };
-                LoweredValue::Bytes(bytes_module::from_text(text))
-            }
-            callable; RuntimeOp::BytesFromInts if values.len() == 1 => {
-                let input = values.pop().expect("checked value length");
-                lowered_bytes_from_ints(&input, span)?
-            }
+            callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
+                | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
+                | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
+                | RuntimeOp::ErrorFailure => convert_values(op, &values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
                 let data = lowered_bytes_arg(
@@ -6984,110 +7066,6 @@ impl Evaluator {
                 )?;
                 match bytes_module::repeat_prefix_count(data, pattern, span) {
                     Ok(count) => lowered_result_ok(LoweredValue::Int(count)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesConcat if values.len() == 1 => {
-                let value = values.first().expect("checked value length");
-                LoweredValue::Bytes(lowered_bytes_concat(value, span)?.into())
-            }
-            callable; RuntimeOp::BytesPackLe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_le", span)?;
-                match bytes_module::pack_int_le(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackBe if values.len() == 2 => {
-                let width = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_be", span)?;
-                match bytes_module::pack_int_be(value, width, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackLe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_le", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_le", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_le expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_le(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackBe if values.len() == 2 || values.len() == 3 => {
-                let offset = if values.len() == 3 {
-                    lowered_int_arg(values.pop(), "bytes.unpack_be", span)?
-                } else {
-                    0
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_be", span)?;
-                let data = values.pop().expect("checked value length");
-                let bytes = lowered_bytes_value(&data).ok_or_else(|| {
-                    RuntimeError::new("type-error", "bytes.unpack_be expected Bytes")
-                        .with_span(span)
-                })?;
-                match bytes_module::unpack_int_be(bytes, offset, width, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackSigned if values.len() == 3 => {
-                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_signed", span)?;
-                let width = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
-                let value = lowered_int_arg(values.pop(), "bytes.pack_signed", span)?;
-                match bytes_module::pack_signed(value, width, &endian, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackSigned if values.len() == 4 => {
-                let endian_value = values.pop();
-                let endian = match endian_value.as_ref() {
-                    Some(value) => lowered_str_value(value).ok_or_else(|| {
-                        RuntimeError::new(
-                            "type-error",
-                            format!("bytes.unpack_signed expected Str, found {}", value.type_name()),
-                        )
-                        .with_span(span)
-                    })?,
-                    None => "",
-                };
-                let width = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
-                let offset = lowered_int_arg(values.pop(), "bytes.unpack_signed", span)?;
-                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_signed", span)?;
-                match bytes_module::unpack_signed(data, offset, width, endian, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Int(value)),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesPackFloat if values.len() == 3 => {
-                let endian = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
-                let format = lowered_str_arg_owned(values.pop(), "", "bytes.pack_float", span)?;
-                let Some(LoweredValue::Float(value)) = values.pop() else {
-                    return Err(RuntimeError::new("type-error", "bytes.pack_float expected Float").with_span(span));
-                };
-                match bytes_module::pack_float(value.0, &format, &endian, span) {
-                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
-                    Err(error) => lowered_result_err_value(error),
-                }
-            }
-            callable; RuntimeOp::BytesUnpackFloat if values.len() == 4 => {
-                let data = lowered_bytes_arg(values.first().expect("checked value length"), "bytes.unpack_float", span)?;
-                let offset = lowered_int_arg(values.get(1).cloned(), "bytes.unpack_float", span)?;
-                let format = lowered_str_arg_owned(values.get(2).cloned(), "", "bytes.unpack_float", span)?;
-                let endian = lowered_str_arg_owned(values.get(3).cloned(), "", "bytes.unpack_float", span)?;
-                match bytes_module::unpack_float(data, offset, &format, &endian, span) {
-                    Ok(value) => lowered_result_ok(LoweredValue::Float(crate::runtime::value::FloatValue::new(value))),
                     Err(error) => lowered_result_err_value(error),
                 }
             }
@@ -8023,10 +8001,6 @@ impl Evaluator {
                     lowered_bool_arg_or(values.get(1).cloned(), false, "user.remove", span)?;
                 let name = lowered_str_arg_owned(values.first().cloned(), "", "user.remove", span)?;
                 lowered_runtime_result(user_module::remove(&name, remove_home, span), span)?
-            }
-            callable; RuntimeOp::ErrorFailure if values.len() == 1 => {
-                let message = lowered_str_arg_owned(values.pop(), "", "error.failure", span)?;
-                lowered_runtime_value(error_constructor("validation", message), span)?
             }
             callable; RuntimeOp::UtilsCache if values.len() == 1 || values.len() == 2 => return self.eval_lowered_utils_cache_values(values, span),
             callable; RuntimeOp::LinuxWriteDevice if values.len() == 2 => return self.eval_lowered_linux_write_device_values(values, span),

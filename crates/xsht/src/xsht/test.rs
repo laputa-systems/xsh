@@ -509,7 +509,7 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
     } else {
         config.test_roots.iter().map(PathBuf::from).collect()
     };
-    match discover_native_tests(&test_roots, &configs, &selection, options.progress) {
+    match discover_native_tests(&test_roots, &configs, &selection, options.progress, !options.isolate_files) {
         Ok(native) => cases.extend(native),
         Err(NativeTestDiscoveryError::Cancelled) => {
             return native_cancellation_output()
@@ -546,6 +546,9 @@ pub(crate) fn test_scripts(mut options: TestOptions) -> CliOutput {
 
     if !options.exact_ids.is_empty() {
         if let Some(TestCase::Invalid { id, message, .. }) = cases.iter().find(|case| matches!(case, TestCase::Invalid { .. })) {
+            if let Some(directory) = &options.worker_directory {
+                return file_isolation::report_unprepared(directory, message);
+            }
             return test_input_error(format!("invalid selected native test module {id}:\n{message}"));
         }
         let available = cases.iter().map(TestCase::id).collect::<BTreeSet<_>>();
@@ -1093,6 +1096,8 @@ impl ParallelTestQueue {
 
 enum TestCase {
     Native(NativeTestCase),
+    /// A checked test whose file only its own process prepares.
+    Listed { id: String, file: String },
     Invalid { id: String, file: String, message: String },
 }
 
@@ -1100,20 +1105,20 @@ impl TestCase {
     fn id(&self) -> &str {
         match self {
             Self::Native(case) => &case.id,
-            Self::Invalid { id, .. } => id,
+            Self::Listed { id, .. } | Self::Invalid { id, .. } => id,
         }
     }
 
     fn file(&self) -> &str {
         match self {
             Self::Native(case) => &case.file,
-            Self::Invalid { file, .. } => file,
+            Self::Listed { file, .. } | Self::Invalid { file, .. } => file,
         }
     }
 
     fn answers_exact_filter(&self, filter: &str) -> bool {
         match self {
-            Self::Native(case) => case.id == filter,
+            Self::Native(NativeTestCase { id, .. }) | Self::Listed { id, .. } => id == filter,
             Self::Invalid { id, .. } => id_is_in_file(filter, id),
         }
     }
@@ -1371,6 +1376,7 @@ fn discover_native_tests(
     configs: &ConfigCache,
     selection: &NativeTestSelection<'_>,
     progress: bool,
+    prepare: bool,
 ) -> Result<Vec<TestCase>, NativeTestDiscoveryError> {
     if progress {
         write_test_error("xsht: finding native test files\n");
@@ -1500,6 +1506,7 @@ fn discover_native_tests(
                         entry,
                         &files[file_index],
                         selection,
+                        prepare,
                     );
                     if report_tx.send((file_index, cases)).is_err() {
                         break;
@@ -1550,6 +1557,7 @@ fn discover_native_test_entry(
     entry: &xsh::frontend::load::LoadedArenaEntry,
     file: &NativeTestFile,
     selection: &NativeTestSelection<'_>,
+    prepare: bool,
 ) -> Vec<TestCase> {
     let file_name = file.path.to_string_lossy().into_owned();
     let program = workspace.program.as_ref();
@@ -1634,6 +1642,15 @@ fn discover_native_test_entry(
     if matching_tests.is_empty() {
         return cases;
     }
+    if !prepare {
+        return matching_tests.into_iter().map(|(id, _, def_id)| {
+            let file = file_name.clone();
+            match native_test_signature_uses_ctx(program, def_id) {
+                Ok(_) => TestCase::Listed { id, file },
+                Err(message) => TestCase::Invalid { id, file, message },
+            }
+        }).collect();
+    }
 
     let prepared = match Evaluator::new_with_shared_sources(
         Vec::new(),
@@ -1700,6 +1717,7 @@ fn run_test_case(
         TestCase::Native(case) => {
             run_native_test_with_timeout(case, index, run_id, options, route_witness, stopped)
         }
+        TestCase::Listed { .. } => unreachable!("a listed test runs in the process of its file"),
         TestCase::Invalid { message, .. } => TestOutcome {
             kind: TestOutcomeKind::Failed(message),
             duration: Duration::ZERO,
@@ -3275,7 +3293,7 @@ mod tests {
         let mut options = runner_options();
         options.exact_ids = vec![format!("{}::one", first.display()), format!("{}::two", first.display()), format!("{}::three", second.display())];
         let selection = super::NativeTestSelection::new(&options).unwrap();
-        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false).unwrap_or_else(|_| panic!("selected native discovery failed"));
+        let cases = super::discover_native_tests(&[root.path().to_owned()], &super::ConfigCache::default(), &selection, false, true).unwrap_or_else(|_| panic!("selected native discovery failed"));
         assert_eq!(cases.len(), 3);
         let mut modules = std::collections::BTreeMap::<String, std::sync::Arc<xsh::execution::evaluator::PreparedTestProgram>>::new();
         for case in cases {

@@ -222,24 +222,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
-
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
-- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
-- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
-- **Fix with:** none
-- **Effort:** L
-
-### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
-
-- **Area:** Runtime qualification
-- **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
-- **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
-- **Recommendation:** Re-run the original same-executable verification-profile mixed runtime gate with interleaved parallel and isolated controls on the relevant quiet host, keeping both bounds. A fefd5975 release diagnostic found one serial plus CPU ratio of 66.56× with identical allocation ratios; pinned follow-up max 18.74×. Neither the release diagnostic nor the earlier serial pass establishes the original parallel-only cause.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -259,12 +241,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** L
 
-### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost five times a `byte_at`
+### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost over four times a `byte_at`
 
 - **Area:** Runtime, performance
 - **Where:** module calls such as `bytes.unpack_signed`; `prove_inline_expr` in `src/runtime/eval/indexed/full/fast_expr_sites.rs` and the module-call arm of `eval_inline_tree`
-- **Problem:** `total += bytes.unpack_signed(data, i * 4, 4, "little")?` costs 6,204 instructions, down from 16,889, against 1,151 for `data.byte_at(i)`; in a comprehension it costs 10,750. What is left is the generic native argument list and the `Result`. Making a one-byte value has the same cost: over 200,000 iterations a bare loop takes 0.15 s, with `data[index..index + 1].len()` 1.45 s, with `bytes.from_text("A").len()` 2.5 s, and with `(bytes.from_ints([65]) ?? b"").len()` 3.1 s.
-- **Recommendation:** Give the conversions and constructors a typed entry that skips the generic argument list, and add a benchmark row for a per-byte loop. A bulk conversion is new API and needs the owner.
+- **Problem:** The conversions and constructors now take their arguments without the generic native argument list, and `?` on one takes the value without a boxed `Ok`; the `bytes` pair in `dev/performance/abstraction.xsh` tracks a per-byte loop. Measured on verification builds (`instructions:u` per loop step, 820 of them the loop): `data.byte_at(1) ?? 0` 912, `bytes.unpack_signed(data, 0, 4, "little")?` 4,216 (was 4,754), `bytes.from_text(word).len()` 4,654 (4,764), `(bytes.from_ints([n]) ?? b"").len()` 7,248 (7,371), `data.slice(1, 2).len()` 3,869 (unchanged). What is left in the conversion is spread over decoding the call's row and argument list (about a fifth), evaluating each operand, and the row and range loop; no single part exceeds 12%. In a `match` arm or a comprehension the call still runs on frames and gains nothing.
+- **Recommendation:** The rest is the general cost of a call row, which XSH-558 owns. A loop that needs less wants a bulk conversion such as a list of integers from a `Bytes` value; that is new API and needs the owner.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
