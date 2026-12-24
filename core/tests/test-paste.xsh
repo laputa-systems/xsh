@@ -65,6 +65,10 @@ test test_paste_delimiter_character_width_follows_locale_precedence { |ctx|
     {all: "", ctype: "POSIX", lang: "C.UTF-8", single_byte: true},
     {all: "", ctype: "", lang: "C", single_byte: true},
     {all: "", ctype: "", lang: "", single_byte: true},
+    {all: "en_US", ctype: "C.UTF-8", lang: "C.UTF-8", single_byte: true},
+    {all: "", ctype: "fr_FR", lang: "C.UTF-8", single_byte: true},
+    {all: "", ctype: "", lang: "de_DE", single_byte: true},
+    {all: "en_US.utf8", ctype: "en_US", lang: "en_US", single_byte: false},
     {all: "C.UTF-8", ctype: "C", lang: "C", single_byte: false},
     {all: "", ctype: "", lang: "C.UTF-8", single_byte: false},
   ] {
