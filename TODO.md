@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 624
+Next: 625
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -798,7 +798,7 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** architect
 - **Effort:** M
 
-### XSH-623 · P3 · A forged value loop with a bare `break` passes the ground verifier
+### XSH-624 · P3 · A forged value loop with a bare `break` passes the ground verifier
 
 - **Area:** Runtime, verifier
 - **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
