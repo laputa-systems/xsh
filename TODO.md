@@ -114,7 +114,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker
 - **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
-- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result. The module is below.
+- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
 - **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
 - **Fix with:** root-cause
 - **Effort:** M
@@ -436,6 +436,7 @@ export pure optional_text(entry, key)  {
 - **Recommendation:** #962 now publishes the complete PID readiness record atomically and waits for process-group verification. The named hosted test and 20 local exact copies passed; the delayed-empty-marker control changed from 0/3 to 3/3. Repeat on the original Threadripper host to establish whether its natural failure is resolved. Do not relax the cleanup assertion.
 - **Fix with:** root-cause
 - **Effort:** S
+
 ### XSH-555 · P3 · The aarch64 Linux release dies with SIGILL on CPUs below Neoverse N2
 
 - **Area:** Release targets
@@ -542,15 +543,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** L
 
-### XSH-610 · P3 · Three argument types are refused when an unannotated function is called
-
-- **Area:** Verifier, inference
-- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, generic call arguments
-- **Problem:** The call is accepted and the loader refuses it. The annotated function loads.
-- **Recommendation:** Give a built list, a narrowed refined value and an optional record field the contract the checker recorded for the argument. Keep a forged-IR test beside each fix so the verifier does not get weaker.
-- **Fix with:** root-cause
-- **Effort:** M
-
 Refused with `guard local substitution has no independently checked input evidence`:
 
 ```xsh
@@ -606,12 +598,12 @@ pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
 print "x"
 ```
 
-### XSH-611 · P3 · Six programs load at the top level and not in a top-level `if`
+### XSH-610 · P3 · Three argument types are refused when an unannotated function is called
 
-- **Area:** Verifier, lowering
-- **Where:** Driver-step bindings in `src/runtime/eval/lower.rs` and `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** A `let` inside a block of the entry file takes another path than a global or a proc local. The first four also load as the body of a proc. In a proc the fifth asks for an annotation and the sixth is refused the same way.
-- **Recommendation:** Resolve a block-local driver binding to its initializer as a proc local is resolved. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Area:** Verifier, inference
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, generic call arguments
+- **Problem:** The call is accepted and the loader refuses it. The annotated function loads.
+- **Recommendation:** Give a built list, a narrowed refined value and an optional record field the contract the checker recorded for the argument. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -643,12 +635,12 @@ if true {
 }
 ```
 
-### XSH-612 · P3 · Three calls through a stored function are refused at load
+### XSH-611 · P3 · Six programs load at the top level and not in a top-level `if`
 
-- **Area:** Verifier, checker
-- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
-- **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
-- **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Area:** Verifier, lowering
+- **Where:** Driver-step bindings in `src/runtime/eval/lower.rs` and `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** A `let` inside a block of the entry file takes another path than a global or a proc local. The first four also load as the body of a proc. In a proc the fifth asks for an annotation and the sixth is refused the same way.
+- **Recommendation:** Resolve a block-local driver binding to its initializer as a proc local is resolved. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -715,14 +707,14 @@ if true {
 }
 ```
 
-### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
+### XSH-612 · P3 · Three calls through a stored function are refused at load
 
-- **Area:** Standard library, tests
-- **Where:** `tests/xsh/stdlib/fs_prims.xsh`; `fs.set_times` with `mtime_now` and `atime_now`
-- **Problem:** The test failed in 3 of 25 and 2 of 25 runs on macOS. It sets one timestamp to now and expects the other to keep its value of 1 s. The failing assertion and the cause are not recorded.
-- **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
+- **Area:** Verifier, checker
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
+- **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
+- **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
-- **Effort:** S
+- **Effort:** M
 
 Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
 
@@ -754,6 +746,15 @@ let start = main
 let names = ["a"]
 start(@names)
 ```
+
+### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
+
+- **Area:** Standard library, tests
+- **Where:** `tests/xsh/stdlib/fs_prims.xsh`; `fs.set_times` with `mtime_now` and `atime_now`
+- **Problem:** The test failed in 3 of 25 and 2 of 25 runs on macOS. It sets one timestamp to now and expects the other to keep its value of 1 s. The failing assertion and the cause are not recorded.
+- **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
@@ -986,6 +987,15 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
+- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
+- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
+- **Fix with:** none
+- **Effort:** L
+
 ```
   let calls = args[0] as Int
   var seen = 0
@@ -997,15 +1007,6 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
   }
   print f"seen={seen}"
   ```
-
-### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
-
-- **Area:** stdlib, Linux host boundary
-- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
-- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
-- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
-- **Fix with:** none
-- **Effort:** L
 
 ### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
 
@@ -1078,4 +1079,3 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
 - **Fix with:** design
 - **Effort:** S
-
