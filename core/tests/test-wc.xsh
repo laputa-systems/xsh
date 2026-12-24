@@ -119,6 +119,15 @@ test test_wc_words_follow_unicode_white_space_unless_posix { |ctx|
   assert strict.stdout == "1\n"
 }
 
+test test_wc_display_width_fast_path_respects_known_tables { |ctx|
+  assert wc_text(ctx, ["-L"], bytes.from_text("عَرَبِيّ"))? == "4\n"
+  assert wc_text(ctx, ["-L"], bytes.from_text("श़"))? == "1\n"
+  assert wc_text(ctx, ["-L"], bytes.from_text("a\u{1ab0}b"))? == "2\n"
+  assert wc_text(ctx, ["-L"], bytes.from_text("a\u{1dc0}b"))? == "2\n"
+  assert wc_text(ctx, ["-L"], bytes.from_text("a⌚b"))? == "4\n"
+  assert wc_text(ctx, ["-L"], bytes.from_text("a⌚\tb"))? == "9\n"
+}
+
 test test_wc_max_line_length_is_display_width { |ctx|
   assert wc_text(ctx, ["-L"], b"\n123456")? == "6\n"
   assert wc_text(ctx, ["-L"], b"a\tb\n")? == "9\n", "a tab advances to the next multiple of 8"
