@@ -18,9 +18,9 @@ effect handlers, generational references and a query-based compiler. Approved, i
    they take 0.7% of test time.
 3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
    rewriting real Stuff tests with them saved too little.
-4. **Trailing blocks on paper first.** Done and [rejected for cleanup, transactions and
-   polling](rfc/trailing-blocks.md): three real programs got no shorter with them. Not decided
-   for libraries designed around blocks; lab studies that on paper.
+4. **Trailing blocks on paper first.** Done and [rejected](rfc/trailing-blocks.md), for cleanup,
+   transactions and polling and for libraries that describe something: five real programs got
+   little or no shorter with them.
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
