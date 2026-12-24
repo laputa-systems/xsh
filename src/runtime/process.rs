@@ -5842,8 +5842,7 @@ mod tests {
     #[test]
     #[cfg(all(target_os = "linux", feature = "allocator-bun"))]
     fn a_thread_that_waits_for_its_worker_gives_back_its_free_memory() {
-        // SAFETY: sysconf takes no pointers.
-        let page_size = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).expect("a page size");
+        let page_size = rustix::param::page_size();
         let count_resident = |pages: &[usize]| {
             pages.iter().filter(|&&page| {
                 let mut state = 0u8;
