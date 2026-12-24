@@ -546,6 +546,27 @@ test test_cp_force_backup_same_named_source { |ctx|
   assert fs.stat(source)?.ino != fs.stat(fp"{source}~")?.ino
 }
 
+test test_cp_preserve_ignores_an_owner_only_root_may_set { |ctx|
+  if applet.current_euid() == 0 { test.skip("root may set any owner"); return }
+  let shared = fs.stat(p"/tmp", follow_symlinks: true)?
+  if shared.uid == applet.current_euid() { test.skip("/tmp belongs to this user"); return }
+  let root = test.temp_dir(ctx, name: "cp-foreign-owner")?
+  let copied = fp"{root}/copied"
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- --preserve=mode,ownership -r --no-dereference /etc/passwd $copied
+  let source = fs.stat(p"/etc/passwd")?
+  let meta = fs.stat(copied)?
+  assert meta.uid == applet.current_euid()
+  assert meta.mode.bit_and(0o7777) == source.mode.bit_and(0o777)
+  let parents = fp"{root}/parents"
+  parents.mkdir()
+  let file = fp"{root}/file"
+  file.write("contents")
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cp.xsh" -- -p --parents $file $parents
+  assert fp"{parents}/{file.display().byte_slice(1)}".read_text()? == "contents"
+  let top = file.display().split("/")[1]
+  assert fs.stat(fp"{parents}/{top}")?.mode.bit_and(0o7000) == 0
+}
+
 test test_cp_parents_preserves_new_parent_modes { |ctx|
   let root = test.temp_dir(ctx, name: "cp-parents")?
   let source = fp"{root}/source"

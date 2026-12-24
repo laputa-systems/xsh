@@ -327,6 +327,18 @@ export pure errno(failure: Error) -> Int {
   rest.byte_slice(0, close).parse_int() ?? 0
 }
 
+## Give a copy the owner and group of its source. Outside root the kernel may
+## refuse, which GNU `cp` and `mv` ignore after trying the group alone; the
+## result is then false, and the caller must not set the special mode bits.
+export proc copy_owner(target: Path, uid: Int, gid: Int, follow_symlinks = true) [fs, process, error] -> Result[Bool, Error] {
+  if let Err(failure) = fs.set_owner(target, uid:, gid:, follow_symlinks:) {
+    return Err(failure) when applet.current_euid() == 0 or (failure.errno ?? 0) not in [1, 22]
+    let _ = try { fs.set_owner(target, gid:, follow_symlinks:)? }
+    return Ok(false)
+  }
+  Ok(true)
+}
+
 ## The `strerror` text of a failed host operation (`No such file or
 ## directory`) without the path prefix and `(os error N)` suffix. Other errors
 ## return their message unchanged. Normalize native libc spellings to the

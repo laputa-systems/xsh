@@ -109,9 +109,7 @@ proc preserve_attributes(source: Path, target: Path, opts: Options, follow: Bool
 # Use metadata captured before copying reads a file or walks a directory.
 proc preserve(source: Path, target: Path, opts: Options, follow: Bool, source_meta: FsStat, created = false) {
   let target_link = source_meta.kind == "symlink" or opts.symlink
-  if opts.owner {
-    fs.set_owner(target, uid: source_meta.uid, gid: source_meta.gid, follow_symlinks: ! target_link)
-  }
+  let owned = ! opts.owner or gnu.copy_owner(target, source_meta.uid, source_meta.gid, follow_symlinks: ! target_link)?
   if ! target_link and (opts.xattr != "none" or opts.context != "none") {
     let target_mode = fs.stat(target)?.mode.bit_and(0o7777)
     if target_mode.bit_and(0o200) == 0 {
@@ -126,7 +124,7 @@ proc preserve(source: Path, target: Path, opts: Options, follow: Bool, source_me
     preserve_attributes(source, target, opts, follow, target_link)
   }
   if opts.mode and ! target_link {
-    target.chmod(source_meta.mode.bit_and(0o7777))
+    target.chmod(source_meta.mode.bit_and(if owned { 0o7777 } else { 0o777 }))
   } else if opts.owner and created and ! target_link {
     let mask = if source_meta.kind == "dir" { 0o1777 } else { 0o777 }
     let defaults = if source_meta.kind == "dir" { 0o777 } else { 0o666 }

@@ -53,7 +53,7 @@ pure same_entry_display(value: Path, destination = false) -> Str {
 
 proc preserve_move_metadata(source: Path, target: Path, metadata: MoveMetadata) {
   let follow = metadata.kind != "symlink"
-  fs.set_owner(target, uid: metadata.uid, gid: metadata.gid, follow_symlinks: follow)
+  let owned = gnu.copy_owner(target, metadata.uid, metadata.gid, follow_symlinks: follow)?
   let names = fs.xattr_list(source, follow_symlinks: follow) ?? { |failure|
     if failure.errno == 95 { [] } else { return Err(failure) }
   }
@@ -61,7 +61,7 @@ proc preserve_move_metadata(source: Path, target: Path, metadata: MoveMetadata) 
     let value = fs.xattr_get(source, name, follow_symlinks: follow)?
     fs.xattr_set(target, name, value, follow_symlinks: follow)
   }
-  if follow { target.chmod(metadata.mode.bit_and(0o7777)) }
+  if follow { target.chmod(metadata.mode.bit_and(if owned { 0o7777 } else { 0o777 })) }
   fs.set_times(target, atime_ns: metadata.atime_ns, mtime_ns: metadata.mtime_ns,
     follow_symlinks: follow)
 }
