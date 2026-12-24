@@ -39,7 +39,7 @@ Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first
 
 | Area | Tickets |
 | --- | --- |
-| Runtime integrity | XSH-273, XSH-235 |
+| Runtime integrity | XSH-273 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
 | Tooling and formal verification | XSH-443, XSH-149 |
@@ -144,7 +144,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (proof reuse for module and unit images), XSH-234 (coverage routes), XSH-235,
+- **Tickets.** XSH-483 (proof reuse for module and unit images), XSH-234 (coverage routes),
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow

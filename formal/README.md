@@ -121,6 +121,25 @@ After changing either model, regenerate the corpus:
 ```sh
 LEAN_PATH="$PWD/.work/formal-build/lib/lean" lean --run formal/scripts/EffectSolverCases.lean > formal/corpora/EffectSolverCases.txt
 ```
+
+## Payload stores
+
+[`Xsh/IR/PayloadStore.lean`](Xsh/IR/PayloadStore.lean) states which store an
+unchecked read of a verified program indexes: the store of the payload being
+read, whatever execution reads it, with a proof flag that only a verified
+store gives. `execution_store_rule_is_unsound` shows the read outside a table
+that the execution's own store would allow. A raw id carries no store, so
+`named_rows_open_in_their_store` asks the caller for an execution of the store
+that named it; the model shows why, and no Rust test covers every caller.
+
+[`scripts/PayloadStoreCases.lean`](scripts/PayloadStoreCases.lean) writes
+[`corpora/PayloadStoreCases.txt`](corpora/PayloadStoreCases.txt), all 168
+opens and reads over a long and a short store.
+`production_matches_lean_payload_store` replays them on two compiled programs
+through `instruction_id`, `pattern`, `block_id` and the instruction decoders,
+and checks that each read the model calls undefined, which it cannot run, is
+outside the table.
+
 ## Runtime codes
 
 [`Xsh/Runtime/Codes.lean`](Xsh/Runtime/Codes.lean) holds the codes that a

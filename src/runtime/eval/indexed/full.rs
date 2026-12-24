@@ -8225,6 +8225,7 @@ pub(in crate::runtime::eval) struct FullPayload<'a> {
 }
 
 impl<'a> FullPayload<'a> {
+    #[cfg(test)]
     #[inline(always)]
     fn check_store(&self, execution: &FullExecution<'_>) -> Result<(), IrVerifyError> {
         if std::ptr::eq(self.store, execution.store()) {
@@ -64358,6 +64359,9 @@ mod consumer_defect_tests;
 
 #[cfg(test)]
 mod arith_route_tests;
+
+#[cfg(test)]
+mod payload_store_conformance;
 
 #[cfg(test)]
 mod namespace_error_body_tests {
