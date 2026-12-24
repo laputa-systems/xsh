@@ -3468,6 +3468,12 @@ export pure check(payload) -> Result[Int, Failure] {
     );
 
     fn converge_with_and_without_transfer_closure(source: &str) -> [usize; 2] {
+        let (passes, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        passes
+    }
+
+    fn converge_and_compare_transfer_closure(source: &str) -> ([usize; 2], Vec<crate::diagnostic::Diagnostic>) {
         let parsed = Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed.arena.symbol_owner().with_current(|| {
@@ -3494,14 +3500,29 @@ export pure check(payload) -> Result[Int, Failure] {
             };
             let (replayed_passes, replayed) = converge(false);
             let (closed_passes, closed) = converge(true);
-            assert!(replayed.diagnostics.is_empty(), "{source}: {:?}", replayed.diagnostics);
             assert_eq!(closed.diagnostics, replayed.diagnostics);
             assert_eq!(closed.effect_summaries, replayed.effect_summaries);
             assert_eq!(closed.stream_origin_outputs, replayed.stream_origin_outputs);
             assert_eq!(closed.stream_expr_origins, replayed.stream_expr_origins);
             assert_eq!(closed.stream_stmt_origins, replayed.stream_stmt_origins);
-            [replayed_passes, closed_passes]
+            ([replayed_passes, closed_passes], replayed.diagnostics)
         })
+    }
+
+    #[test]
+    fn a_call_checked_before_its_callee_settles_leaves_no_opaque_origin_in_an_unknown_return() {
+        let source = concat!(
+            "pure text(entry, key) {\n",
+            "  return Err(error.failure(\"x\")) when key == \"\"\n",
+            "  entry.get(key)?.require(Str)?\n",
+            "}\n",
+            "pure optional_text(entry, key) {\n",
+            "  return Ok(text(entry, key)?) when key == \"\"\n",
+            "  Ok(\"\")\n",
+            "}\n",
+        );
+        let (_, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic.code.is_some()) && !diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]
