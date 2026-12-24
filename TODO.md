@@ -421,6 +421,15 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
+### XSH-605 · P3 · `xsht lint --fix --only exact` skips exact edits of codes that can also be inexact
+
+- **Area:** Tooling, agents
+- **Where:** `EXACT_REPAIRS` in `crates/xsht/src/app.rs`, `DiagnosticCode::exact`, and the exact edits in `src/sema/check`
+- **Problem:** The `exact` profile selects whole codes, so an error with one exact edit is left out when its code also covers errors without one. `let s: Shape = Shape.Dot` reports `check.unresolved-name` with the edit that writes `Dot`; `--fix --only exact` changes nothing and exits 0.
+- **Recommendation:** Mark the edit as exact and not the code, and let the profile apply every edit so marked. Keep style rules out of it. Measure it with the agent mistake corpus.
+- **Fix with:** design
+- **Effort:** M
+
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
 
 - **Area:** Verifier, inference
