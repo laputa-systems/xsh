@@ -65,9 +65,10 @@ form reports `parse.repeat-statement`.
 Builtin type and constructor names:
 
 ```text
-Any Bool Bytes Command Digest Duration Err Error Float Int List Map Module Null
-Ok Path ProcessError ProcessHandle Proc Pure Record Regex Result Status Str
-Stream UInt Union Unit
+Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsLock FsRoot
+FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path ProcessError
+ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb SshSession Status
+Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -82,7 +83,12 @@ function even where `error` is bound.
 A type or `error` declaration may not take the name of a builtin error
 family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
 takes precedence wherever the name resolves, so the declaration could never
-be named.
+be named. The builtin names in section 2.3 are reserved the same way, except
+`List`, `Stream`, `Union`, `Ok` and `Err`.
+
+A `type` declaration may take the name of a library record such as `User`, and
+replaces it in that file or module (`tests/xsh/checker-boundaries.xsh`); an
+`error` declaration or an enum constructor may not.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
@@ -1349,8 +1355,8 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
   share record environment-name and NUL validation. It is not a block literal and runs only when
-  passed to `spawn`, `process.run`, or `process.spawn`. `FsRoot.command`
-  builds a plan whose executable is an open file beneath a root.
+  passed to `spawn`, `process.run`, `process.capture`, or `process.spawn`. `FsRoot.command`
+  builds a plan whose executable is an open file beneath a root; `process.capture` refuses it.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; `xsht api method:FsRoot` lists its
   methods.
@@ -4826,6 +4832,13 @@ as `Int` and `Bool`. When the executable is `argv[0]`, the vector alone is
 the command (`run @argv`, 11.1); `command_argv` is for an executable that
 intentionally differs from it. `process.run(plan)` returns `Ok(Status)` for any
 completed process and `Err` for setup, timeout, or cancellation failures.
+`process.capture(plan, max_output:, address_space:)` runs a plan the same way and
+returns `{status, stdout, stderr}` with the output as `Bytes`. `max_output`
+bounds each stream in bytes, 16 MiB by default. A stream over it kills the
+child's process group, reaps the child and fails with `CaptureLimit`; a
+descendant that left the group is not killed. `address_space` sets the child's
+`RLIMIT_AS` in bytes, never above the inherited hard bound. The limit holds for
+each process on its own. It requires Linux; elsewhere a value fails before launch.
 Pipelines, captures, propagation, and redirection syntax are not plan inputs;
 use the `stdin`, `stdout`, and `stderr` arguments for redirections. `same_group` applies to `spawn`: the
 child stays in the caller's process group instead of leading its own, so

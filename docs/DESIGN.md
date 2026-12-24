@@ -172,6 +172,12 @@ A process number is not stable ownership. Atomic visibility is not crash
 durability. Specify and test the actual boundary rather than borrowing a stronger
 claim from the language's surface.
 
+A default should mean what the host's own tools mean by the name. `Path.exists`
+follows links as `test -e` does, and one argument asks about the entry itself. A
+rooted check still reports a link its root refuses to follow as an error, because
+a refusal is information and not absence. One record shape describes every
+`NetResponse`, with `truncated` in it; a second type for cut bodies was rejected.
+
 Keep pure policy and narrow host operations separable so deterministic fixtures,
 failure injection and reduced replays can explain a real failure. Pair these with
 actual OS/VM tests for partial writes, filesystem races, process identity,

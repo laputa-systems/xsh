@@ -595,7 +595,8 @@ impl<T: ImageCodec> ImageCodec for Arc<[T]> {
     }
 
     fn take(input: &mut ImageReader<'_>) -> ImageResult<Self> {
-        Ok(Vec::<T>::take(input)?.into())
+        let items = Vec::<T>::take(input)?;
+        Ok(if items.is_empty() { Self::default() } else { items.into() })
     }
 }
 
