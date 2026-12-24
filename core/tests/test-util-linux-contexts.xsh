@@ -9,7 +9,7 @@ type IdentityReady = {pid: Int, inode: Int, uid: Int, status: IdentityStatus}
 test test_util_linux_context_outside_holder_is_invisible_to_private_lock_listing { |ctx|
   let s = uu.scene(ctx)?
   let holder = contexts.outside_holder()?
-  let inside = ul.start_keeper(s, fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py",
+  let inside = ul.start_helper(s, "lock-keeper",
     ["hold", "flock-ex", uu.at(s, "inside-holder").display(), "none"])?
   defer ul.stop_keeper(inside)
   let ready = json.decode(inside.ready)?
@@ -158,13 +158,12 @@ test test_util_linux_context_second_uid_ipc_creator_and_observer { |ctx|
 test test_util_linux_context_terminal_lock_path_truncation { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
-  let script = fp"{ctx.core_dir}/tests/fixtures/util-linux/locks/keeper.py"
   let requests = [
     ["hold", "flock-ex", uu.at(s, "long-lock-path-with-tab\tand-a-control-\x1b-character").display(), "none"],
     ["hold-bytes", "flock-ex", s.root.display(), "6c6f6e672d6e6f6e757466382dff2d6c6f636b2d70617468", "none"],
   ]
   for request in requests {
-    let keeper = ul.start_keeper(s, script, request)?
+    let keeper = ul.start_helper(s, "lock-keeper", request)?
     defer ul.stop_keeper(keeper)
     let pid = json.get(json.decode(keeper.ready)?, ["pid"])?.require(Int)?
     let selected = [p"--pid", fp"{pid}", p"--output", p"PID,PATH"]

@@ -59,10 +59,23 @@ export proc finish_keeper(keeper: Keeper) [fs, process, error] -> Result[Unit, E
   }
 }
 
-## Starts a test-only keeper and returns after its first complete ready record.
+## The compiled program that holds locks, IPC objects and traced processes for tests.
+export pure test_helper(s: uu.Scene) -> Path { fp"{s.ctx.xsh_bin.parent()}/xsh-test-helper" }
+
+## Starts a test-only keeper script and returns after its first complete ready record.
 ## An XSH script runs under the test's xsh, any other script under python3;
 ## a launcher, such as a setpriv command, runs that interpreter.
 export proc start_keeper(s: uu.Scene, script: Path, args: List[Str], launcher: List[Path] = []) [fs, process, env, net, time, error] -> Result[Keeper, Error] {
+  let interpreter = if script.display().ends_with(".xsh") { s.ctx.xsh_bin } else { p"/usr/bin/python3" }
+  start_keeper_command(s, [@launcher, interpreter, script, @[fp"{word}" for word in args]])
+}
+
+## Starts a keeper mode of the compiled test helper under the same protocol.
+export proc start_helper(s: uu.Scene, mode: Str, args: List[Str], launcher: List[Path] = []) [fs, process, env, net, time, error] -> Result[Keeper, Error] {
+  start_keeper_command(s, [@launcher, test_helper(s), @[fp"{word}" for word in [mode, @args]]])
+}
+
+proc start_keeper_command(s: uu.Scene, words: List[Path]) [fs, process, env, net, time, error] -> Result[Keeper, Error] {
   require_private_namespace()
   let root = test.temp_dir(s.ctx, name: "util-linux-keeper")?
   let input = fp"{root}/input"
@@ -76,8 +89,6 @@ export proc start_keeper(s: uu.Scene, script: Path, args: List[Str], launcher: L
   let output_fd = unix.open_fd(output, nonblock: true)?
   var output_open = true
   defer { if output_open { unix.close_fd(output_fd) } }
-  let interpreter = if script.display().ends_with(".xsh") { s.ctx.xsh_bin } else { p"/usr/bin/python3" }
-  let words = [@launcher, interpreter, script, @[fp"{word}" for word in args]]
   let plan = process.command_argv(words[0], words, s.root,
     {PYTHONDONTWRITEBYTECODE: "1", LC_ALL: "C", TZ: "UTC"}, input, output, stderr, timeout: 120s)
   let child = spawn plan?
