@@ -398,15 +398,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-403 · P4 · The test image patches a signature reader into kmod that no test uses
-
-- **Area:** Test image
-- **Where:** `Dockerfile.test` (the `capture-tools` stage), `support/kmod/`, `tests/kmod/signature-metadata.py`
-- **Problem:** The last three Python helpers of this ticket (`generate-oid-table.py`, `install-signature-metadata.py`, `signature-metadata.py`) serve one patch: a reader for appended module signatures, added to kmod 34.2 when the image dropped OpenSSL. Two of them run only while the image is built, in a stage that has no xsh. The generator runs nowhere, and fails in the image because AWS-LC's `libcrypto.so` is gone. No test reads `sig_id`, `signer`, `sig_key` or `sig_hashalgo`, or runs kmod's `modinfo`; the image build only checks that `/sbin/lsmod` exists, and `core/modinfo.xsh` has its own reader.
-- **Recommendation:** Do not port them. The next time the image is rebuilt, delete `support/kmod` and `tests/kmod` and build kmod unpatched with `-Dopenssl=disabled`. A change to `Dockerfile.test` needs a published image and a new `dev/images.lock`, so it is not worth a rebuild of its own.
-- **Fix with:** delete
-- **Effort:** S
-
 ### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
 
 - **Area:** Language, processes
