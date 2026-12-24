@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 638
+Next: 639
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -93,12 +93,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
+### XSH-622 · P3 · A module value cannot be used in a generic body
 
-- **Area:** Checker, verifier
-- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): `let m: C = wg` in, or `g(1, wg)` to, a function with an unannotated parameter (`generic expression is outside the supported parameter projection path`); `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`); a copied binding, `let g = wg`, then `let m: C = g`, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80` (both `ground producer value disagrees with its checked contract`); and an `exact module` contract as a return type (`value materialization has incomplete or inconsistent owned evidence`). A branch that joins `wg` with a value of type `C` now runs, in a `let` and in a return.
-- **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
+- **Area:** Checker, lowering, verifier
+- **Where:** the scheme body lowering in `src/runtime/eval/lower.rs` (`lower_scheme_*`); `body::verify_body` and `BindingAccess::StaticCallableNamespace` in `src/runtime/eval/indexed/full/verify_schemes`; `static_contract_instance` in `src/sema/check/callable_contract.rs`
+- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
+- **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
 
@@ -150,3 +150,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
+
+- **Area:** Lowering
+- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
+- **Recommendation:** Find what the lowering of a call on `EXPR?` asks of its receiver that a bound receiver satisfies, and give both one path.
+- **Fix with:** root-cause
+- **Effort:** S

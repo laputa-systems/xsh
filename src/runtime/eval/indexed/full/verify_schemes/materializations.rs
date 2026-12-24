@@ -46,8 +46,10 @@ pub(super) fn verify(
             { return Err(invalid()); }
             let contract = match producer_proof.static_module_initializer_contract(instruction)? {
                 Some(contract) => Some(contract),
-                None => producer_proof.static_module_argument_contract(instruction)?
-                    .and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
+                None => match producer_proof.static_module_argument_contract(instruction)? {
+                    Some(contract) => Some(contract),
+                    None => producer_proof.static_module_return_contract(instruction)?,
+                }.and_then(|contract| receiver_module(&contract).map(|module| crate::sema::types::Type::Module(module.clone()).into())),
             };
             if contract.is_none() { producer_proof.require_static_module_receiver(instruction); }
             Some(contract)

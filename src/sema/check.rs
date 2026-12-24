@@ -1065,6 +1065,8 @@ pub(super) struct Binding {
     id: Option<BindingId>,
     recovery: bool,
     static_namespace: bool,
+    /// An immutable unannotated copy of a static import.
+    static_import_copy: bool,
     static_contract_source: Option<Name>,
     callable_alias: Option<CallableAlias>,
     ty: Type,
@@ -1081,12 +1083,15 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    fn names_static_import(&self) -> bool { self.static_namespace || self.static_import_copy }
+
     fn new(ty: Type, mutable: bool) -> Self {
         Self {
             id: None,
             recovery: false,
             callable_alias: None,
             static_namespace: false,
+            static_import_copy: false,
             static_contract_source: None,
             stream_origins: stream_origins::StreamOrigins::unproven(&ty),
             ty,

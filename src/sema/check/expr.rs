@@ -815,7 +815,7 @@ impl Checker {
         }
         if let Some(super::types::TypeExpectation::Required(expected)) = expectation {
             if matches!(arena.arena.expr_kind(id), ArenaExprKind::Ident(_))
-                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(|binding| binding.static_namespace)
+                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(super::Binding::names_static_import)
             {
                 actual = self.materialize_static_contract_value(arena, arena.arena.expr_span(id), expected, &actual).unwrap_or(actual);
             }

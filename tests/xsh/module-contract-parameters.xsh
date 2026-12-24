@@ -661,3 +661,57 @@ print f"{m.mix("note", {a: 5})} {again.mix("note", {a: 6})} {mix("note", {a: 7})
   }
 }
 
+# A copy of an import, a schema with a default and an exact contract each take
+# the import as the import's own name and a plain contract do.
+test test_a_static_module_reaches_its_contract_through_a_copy_a_schema_or_an_exact_return { |ctx|
+  let root = test.temp_dir(ctx, name: "static-copy-generic")?
+  fp"{root}/wg.xsh".write("""##! Static generic export.
+## Returns its argument.
+export pure wrap(x) { x }
+""")
+  fp"{root}/kinds.xsh".write("""##! Kinds.
+## A port.
+export type Port = {name: Str, port: Int = 80}
+""")
+  fp"{root}/picker.xsh".write("""##! Picker.
+use kinds
+## Reads the port.
+export pure pick(x, p: kinds.Port) -> Int { let _ = x; p.port }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, r"""use wg
+use kinds
+use picker
+type C = module { export pure wrap(x: Int) -> Int }
+type T = module { export pure wrap(x: Str) -> Str }
+type E = exact module { export pure wrap(x: Int) -> Int }
+type P = module { export pure pick(x: Str, p: kinds.Port) -> Int }
+pure used(m: C) -> Int { m.wrap(2) }
+let copied = wg
+let twice = copied
+let m: C = copied
+let t: T = twice
+pure late(n: Int) -> Int { let m: C = twice; m.wrap(n) }
+proc ran(n: Int) [] -> Int { let m: C = copied; m.wrap(n) }
+pure inside(n: Int) -> Int { let local = wg; let m: C = local; m.wrap(n) }
+print f"{m.wrap(1)} {t.wrap("t")} {used(copied)} {late(3)} {ran(4)} {inside(5)}"
+let p: P = picker
+print f"{p.pick("x", {name: "web", port: 8080})}"
+pure tail() -> E { wg }
+pure returned() -> E { return wg }
+pure built() -> Result[E] { Ok(wg) }
+let made = built()?
+print f"{tail().wrap(6)} {returned().wrap(7)} {made.wrap(8)}"
+pure ignored(y, m: C) -> Int { let _ = y; used(m) }
+print f"{ignored("any", wg)} {ignored(1, copied)}"
+""", status: 0, env:)?
+  assert output.stdout == "1 t 2 3 4 5\n8080\n6 7 8\n2 2\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, r"""use wg
+type Other = module { export pure wrap(x: Int) -> Str }
+let copied = wg
+let m: Other = copied
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}

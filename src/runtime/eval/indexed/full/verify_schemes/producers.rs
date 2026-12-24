@@ -409,57 +409,63 @@ impl<'a> ProducerPrefixContext<'a> {
                 instruction = subject;
                 continue;
             }
-            if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
-                let writers = evidence.writers.get(&binding).map(Vec::as_slice).unwrap_or(&[]);
-                self.evidence.work.borrow_mut().charge(writers.len())?;
-                if declared_slot != slot || writers != [declaration] { return Ok(None); }
-                match source.statement_view(declaration)? {
-                    schema::StmtView::Let { slot: declared, value, .. } if declared == slot => {
-                        instruction = value.raw() as usize;
-                        continue;
-                    }
-                    _ => return Ok(None),
-                }
-            }
-            let identity = match binding {
-                ProducerBinding::HeaderCapture(identity) => identity,
-                ProducerBinding::DriverBinding(_) => {
-                    let Some(storage) = evidence.storage_bindings.get(&binding) else { return Ok(None) };
-                    storage.identity
-                }
-                _ => return Ok(None),
-            };
-            if identity == IR_NONE || evidence.storage_bindings.get(&binding).is_none_or(|storage| storage.mutable) { return Ok(None); }
-            let origin = decoder.store.binding_identities.get(identity as usize).ok_or_else(|| IrVerifyError::new("callable source binding identity is invalid"))?;
-            if origin.flags != 0 { return Ok(None); }
-            let Some((_, step, program_owner)) = self.index.binding_writers.get(identity as usize).copied().flatten() else { return Ok(None) };
-            if program_owner != origin.owner { return Err(IrVerifyError::new("callable source binding owner disagrees with its writer")); }
-            if let Some(current) = super::super::driver_owner_index(owner) {
-                if step >= current { return Err(IrVerifyError::new("callable source binding is used before its declaration")); }
-                let mut same_program = false;
-                for program in &decoder.store.driver_programs {
-                    self.evidence.work.borrow_mut().charge(1)?;
-                    let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("callable source program range is invalid"))?;
-                    if steps.contains(&current) {
-                        same_program = program.owner == origin.owner && steps.contains(&step);
-                        break;
-                    }
-                }
-                if !same_program { return Err(IrVerifyError::new("callable source binding belongs to another driver program")); }
-            }
-            if decoder.store.driver_steps[step].tag != super::super::FullDriverTag::Let { return Ok(None); }
-            let writer_decoder = decoder_for_driver_step(decoder.store, step)?;
-            let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
-            let name: Name = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-            let _: Option<super::super::LoweredType> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-            let _: Option<super::super::LoweredTypeCheck> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-            let _: Option<Type> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-            let mutable: bool = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
-            if mutable { return Ok(None); }
-            if name.as_str() != decoder.store.string(origin.name)? { return Err(IrVerifyError::new("callable source writer disagrees with its binding identity")); }
-            owner = writer_decoder.owner;
-            instruction = payload.raw()? as usize;
+            let Some(initializer) = self.immutable_initializer(decoder, &source, evidence, binding, slot)? else { return Ok(None); };
+            (owner, instruction) = initializer;
         }
+    }
+
+    /// The owner and expression that initialize an immutable binding, from its
+    /// one local declaration or from an earlier step of the same driver program.
+    fn immutable_initializer(
+        &self, decoder: &FullDecoder<'_>, source: &FullDecoder<'_>, evidence: &ProducerOwner, binding: ProducerBinding, slot: usize,
+    ) -> Result<Option<(u32, usize)>, IrVerifyError> {
+        let owner = source.owner;
+        if let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding {
+            let writers = evidence.writers.get(&binding).map(Vec::as_slice).unwrap_or(&[]);
+            self.evidence.work.borrow_mut().charge(writers.len())?;
+            if declared_slot != slot || writers != [declaration] { return Ok(None); }
+            return Ok(match source.statement_view(declaration)? {
+                schema::StmtView::Let { slot: declared, value, .. } if declared == slot => Some((owner, value.raw() as usize)),
+                _ => None,
+            });
+        }
+        let identity = match binding {
+            ProducerBinding::HeaderCapture(identity) => identity,
+            ProducerBinding::DriverBinding(_) => {
+                let Some(storage) = evidence.storage_bindings.get(&binding) else { return Ok(None) };
+                storage.identity
+            }
+            _ => return Ok(None),
+        };
+        if identity == IR_NONE || evidence.storage_bindings.get(&binding).is_none_or(|storage| storage.mutable) { return Ok(None); }
+        let origin = decoder.store.binding_identities.get(identity as usize).ok_or_else(|| IrVerifyError::new("callable source binding identity is invalid"))?;
+        if origin.flags != 0 { return Ok(None); }
+        let Some((_, step, program_owner)) = self.index.binding_writers.get(identity as usize).copied().flatten() else { return Ok(None) };
+        if program_owner != origin.owner { return Err(IrVerifyError::new("callable source binding owner disagrees with its writer")); }
+        if let Some(current) = super::super::driver_owner_index(owner) {
+            if step >= current { return Err(IrVerifyError::new("callable source binding is used before its declaration")); }
+            let mut same_program = false;
+            for program in &decoder.store.driver_programs {
+                self.evidence.work.borrow_mut().charge(1)?;
+                let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("callable source program range is invalid"))?;
+                if steps.contains(&current) {
+                    same_program = program.owner == origin.owner && steps.contains(&step);
+                    break;
+                }
+            }
+            if !same_program { return Err(IrVerifyError::new("callable source binding belongs to another driver program")); }
+        }
+        if decoder.store.driver_steps[step].tag != super::super::FullDriverTag::Let { return Ok(None); }
+        let writer_decoder = decoder_for_driver_step(decoder.store, step)?;
+        let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
+        let name: Name = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let _: Option<super::super::LoweredType> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let _: Option<super::super::LoweredTypeCheck> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let _: Option<Type> = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        let mutable: bool = super::super::FullCodec::decode(&writer_decoder, &mut payload)?;
+        if mutable { return Ok(None); }
+        if name.as_str() != decoder.store.string(origin.name)? { return Err(IrVerifyError::new("callable source writer disagrees with its binding identity")); }
+        Ok(Some((writer_decoder.owner, payload.raw()? as usize)))
     }
 
     fn imported_generic_export_for_binding(
@@ -534,13 +540,30 @@ impl<'a> ProducerPrefixContext<'a> {
         &self, decoder: &FullDecoder<'_>, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType,
     ) -> Result<Option<IrFunctionId>, IrVerifyError> {
         self.verify_guard_value_owner(decoder, instruction)?;
-        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { return Ok(None); };
-        let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, slot)?;
-        let Some(super::super::ImmutableCallableSource::ImportedFunction(function)) =
-            self.imported_generic_export_for_binding(decoder, decoder.owner, self.evidence, binding, field, Some(expected))?
-        else { return Ok(None); };
-        let (target, _, kind) = decoder.function_reference_contract(function)?;
-        Ok((kind == CallableKind::Pure).then_some(target))
+        let (mut owner, mut instruction) = (decoder.owner, instruction);
+        let mut visited = BTreeSet::new();
+        loop {
+            self.evidence.work.borrow_mut().charge(1)?;
+            if !visited.insert((owner, instruction)) { return Err(IrVerifyError::new("static module source contains a cycle")); }
+            let evidence = self.index.owners.get(&owner).ok_or_else(|| IrVerifyError::new("static module source owner was not structurally verified"))?;
+            let source = match super::super::driver_owner_index(owner) {
+                Some(step) => decoder_for_driver_step(decoder.store, step)?,
+                None => decoder_for_function(decoder.store, function_index(owner)?)?,
+            };
+            if source.owner != owner || source.instruction_range != evidence.range || !evidence.range.contains(&instruction) {
+                return Err(IrVerifyError::new("static module source belongs to another owner"));
+            }
+            let schema::ExprView::Param(slot) = source.expression_view(instruction)? else { return Ok(None); };
+            let binding = evidence.binding(decoder.store, owner, instruction, slot)?;
+            if let Some(super::super::ImmutableCallableSource::ImportedFunction(function)) =
+                self.imported_generic_export_for_binding(decoder, owner, evidence, binding, field, Some(expected))?
+            {
+                let (target, _, kind) = decoder.function_reference_contract(function)?;
+                return Ok((kind == CallableKind::Pure).then_some(target));
+            }
+            let Some(initializer) = self.immutable_initializer(decoder, &source, evidence, binding, slot)? else { return Ok(None); };
+            (owner, instruction) = initializer;
+        }
     }
 
     pub(in crate::runtime::eval::indexed::full) fn immutable_match_subject(&self, decoder: &FullDecoder<'_>, instruction: usize, slot: usize) -> Result<Option<usize>, IrVerifyError> {
@@ -3767,7 +3790,14 @@ impl<'a> ProducerProof<'a> {
             return Ok(Some(Arc::new(parameter.ty.clone())));
         }
         let (function, _) = call_parts(&decoder, call)?;
-        let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(None); };
+        let signature = match self.store.functions[function].contract {
+            FullCallableContract::Ground(signature) => signature,
+            FullCallableContract::Scheme(scheme) => {
+                let parameters = bounded(self.store.scheme(scheme)?.params, &self.store.scheme_params, "static module argument scheme is invalid")?;
+                let Some(parameter) = parameters.get(position) else { return Ok(None); };
+                return Ok(super::instantiate_bound_type(self.store, parameter.ty, &super::CallSubstitution::default(), &mut self.budget, 0).ok().map(Arc::new));
+            }
+        };
         let Some(last) = self.store.semantic.signature_param_count(signature)?.checked_sub(1) else { return Ok(None); };
         let (_, contract, flags) = self.store.semantic.signature_param(signature, position.min(last))?;
         let contract = self.contract_type(contract)?;
@@ -3777,6 +3807,31 @@ impl<'a> ProducerProof<'a> {
             return Ok(Some(Arc::new(item.as_ref().clone())));
         }
         Ok((position <= last).then_some(contract))
+    }
+
+    /// The declared return type of the function whose `return` or tail gives
+    /// this value, directly or as an `Ok` payload.
+    pub(super) fn static_module_return_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        self.budget.charge(1)?;
+        let owner = self.index.instruction_owner(instruction)?;
+        if super::super::driver_owner_index(owner).is_some() { return Ok(None); }
+        let decoder = self.owner(owner)?;
+        let mut value = instruction;
+        let Some(mut parent) = decoder.instruction_parent_of(value)? else { return Ok(None); };
+        let payload = decoder.store.tags[parent] == FullTag::ExprOk;
+        if payload {
+            value = parent;
+            parent = match decoder.instruction_parent_of(value)? { Some(parent) => parent, None => return Ok(None) };
+        }
+        if decoder.store.tags[parent] != FullTag::StmtReturn || !self.index.owners[&owner].returns.contains(&parent)
+            || !matches!(decoder.statement_view(parent)?, schema::StmtView::Return { value: returned } if returned.raw() as usize == value)
+        { return Ok(None); }
+        let FullCallableContract::Ground(signature) = self.store.functions[function_index(owner)?].contract else { return Ok(None); };
+        let contract = self.contract_type(self.store.semantic.signature_return_type(signature)?)?;
+        if !payload { return Ok(Some(contract)); }
+        let Type::Result(ok, _) = contract.as_ref() else { return Ok(None); };
+        self.budget.charge_clone(ok)?;
+        Ok(Some(Arc::new(ok.as_ref().clone())))
     }
 
     /// Hold a static module plan until the producer walk reaches it with the

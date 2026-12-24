@@ -5744,17 +5744,16 @@ impl Checker {
         {
             self.call_instantiations.remove(&crate::sema::schemes::InstantiationSite::value(arena.arena.expr_span(expression)));
         }
+        let names_static_import = !mutable && self.initializer_names_static_import(arena, initializer);
+        let static_import_copy = names_static_import && ty.is_none();
         // An immutable annotated alias may still name this exact import.
         // The contract remains the type of the binding; the import key is
         // used only when selecting an exact callable instance for a call.
-        let static_contract_source = if !mutable && ty.is_some()
+        let static_contract_source = if names_static_import && ty.is_some()
             && let Some(Type::Module(contract)) = expected.as_ref()
             && matches!(contract.origin, crate::sema::types::ModuleOrigin::Contract(_))
             && let Type::Module(module) = &actual
             && let crate::sema::types::ModuleOrigin::Static(key) = module.origin
-            && let ArenaExprOrRun::Expr(expression) = initializer
-            && matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
-            && self.lookup_value_binding_for_expr(arena, expression).binding().is_some_and(|binding| binding.static_namespace)
         { Some(key) } else { None };
         let final_ty = if ty.is_none() {
             self.infer_local_binding(arena, target, initializer, mutable, span, actual)
@@ -5839,11 +5838,20 @@ impl Checker {
             && let Some(binding) = self.current_scope_mut().get_mut(&name)
         {
             binding.boolean_proof = boolean_proof;
+            binding.static_import_copy = static_import_copy;
             binding.static_contract_source = static_contract_source;
             binding.latent_stream_error = latent_stream_error;
             binding.stream_origins = stream_origins;
         }
         self.set_binding_schema_arena(arena, target, super::BindingSchemaFacts { expectation: schema, origin });
+    }
+
+    /// Whether an immutable binding with this initializer names a static import.
+    pub(super) fn initializer_names_static_import(&self, arena: &ArenaProgram, initializer: ArenaExprOrRun) -> bool {
+        matches!(initializer, ArenaExprOrRun::Expr(expression)
+            if matches!(arena.arena.expr_kind(expression), ArenaExprKind::Ident(_))
+                && self.lookup_value_binding_for_expr(arena, expression).binding()
+                    .is_some_and(|binding| matches!(binding.ty, Type::Module(_)) && binding.names_static_import()))
     }
 
     fn expression_may_have_latent_stream_error(
@@ -7756,7 +7764,7 @@ impl Checker {
                 self.record_expr_type(stmt.span, ty.clone());
                 match expectation {
                     Some(super::types::TypeExpectation::Required(expected))
-                        if self.lookup_value_binding_for_tail(name, id).binding().is_some_and(|binding| binding.static_namespace) =>
+                        if self.lookup_value_binding_for_tail(name, id).binding().is_some_and(super::Binding::names_static_import) =>
                         self.materialize_static_contract_value(arena, stmt.span, expected.result_ok().unwrap_or(expected), &ty).unwrap_or(ty),
                     _ => ty,
                 }
