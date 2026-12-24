@@ -26,6 +26,7 @@ impl Checker {
     ) -> Type {
         let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
+        let mut pulled = None;
         let Some((first, rest)) = arena.arena.stream_stages(stages).split_first() else {
             return input_ty;
         };
@@ -40,7 +41,8 @@ impl Checker {
             );
             output
         } else {
-            match self.check_pipeline_input_type(arena, Some(input), input_ty, arena.arena.expr_span(input)) {
+            pulled = Some(input_ty.clone());
+            match self.check_pipeline_input_type(input_ty, arena.arena.expr_span(input)) {
                 Err(Type::Any) => {
                     self.reject_dynamic_use("a pipeline source", None, arena.arena.expr_span(input));
                     Type::Stream(Box::new(Type::Unknown))
@@ -99,6 +101,10 @@ impl Checker {
                 },
             );
         }
+        if let Some(ty) = pulled {
+            let pulls = !self.stream_pipeline_never_pulls(arena, stages);
+            self.check_pipeline_input_pull(arena, Some(pipeline_input), &ty, arena.arena.expr_span(pipeline_input), pulls);
+        }
         // A final map constructs a fresh list. Check its module at the item
         // boundary, as for a list literal, without widening a stored list or
         // changing the types recorded for intermediate stages.
@@ -118,7 +124,22 @@ impl Checker {
         }
     }
 
-    fn check_pipeline_input_type(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: Type, span: Span) -> Result<Type, Type> {
+    /// Charges the failures of a pipeline source of known type. A source of
+    /// unknown type carries them in its iteration requirement instead.
+    fn check_pipeline_input_pull(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: &Type, span: Span, pulls: bool) {
+        let Ok(ty) = self.type_constraints.resolve(ty) else { return };
+        if ty.is_result_iteration_source() {
+            self.check_pull_propagation(&ty, span, "a pipeline over a `Result` source");
+        }
+        if !pulls { return; }
+        match source {
+            Some(source) => self.check_stream_pull_arena(arena, source, &ty),
+            None if matches!(ty.result_ok().unwrap_or(&ty).unvalidated(), Type::Stream(_)) => self.check_stream_pull_failure(span),
+            None => {}
+        }
+    }
+
+    fn check_pipeline_input_type(&mut self, ty: Type, span: Span) -> Result<Type, Type> {
         let ty = match self.type_constraints.resolve(&ty) {
             Ok(ty) => ty,
             Err(error) => {
@@ -127,21 +148,14 @@ impl Checker {
             }
         };
         let direct = match ty.unvalidated() { Type::Result(ok, _) => ok.unvalidated(), source => source };
-        if !matches!(direct, Type::Inference(_)) {
-            match source {
-                Some(source) => self.check_stream_pull_arena(arena, source, &ty),
-                None if matches!(direct, Type::Stream(_)) => self.check_stream_pull_failure(span),
-                None => {}
-            }
-            return stream_type_from_input(ty);
-        }
+        if !matches!(direct, Type::Inference(_)) { return stream_type_from_input(ty); }
         let item = self.type_constraints.fresh_at_level(span, self.callable_solver_level());
         let required = crate::sema::schemes::IterationRequirement {
             item: item.clone(),
-            policy: crate::sema::schemes::IterationPolicy::PipelineTransport,
+            policy: self.inferred_pipeline_policy(span),
             source_kind: crate::sema::schemes::IterationSourceKind::DirectOrResult,
         };
-        match self.type_constraints.require_iteration(&ty, &required, span) {
+        match self.require_inferred_pull(&ty, required, span) {
             Ok(()) => Ok(Type::Stream(Box::new(item))),
             Err(conflict) => {
                 self.report_inferred_type_conflict(conflict);
@@ -451,7 +465,8 @@ impl Checker {
                     crate::sema::arguments::ArgumentValueSource::Expression(expression) => Some(expression),
                     _ => None,
                 });
-                let other_item = match self.check_pipeline_input_type(arena, other_source, other_ty, stage_span) {
+                self.check_pipeline_input_pull(arena, other_source, &other_ty, stage_span, true);
+                let other_item = match self.check_pipeline_input_type(other_ty, stage_span) {
                     Ok(Type::Stream(item)) => *item,
                     Err(Type::Any) => {
                         self.reject_dynamic_use("a zip source", None, arguments.first().and_then(Option::as_ref).map(|argument| argument.span).unwrap_or(stage_span));

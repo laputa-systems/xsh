@@ -2650,15 +2650,16 @@ delegating `yield @`, the input of a structured pipeline and the stream given
 to `zip`, a stream that a `flat-map` callback returns, the receiver of
 `Stream.collect()`, and a stream passed to a standard function that does not
 return the failure as its own `Err`, such as `archive.list` and
-`archive.extract` (`hash.digest_stream` returns it). The source of a `for`
-loop or a comprehension and a `yield @` are also held to the effect clause and
-to a `Result`-returning context, as `?` is; the other pulls transport the
-failure out of a function that returns another type, a producer, or a `try`.
-A stream whose producer cannot fail is exempt. An inferred pipeline input is
-not held to the rule (9.2). So
+`archive.extract` (`hash.digest_stream` returns it). Every pull also requires
+the `error` effect, as `?` does. So does a structured pipeline over a `Result`
+source. A stream whose producer cannot fail is exempt. A pull from an inferred
+parameter is held to the same rule at the call that supplies the stream (9.2).
+So
 `proc total() -> Result[Int, Narrow] { Ok(numbers() |> count()) }` is rejected
-with `check.try-error` when `numbers()` may fail; return `Result[Int, Error]`
-or handle the failure inside a `try`.
+with `check.try-error` when `numbers()` may fail, and
+`proc total() [] -> Int { numbers() |> count() }` with
+`check.effect-violation`; return `Result[Int, Error]`, declare `error`, or
+handle the failure inside a `try`.
 
 A `Result` propagates without `?` only in a control position, where it
 cannot be a value. There are two. A statement-position `Result[Unit]` is one
@@ -3342,8 +3343,8 @@ Nested `Result` sources are not supported.
 An inferred structured-pipeline input retains its item relationship across
 independent `List`, `Set`, and `Stream` calls, including one outer `Result`.
 It excludes the other iteration domains. Sources keep their ordinary order,
-lazy pulls, error transport, and cleanup; a pipeline does not impose a `for`
-loop's enclosing Result error bound on those inputs.
+lazy pulls, error transport, and cleanup, and their errors must fit the
+enclosing error boundary and effect contract as a `for` source's must.
 List and map comprehensions retain the item or value relationship to quantified
 parameters. Qualifiers
 keep their ordinary sequential scope, lazy source evaluation, filter behavior,
@@ -3955,8 +3956,8 @@ stays attributed to that creation call; pulling inside a `without` region does
 not move it to the consumer. See the
 [producer effect-site model](../formal/Xsh/Effects/ProducerCallback.lean).
 Pulling a stream whose producer is unknown, including a `Stream[T]`
-parameter, can propagate `Error` and requires the `error` effect for iteration,
-comprehensions and delegation. A producer delegating such a parameter must
+parameter, can propagate `Error` and requires the `error` effect for every
+pull (8.3). A producer delegating such a parameter must
 declare or infer `error`, even when a particular caller supplies an infallible
 stream. Lists and streams whose retained producer is known to be infallible
 do not acquire this obligation. This is static checking, not a run-time sandbox.
@@ -4300,8 +4301,9 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
   operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
 - Computation is checked before each statement, at each iteration of a loop,
-  within a stage or comprehension, and when a failure starts to propagate. One long call
-  into the runtime (hashing a large file, a blocking read of a file or
+  within a stage or comprehension, and when a failure starts to propagate. A
+  regular expression search is checked while it reads its text. Any other long
+  call into the runtime (hashing a large file, a blocking read of a file or
   pipe) is not interrupted, and the deadline is noticed when it returns.
 
 At a checkpoint past the deadline the body stops with a failure that only

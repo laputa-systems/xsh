@@ -40,7 +40,7 @@ Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Process control and liveness | XSH-461, XSH-274 |
+| Process control and liveness | XSH-461 |
 | Performance | XSH-558, XSH-483 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
@@ -1616,9 +1616,7 @@ The stabilization tickets are compiler groundwork, not chores before it:
 
 | Ticket | What it establishes for a native backend |
 | --- | --- |
-| XSH-235: verified store provenance | A trustworthy compiler input boundary |
 | XSH-465: unverified pattern bindings | Static type evidence that code generation can trust |
-| XSH-274: deadline and signal liveness | Cancellation semantics for optimized native loops |
 | XSH-376: module identity loss | Sound static linking and specialization |
 | XSH-483: prepared-image verification | Reusable compilation and verification infrastructure |
 | XSH-191: scalar function overhead | A benchmark for zero-cost abstraction |

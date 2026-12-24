@@ -15,7 +15,7 @@ on SIGTERM [process, error] {
   exit 3
 }
 
-proc stamp(root: Path, exts: List[Str]) [fs] -> Int {
+proc stamp(root: Path, exts: List[Str]) [fs, error] -> Int {
   let ext_set: Set[Str] = set.from(exts)
 
   fs.files(root)

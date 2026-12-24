@@ -2150,6 +2150,8 @@ pub struct Checker {
     return_inference_index: Option<Arc<infer_return::ReturnInferenceIndex>>,
     inferred_returns: Option<Vec<infer_return::InferredReturn>>,
     inferred_propagations: Vec<(Type, Span)>,
+    /// Pulls checked before the return type of their pure function is known.
+    inferred_pulls: Vec<(Type, crate::sema::schemes::IterationRequirement<Type>, Span)>,
     producer_propagations: BTreeMap<EffectDeclarationId, BTreeMap<Span, Vec<Type>>>,
     // A proc return probe records disagreeing completions instead of reporting them.
     return_conflicts: Option<Vec<(Type, Type, Span)>>,
@@ -2605,6 +2607,7 @@ impl Checker {
             return_inference_index: None,
             inferred_returns: None,
             inferred_propagations: Vec::new(),
+            inferred_pulls: Vec::new(),
             producer_propagations: BTreeMap::new(),
             return_conflicts: None,
             inference_reachable: true,

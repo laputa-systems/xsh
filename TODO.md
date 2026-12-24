@@ -20,15 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
-
-- **Area:** sema
-- **Where:** src/sema/check/stream.rs check_pipeline_input_type (IterationPolicy::PipelineTransport); src/sema/check/method.rs Stream collect dispatch; src/sema/schemes.rs IterationPolicy; compact FullIterationPolicy and its verifier
-- **Problem:** An inferred (generic) pipeline input keeps PipelineTransport, which imposes no error bound, and .collect() on an inferred receiver and a flat-map callback whose inferred result becomes a Stream are not checked. A generic Result[T, Narrow] function that drains a fallible stream can still return an Err that is not Narrow. Using the context policy refuses tests/fixtures/runtime/generic-pipeline-{shapes,table,aggregates}.xsh, which rely on transport for Result sources and infallible streams. Review reproduction (2026-12-12): `proc g(xs) -> Result[Int, Narrow] { Ok(xs |> count()) }` called as `g(numbers())` with a fallible `numbers()` passes the checker and the run fails with `match did not match any arm` when the caller matches `Err(Narrow.Bad)`; `zip(xs)` with an inferred `xs` is the same. The nearest existing policy, PipelinePropagates(E), would also force a Result source's own error to fit E and refuse `g(r)` for `r: Result[List[Int], Error]`; the policy is generalized into scheme contracts, encoded as a u8 in the indexed program, and re-derived by the verifier (iteration_contract in verify_schemes.rs, PipelineTransport refusals in verify_schemes/body.rs), so the change spans checker constraints, contract comparison, rendering, encoding and verifier. The bound sits on the stream type, which does not say whether its producer can fail, so an inferred input would lose the cannot-fail exemption (the for-loop path already refuses `g(steady())`).
-- **Recommendation:** Add an iteration policy that holds a pull only where the boundary returns it as a value (matching check_stream_pull_failure), carry it through FullIterationPolicy and the verifier, and apply it to inferred pipeline inputs and inferred collect receivers.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-461 · P2 · A redirect to an idle FIFO cannot be interrupted on macOS or in `xshi`
 
 - **Area:** Runtime, process launch and signals
@@ -75,16 +66,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
-
-- **Area:** Runtime, liveness
-- **Where:** `linear_search` in `third_party/regex-lite/src/pikevm.rs`; the regex methods in `src/modules/regex.rs`
-- **Problem:** The matcher runs to its end whatever the deadline says. It reads about 24 MB/s (`Regex.find` over 92 MB took 3.8 s, `Regex.replace` 3.2 s, both past a 5 ms deadline), so a 100 MB text overshoots by about 4 s. The matcher is owned code, and a host that runs agent programs relies on the deadline to bound them. The text builders (`Str.replace`, `Str.split`, `List.join`, `json.encode`) stay as SPEC 10.4 documents: one call is not interrupted, and the deadline is noticed when it returns.
-- **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
-- **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
@@ -103,15 +84,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** XSH-252
 - **Effort:** S
 
-### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
-
-- **Area:** sema
-- **Where:** src/sema/check/stmt.rs check_stream_pull_failure; SPEC 8.3
-- **Problem:** A for or comprehension source over a fallible stream needs the error effect and a Result context, but a pipeline, .collect(), zip, flat-map stream or archive stream argument over the same stream does not: a `[]` stream producer or a pure List function can pipe a fallible Stream parameter and fail its call. Tests pin the pipeline transport (lint2-recovery, effect-replay, lowering-coverage, checker-control-flow take(0) in try, and lib tests typed_pure_pipeline_collector_preserves_observed_stream_failure and in_place_methods_require_a_synchronous_receiver_and_operands).
-- **Recommendation:** Pick one effect rule for every pull: either loops transport like pipelines, or pipelines owe `error` like loops, and migrate the pinned tests deliberately.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process
@@ -127,7 +99,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `src/sema/check/local_inference.rs` (empty-list origins, use tracing), the `.len()` case in `src/sema/check/method.rs`, tests in `tests/xsh/local-inference.xsh`
 - **Problem:** A function body reports `check.local-inference` when no use fixes the element type of `var x = []`, or accepts the use. A script-level binding follows one use at a time instead, so a use the tracing does not know passes the checker and fails in lowering with `compact.indexed-build`. Witnesses on e693503b0, each with `var x = []` inside a script-level `if`, `for`, `while` or `match`: `[v for v in x].len()`, `(x |> collect()).len()`, `(x |> where true |> collect()).len()`, `x[0..0].len()`, `(x + x).len()`, `[@x].len()`, `[x].len()`, `{a: x}` as a map, `(if true { x } else { [] }).len()` and `(collect { yield x }).len()` report that a ground method has no receiver contract; `[@x, 1]` reports that a list splice disagrees with its element contract; `let z: List[Int] = x` reports that a checked value input has no producer contract. At the top level of a script, also after `x += [1]`: `x + [1]`, `[1] + x`, `[x] + [[1]]`, `if true { x } else { [1] }`, a `match` with such arms, `[1].extend(x)`, `z += x` and `collect { yield x }`. The same uses inside a function pass or get the proper diagnostic. An annotation, `var x: List[Int] = []`, avoids all of them.
 - **Decision (2026-12-24):** A script binding follows the function rule: an empty list whose element type no use fixes is refused with `check.local-inference` and asks for the annotation. The inert, shadowed and inferred-global cases that tests pin today keep their results. Accepting an always-empty list was rejected because it hides the likely mistake, a list nobody fills.
-- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Before migrating, count the scripts the refusal newly rejects over XSH's own sources and the fleet consumers, and make the change on its own branch. Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
+- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Make the change on its own branch, and leave `export let NAME = []` accepted: its element type comes from the module contract of the importer, which no use in the file shows. A search of the tracked `.xsh` files of XSH and its consumers (2026-12-24) found no other unannotated empty list bound at script level or in a script-level block, except in XSH's own tests, and 278 such exports in 93 files of Laputa (its `PKGBUILD.xsh` recipes and their tests). Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
 - **Fix with:** root-cause
 - **Effort:** L
 
@@ -177,4 +149,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
+
+- **Area:** Runtime, checker
+- **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
+- **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
+- **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
+
+- **Area:** Checker, constraints
+- **Where:** `admit_iteration_failure` in `src/sema/constraints/iteration.rs`; the `fallible_stream_pull` exemption in `src/sema/check/stmt.rs`
+- **Problem:** `proc known() [] -> Int { steady() |> count() }` is accepted when `steady()` is a stream producer without the `error` effect, but `proc total(xs) [] -> Int { xs |> count() }` called as `total(steady())` is refused, and so is a `for` loop in `total`. The exemption looks at the expression that produces the stream. The type `Stream[Int]` does not say whether the producer can fail, and only the type reaches the constraint at the call.
+- **Recommendation:** Leave it until a script needs it: declare `error`, or pass `steady().collect()`. A fix has to carry the infallible origin of an argument to the call's constraint, which is a new iteration policy.
+- **Fix with:** none
 - **Effort:** M

@@ -1570,7 +1570,12 @@ impl Checker {
         } else if let Some(caller) = &self.boundary.current_effects
             && !Self::effects_covers(caller, &effect)
         {
+            let clause = caller.iter().chain([&effect]).map(Effect::as_str).collect::<Vec<_>>().join(", ");
+            let reported = self.diagnostics.len();
             self.error(span, message, DiagnosticCode::CheckEffectViolation);
+            if let Some(diagnostic) = self.diagnostics.get_mut(reported) {
+                diagnostic.fix_hints.push(crate::diagnostic::FixHint::new(format!("write the effect clause as `[{clause}]`")));
+            }
         }
     }
 

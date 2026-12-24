@@ -27,18 +27,67 @@ impl core::fmt::Display for Error {
     }
 }
 
-/// A search of a pattern with look-around or backreferences took more steps
-/// than its haystack's length allows, so it has no answer.
+/// Why a search ended without an answer.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct BacktrackLimitExceeded;
+pub enum SearchStopped {
+    /// A pattern with look-around or backreferences took more steps than its
+    /// haystack's length allows.
+    BacktrackLimit,
+    /// The caller's [`Interrupt`] asked the search to stop.
+    Interrupted,
+}
 
 #[cfg(feature = "std")]
-impl std::error::Error for BacktrackLimitExceeded {}
+impl std::error::Error for SearchStopped {}
 
-impl core::fmt::Display for BacktrackLimitExceeded {
+impl core::fmt::Display for SearchStopped {
     fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
-        f.write_str(
-            "look-around or backreference search exceeded its backtracking limit",
-        )
+        f.write_str(match self {
+            SearchStopped::BacktrackLimit => {
+                "look-around or backreference search exceeded its backtracking limit"
+            }
+            SearchStopped::Interrupted => "the search was interrupted",
+        })
+    }
+}
+
+const POLL_INTERVAL: usize = 8 * 1024;
+
+impl core::fmt::Debug for Interrupt<'_> {
+    fn fmt(&self, f: &mut core::fmt::Formatter) -> core::fmt::Result {
+        f.debug_struct("Interrupt").field("left", &self.left).finish_non_exhaustive()
+    }
+}
+
+/// Asks a caller between bounded amounts of work whether its search has to
+/// stop. The amount left before the next question carries over from one
+/// search to the next, so many short searches ask as often as a long one.
+pub struct Interrupt<'a> {
+    pub(crate) left: usize,
+    stop: Option<&'a mut dyn FnMut() -> bool>,
+}
+
+impl<'a> Interrupt<'a> {
+    /// Creates an interrupt that ends a search once `stop` returns true.
+    pub fn new(stop: &'a mut dyn FnMut() -> bool) -> Interrupt<'a> {
+        Interrupt { left: POLL_INTERVAL, stop: Some(stop) }
+    }
+
+    pub(crate) fn never() -> Interrupt<'a> {
+        Interrupt { left: usize::MAX, stop: None }
+    }
+
+    pub(crate) fn polls(&self) -> bool {
+        self.stop.is_some()
+    }
+
+    #[cold]
+    pub(crate) fn poll(&mut self) -> Result<(), SearchStopped> {
+        let Some(stop) = &mut self.stop else { return Ok(()) };
+        if stop() {
+            return Err(SearchStopped::Interrupted);
+        }
+        self.left = POLL_INTERVAL;
+        Ok(())
     }
 }
