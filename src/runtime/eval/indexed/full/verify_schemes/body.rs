@@ -669,7 +669,6 @@ fn iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &Scheme
                     Some(error.clone())
                 }
                 crate::sema::schemes::IterationPolicy::IterableInfallible | crate::sema::schemes::IterationPolicy::PipelineInfallible => None,
-                crate::sema::schemes::IterationPolicy::PipelineTransport => return Err(IrVerifyError::new("generic iteration has only a pipeline transport contract")),
             };
             Ok((iteration.item, None, propagated))
         }
@@ -696,16 +695,19 @@ fn iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &Scheme
     }
 }
 
-fn pipeline_iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &SchemeType, instruction: usize, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>), IrVerifyError> {
-    let contract = iteration_contract(store, source, scheme_scope, budget)?;
-    if !contract.policy.is_pipeline() { return Err(IrVerifyError::new("generic pipeline source has no pipeline contract")); }
-    let stream = match BodyTypeRef::Scheme(source).unvalidated() {
-        BodyTypeRef::Scheme(SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::Stream(_)) => Some(super::producers::StreamProducer::Value(instruction)),
-        BodyTypeRef::Scheme(SchemeType::Result(ok, _)) if matches!(BodyTypeRef::Scheme(ok).unvalidated(), BodyTypeRef::Scheme(SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::Stream(_))) => Some(super::producers::StreamProducer::ResultSuccess(instruction)),
-        BodyTypeRef::Ground(Type::Result(ok, _)) if matches!(ok.unvalidated(), Type::Stream(_)) => Some(super::producers::StreamProducer::ResultSuccess(instruction)),
-        _ => None,
+fn pipeline_iteration_item(store: &FullStore, scheme_scope: &SchemeScope, source: &SchemeType, instruction: usize, boundary: &PropagationBoundary, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>, Option<SchemeType>), IrVerifyError> {
+    let direct = match BodyTypeRef::Scheme(source).unvalidated() {
+        BodyTypeRef::Scheme(SchemeType::Result(ok, _)) => BodyTypeRef::Scheme(ok).unvalidated(),
+        BodyTypeRef::Ground(Type::Result(ok, _)) => BodyTypeRef::Ground(ok).unvalidated(),
+        direct => direct,
     };
-    Ok((contract.item, stream))
+    let pipeline = match direct {
+        BodyTypeRef::Scheme(SchemeType::List(_) | SchemeType::Set(_) | SchemeType::Stream(_)) | BodyTypeRef::Ground(Type::List(_) | Type::Set(_) | Type::Stream(_)) => true,
+        BodyTypeRef::Scheme(direct @ SchemeType::Parameter(_)) => iteration_contract(store, direct, scheme_scope, budget)?.policy.is_pipeline(),
+        _ => false,
+    };
+    if !pipeline { return Err(IrVerifyError::new("generic pipeline source has no pipeline contract")); }
+    iteration_item(store, scheme_scope, source, instruction, boundary, budget)
 }
 
 fn direct_iteration_item(source: &SchemeType, stream_source: super::producers::StreamProducer, budget: &mut SchemeInstantiationBudget) -> Result<(SchemeType, Option<super::producers::StreamProducer>), IrVerifyError> {
@@ -1137,10 +1139,15 @@ pub(super) fn verify_body(
                         let first = stages.next_with_id().transpose()?;
                         stages.resume(position)?;
                         let adapter = first.is_some_and(|stage| matches!(stage.view, super::super::StageView::TextLines | super::super::StageView::BytesChunks { .. } | super::super::StageView::JsonLines));
-                        let (item, stream) = if adapter {
+                        let (item, stream, propagated_error) = if adapter {
                             budget.charge_scheme_clone(&source)?;
-                            (source.clone(), None)
-                        } else { pipeline_iteration_item(store, scheme_scope, &source, input.raw() as usize, budget)? };
+                            (source.clone(), None, None)
+                        } else { pipeline_iteration_item(store, scheme_scope, &source, input.raw() as usize, propagation_boundary(&scope, &scopes), budget)? };
+                        if completion_group.is_some() && scope.error_boundary.is_none()
+                            && let Some(error) = propagated_error
+                        {
+                            push_completion_contribution(&mut completion_contributions, crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError, &error, budget)?;
+                        }
                         let mut item = Some(item);
                         let mut terminal = None;
                         let mut stage_ids = Vec::new();
@@ -1348,8 +1355,13 @@ pub(super) fn verify_body(
                                 }
                                 super::super::StageView::Zip { other } => {
                                     let source = expression_type(types, other.raw() as usize, budget)?;
-                                    let (right, stream) = pipeline_iteration_item(store, scheme_scope, &source, other.raw() as usize, budget)?;
-                                    if let Some(stream) = stream { stream_iterations.push((stream, PropagationBoundary::PipelineTransport { owner: decoder.owner, instruction })); }
+                                    let (right, stream, propagated_error) = pipeline_iteration_item(store, scheme_scope, &source, other.raw() as usize, propagation_boundary(&scope, &scopes), budget)?;
+                                    if completion_group.is_some() && scope.error_boundary.is_none()
+                                        && let Some(error) = propagated_error
+                                    {
+                                        push_completion_contribution(&mut completion_contributions, crate::sema::wrapper_operation::WrapperCompletionContribution::PropagatedError, &error, budget)?;
+                                    }
+                                    if let Some(stream) = stream { budget.charge(1)?; stream_iterations.push((stream, propagation_boundary(&scope, &scopes).clone())); }
                                     budget.charge(3)?;
                                     item = Some(SchemeType::Record { fields: BTreeMap::from([(Name::intern("left"), pipeline_item_value(&item)?.clone()), (Name::intern("right"), right)]), tail: SchemeRowTail::Closed });
                                     pending.push(Obligation::Expression(other.raw() as usize, scope));
@@ -1421,7 +1433,7 @@ pub(super) fn verify_body(
                             let mut cardinality = super::super::IndexedCardinalityQuery::new(decoder);
                             let pulls = super::super::indexed_pipeline_downstream_pulls(decoder, &stage_ids, &mut cardinality)?;
                             budget.charge(cardinality.memo.len() + stage_ids.len())?;
-                            if !pulls[0].never { stream_iterations.push((stream, PropagationBoundary::PipelineTransport { owner: decoder.owner, instruction })); }
+                            if !pulls[0].never { stream_iterations.push((stream, propagation_boundary(&scope, &scopes).clone())); }
                         }
                         pending.push(Obligation::Expression(input.raw() as usize, scope));
                     }
@@ -8684,7 +8696,7 @@ assert scaled(7) == -7
         let parameters = scheme.type_parameters.bounds(program.store.scheme_type_parameters.len()).unwrap();
         let parameter = program.store.scheme_type_parameters[parameters.clone()].iter().position(|parameter| parameter.iteration_item != IR_NONE).unwrap() + parameters.start;
         use crate::runtime::eval::indexed::full::schemes::FullIterationPolicy;
-        for policy in [FullIterationPolicy::IterableInfallible as u8, FullIterationPolicy::PipelinePropagates as u8, u8::MAX] {
+        for policy in [FullIterationPolicy::IterableInfallible as u8, FullIterationPolicy::IterablePropagates as u8, FullIterationPolicy::PipelineInfallible as u8, 4, u8::MAX] {
             let mut changed = program.clone();
             changed.store.scheme_type_parameters[parameter].iteration_policy = policy;
             assert!(FullVerifier::verify(&changed).is_err(), "policy {policy}");
@@ -10534,7 +10546,7 @@ observe()?
         rejects_component_tamper(&iteration, "iteration policy", "generic call does not retain its iteration relationship", |forged, _, t| {
             let binders = forged.store.scheme_guards[t].type_parameters.bounds(forged.store.scheme_type_parameters.len()).unwrap();
             let item = binders.clone().find(|index| forged.store.scheme_type_parameters[*index].iteration_item != IR_NONE).unwrap();
-            forged.store.scheme_type_parameters[item].iteration_policy = 2;
+            forged.store.scheme_type_parameters[item].iteration_policy = 3;
         });
         rejects_component_tamper(&iteration, "map key", COMPONENT_SLOT, |forged, _, t| {
             let binders = forged.store.scheme_guards[t].type_parameters.bounds(forged.store.scheme_type_parameters.len()).unwrap();

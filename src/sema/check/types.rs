@@ -112,6 +112,17 @@ impl Checker {
     }
 
     pub(super) fn check_propagation_by(&mut self, ty: &Type, span: Span, construct: &str) -> Type {
+        self.check_propagation_exit(ty, span, construct, true)
+    }
+
+    /// `check_propagation_by` for a pipeline or collector, whose control flow
+    /// decides from its stages whether the pull can happen and leave the block.
+    pub(super) fn check_pull_propagation(&mut self, ty: &Type, span: Span, construct: &str) {
+        if self.boundary.retry_attempt_depth > 0 { return; }
+        self.check_propagation_exit(ty, span, construct, false);
+    }
+
+    fn check_propagation_exit(&mut self, ty: &Type, span: Span, construct: &str, exits: bool) -> Type {
         let resolved;
         let ty = if ty.contains_inference() {
             let resolved_type = match self.type_constraints.resolve(ty) {
@@ -181,7 +192,7 @@ impl Checker {
                 return ok;
             }
         }
-        self.propagating_error_spans.insert(span);
+        if exits { self.propagating_error_spans.insert(span); }
         self.record_producer_propagation(&err, span);
         let inferring = self.inferred_returns.is_some()
             && self.boundary.current_return == Some(super::ReturnContext::Function(Type::Unknown));
@@ -532,6 +543,18 @@ impl Checker {
                 &format!("{value} cannot be used here: the generic parameter it is bound to is used {}", conversion.requirement()),
                 DiagnosticCode::CheckTypeMismatch,
             );
+            return;
+        }
+        if self.type_constraints.excludes_iteration_failure(&conflict.expected, &conflict.actual) {
+            let (message, label) = if matches!(conflict.actual.unvalidated(), Type::Stream(_) | Type::Result(_, _)) {
+                ("pulling from this value requires the `error` effect of the function that iterates it".to_owned(), format!("found {}, and a pull from it can fail", conflict.actual))
+            } else {
+                (format!("the function that iterates this value fails only with {}", conflict.expected), format!("expected {}, found {}", conflict.expected, conflict.actual))
+            };
+            self.diagnostics.push(Diagnostic::error(message)
+                .with_code(DiagnosticCode::CheckTypeMismatch)
+                .with_label(Label::primary(conflict.contribution, label))
+                .with_note("let that function propagate the failure (add `error` to its effect clause, or return a `Result` whose error type admits it), or pass a `List`"));
             return;
         }
         let mut diagnostic = Diagnostic::error("inferred types disagree")

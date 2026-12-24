@@ -43,7 +43,7 @@ print (seen.len())
 """
   let script = queue + body + drain
   declarations + (match context {
-    "proc" => "proc replay() [io] {\n" + script + "}\nreplay()\n"
+    "proc" => "proc replay() [io, error] {\n" + script + "}\nreplay()\n"
     "pure" => "pure replay(q: Stream[Int]) -> Int {\n" + body + "0\n}\n" +
       queue + "let helper = replay\nlet _ = helper(q)\n" + drain
     "deadline" => "within 1h {\n" + script + "}\n"

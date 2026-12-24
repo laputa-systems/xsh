@@ -95,14 +95,13 @@ pub(crate) enum IterationPolicy<T> {
     IterablePropagates(T),
     PipelineInfallible,
     PipelinePropagates(T),
-    PipelineTransport,
 }
 
 impl<T> IterationPolicy<T> {
     pub(crate) fn error(&self) -> Option<&T> {
         match self {
             Self::IterablePropagates(error) | Self::PipelinePropagates(error) => Some(error),
-            Self::IterableInfallible | Self::PipelineInfallible | Self::PipelineTransport => None,
+            Self::IterableInfallible | Self::PipelineInfallible => None,
         }
     }
 
@@ -112,7 +111,6 @@ impl<T> IterationPolicy<T> {
             Self::IterablePropagates(error) => IterationPolicy::IterablePropagates(map(error)?),
             Self::PipelineInfallible => IterationPolicy::PipelineInfallible,
             Self::PipelinePropagates(error) => IterationPolicy::PipelinePropagates(map(error)?),
-            Self::PipelineTransport => IterationPolicy::PipelineTransport,
         })
     }
 
@@ -125,7 +123,7 @@ impl<T> IterationPolicy<T> {
     }
 
     pub(crate) fn is_pipeline(&self) -> bool {
-        matches!(self, Self::PipelineInfallible | Self::PipelinePropagates(_) | Self::PipelineTransport)
+        matches!(self, Self::PipelineInfallible | Self::PipelinePropagates(_))
     }
 }
 
