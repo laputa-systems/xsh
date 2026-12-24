@@ -1364,7 +1364,7 @@ fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
         | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
-        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream) || ty.contains_inference() || ty.contains_recovery() {
+        | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
     let mut plain = true;
@@ -7761,6 +7761,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::TcpConnection => Type::TcpConnection,
         LoweredType::UdpSocket => Type::UdpSocket,
         LoweredType::HttpStream => Type::HttpStream,
+        LoweredType::Http2Connection => Type::Http2Connection,
         LoweredType::Stream => Type::Stream(Box::new(Type::Any)),
         LoweredType::Function(kind) => Type::Function(kind),
         LoweredType::SchemeCallable => return None,
@@ -7901,6 +7902,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::TcpConnection => LoweredType::TcpConnection,
         Type::UdpSocket => LoweredType::UdpSocket,
         Type::HttpStream => LoweredType::HttpStream,
+        Type::Http2Connection => LoweredType::Http2Connection,
         Type::Stream(_) => LoweredType::Stream,
         Type::Set(_) => LoweredType::Set,
         Type::Function(kind) => LoweredType::Function(*kind),

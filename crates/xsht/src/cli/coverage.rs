@@ -1133,6 +1133,7 @@ fn coverage_receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpConnection => "TcpConnection",
         MethodReceiver::UdpSocket => "UdpSocket",
         MethodReceiver::HttpStream => "HttpStream",
+        MethodReceiver::Http2Connection => "Http2Connection",
         MethodReceiver::NonEmpty => "NonEmpty",
         MethodReceiver::Set => "Set",
         MethodReceiver::RelPath => "RelPath",

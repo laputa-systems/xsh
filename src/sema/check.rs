@@ -1700,7 +1700,8 @@ impl BuiltinCheckTables {
             let type_name = Name::intern(entry.name);
             for variant in entry.variants {
                 let variant_name = Name::intern(variant.name);
-                let info = TagVariantInfo { type_name, field_count: 0, field_types: Vec::new() };
+                let field_types: Vec<_> = variant.payload.iter().map(|payload| crate::modules::signature::convert_type(&payload())).collect();
+                let info = TagVariantInfo { type_name, field_count: field_types.len(), field_types };
                 enum_variants.push((Name::dotted(type_name, variant_name), QualifiedName::new(type_name, variant_name), info));
             }
         }
