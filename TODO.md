@@ -111,7 +111,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-631 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
+### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
 
 - **Area:** Runtime, checker
 - **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
@@ -364,7 +364,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-632 · P4 · An inferred function refuses a stream whose producer cannot fail
+### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
 - **Where:** `admit_iteration_failure` in `src/sema/constraints/iteration.rs`; the `fallible_stream_pull` exemption in `src/sema/check/stmt.rs`
