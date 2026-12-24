@@ -5061,8 +5061,12 @@ impl<'a> ProducerProof<'a> {
                 self.budget.charge_clone(&payload)?;
                 Some(Type::Result(Box::new((*payload).clone()), Box::new(Type::Error)))
             }
-            schema::ExprView::ResultFallback { left, .. } => {
+            schema::ExprView::ResultFallback { left, right } => {
                 let Some(source) = self.need_context(decoder, left.raw() as usize)? else { return Ok(None) };
+                if matches!(decoder.expression_view(right.raw() as usize)?, schema::ExprView::Null) {
+                    self.budget.charge_clone(&source)?;
+                    if let Some(ty) = crate::sema::wrapper_operation::null_fallback_type(&source, &Type::Null) { return Ok(Some(Arc::new(ty))); }
+                }
                 let payload = match source.unvalidated() {
                     Type::Result(payload, _) | Type::Optional(payload) => payload,
                     _ => return Ok(None),

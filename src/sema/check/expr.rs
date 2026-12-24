@@ -3609,8 +3609,15 @@ impl Checker {
                 if let Some(result) = self.reject_ungrouped_fallback_comparison(arena, source, &value_ty, left_span, right) {
                     return result;
                 }
-                if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) && self.reject_null_fallback(source, &left_ty, &value_ty, left_span, right_span) {
-                    return Type::Optional(Box::new(value_ty));
+                if matches!(arena.arena.expr_kind(right), ArenaExprKind::Null) {
+                    if let Some(ty) = crate::sema::wrapper_operation::null_fallback_type(&left_ty, &Type::Null) {
+                        self.check_expr_arena(arena, source, right, None);
+                        return ty;
+                    }
+                    if !(left_ty.is_result() || value_ty.contains_recovery() || matches!(value_ty, Type::Optional(_) | Type::Null | Type::Any | Type::Inference(_))) {
+                        self.reject_null_fallback(source, left_span, right_span);
+                        return Type::Optional(Box::new(value_ty));
+                    }
                 }
                 // The unreachable fallback is checked, but cannot mutate its success continuation.
                 let saved_scopes = self

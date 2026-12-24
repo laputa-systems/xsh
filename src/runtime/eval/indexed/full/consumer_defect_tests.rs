@@ -979,3 +979,17 @@ for k in [0, 1] { let m = k |> identity(_); print f\"{m + 1}\" }\n");
     forged.store.extra[*input] = own;
     assert_eq!(refusal(&forged), "local slot type depends on its own initializer");
 }
+
+#[test]
+fn null_fallback_is_optional_in_the_verified_contract() {
+    let program = checked_program(
+        "null-fallback.xsh",
+        "pure port(ports: Map[Int], name: Str) -> Int? { ports.get(name) ?? null }\n\
+         let ports: Map[Int] = {web: 80}\n\
+         assert port(ports, \"web\") == 80\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "port");
+    let forged = reissued(&program, owner, |callable| *callable.return_ty = Type::Int);
+    assert!(FullVerifier::verify(&forged).is_err());
+}
