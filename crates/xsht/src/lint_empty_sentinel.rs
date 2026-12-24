@@ -1,5 +1,5 @@
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, Label};
-use xsh::frontend::check::Type;
+use xsh::frontend::check::{BindingId, ResolvedBindings, Type};
 use xsh::frontend::source::Span;
 use xsh::frontend::symbols::Name;
 use xsh::frontend::syntax::arena::{
@@ -9,7 +9,7 @@ use xsh::frontend::syntax::node::BinaryOp;
 
 /// An empty-string fallback whose binding has not been tested yet.
 struct Fallback {
-    name: Name,
+    binding_id: BindingId,
     /// The statements of the block after the binding.
     later: std::ops::Range<usize>,
     /// The `""` after `??`.
@@ -35,9 +35,9 @@ fn is_empty_literal(arena: &AstArena, source: &str, expr: ExprId) -> bool {
 /// The binding that `expr` tests for emptiness: `name == ""`, `name != ""`,
 /// either mirrored, or `name.is_empty()`. A field of a binding is another
 /// value.
-fn tested_name(arena: &AstArena, source: &str, expr: ExprId) -> Option<Name> {
+fn tested_name(arena: &AstArena, source: &str, expr: ExprId) -> Option<(Name, ExprId)> {
     let named = |expr: ExprId| match arena.expr(expr).kind {
-        ArenaExprKind::Ident(name) => Some(name),
+        ArenaExprKind::Ident(name) => Some((name, expr)),
         _ => None,
     };
     match arena.expr(expr).kind {
@@ -72,12 +72,16 @@ impl EmptyFallbacks {
         &mut self,
         arena: &AstArena,
         source: &str,
+        bindings: &ResolvedBindings,
         expr: ExprId,
     ) -> Vec<Diagnostic> {
         if self.waiting.is_empty() {
             return Vec::new();
         }
-        let Some(name) = tested_name(arena, source, expr) else {
+        let Some((name, identifier)) = tested_name(arena, source, expr) else {
+            return Vec::new();
+        };
+        let Some(&binding_id) = bindings.expressions.get(&identifier) else {
             return Vec::new();
         };
         let test = arena.expr(expr).span;
@@ -85,7 +89,7 @@ impl EmptyFallbacks {
             std::mem::take(&mut self.waiting)
                 .into_iter()
                 .partition(|fallback| {
-                    fallback.name == name
+                    fallback.binding_id == binding_id
                         && fallback.literal.source_id == test.source_id
                         && fallback.later.start <= test.start()
                         && test.end() <= fallback.later.end
@@ -139,6 +143,8 @@ impl EmptyFallbacks {
 /// This records the fallback; the note is made where the test is visited.
 pub(super) fn lint_empty_fallback_then_test(linter: &mut super::Linter<'_>, stmts: &[StmtId]) {
     let arena = linter.arena;
+    let Some(checked) = linter.checked_output.as_deref() else { return; };
+    let bindings = &checked.resolved_bindings;
     for (index, stmt) in stmts.iter().enumerate() {
         let stmt = arena.stmt(*stmt);
         let (ArenaStmtKind::Let {
@@ -186,8 +192,9 @@ pub(super) fn lint_empty_fallback_then_test(linter: &mut super::Linter<'_>, stmt
         } else {
             format!("if let {pattern} = {source_text}")
         };
+        let Some(binding_id) = bindings.target(target) else { continue; };
         linter.empty_fallbacks.waiting.push(Fallback {
-            name,
+            binding_id,
             later: arena.stmt(*first).span.start()..arena.stmt(*last).span.end(),
             literal: arena.expr(right).span,
             binding,
@@ -212,6 +219,7 @@ mod tests {
             &parsed.arena,
             source,
             LintOptions {
+                checked_output: Some(std::sync::Arc::new(checked.clone())),
                 expr_types: checked.expr_types,
                 ..LintOptions::default()
             },
@@ -306,6 +314,41 @@ mod tests {
                 .is_some_and(|label| label.contains("`if let text = name { ... }`")),
             "{diagnostics:?}"
         );
+    }
+
+    #[test]
+    fn nested_shadow_does_not_consume_outer_fallback_note() {
+        for source in [
+            "pure probe(input: Str?) -> Str {\n  let text = input ?? \"\"\n  if text != \"unused\" {\n    let text = \"present\"\n    if text == \"\" { return \"wrong\" }\n  }\n  text\n}\nprint (probe(\"original\"))\n",
+            "pure probe(input: Str?) -> Str {\n  let text = input ?? \"\"\n  if true {\n    let text = \"present\"\n    if text.is_empty() { return \"wrong\" }\n  }\n  text\n}\nprint (probe(\"original\"))\n",
+            "pure probe(names: Map[Str], key: Str) -> Str {\n  let name = names.get(key) ?? \"\"\n  if true {\n    let name = \"present\"\n    if \"\" == name { return \"wrong\" }\n  }\n  name\n}\nprint (probe({k: \"original\"}, \"k\"))\n",
+        ] {
+            let diagnostics = notes(source);
+            assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        }
+
+        let source = "pure probe(input: Str?) -> Str {\n  let text = input ?? \"\"\n  if true {\n    let text = \"present\"\n    if text == \"\" { return \"wrong\" }\n  }\n  if text.is_empty() { return \"empty\" }\n  text\n}\nprint (probe(null))\n";
+        let diagnostics = notes(source);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert_eq!(&source[diagnostics[0].labels[1].span.range()], "text.is_empty()");
+    }
+
+    #[test]
+    fn nested_fallbacks_report_their_own_first_test() {
+        let source = "pure probe(outer: Str?, inner: Str?) -> Str {\n  let text = outer ?? \"\"\n  if true {\n    let text = inner ?? \"\"\n    if text.is_empty() { return \"inner empty\" }\n  }\n  text\n}\nprint (probe(\"outer\", \"inner\"))\n";
+        let diagnostics = notes(source);
+        assert_eq!(diagnostics.len(), 1, "{diagnostics:?}");
+        assert!(diagnostics[0].labels[1].message.as_deref().is_some_and(|label| label.contains("= inner")));
+        assert_eq!(&source[diagnostics[0].labels[1].span.range()], "text.is_empty()");
+
+        let source = "pure probe(outer: Str?, inner: Str?) -> Str {\n  let text = outer ?? \"\"\n  if true {\n    let text = inner ?? \"\"\n    if text.is_empty() { return \"inner empty\" }\n  }\n  if text == \"\" { return \"outer empty\" }\n  text\n}\nprint (probe(\"outer\", \"inner\"))\n";
+        let diagnostics = notes(source);
+        assert_eq!(diagnostics.len(), 2, "{diagnostics:?}");
+        for (binding, test) in [("= inner", "text.is_empty()"), ("= outer", "text == \"\"")] {
+            let diagnostic = diagnostics.iter().find(|diagnostic| diagnostic.labels[1].message.as_deref().is_some_and(|label| label.contains(binding))).expect("the exact binding is diagnosed");
+            assert_eq!(&source[diagnostic.labels[1].span.range()], test);
+            assert!(diagnostic.fix_hints.is_empty());
+        }
     }
 
     #[test]

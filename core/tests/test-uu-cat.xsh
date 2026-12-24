@@ -498,6 +498,7 @@ test test_cat_rw_self_succeeds { |ctx|
 
 # GNU cat's offset conflict check uses Linux procfs fdinfo; the Rust
 # original is also Linux-only.
+# origin: uutils test_cat::test_cat_rw_self_conflict_fails
 test test_cat_rw_self_conflict_fails { |ctx|
   requires.linux_kernel("the self-output offset conflict check uses Linux procfs")
   test.timeout(ctx, 10s)

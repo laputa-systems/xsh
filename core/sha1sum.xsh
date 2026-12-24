@@ -1,6 +1,6 @@
 #!/bin/xsh
 use lib.checksums
 
-proc main(...argv: List[Str]) [fs, io, error, process, env] {
+proc main(...argv: List[Bytes]) [fs, io, error, process, env] {
   checksums.execute(argv, "sha1")
 }
