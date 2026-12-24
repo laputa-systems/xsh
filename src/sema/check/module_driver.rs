@@ -3,7 +3,7 @@ use super::{
     FunctionEffectFact, RecordConstructors, ResourceTransferFacts, UserModuleSig,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::source::{SourceId, SourceMap};
+use crate::source::{SourceFile, SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
 use std::sync::{Arc, Mutex};
@@ -39,27 +39,39 @@ fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
         if !diagnostic.notes.is_empty() || !diagnostic.fix_hints.is_empty() {
             continue;
         }
-        let Some(span) = diagnostic.labels.first().map(|label| label.span) else {
+        let Some(UndeclaredNamespace { file, namespace, .. }) = UndeclaredNamespace::of(diagnostic, sources) else {
             continue;
         };
-        let Some(written) = sources.get(span.source_id).and_then(|file| file.text().get(span.start()..)) else {
-            continue;
-        };
-        let namespace = match diagnostic.code {
-            Some(DiagnosticCode::CheckUnresolvedName) => sources.span_text(span),
-            Some(DiagnosticCode::CheckUnknownNamespace) => written.split_once('.').map(|(namespace, _)| namespace),
-            _ => None,
-        };
-        let Some(namespace) = namespace else { continue };
-        let qualifies = written
-            .strip_prefix(namespace)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|member| member.starts_with(|first: char| first.is_ascii_alphabetic()));
-        if qualifies && noted.insert((span.source_id, namespace)) {
+        if noted.insert((file.id(), namespace)) {
             diagnostic.notes.push(format!(
                 "nothing in this file is named `{namespace}`; if it is a module, add `use {namespace}`"
             ));
         }
+    }
+}
+
+/// A name written as `namespace.member` whose namespace nothing declares.
+pub(crate) struct UndeclaredNamespace<'source> {
+    pub(crate) file: &'source SourceFile,
+    pub(crate) namespace: &'source str,
+    pub(crate) member: &'source str,
+}
+
+impl<'source> UndeclaredNamespace<'source> {
+    pub(crate) fn of(diagnostic: &Diagnostic, sources: &'source SourceMap) -> Option<Self> {
+        let span = diagnostic.labels.first()?.span;
+        let file = sources.get(span.source_id)?;
+        let (namespace, rest) = file.text().get(span.start()..)?.split_once('.')?;
+        let reported = match diagnostic.code? {
+            DiagnosticCode::CheckUnresolvedName => sources.span_text(span) == Some(namespace),
+            DiagnosticCode::CheckUnknownNamespace => {
+                namespace.chars().all(|part| part.is_ascii_alphanumeric() || part == '_')
+            }
+            _ => false,
+        };
+        let member = rest.split(|part: char| !part.is_ascii_alphanumeric() && part != '_').next()?;
+        (reported && member.starts_with(|first: char| first.is_ascii_alphabetic()))
+            .then_some(Self { file, namespace, member })
     }
 }
 
