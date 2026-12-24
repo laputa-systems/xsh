@@ -327,16 +327,18 @@ export pure errno(failure: Error) -> Int {
   rest.byte_slice(0, close).parse_int() ?? 0
 }
 
-## Give a copy the owner and group of its source. Outside root the kernel may
-## refuse, which GNU `cp` and `mv` ignore after trying the group alone; the
-## result is then false, and the caller must not set the special mode bits.
-export proc copy_owner(target: Path, uid: Int, gid: Int, follow_symlinks = true) [fs, process, error] -> Result[Bool, Error] {
+## Give `target` the owner and group of the entry it was copied from, and return
+## the mode bits that may still be copied. An ordinary user may not give files
+## away, so a refused owner is not an error for one: the group alone is tried,
+## and the set-ID and sticky bits are dropped because they were granted to the
+## source's owner.
+export proc copy_owner(target: Path, uid: Int, gid: Int, follow_symlinks: Bool) [fs, process, error] -> Result[Int, Error] {
   if let Err(failure) = fs.set_owner(target, uid:, gid:, follow_symlinks:) {
-    return Err(failure) when applet.current_euid() == 0 or (failure.errno ?? 0) not in [1, 22]
-    let _ = try { fs.set_owner(target, gid:, follow_symlinks:)? }
-    return Ok(false)
+    return Err(failure) when errno(failure) not in [1, 22] or unix.id()?.euid == 0
+    let _ = fs.set_owner(target, gid:, follow_symlinks:)
+    return Ok(0o777)
   }
-  Ok(true)
+  Ok(0o7777)
 }
 
 ## The `strerror` text of a failed host operation (`No such file or

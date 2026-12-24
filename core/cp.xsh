@@ -106,10 +106,15 @@ proc preserve_attributes(source: Path, target: Path, opts: Options, follow: Bool
   applied
 }
 
-# Use metadata captured before copying reads a file or walks a directory.
-proc preserve(source: Path, target: Path, opts: Options, follow: Bool, source_meta: FsStat, created = false) {
+# Use metadata captured before copying reads a file or walks a directory. A
+# --parents directory keeps its whole mode even when its owner was refused.
+proc preserve(source: Path, target: Path, opts: Options, follow: Bool, source_meta: FsStat, created = false, parent = false) {
   let target_link = source_meta.kind == "symlink" or opts.symlink
-  let owned = ! opts.owner or gnu.copy_owner(target, source_meta.uid, source_meta.gid, follow_symlinks: ! target_link)?
+  var allowed = 0o7777
+  if opts.owner {
+    let granted = gnu.copy_owner(target, source_meta.uid, source_meta.gid, ! target_link)?
+    if ! parent { allowed = granted }
+  }
   if ! target_link and (opts.xattr != "none" or opts.context != "none") {
     let target_mode = fs.stat(target)?.mode.bit_and(0o7777)
     if target_mode.bit_and(0o200) == 0 {
@@ -124,11 +129,11 @@ proc preserve(source: Path, target: Path, opts: Options, follow: Bool, source_me
     preserve_attributes(source, target, opts, follow, target_link)
   }
   if opts.mode and ! target_link {
-    target.chmod(source_meta.mode.bit_and(if owned { 0o7777 } else { 0o777 }))
+    target.chmod(source_meta.mode.bit_and(allowed))
   } else if opts.owner and created and ! target_link {
     let mask = if source_meta.kind == "dir" { 0o1777 } else { 0o777 }
     let defaults = if source_meta.kind == "dir" { 0o777 } else { 0o666 }
-    target.chmod((if opts.no_mode { defaults } else { source_meta.mode.bit_and(mask) }).clear_bits(fs.umask()?))
+    target.chmod((if opts.no_mode { defaults } else { source_meta.mode.bit_and(mask).bit_and(allowed) }).clear_bits(fs.umask()?))
   }
   if opts.times {
     fs.set_times(target, atime_ns: source_meta.atime_ns, mtime_ns: source_meta.mtime_ns,
@@ -186,7 +191,7 @@ proc finish_parents(pairs: List[ParentDirectory], opts: Options) {
     if pair.created and ! opts.mode and ! opts.owner and ! opts.no_mode {
       pair.target.chmod((if opts.no_mode { 0o777 } else { pair.meta.mode.bit_and(0o1777) }).clear_bits(fs.umask()?))
     }
-    preserve(pair.source, pair.target, opts, true, pair.meta, created: pair.created)
+    preserve(pair.source, pair.target, opts, true, pair.meta, created: pair.created, parent: true)
   }
 }
 
