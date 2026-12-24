@@ -143,3 +143,21 @@ test test_realpath_relative_option_value_does_not_set_mode { |ctx|
   assert missing.stdout == ""
   assert missing.stderr == "realpath: inside/absent: No such file or directory\n"
 }
+
+test test_realpath_last_abbreviated_mode_wins { |ctx|
+  let root = test.temp_dir(ctx, name: "realpath-abbreviated-mode")?.resolve()?
+  fp"{root}/inside/inner".mkdir()
+  fp"{root}/alias".symlink(to: p"inside/inner")
+  let missing = run_applet(ctx, root, ["--canonicalize-existing", "--canonicalize-miss", "not/here"])?
+  assert missing.status == 0 and missing.stderr == ""
+  assert missing.stdout == root.display() + "/not/here\n"
+
+  let existing = run_applet(ctx, root, ["-m", "--canonicalize-exist", "not/here"])?
+  assert existing.status == 1 and existing.stdout == ""
+  assert existing.stderr == "realpath: not/here: No such file or directory\n"
+
+  let logical = run_applet(ctx, root, ["-P", "--log", "alias/.."])?
+  assert logical.status == 0 and logical.stderr == "" and logical.stdout == root.display() + "\n"
+  let physical = run_applet(ctx, root, ["-L", "--phys", "alias/.."])?
+  assert physical.status == 0 and physical.stderr == "" and physical.stdout == root.display() + "/inside\n"
+}
