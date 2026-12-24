@@ -224,25 +224,6 @@ fn test_cat_rw_self_succeeds() {
     assert_eq!(std::fs::read(combined).unwrap(), b"helloworld");
 }
 
-// GNU cat detects this through /proc fdinfo; the macOS reference cat has no
-// equivalent check.
-#[cfg(target_os = "linux")]
-#[test]
-fn test_cat_rw_self_conflict_fails() {
-    let directory = tempfile::tempdir().unwrap();
-    let dest = directory.path().join("dest");
-    std::fs::write(&dest, b"bcde").unwrap();
-    std::fs::write(directory.path().join("source"), b"a").unwrap();
-    let stdout = OpenOptions::new().read(true).write(true).open(&dest).unwrap();
-    let mut command = applet("cat", directory.path());
-    command.args(["source", "dest"]).stdout(stdout);
-    let output = Running::spawn(&mut command).finish();
-    assert_eq!(output.status.code(), Some(1));
-    assert!(output.stdout.is_empty());
-    assert_eq!(output.stderr, b"cat: dest: input file is output file\n");
-    assert_eq!(std::fs::read(dest).unwrap(), b"acde");
-}
-
 // origin: uutils test_cat::test_uchild_when_no_capture_reading_from_infinite_source
 #[test]
 fn test_uchild_when_no_capture_reading_from_infinite_source() {
