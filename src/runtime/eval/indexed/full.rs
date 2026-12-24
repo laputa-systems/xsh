@@ -11370,10 +11370,13 @@ impl<'a> FullDecoder<'a> {
         }
         for instruction in self.instruction_range.clone() {
             charge(1)?;
-            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool) { continue; }
-            let (schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. }
-                | schema::StmtView::LetBool { slot: bound, .. }) = self.statement_view(instruction)? else { continue };
-            if bound == slot { return Ok(true); }
+            if !matches!(self.store.tags[instruction], FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtLetRecord) { continue; }
+            let bound = match self.statement_view(instruction)? {
+                schema::StmtView::Let { slot: bound, .. } | schema::StmtView::LetInt { slot: bound, .. } | schema::StmtView::LetBool { slot: bound, .. } => bound == slot,
+                schema::StmtView::LetRecord { target, .. } => comprehension_target_binds(&target.materialize()?, slot),
+                _ => false,
+            };
+            if bound { return Ok(true); }
         }
         Ok(false)
     }
@@ -12444,6 +12447,12 @@ impl<'a> FullDecoder<'a> {
                     }
                     let Some(initializer) = self.local_immutable_let_initializer(source)?.1 else { return Ok(None) };
                     iterable = initializer;
+                }
+                schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. }
+                    if check.schema.is_none()
+                        && matches!(self.expression_view(value.raw() as usize)?, schema::ExprView::List(values) if values.len() == 0) =>
+                {
+                    return check.ty.materialize().map(Some);
                 }
                 schema::ExprView::List(_) => return self.derive_checked_expression_type(iterable),
                 schema::ExprView::ListBuild(_) => return self.derive_driver_module_list_build_type(iterable),
@@ -40372,17 +40381,17 @@ if true {
     #[test]
     fn generic_arguments_prove_every_writer_of_a_driver_block_local() {
         run_with_large_stack(|| {
-            for argument in [
+            for (argument, declaration) in [
                 "identity(local).len()", "identity(local[0])", "identity(local[-1])", "identity(local[0..1]).len()",
                 "identity(local.len())", "pair(1, b: local)", "local |> identity(_)",
                 "[identity(item) for item in local].len()", "[identity(item.len()) for item in [local]].len()",
-            ] {
+            ].into_iter().flat_map(|argument| [(argument, "var local = [1]"), (argument, "var {local} = {local: [1]}")]) {
                 let program = fixture("driver-local-writers.xsh", &format!(r#"pure identity(value) {{ value }}
 pure pair(a, b) {{ a }}
 if true {{
   let numbers = [5]
   let words = ["a"]
-  var local = [1]
+  {declaration}
   local = numbers
   let _ = {argument}
   let _ = words.len()
@@ -40405,6 +40414,93 @@ if true {{
                 let error = FullVerifier::verify(&forged).unwrap_err();
                 assert_eq!(error.message, "ground producer value disagrees with its checked contract", "{argument}");
             }
+        });
+    }
+
+    /// Verifies `source`, whose block binds its locals in order, then once more
+    /// with one read or write of local `from` moved to local `to`.
+    fn block_local_forgery(source: &str, tag: FullTag, nth: usize, from: usize, to: usize) -> String {
+        let program = fixture("block-local-forgery.xsh", source);
+        FullVerifier::verify(&program).unwrap();
+        let driver = (0..program.store.driver_steps.len())
+            .filter_map(|step| program.store.driver_instruction_range(step).ok())
+            .find(|range| program.store.tags[range.clone()].contains(&FullTag::StmtLet)).unwrap();
+        let words = |tag| driver.clone().filter(|&instruction| program.store.tags[instruction] == tag)
+            .map(|instruction| payload_start(&program, instruction)).collect::<Vec<_>>();
+        let lets = words(FullTag::StmtLet).into_iter().map(|word| program.store.extra[word]).collect::<Vec<_>>();
+        let site = words(tag).into_iter().filter(|&word| program.store.extra[word] == lets[from]).nth(nth).unwrap();
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        forged.store.extra[site] = lets[to];
+        FullVerifier::verify(&forged).expect_err(source).message.clone()
+    }
+
+    #[test]
+    fn driver_block_local_proofs_refuse_another_source() {
+        run_with_large_stack(|| {
+            let module_loop = "type C = module { export pure item() -> Int }
+if true {
+  let numbers = [1]
+  let modules: List[C] = []
+  let _ = numbers.len()
+  for item in modules { print \"unreachable\" }
+}
+";
+            let stream = "stream values(value, count) { for _ in range(count) { yield value } }
+if true {
+  let word = \"row\"
+  let number = [5]
+  let _ = number.len()
+  let producer = values(word, 2)
+  for item in producer { print ${item.byte_len()} }
+}
+";
+            let null_test = "pure accept(s: Str) -> Bool { s != \"\" }
+if true {
+  var other: Str? = null
+  let x: Str? = \"ready\"
+  let _ = other
+  let missing = x == null
+  other = null
+  print ${missing or accept(x)}
+}
+";
+            let record = "if true {
+  let numbers = {inert: [], typed: [1, 2]}
+  let words = {inert: [], typed: [\"a\"]}
+  let _ = words
+  var changed = {inert: [], typed: [1]}
+  changed = numbers
+  print ${changed.typed.len()}
+}
+";
+            let empty_list = "if true {
+  let input: Any = 1
+  let number = 2
+  let _ = input
+  let opaque: List[Int] = [].push(number)
+  print ${opaque.len()}
+}
+";
+            for (label, source, tag, nth, from, to, expected) in [
+                ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
+                ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
+                ("write after the test", null_test, FullTag::StmtAssign, 0, 0, 1, "checked optional field receiver has no non-null branch proof"),
+                ("later record writer", record, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
+                ("pushed item", empty_list, FullTag::ExprParam, 0, 1, 0, "ground method has no registered parameter contract"),
+            ] {
+                let message = block_local_forgery(source, tag, nth, from, to);
+                assert!(message.starts_with(expected), "{label}: {message}");
+            }
+
+            let program = fixture("block-local-forgery.xsh", module_loop);
+            let lists = (0..program.store.tags.len()).filter(|&instruction| program.store.tags[instruction] == FullTag::ExprList).collect::<Vec<_>>();
+            let [filled, empty] = lists.as_slice() else { panic!("the block has two list literals: {lists:?}") };
+            let mut forged = program.clone();
+            forged.store.in_place.take();
+            forged.store.data.swap(*filled, *empty);
+            assert_eq!(FullVerifier::verify(&forged).unwrap_err().message, "temporary module slot has no unique local initializer");
         });
     }
 
