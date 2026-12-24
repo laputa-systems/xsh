@@ -398,15 +398,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-602 · P4 · Decide whether `run.status` should report a program that cannot start as a status
-
-- **Area:** Language, processes
-- **Where:** `run.status` in `docs/templates/SPEC.md` and the process runtime
-- **Problem:** `let s = run.status no-such-program` returns a Status with `kind == "exec"` and the script continues. An expired `--timeout` and a redirection that cannot open raise an error instead. Agent programs that check only `s.code` or `s.signal` miss a program that is not installed.
-- **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
-- **Fix with:** design
-- **Effort:** S
-
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
 - **Area:** Formal, build
