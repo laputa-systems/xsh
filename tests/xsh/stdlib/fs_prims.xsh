@@ -166,7 +166,9 @@ test test_set_times_sec_and_nsec_set_instants_the_nanosecond_count_cannot_hold {
 test test_set_times_now_uses_the_kernel_clock { |ctx|
   let root = test.temp_dir(ctx, name: "fs-set-times-now")?
   let file = fp"{root}/file"
-  file.write("x")
+  # Malware scanners on macOS read a file that was just written, which moves its
+  # access time. An empty file has nothing to read.
+  file.write("")
   fs.set_times(file, atime_ns: 1000000000, mtime_ns: 2000000000)
 
   fs.set_times(file, mtime_now: true)
@@ -175,7 +177,9 @@ test test_set_times_now_uses_the_kernel_clock { |ctx|
   assert touched.mtime_ns > 1600000000000000000
 
   fs.set_times(file, atime_now: true)
-  assert fs.stat(file)?.atime_ns > 1600000000000000000
+  let read = fs.stat(file)?
+  assert read.atime_ns > 1600000000000000000
+  assert read.mtime_ns == touched.mtime_ns
 
   let both = fs.set_times(file, atime_ns: 1, atime_now: true)
   assert both is Err(_)
