@@ -101,16 +101,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-604 · P2 · `try { f() }` around a failing call that returns a Result is never `Err`
-
-- **Area:** Checker, language
-- **Where:** `try` block typing in `src/sema/check`, and the discarded-nested-Result check from #1029
-- **Problem:** When `f` returns a Result, `try { f() }` has type `Result[Result[T]]`. Its outer value is `Ok` even when `f` failed, so the natural test for failure is silently false. With `proc failing() [error] -> Result[Int] { fail "no" }`, `let outcome = try { failing() }` makes `outcome is Err(_)` false, while `let outcome = failing()` makes it true. The checker accepts both, and #1029 does not cover this form.
-- **Known lost errors (read, not run):** `core/cp.xsh:744` (attributes of parent directories), Stuff `xsh/repomod/clean.xsh:51` (removal), usr `tools/api-launchers/api_job.xsh:376` (writing the key), Laputa `installer/setup-laputa.xsh:361` (flushing the disk) and `system/backup.xsh:571` (final sync). Each tests only the outer Result. Fix them first, with `?` on the last call and a test that makes it fail.
-- **Recommendation:** Do not reject every unpropagated Result at the end of a `try`. A prototype did, and it forbids nesting that SPEC 8.8, `formal/scripts/AuthoredTailCases.lean` and `tests/xsh/par-map-settle.xsh:103` keep on purpose; most other hits were a harmless `let _ = try { f() }`. Report the test instead: `is Err`, `if let Err` or a `match` on a `Result[Result[T]]` that came from `try`, when no arm looks at the inner Result. Offer `try { failing()? }` or `failing()`. Cover it in `tests/xsh/mistakes.xsh`.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-620 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
 
 - **Area:** Checker
