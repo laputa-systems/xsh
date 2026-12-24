@@ -257,3 +257,36 @@ test test_uniq_raw_option_diagnostics_restore_bytes { |ctx|
     assert err.read_bytes()? == item.stderr
   }
 }
+
+test test_uniq_skip_fields_respects_utf8_blanks { |ctx|
+  let input = test.temp_file(ctx, name: "blank-fields", contents: b"a\xe2\x80\x83x\nb\xe2\x80\x83y\nc\xe2\x80\x83y\n")?
+  let utf8 = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cf1 $input
+  assert utf8.status.exited_with(0) and utf8.stderr == b""
+  assert utf8.stdout == b"      1 a\xe2\x80\x83x\n      2 b\xe2\x80\x83y\n"
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cf1 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"      3 a\xe2\x80\x83x\n"
+
+  let raw = test.temp_file(ctx, name: "raw-fields", contents: b"a\xff\xe3\x80\x80x\0b\xfe\xe3\x80\x80y\0")?
+  let nul = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -zcf1 $raw
+  assert nul.status.exited_with(0) and nul.stderr == b""
+  assert nul.stdout == b"      1 a\xff\xe3\x80\x80x\0      1 b\xfe\xe3\x80\x80y\0"
+
+  let nbsp = test.temp_file(ctx, name: "nonbreaking-fields", contents: b"a\xc2\xa0x\nb\xc2\xa0y\n")?
+  let nonblank = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cf1 $nbsp
+  assert nonblank.status.exited_with(0) and nonblank.stderr == b""
+  assert nonblank.stdout == b"      2 a\xc2\xa0x\n"
+}
+
+test test_uniq_malformed_records_keep_valid_character_widths { |ctx|
+  let input = test.temp_file(ctx, name: "mixed-utf8", contents: b"\xc3\xa9\xff\n\xc3\xaa\xff\n")?
+  let distinct = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cw1 $input
+  assert distinct.status.exited_with(0) and distinct.stderr == b""
+  assert distinct.stdout == b"      1 \xc3\xa9\xff\n      1 \xc3\xaa\xff\n"
+  let skipped = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cs1 $input
+  assert skipped.status.exited_with(0) and skipped.stderr == b""
+  assert skipped.stdout == b"      2 \xc3\xa9\xff\n"
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/uniq.xsh" -- -cw1 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"      2 \xc3\xa9\xff\n"
+}

@@ -108,13 +108,22 @@ proc main(...argv: List[Bytes]) {
     if delimiter != b"" and line in [delimiter, body_section, header_section] {
       style = if line == delimiter { opts.footer } else if line == body_section { opts.body } else { opts.header }
       if ! opts.no_reset { value = start; overflow = false }
-      empty = 0
       gnu.write_text("\n")
       continue
     }
-    if line.is_empty() { empty += 1 } else { empty = 0 }
     var numbered = style == "t" and ! line.is_empty()
-    if style == "a" { numbered = ! line.is_empty() or (blanks == 0 or empty % blanks == 0) }
+    # GNU counts blank groups only in all-lines sections, retaining an
+    # unfinished group across section switches and other numbering styles.
+    if style == "a" {
+      if blanks <= 1 or ! line.is_empty() {
+        empty = 0
+        numbered = true
+      } else {
+        empty += 1
+        numbered = empty == blanks
+        if numbered { empty = 0 }
+      }
+    }
     if style.starts_with("p") { numbered = regex.compile(style.byte_slice(1))?.matches(decoded) }
     if numbered {
       if overflow { gnu.error("line number overflow"); exit 1 }
