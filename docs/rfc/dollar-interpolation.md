@@ -10,14 +10,29 @@ insert with `$`, as in Blood, so that both prefixes can go?
 
 ## Decision
 
-No. The one form would still mean different things in different places:
+No, because plain strings must keep meaning exactly what they say:
 
-- A `Path` inserted into a command word keeps its exact bytes. Inserted into
-  text it becomes display text, which can lose bytes. Both would be `$path`.
+- Shell, Dockerfile or GraphQL text without a raw prefix would insert an XSH
+  value with no error.
 - A plain string may be used where a `Path` is expected, because every byte is
   one the author wrote. A string that inserts a value cannot. Without a prefix,
   adding `$name` would change what the string may be used for.
-- `r`, `rx`, `b`, `g` and `e` strings would still insert nothing.
+
+That a `Path` keeps its bytes in a command word and becomes display text in
+text is not a reason. The two forms already differ in that way.
+
+### Keeping the prefixes
+
+A smaller change would keep `f` and `fp` and write `$name` or `${expr}` inside
+them. The reasons above do not apply to it. It is rejected for now:
+
+- Agents do not confuse the forms. 166 of 234 failed programs by the two
+  stronger authors use `{…}` in an `f` string, and none has a `$` there.
+- The checker already gives the exact fix for `f"$name"` and `f"${name}"`.
+- In a command `$name.bak` reads a field, so `fp"$dir/$name.tar"` would be a
+  trap or a new exception.
+- About 40,000 strings would change, and a third of their 53,513 holes are not
+  bare names and would get longer.
 
 ## What the fleet shows
 
