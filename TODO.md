@@ -239,15 +239,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-443 · P3 · A crash while preparing test files ends the whole `xsht test --isolate-files` run
-
-- **Area:** Tooling, test runner
-- **Where:** `discover_native_tests` in `crates/xsht/src/xsht/test.rs`; `run_files` in `crates/xsht/src/xsht/file_isolation.rs`
-- **Problem:** `--isolate-files` runs each test file in its own process, so a test that aborts or is killed fails alone. The runner still parses, checks and lowers every selected file itself to list the tests, so an abort there (a debug assertion in the checker, for example) ends the run with no result for any test. It also prepares each file twice, which is nearly all of the cost of isolation: 6% more instructions over the 137 files of `tests/xsh/stdlib`, 31% for one test of one file. No such crash is known.
-- **Recommendation:** List the tests without lowering, and let each file's process report its own preparation failure. Keep the diagnostics and exit status of an invalid file as they are.
-- **Fix with:** none
-- **Effort:** L
-
 ### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
 
 - **Area:** Runtime qualification
