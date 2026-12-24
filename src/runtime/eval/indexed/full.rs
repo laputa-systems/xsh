@@ -32152,7 +32152,7 @@ assert order == "LU123"
             let native = program.store.extra[payload_start(&program, operation)] as usize;
             let mut wrong_arity = program.clone();
             wrong_arity.store.runtime_ops[native] = RuntimeOp::EnvSet;
-            assert_eq!(FullVerifier::verify(&wrong_arity).unwrap_err().message, "generic native operation disagrees with its canonical contract");
+            assert_eq!(FullVerifier::verify(&wrong_arity).unwrap_err().message, "generic environment assignment has no name and value");
             let mut wrong_operation = program.clone();
             wrong_operation.store.runtime_ops[native] = RuntimeOp::BytesFromText;
             assert_eq!(FullVerifier::verify(&wrong_operation).unwrap_err().message, "generic body expression disagrees with its checked type");
