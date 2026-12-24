@@ -306,6 +306,82 @@ test test_lint_counts_a_record_type_annotation_as_a_type_use { |ctx|
   assert_fixes_check_and_stay_formatted(ctx, source)
 }
 
+test test_lint_counts_nested_type_references_as_uses { |ctx|
+  let root = test.temp_dir(ctx, name: "nested-type-use")?
+  let file = fp"{root}/types.xsh"
+  let used = [
+    r"""type Named = {name: Str}
+
+type Sized = {size: Int}
+
+pure label(item: Union[Named, Sized]) -> Str {
+  match item {
+    named is Named => named.name
+    sized is Sized => f"{sized.size}"
+  }
+}
+
+print label({name: "a"})
+""",
+    r"""type Named = {name: Str}
+
+pure count(items: List[Union[Named, Int]]?) -> Int {
+  (items ?? []).len()
+}
+
+print count(null)
+""",
+    r"""type Request = {path: Str}
+
+type Reply = {status: Int}
+
+pure ok(request: Request) -> Reply {
+  {status: request.path.byte_len()}
+}
+
+pure serve(handler: pure(request: Request) -> Reply) -> Int {
+  handler({path: "/"}).status
+}
+
+print serve(ok)
+""",
+    r"""type Request = {path: Str}
+
+type Reply = {status: Int}
+
+pure serve(handler: pure(request: Request) -> Reply) -> Int {
+  handler({path: "/"}).status
+}
+
+""",
+  ]
+  for source in used {
+    file.write(source)
+    let checked = run.capture --text "xsht" check $file
+    assert checked.status.exited_with(0), source + checked.stderr
+    let reported = lint(file, ["--only", "lint.unused-type"])?
+    assert reported.status.exited_with(0), source + reported.stderr
+    assert headers(reported.stderr) == [], source + reported.stderr
+  }
+
+  file.write(r"""type Named = {name: Str}
+
+type Spare = {size: Int}
+
+pure count(items: List[Union[Named, Int]]) -> Int {
+  items.len()
+}
+
+print count([1])
+""")
+  let checked = run.capture --text "xsht" check $file
+  assert checked.status.exited_with(0), checked.stderr
+  let reported = lint(file, ["--only", "lint.unused-type"])?
+  assert reported.status.exited_with(1), reported.stderr
+  assert headers(reported.stderr) == ["warn[lint.unused-type]: unused type declaration `Spare`"], reported.stderr
+  assert "types.xsh:3:1\n" in reported.stderr, reported.stderr
+}
+
 test test_lint_reports_unused_private_const { |ctx|
   let root = test.temp_dir(ctx, name: "unused-const")?
   let file = fp"{root}/constants.xsh"
