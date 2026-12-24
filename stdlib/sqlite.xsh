@@ -12,9 +12,8 @@ export proc rows(db: SqliteDb, sql: Str, params: List[Union[Int, Float, Str, Byt
   let columns = table.columns
   for i in range(columns.len()) {
     if columns[i] in columns[..i] {
-      fail .InvalidArgument(
-        message: f"sqlite.rows: two result columns are named \"{columns[i]}\"; rename one with AS", operation: "rows", code: null, extended_code: null,
-      )
+      let message = f"sqlite.rows: two result columns are named \"{columns[i]}\"; rename one with AS"
+      fail .InvalidArgument(message:, operation: "rows", code: null, extended_code: null)
     }
   }
   Ok([{[columns[i]]: row[i] for i in range(columns.len())} for row in table.rows])
@@ -27,9 +26,8 @@ proc version_of(db: SqliteDb, steps: List[List[Str]]) -> Result[Int, SqliteError
     fail .InvalidData(message: "sqlite.migrate: user_version is negative", operation: "migrate", code: null, extended_code: null)
   }
   if version > steps.len() {
-    fail .Newer(
-      message: f"sqlite.migrate: the database has version {version}, but only {steps.len()} steps are known", operation: "migrate", code: null, extended_code: null,
-    )
+    let message = f"sqlite.migrate: the database has version {version}, but only {steps.len()} steps are known"
+    fail .Newer(message:, operation: "migrate", code: null, extended_code: null)
   }
   Ok(version)
 }

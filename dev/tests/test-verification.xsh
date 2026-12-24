@@ -300,7 +300,7 @@ main()?
 """
   test.expect(ctx, script, status: 0, stdout: ["packaged"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
   let packaged = fp"{root}/dist/xshi-tag-x86_64-linux-musl"
-  assert packaged.metadata()?.kind == "file"
+  assert packaged.is_file()?
   assert packaged.read_bytes()? == fp"{directory}/xsh".read_bytes()?
   fp"{directory}/xsh".remove()
   test.expect(ctx, script, status: 0, stdout: ["StageError.Failed"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?

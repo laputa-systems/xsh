@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 651
+Next: 652
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -140,4 +140,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `db.query("SELECT ?", [null for _ in range(1)])` passes the checker and is refused at load with `ground native operation arguments have no matching contract`. With the list first bound to a `let` of the declared parameter type it works, and `check` in `stdlib/sqlite.xsh` does that. XSH-635 was the same defect for `extend` and stream arguments.
 - **Recommendation:** Prove a comprehension's items against the parameter's item type, as the verifier does for a list literal and for a declared return. Then pass the list directly in `stdlib/sqlite.xsh`.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-651 · P4 · The grammar refuses a trailing comma that the parser accepts in a `fail .Variant(...)` over several lines
+
+- **Area:** Grammar, formal
+- **Where:** the rules reached from `fail_statement` in `formal/Xsh/Syntax/Grammar/Productions.lean` and its copy `src/syntax/grammar/productions.rs`
+- **Problem:** The parser accepts `fail .Newer(`, a line of named arguments that ends with a comma, and `)` on a line of its own. `grammar_recognizes_every_parsed_repository_source` refused the first source that was written so, at the newline after the comma. `stdlib/sqlite.xsh` now puts these calls on one line.
+- **Recommendation:** Find which argument list rule the shorthand uses and let it end like the ordinary call's. Change the Lean rule first, then its Rust copy, with one sentence of this form in the grammar tests.
+- **Fix with:** none
 - **Effort:** S

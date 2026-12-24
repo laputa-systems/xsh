@@ -18,6 +18,10 @@ export const distribution_features = "xsh/net xsh/ssh xsh/tools xsh/allocator-bu
 ## Cargo features for the separately built distribution test tool.
 export const distribution_test_features = "xsht/native-tests,xsht/allocator-bun"
 
+## Shipped products rebuild the standard library with its small algorithms. A sort then adds about 0.8 KB
+## for each sorted type instead of 7 KB; docs/roadmap.md has the size and speed measurements.
+export const build_std_flags = "-Z build-std=std -Z build-std-features=optimize_for_size"
+
 ## All properties used by build, container, and verification policy.
 export type Target = {
   triple: Str,
@@ -229,10 +233,6 @@ export pure darwin_rustflags(target: Target, inherited: Str) -> Str {
     @target.cpu_rustflags,
   ].join(" ")
 }
-
-## Shipped products rebuild the standard library with its small algorithms. A sort then adds about 0.8 KB
-## for each sorted type instead of 7 KB; docs/roadmap.md has the size and speed measurements.
-export let build_std_flags = "-Z build-std=std -Z build-std-features=optimize_for_size"
 
 ## Produces target-specific Cargo environment overrides without mutating the parent environment.
 export pure distribution_env(
