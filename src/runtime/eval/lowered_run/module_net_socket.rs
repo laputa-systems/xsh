@@ -17,6 +17,11 @@ use crate::modules::net_socket::{self, Connection, NetSocket, Readiness, SharedL
 use crate::runtime::value::{NetEndpoint, NetSocketValue};
 use crate::symbol::Name;
 
+#[cfg(feature = "net")]
+mod http2;
+#[cfg(feature = "net")]
+pub(crate) use http2::Http2Socket;
+
 const WAIT_SLICE: Duration = Duration::from_millis(20);
 const MAX_READ: usize = 1 << 20;
 const MAX_DATAGRAM: usize = 1 << 16;
@@ -51,6 +56,22 @@ fn max_bytes_arg(value: Option<&LoweredValue>, operation: &str, span: Span) -> R
     usize::try_from(max).ok().filter(|max| *max > 0).map(|max| max.min(MAX_READ)).ok_or_else(|| {
         RuntimeError::new("invalid-argument", format!("{operation} max_bytes must be positive")).with_span(span)
     })
+}
+
+/// The protocols to offer in a handshake, most wanted first.
+#[cfg(feature = "net")]
+fn alpn_arg(value: Option<&LoweredValue>, operation: &str, span: Span) -> Result<Vec<Vec<u8>>, RuntimeError> {
+    let mismatch = |message: &str| RuntimeError::new("invalid-argument", format!("{operation} {message}")).with_span(span);
+    let protocols = match value {
+        None => return Ok(Vec::new()),
+        Some(LoweredValue::List(protocols)) => protocols.as_slice(),
+        Some(LoweredValue::SharedList(protocols)) => protocols.as_slice(),
+        Some(_) => return Err(mismatch("expected alpn as a list of names")),
+    };
+    protocols.iter().map(|protocol| match protocol {
+        LoweredValue::Str(name) if (1..=255).contains(&name.len()) => Ok(name.as_bytes().to_vec()),
+        _ => Err(mismatch("alpn names must have 1 to 255 bytes")),
+    }).collect()
 }
 
 fn failed(operation: &str, failure: SocketFailure, error: impl std::fmt::Display, span: Span) -> LoweredValue {
@@ -90,6 +111,17 @@ impl Evaluator {
             RuntimeOp::NetTcpShutdown => self.net_tcp_shutdown(&values, span)?,
             RuntimeOp::NetTcpTlsAccept => self.net_tcp_tls_accept(&values, span)?,
             RuntimeOp::NetTcpTlsConnect => self.net_tcp_tls_connect(&values, span)?,
+            RuntimeOp::NetTcpAlpn => self.net_tcp_alpn(&values, span),
+            #[cfg(feature = "net")]
+            RuntimeOp::NetHttp2Client | RuntimeOp::NetHttp2Server => self.net_http2_start(&values, op == RuntimeOp::NetHttp2Server, span)?,
+            #[cfg(feature = "net")]
+            RuntimeOp::NetHttp2NextEvent | RuntimeOp::NetHttp2Request | RuntimeOp::NetHttp2Respond | RuntimeOp::NetHttp2Send
+            | RuntimeOp::NetHttp2SendSome | RuntimeOp::NetHttp2SendTrailers | RuntimeOp::NetHttp2Reset
+            | RuntimeOp::NetHttp2Pause | RuntimeOp::NetHttp2Finish => self.net_http2_call(op, &values, span)?,
+            #[cfg(not(feature = "net"))]
+            RuntimeOp::NetHttp2Client | RuntimeOp::NetHttp2Server => {
+                failed("http2", SocketFailure::Io, "network support is disabled in this build", span)
+            }
             RuntimeOp::NetUdpBind => self.net_udp_bind(&values, span)?,
             RuntimeOp::NetUdpSendTo => self.net_udp_send_to(&values, span)?,
             RuntimeOp::NetUdpRecvFrom => self.net_udp_recv_from(&values, span)?,
@@ -326,17 +358,29 @@ impl Evaluator {
             };
             listeners.push(listener);
         }
+        let sessions = sockets(4)?.iter().map(|socket| self.socket_index(Some(socket)).ok_or(socket)).collect::<Result<Vec<_>, _>>();
+        let sessions = match sessions {
+            Ok(sessions) => sessions,
+            Err(socket) => return Ok(self.unusable_socket(Some(socket), OPERATION, span)),
+        };
         let deadline = deadline(values.get(3), OPERATION, span)?;
         let waited = self.wait_socket(deadline, span, |evaluator, slice| {
             // `send_some` may have left TLS records queued, and the peer may need
             // them before it sends anything, so the wait goes on with them.
-            let mut ready = Vec::with_capacity(connections.len() + listeners.len());
+            let mut ready = Vec::with_capacity(connections.len() + listeners.len() + sessions.len());
             let mut queued = Vec::with_capacity(connections.len());
             for (index, readiness) in &connections {
                 let connection = evaluator.connection(*index)?;
                 let flushed = connection.flush();
                 ready.push(flushed.is_err() || matches!(readiness, Readiness::Read) && connection.has_unread());
                 queued.push(matches!(flushed, Ok(false)));
+            }
+            ready.resize(connections.len() + listeners.len(), false);
+            // For HTTP/2 an event decides, not the socket: much of what arrives
+            // is no event, and an event may already be here.
+            #[cfg(feature = "net")]
+            for index in &sessions {
+                ready.push(evaluator.http2_socket(*index)?.is_ready());
             }
             // Copied for one slice at a time: a copy keeps the port open on macOS.
             let ports = listeners.iter().map(|listener| listener.socket()).collect::<io::Result<Vec<_>>>()?;
@@ -349,13 +393,20 @@ impl Evaluator {
                 waits.push((connection.socket().as_fd(), events));
             }
             waits.extend(ports.iter().map(|port| (port.as_fd(), Readiness::Read.flags())));
+            #[cfg(feature = "net")]
+            for index in &sessions {
+                let NetSocket::Http2(http2) = evaluator.socket(*index)? else {
+                    return Err(ErrorKind::NotConnected.into());
+                };
+                waits.push((http2.socket().as_fd(), http2.events()));
+            }
             let limit = if ready.contains(&true) { Duration::ZERO } else { slice };
             let events = net_socket::wait_any_ready(&waits, limit)?;
             if listeners.iter().any(|listener| !listener.is_open()) {
                 return Err(ErrorKind::NotConnected.into());
             }
-            ready.resize(events.len(), false);
-            queued.resize(events.len(), false);
+            let sockets = events.len() - sessions.len();
+            queued.resize(sockets, false);
             for ((ready, queued), mut events) in ready.iter_mut().zip(queued).zip(events) {
                 if queued {
                     events.remove(Readiness::Write.flags());
@@ -366,19 +417,21 @@ impl Evaluator {
         })?;
         let ready = match waited {
             Waited::Ready(ready) => ready,
-            Waited::TimedOut => vec![false; connections.len() + listeners.len()],
+            Waited::TimedOut => vec![false; connections.len() + listeners.len() + sessions.len()],
             Waited::Failed(_) if listeners.iter().any(|listener| !listener.is_open()) => return Ok(closed(OPERATION, span)),
             Waited::Failed(error) => return Ok(failed(OPERATION, SocketFailure::Io, error, span)),
         };
         let (readable, rest) = ready.split_at(counts[0]);
-        let (writable, listeners) = rest.split_at(counts[1]);
+        let (writable, rest) = rest.split_at(counts[1]);
+        let (listening, http2) = rest.split_at(listeners.len());
         let positions = |ready: &[bool]| {
             LoweredValue::List(ready.iter().enumerate().filter(|(_, ready)| **ready).map(|(position, _)| LoweredValue::Int(position as i64)).collect())
         };
         Ok(lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
             (Arc::from("readable"), positions(readable)),
             (Arc::from("writable"), positions(writable)),
-            (Arc::from("listeners"), positions(listeners)),
+            (Arc::from("listeners"), positions(listening)),
+            (Arc::from("http2"), positions(http2)),
         ])))))
     }
 
@@ -431,10 +484,11 @@ impl Evaluator {
             }
             Some(_) => return Err(RuntimeError::new("type-error", "tls_accept expected net.TlsVersion").with_span(span)),
         };
+        let alpn = alpn_arg(values.get(5), "tls_accept", span)?;
         let Some(index) = self.socket_index(values.first()) else {
             return Ok(self.unusable_socket(values.first(), "tls_accept", span));
         };
-        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version) {
+        let credentials = match xsh_net::TlsServerCredentials::load(&cert_chain, &key, version, alpn) {
             Ok(credentials) => credentials,
             Err(error) => return Ok(lowered_result_err_value(crate::modules::net::runtime_error(error, span))),
         };
@@ -455,11 +509,12 @@ impl Evaluator {
             .map(|path| super::lowered_path_arg(path.clone(), "tls_connect", span).map(|path| self.host_path(&path)))
             .transpose()?;
         let deadline = deadline(values.get(3), "tls_connect", span)?;
+        let alpn = alpn_arg(values.get(4), "tls_connect", span)?;
         let Some(index) = self.socket_index(values.first()) else {
             return Ok(self.unusable_socket(values.first(), "tls_connect", span));
         };
         let trust = xsh_net::TlsClientTrust { ca_certificate, system_ca_file: self.ssl_cert_file_from_env() };
-        let connect = |stream| xsh_net::tls_connect(stream, &server_name, trust);
+        let connect = |stream| xsh_net::tls_connect(stream, &server_name, trust, alpn);
         self.start_tls(index, "tls_connect", deadline, span, connect, |error| match error.kind() {
             ErrorKind::UnexpectedEof | ErrorKind::ConnectionReset | ErrorKind::BrokenPipe => {
                 (SocketFailure::Io, "the server closed the connection during the handshake".into())
@@ -474,6 +529,20 @@ impl Evaluator {
                 (failure, error.message)
             }
         })
+    }
+
+    fn net_tcp_alpn(&mut self, values: &NativeArgumentValues, span: Span) -> LoweredValue {
+        let Some(index) = self.socket_index(values.first()) else {
+            return self.unusable_socket(values.first(), "alpn", span);
+        };
+        match self.connection(index) {
+            #[cfg(feature = "net")]
+            Ok(Connection::Tls(session)) => lowered_result_ok(session.alpn().map_or(LoweredValue::Null, |protocol| {
+                LoweredValue::Str(String::from_utf8_lossy(protocol).into_owned().into())
+            })),
+            Ok(Connection::Plain(_)) => lowered_result_ok(LoweredValue::Null),
+            Err(error) => failed("alpn", SocketFailure::Io, error, span),
+        }
     }
 
     /// Replaces a plain connection with the TLS session `begin` starts on it.

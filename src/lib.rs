@@ -17,6 +17,11 @@ pub mod api {
 
     pub use super::modules::signature::{ApiDocs, CodecSchemaIntrinsic, ImplBinding, ModuleSig, ParamSig};
     pub use super::modules::{ApiArgCheck, MethodReceiver, MethodSig, ModuleFnSig, api_spec};
+
+    /// The record a built-in enum variant carries, if it carries one.
+    pub fn enum_payload_type(variant: &xsh_registry::enums::BuiltinVariant) -> Option<super::sema::types::Type> {
+        variant.payload.map(|payload| super::modules::signature::convert_type(&payload()))
+    }
 }
 /// Supported structured and rendered diagnostics.
 pub mod diagnostic;

@@ -77,7 +77,7 @@ pub fn method_effects(receiver: MethodReceiver, pure: bool) -> Option<&'static [
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
 #[cfg(test)]
-const RECEIVERS: [MethodReceiver; 27] = [
+const RECEIVERS: [MethodReceiver; 28] = [
     MethodReceiver::PathConstructor,
     MethodReceiver::Result,
     MethodReceiver::EnvPathList,
@@ -105,6 +105,7 @@ const RECEIVERS: [MethodReceiver; 27] = [
     MethodReceiver::TcpConnection,
     MethodReceiver::UdpSocket,
     MethodReceiver::HttpStream,
+    MethodReceiver::Http2Connection,
 ];
 
 /// The Lean constructor of `receiver`. The match has no wildcard, so a new
@@ -140,6 +141,7 @@ fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::TcpConnection => "tcpConnection",
         MethodReceiver::UdpSocket => "udpSocket",
         MethodReceiver::HttpStream => "httpStream",
+        MethodReceiver::Http2Connection => "http2Connection",
     }
 }
 

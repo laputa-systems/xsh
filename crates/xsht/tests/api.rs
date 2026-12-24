@@ -194,6 +194,15 @@ fn enum_query_lists_each_builtin_variant_with_its_purpose() {
 }
 
 #[test]
+fn enum_query_shows_the_record_a_variant_carries() {
+    let text = xsht_text(&["api", "enum:net.Http2Event"]);
+    assert!(text.contains("variant: Data\nvariant-payload: {data: Bytes, end: Bool, id: Int}\n"), "{text}");
+    let json = xsht_text(&["api", "--format", "jsonl", "enum:net.Http2Event"]);
+    assert!(json.contains(r#"{"name":"Writable","payload":"{id: Int}","summary":"#), "{json}");
+    assert!(!xsht_text(&["api", "enum:net.Shutdown"]).contains("variant-payload"));
+}
+
+#[test]
 fn enum_module_selector_lists_that_modules_builtin_enums() {
     let text = xsht_text(&["api", "enum:archive"]);
     assert!(text.contains("status: matches\n"), "{text}");

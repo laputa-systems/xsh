@@ -212,7 +212,7 @@ impl Encoder {
     fn ty(&mut self, ty: &Type, out: &mut String) -> Option<()> {
         let primitive = match ty {
             Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::SqliteDb | Type::FsTree
-            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream => {
+            | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection => {
                 return None;
             }
             Type::Any => "Any",

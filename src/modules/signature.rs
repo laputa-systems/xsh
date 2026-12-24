@@ -121,6 +121,7 @@ impl ApiSpec {
                 MethodReceiver::TcpConnection => "TcpConnection",
                 MethodReceiver::UdpSocket => "UdpSocket",
                 MethodReceiver::HttpStream => "HttpStream",
+                MethodReceiver::Http2Connection => "Http2Connection",
                 _ => continue,
             };
             for method in &receiver.methods {
@@ -524,6 +525,7 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::TcpConnection => MethodReceiver::TcpConnection,
         Type::UdpSocket => MethodReceiver::UdpSocket,
         Type::HttpStream => MethodReceiver::HttpStream,
+        Type::Http2Connection => MethodReceiver::Http2Connection,
         Type::Digest => MethodReceiver::Digest,
         Type::FsTree => MethodReceiver::FsTree,
         Type::Regex => MethodReceiver::Regex,
@@ -671,7 +673,7 @@ fn native_operation_index(op: RuntimeOp) -> Option<&'static NativeOperationContr
         }
         for (receiver, methods) in api_spec().method_entries() {
             if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
-                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream) { continue; }
+                | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream| MethodReceiver::Http2Connection) { continue; }
             for method in methods {
                 for overload in &method.overloads {
                     let signature = &overload.sig;
@@ -1044,6 +1046,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::TcpConnection => Type::TcpConnection,
         xsh_registry::types::Type::UdpSocket => Type::UdpSocket,
         xsh_registry::types::Type::HttpStream => Type::HttpStream,
+        xsh_registry::types::Type::Http2Connection => Type::Http2Connection,
         xsh_registry::types::Type::Unit => Type::Unit,
         xsh_registry::types::Type::Optional(inner) => Type::Optional(Box::new(convert_type(inner))),
         xsh_registry::types::Type::Union(members) => {
@@ -1282,6 +1285,21 @@ mod tests {
         assert_eq!(main.binding, registry.binding);
     }
 
+    /// The type as a script writes it. A record needs a name there, so its
+    /// declaration is added to `declared`.
+    fn spelled(ty: &super::Type, declared: &mut String) -> String {
+        match ty {
+            super::Type::List(element) => format!("List[{}]", spelled(element, declared)),
+            super::Type::Record(fields) => {
+                let fields: Vec<_> = fields.iter().map(|(name, ty)| format!("{name}: {}", spelled(ty, declared))).collect();
+                let name = format!("Row{}", declared.lines().count());
+                declared.push_str(&format!("type {name} = {{{}}}\n", fields.join(", ")));
+                name
+            }
+            ty => ty.to_string(),
+        }
+    }
+
     // An effect the checker does not demand is not an effect: a proc that
     // declares every effect but the one a method needs must be rejected, and
     // the same call must check once the effect is declared. The probes come
@@ -1333,6 +1351,7 @@ mod tests {
                                 super::MethodReceiver::TcpConnection => super::Type::TcpConnection,
                                 super::MethodReceiver::UdpSocket => super::Type::UdpSocket,
                                 super::MethodReceiver::HttpStream => super::Type::HttpStream,
+                                super::MethodReceiver::Http2Connection => super::Type::Http2Connection,
                                 other => panic!("{label}: no probe receiver for {other:?}"),
                             });
                     let required = overload
@@ -1341,6 +1360,7 @@ mod tests {
                         .iter()
                         .filter(|param| !param.defaulted)
                         .collect::<Vec<_>>();
+                    let mut declared = String::new();
                     let params = required
                         .iter()
                         .enumerate()
@@ -1349,7 +1369,7 @@ mod tests {
                                 super::Type::Union(members) => &members[0],
                                 ty => ty,
                             };
-                            format!(", a{index}: {ty}")
+                            format!(", a{index}: {}", spelled(ty, &mut declared))
                         })
                         .collect::<String>();
                     let args = required
@@ -1363,7 +1383,7 @@ mod tests {
                         .join(", ");
                     let probe = |effects: Vec<&str>| {
                         format!(
-                            "proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
+                            "{declared}proc probe(receiver: {receiver_ty}{params}) [{}] {{\n  let _ = receiver.{}({args})\n}}\n",
                             effects.join(", "),
                             method.name
                         )

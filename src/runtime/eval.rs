@@ -80,6 +80,8 @@ mod lowered_ops;
 use lowered_ops::{lowered_binding_for_kind, lowered_value_from_runtime_any, stored_binding_value};
 pub(crate) use lowered_ops::registered_method_receiver_executes;
 mod lowered_run;
+#[cfg(feature = "net")]
+pub(crate) use lowered_run::Http2Socket;
 mod module_contract;
 mod prepared_image;
 pub(crate) use prepared_image::{
@@ -2147,6 +2149,7 @@ enum LoweredType {
     TcpConnection,
     UdpSocket,
     HttpStream,
+    Http2Connection,
     Stream,
     Function(CallableKind),
     SchemeCallable,
