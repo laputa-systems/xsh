@@ -1864,7 +1864,7 @@ impl<'a> Parser<'a> {
                 let joined = format!("{} {}", &self.source[closing.range()], if is_elif { "else if" } else { "else" });
                 diagnostic = diagnostic.with_edit(
                     self.source,
-                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),
+                    FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined).exact(),
                 );
             }
             self.diagnostics.push(diagnostic);

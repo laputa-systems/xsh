@@ -132,7 +132,7 @@ impl Checker {
                 "the bare name `{variant}` is bound here; use `.{variant}` with an expected `{qualifier}` type, or rename the binding"
             ));
         } else if source.get(written.range()) == Some(format!("{qualifier}.").as_str()) {
-            diagnostic = diagnostic.with_note("the rule: an enum's variants are in scope by their own names").with_edit(source, super::FixHint::deletion(written, format!("write `{variant}`")));
+            diagnostic = diagnostic.with_note("the rule: an enum's variants are in scope by their own names").with_edit(source, super::FixHint::deletion(written, format!("write `{variant}`")).exact());
         }
         self.diagnostics.push(diagnostic);
         Some(if declared { Type::Tag(qualifier) } else { Type::Unknown })

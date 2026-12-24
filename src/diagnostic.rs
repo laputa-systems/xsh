@@ -65,6 +65,8 @@ pub struct FixHint {
     pub message: String,
     pub replacement: Option<String>,
     pub dangerous: bool,
+    /// This individual edit is the only supported meaning of rejected source.
+    pub exact: bool,
 }
 
 impl FixHint {
@@ -74,6 +76,7 @@ impl FixHint {
             message: message.into(),
             replacement: None,
             dangerous: false,
+            exact: false,
         }
     }
 
@@ -87,6 +90,7 @@ impl FixHint {
             message: message.into(),
             replacement: Some(replacement.into()),
             dangerous: false,
+            exact: false,
         }
     }
 
@@ -96,7 +100,13 @@ impl FixHint {
             message: message.into(),
             replacement: Some(String::new()),
             dangerous: false,
+            exact: false,
         }
+    }
+
+    pub fn exact(mut self) -> Self {
+        self.exact = true;
+        self
     }
 
     pub fn dangerous(mut self) -> Self {

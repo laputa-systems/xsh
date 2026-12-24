@@ -444,6 +444,54 @@ test test_lint_only_exact_repairs_one_meaning_and_leaves_the_rest { |ctx|
   assert "err[check.ignored-result]" in checked.stderr, checked.stderr
 }
 
+test test_lint_only_exact_applies_mixed_code_enum_edits { |ctx|
+  let source = r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Shape.Dot
+let other = Shape.Line(3)
+match shape { Shape.Dot => print dot; Line(size) => print $size }
+print ${shape == other}
+let unknown = nil
+let total: Int = 1 + 2
+print $total
+print ${unknown}
+"""
+  let expected = source.replace("Shape.", with: "")
+  let shadowed = r"""enum Shape { Dot, Line(Int) }
+proc check(Dot: Shape) {
+  let shape: Shape = Shape.Dot
+  print ${shape == .Dot}
+}
+check(Line(3))
+"""
+  let style = r"""enum Shape { Dot, Line(Int) }
+let shape: Shape = Shape.Dot
+let total: Int = 1 + 2
+print $total
+print ${shape == Dot}
+"""
+  let root = project(ctx, {"main.xsh": source, "shadowed.xsh": shadowed, "style.xsh": style})?
+  let fixed = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
+  assert fixed.status.exited_with(0), fixed.stderr
+  assert fp"{root}/main.xsh".read_text()? == expected
+  let converged = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
+  assert converged.status.exited_with(0), converged.stderr
+  assert fp"{root}/main.xsh".read_text()? == expected
+  let checked = xsht(root, ["check", "main.xsh"])?
+  assert checked.status.exited_with(2), checked.stderr
+  assert "unresolved name `nil`" in checked.stderr and "without its enum" not in checked.stderr, checked.stderr
+
+  let refused = xsht(root, ["lint", "--fix", "--only", "exact", "shadowed.xsh"])?
+  assert refused.status.exited_with(0), refused.stderr
+  assert fp"{root}/shadowed.xsh".read_text()? == shadowed
+
+  let mixed = xsht(root, ["lint", "--fix", "--only", "exact,lint.needless-annotation", "style.xsh"])?
+  assert mixed.status.exited_with(0), mixed.stderr
+  let edited = fp"{root}/style.xsh".read_text()?
+  assert "Shape.Dot" not in edited and "let total = 1 + 2" in edited, edited
+  let admitted = xsht(root, ["check", "style.xsh"])?
+  assert admitted.status.exited_with(0), admitted.stderr
+}
+
 test test_lint_only_rejects_unknown_codes { |ctx|
   # An empty directory: a selection that was wrongly accepted would lint it
   # and report nothing.

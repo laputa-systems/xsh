@@ -1,5 +1,5 @@
 use crate::xsht::lint::lint_code_selected;
-use xsh::diagnostic::{DiagnosticCode, DiagnosticFamily, DiagnosticRenderer};
+use xsh::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticFamily, DiagnosticRenderer, FixHint};
 use xsh::frontend::source::{SourceId, SourceMap, Span};
 use xsh::frontend::syntax::cst::TriviaKind;
 use xsh::frontend::syntax::lexer::Lexer;
@@ -115,6 +115,34 @@ pub(crate) fn apply_cst_guarded_edits(
     Ok(Some(rewritten))
 }
 
+/// A named code admits all its fixes; the exact profile admits only edits
+/// marked exact at their producer, never the other edits sharing their code.
+pub(crate) fn selected_fix_hint(
+    only: Option<&[DiagnosticCode]>,
+    exact: bool,
+    diagnostic: &Diagnostic,
+    hint: &FixHint,
+) -> bool {
+    lint_code_selected(only, diagnostic.code) || (exact && hint.exact)
+}
+
+/// Keep the old exact-code diagnostics visible even when no edit is
+/// available (for example, a mixed logical expression with two readings).
+/// A mixed code is included only when this finding offers an exact edit.
+/// This does not grant permission to apply any edit.
+pub(crate) fn selected_diagnostic(
+    only: Option<&[DiagnosticCode]>,
+    exact: bool,
+    diagnostic: &Diagnostic,
+) -> bool {
+    lint_code_selected(only, diagnostic.code)
+        || (exact
+            && (diagnostic.code.is_some_and(DiagnosticCode::exact)
+                || diagnostic.fix_hints.iter().any(|hint| {
+                    hint.exact && !hint.dangerous && hint.span.is_some() && hint.replacement.is_some()
+                })))
+}
+
 /// Rewrites the spellings the parser rejects with one exact replacement, so
 /// that a file it refused can be checked. Only `fixable` parse codes that
 /// `only` selects are applied, and only while parse errors get fewer: other
@@ -122,6 +150,7 @@ pub(crate) fn apply_cst_guarded_edits(
 pub(crate) fn repair_rejected_spelling(
     text: &str,
     only: Option<&[DiagnosticCode]>,
+    exact: bool,
 ) -> Option<String> {
     let source_id = SourceId::new(0);
     let mut parsed = Parser::parse_source_arena_only(source_id, text);
@@ -134,10 +163,11 @@ pub(crate) fn repair_rejected_spelling(
                 diagnostic.code.is_some_and(|code| {
                     code.family() == DiagnosticFamily::Parse
                         && code.fixable()
-                        && lint_code_selected(only, Some(code))
                 })
             })
-            .flat_map(|diagnostic| &diagnostic.fix_hints)
+            .flat_map(|diagnostic| diagnostic.fix_hints.iter().filter(move |hint| {
+                selected_fix_hint(only, exact, diagnostic, hint)
+            }))
             .filter(|hint| !hint.dangerous)
             .filter_map(|hint| {
                 let span = hint.span?;
