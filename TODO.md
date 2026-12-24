@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 636
+Next: 638
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -139,6 +139,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-636 · P3 · A `try` with a narrow error type captures any error from `collect` and `flat-map`
+
+- **Area:** Checker, verifier
+- **Where:** the callers of `check_pull_propagation` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** With `stream bad()` failing with `Other.Unread`, `proc f() -> Result[List[Int], Narrow] { try { bad().collect() } }` is accepted and returns the `Other` error as a `Narrow`. So does `try { [1] |> flat-map { |x| bad() } }`. A `for` loop, a comprehension, a pipeline source and a `zip` side are refused with `check.type-mismatch`. `check_pull_propagation` returns early in a `try`, because the checker decides from the stages whether the pull can leave the block, and these two pulls are never charged.
+- **Recommendation:** Charge both as pipeline sources are (`check_pipeline_source_propagation`), and count them in the verifier in the same change, because it compares the two lists of errors exactly.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-637 · P3 · A pipeline in a `try` whose source is computed from an inferred parameter fails in lowering
+
+- **Area:** Verifier
+- **Where:** `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `proc f(x) { let r = try { [x] |> count() }; r }` ends with `compact.indexed-build` (captured pipeline input has no executable contract), and so do the sources `x.id` and `[y for y in x]`. The verifier reads the source's contract only where the source is the bare parameter. A `for` loop over the parameter in a `try` with a declared error fails too (captured propagation has no executable source contract). The same sources work outside a `try`, and as the right side of `zip`, where `captured_zip_errors` reads the scoped type and its iteration contract.
+- **Recommendation:** Read the scoped type of any source expression as `captured_zip_errors` does, and take a closed list or collection as a source that cannot fail.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
