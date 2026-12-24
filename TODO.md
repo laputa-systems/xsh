@@ -20,15 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### XSH-461 · P2 · A redirect to an idle FIFO cannot be interrupted on macOS or in `xshi`
-
-- **Area:** Runtime, process launch and signals
-- **Where:** `open_redirection` in `src/runtime/process.rs` (the `not(target_os = "linux")` one); `InteractiveNoCancellation` in `crates/xshi/src/interactive/app.rs`
-- **Problem:** The parent opens redirect targets before it starts the child. On Linux every launch (`run`, captures, streams, pipelines, `spawn`, `process.run`, `process.spawn`, `time.measure`, `unix.exec`) now waits for the other end of a FIFO in a way that a `within` deadline, a signal, `cancel` or a failed sibling ends. Two cases remain, both known from the source and not reproduced. On macOS the open is still a plain blocking one, so `run cat < $fifo` with no writer stays until it is killed. In `xshi`, on every platform, the launch policy never cancels and `xshi` records `SIGINT` itself, so Ctrl-C does not end the wait.
-- **Recommendation:** On macOS, wait for a reader with the same `O_NONBLOCK` retry, which is portable. The wait for a writer needs its own probe, because `tee` is Linux only; it must not consume input and must tell a writer that came and left from none yet. Remove the platform skip from the `test_fifo_redirect_*` tests in `tests/xsh/stdlib/process.xsh` and qualify natively. In `xshi`, implement `launch_canceled` from its own signal record. Preserve blocking, append and cancellation semantics.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
@@ -37,15 +28,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
-
-- **Area:** Runtime processes, macOS
-- **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
-- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
 
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
@@ -61,8 +43,9 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Build tooling
 - **Where:** product observation in dev/gates.xsh (`ExecutionError.ProductUnavailable`); kache cargo-gc collection, which runs after each gate cargo step (`Collected N stale units ... in target/aarch64-apple-darwin/debug`)
-- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. A Linux fixture verifies that both cases stay current after simulated eviction and that changed evidence is still stale. It did not exercise Kache on macOS.
-- **Recommendation:** Qualify macOS arm64 with normal Kache collection enabled. Run two Rust harness cases in one gate (for example, test-core-unit and test-ambient-fs-policy), verify that the later Cargo step evicts the first original executable, and confirm both cases show current in that scope's `--status`. A run without an observed eviction does not qualify the original incident.
+- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. Qualified on macOS arm64 with Kache collection on (2026-12-24, `kache/shims` first on `PATH`; without the shim no collection runs). After more than eight later generations Kache removed both original executables (`Collected 198 stale units, 872.7MiB`). `test-ambient-fs-policy` stayed current. `test-core-unit` stayed current through every collection that left its executable, but became `stale (product changed: ...)`: a later case that uses the same `xsh` library harness (between `test-registry` and `test-signatures`) relinked it at the original path, and the new file is 233,556,224 bytes where the executed one is 233,532,720, with the same sources. So cases that share a harness can still go stale in one large run.
+- **Decision (2026-12-24):** `evidence_state` keeps refusing a harness that was relinked at the original path. Accepting it on the source digest alone would hide a change that the digest does not cover, such as a toolchain or a flag.
+- **Recommendation:** Find why the relink differs and make the harness reproducible; that needs no change to the rule. To reproduce, pass `test-core-unit`, run cases that build more than eight new harnesses until its executable is gone, run `test-signatures`, then ask for `--status`.
 - **Fix with:** root-cause
 - **Effort:** M
 
@@ -74,24 +57,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
-### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
-
-- **Area:** fs, signals
-- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
-- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
-- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
-- **Fix with:** XSH-252
-- **Effort:** S
-
-### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
-
-- **Area:** Stdlib, process
-- **Where:** process.run/process.spawn umask option; niceforge scripts/dogfood-ci.mjs runs children under umask 077 on macOS
-- **Problem:** The `umask:` option is rejected on macOS, so a portable script cannot start a child with a private umask; it blocks a faithful macOS port of niceforge's dogfood-ci.mjs.
-- **Recommendation:** Support `umask:` on Darwin in the child setup path (posix_spawn has no umask attribute, so set it in the pre-exec path the Linux backend uses), with a test on both platforms.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 

@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags};
 use rustix::io::Errno;
 use rustix::termios::{self, LocalModes, OptionalActions, Termios};
+use xsh::process::{CancellationDecision, CancellationPolicy, ProcessGroup};
 use xsh_root::transfer::Cancellation;
 
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -221,6 +222,49 @@ impl Drop for Signals {
                 let _ =
                     TERMINATION.compare_exchange(0, signal, Ordering::AcqRel, Ordering::Acquire);
             }
+        }
+    }
+}
+
+/// The launch of external programs and of redirected builtins. A redirection
+/// to a FIFO waits for its other end; `SIGINT`, which the interactive shell
+/// otherwise ignores, is recorded while this lives and ends that wait and the
+/// line. A shell that does not ignore `SIGINT` keeps its disposition.
+pub(super) struct LaunchPolicy {
+    previous: Option<libc::sigaction>,
+}
+
+impl LaunchPolicy {
+    pub(super) fn install() -> Self {
+        if !current_disposition(libc::SIGINT).is_ok_and(|disposition| disposition == libc::SIG_IGN) {
+            return Self { previous: None };
+        }
+        PENDING.store(0, Ordering::Release);
+        let handler = record_signal as *const () as libc::sighandler_t;
+        Self {
+            previous: replace_disposition(libc::SIGINT, handler, libc::SA_RESTART).ok(),
+        }
+    }
+}
+
+impl CancellationPolicy for LaunchPolicy {
+    fn check_process_group(&mut self, _group: ProcessGroup) -> CancellationDecision {
+        CancellationDecision::Continue
+    }
+
+    fn launch_canceled(&mut self) -> Option<i32> {
+        (PENDING.load(Ordering::Acquire) & INTERRUPT != 0).then(|| {
+            cancel_line();
+            libc::SIGINT
+        })
+    }
+}
+
+impl Drop for LaunchPolicy {
+    fn drop(&mut self) {
+        if let Some(previous) = &self.previous {
+            restore_disposition(libc::SIGINT, previous);
+            PENDING.store(0, Ordering::Release);
         }
     }
 }

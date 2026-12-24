@@ -40,7 +40,6 @@ Open tickets by area:
 
 | Area | Tickets |
 | --- | --- |
-| Process control and liveness | XSH-461 |
 | Performance | XSH-558, XSH-483 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).

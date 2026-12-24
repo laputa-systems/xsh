@@ -2211,7 +2211,7 @@ pub fn spawn_managed(
     spawn_managed_with_policy(invocation, options, &mut DefaultCancellationPolicy)
 }
 
-pub(crate) fn spawn_managed_with_policy(
+pub fn spawn_managed_with_policy(
     invocation: &ProcessInvocation,
     options: SpawnManagedOptions,
     policy: &mut dyn CancellationPolicy,
@@ -4137,7 +4137,16 @@ impl ProcessGroup {
     pub fn spawn_pipeline_job(
         invocations: &[ProcessInvocation],
     ) -> Result<PipelineJob, RunError> {
-        PipelineJob::spawn(invocations)
+        Self::spawn_pipeline_job_with_policy(invocations, &mut DefaultCancellationPolicy)
+    }
+
+    /// Like `spawn_pipeline_job`, but `policy` can end a launch that waits for
+    /// the other end of a FIFO.
+    pub fn spawn_pipeline_job_with_policy(
+        invocations: &[ProcessInvocation],
+        policy: &mut dyn CancellationPolicy,
+    ) -> Result<PipelineJob, RunError> {
+        PipelineJob::spawn(invocations, policy)
     }
 
     pub fn signal(self, signal: i32) {
@@ -4241,14 +4250,17 @@ struct JobStage {
 }
 
 impl PipelineJob {
-    fn spawn(invocations: &[ProcessInvocation]) -> Result<Self, RunError> {
+    fn spawn(
+        invocations: &[ProcessInvocation],
+        policy: &mut dyn CancellationPolicy,
+    ) -> Result<Self, RunError> {
         if invocations.is_empty() {
             return Err(RunError::new(
                 "spawn",
                 "a pipeline job needs at least one stage",
             ));
         }
-        let mut started = start_pipeline(invocations, false, None, StageFailure::Skip, &mut DefaultCancellationPolicy)?;
+        let mut started = start_pipeline(invocations, false, None, StageFailure::Skip, policy)?;
         let group = match started.group {
             Some(group) => group,
             None => {
@@ -5068,13 +5080,7 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
         .arg0(OsStr::from_bytes(&invocation.argv0))
         .args(invocation.argv.iter().map(|arg| OsStr::from_bytes(arg)));
     if let Some(mask) = invocation.child_umask {
-        #[cfg(target_os = "linux")]
         command.child_umask(mask);
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = mask;
-            return Err(RunError::new("spawn", "child umask requires Linux"));
-        }
     }
     if let Some(bytes) = invocation.address_space {
         #[cfg(target_os = "linux")]
@@ -5681,33 +5687,25 @@ fn file_redirection_file(
     options.open(path).map_err(map_redirection_error)
 }
 
-#[cfg(not(target_os = "linux"))]
-fn open_redirection(
-    path: &Path,
-    mode: FileRedirectionMode,
-    _policy: &mut dyn CancellationPolicy,
-) -> Result<std::fs::File, RunError> {
-    file_redirection_file(path, mode)
-}
-
 /// Opens a redirection. A FIFO waits for its other end as a blocking open
 /// does, but the wait ends when the policy cancels the launch.
-#[cfg(target_os = "linux")]
-fn open_redirection(
+pub fn open_redirection(
     path: &Path,
     mode: FileRedirectionMode,
     policy: &mut dyn CancellationPolicy,
 ) -> Result<std::fs::File, RunError> {
-    use crate::modules::fs::{canceled_signal, restore_blocking, wait_fifo_peer, wait_fifo_writer};
+    use crate::modules::fs::{
+        canceled_signal, open_fifo_reader, opens_a_duplicate, restore_blocking, wait_fifo_peer,
+    };
     use std::os::unix::fs::{FileTypeExt, MetadataExt};
 
     let Ok(initial) = std::fs::metadata(path) else {
         return file_redirection_file(path, mode);
     };
-    if !initial.file_type().is_fifo() {
+    if !initial.file_type().is_fifo() || opens_a_duplicate(&initial) {
         return file_redirection_file(path, mode);
     }
-    let check_identity = |metadata: std::fs::Metadata| {
+    let check_identity = |metadata: &std::fs::Metadata| {
         if metadata.file_type().is_fifo()
             && (metadata.dev(), metadata.ino()) == (initial.dev(), initial.ino())
         {
@@ -5716,36 +5714,33 @@ fn open_redirection(
             Err(io::Error::other("FIFO changed while waiting for its other end"))
         }
     };
-    // Do not create or truncate a replacement encountered while waiting.
-    let mut options = OpenOptions::new();
-    options.custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
     let canceled = &mut || policy.launch_canceled();
     let opened = if mode == FileRedirectionMode::Read {
-        options.read(true).open(path).and_then(|file| {
-            check_identity(file.metadata()?)?;
-            wait_fifo_writer(&file, canceled)?;
-            Ok(file)
-        })
+        open_fifo_reader(path, check_identity, canceled)
     } else {
-        options.write(true).append(mode == FileRedirectionMode::Append);
+        // Do not create or truncate a replacement encountered while waiting.
+        let mut options = OpenOptions::new();
+        options
+            .write(true)
+            .append(mode == FileRedirectionMode::Append)
+            .custom_flags(libc::O_NOCTTY | libc::O_NONBLOCK);
         wait_fifo_peer(canceled, || {
-            check_identity(std::fs::metadata(path)?)?;
+            check_identity(&std::fs::metadata(path)?)?;
             match options.open(path) {
                 Ok(file) => {
-                    check_identity(file.metadata()?)?;
+                    check_identity(&file.metadata()?)?;
                     Ok(Some(file))
                 }
                 Err(error) if error.raw_os_error() == Some(libc::ENXIO) => Ok(None),
                 Err(error) => Err(error),
             }
         })
-    };
-    let file = opened
         .and_then(|file| restore_blocking(&file).map(|()| file))
-        .map_err(|error| match canceled_signal(&error) {
-            Some(signal) => RunError::canceled(signal, None),
-            None => map_redirection_error(error),
-        })?;
+    };
+    let file = opened.map_err(|error| match canceled_signal(&error) {
+        Some(signal) => RunError::canceled(signal, None),
+        None => map_redirection_error(error),
+    })?;
     match policy.launch_canceled() {
         Some(signal) => Err(RunError::canceled(signal, None)),
         None => Ok(file),
@@ -6087,7 +6082,7 @@ mod tests {
             b"exec setsid sleep 5"
         };
         regrouping.argv = vec![b"-c".to_vec(), script.to_vec()];
-        let job = PipelineJob::spawn(&[sleep_invocation(), regrouping]).unwrap();
+        let job = PipelineJob::spawn(&[sleep_invocation(), regrouping], &mut DefaultCancellationPolicy).unwrap();
         let stage = rprocess::Pid::from_raw(job.pids()[1] as i32).unwrap();
         let limit = Instant::now() + Duration::from_secs(3);
         while rprocess::getpgid(Some(stage)).unwrap() != stage {
@@ -6839,10 +6834,8 @@ mod tests {
         std::fs::remove_file(output_path).expect("remove output");
     }
 
-    #[cfg(target_os = "linux")]
     struct LaunchPolicy<F>(F);
 
-    #[cfg(target_os = "linux")]
     impl<F: FnMut() -> Option<i32>> CancellationPolicy for LaunchPolicy<F> {
         fn check_process_group(&mut self, _group: ProcessGroup) -> CancellationDecision {
             CancellationDecision::Continue
@@ -6853,15 +6846,19 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "linux")]
+    fn make_fifo(path: &Path) {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        // SAFETY: `path` is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    }
+
     #[test]
     fn fifo_input_redirection_waits_for_an_idle_writer_and_keeps_every_byte() {
         use std::io::{Read, Write};
 
         let root = tempfile::tempdir().unwrap();
         let fifo = root.path().join("input");
-        rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
-            .unwrap();
+        make_fifo(&fifo);
         let mut writer = None;
         let mut checks = 0;
         let mut input = open_redirection(
@@ -6873,7 +6870,11 @@ mod tests {
                 None
             }),
         ).unwrap();
-        assert_eq!(checks, 4, "the open must return once an idle writer connects");
+        if cfg!(target_os = "linux") {
+            assert_eq!(checks, 4, "the open must return once an idle writer connects");
+        } else {
+            assert!(checks >= 3, "the open must wait for a writer");
+        }
         assert!(!rfs::fcntl_getfl(&input).unwrap().contains(rfs::OFlags::NONBLOCK));
         let mut writer = writer.unwrap();
         writer.write_all(b"every byte").unwrap();
@@ -6883,13 +6884,11 @@ mod tests {
         assert_eq!(received, b"every byte");
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn fifo_output_redirection_keeps_append_and_clears_nonblocking() {
         let root = tempfile::tempdir().unwrap();
         let fifo = root.path().join("output");
-        rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
-            .unwrap();
+        make_fifo(&fifo);
         let _reader = OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK)
             .open(&fifo).unwrap();
         let output = open_redirection(
@@ -6900,7 +6899,6 @@ mod tests {
         assert!(!flags.contains(rfs::OFlags::NONBLOCK));
     }
 
-    #[cfg(target_os = "linux")]
     #[test]
     fn fifo_output_redirection_does_not_create_or_truncate_after_rename() {
         use std::os::unix::fs::FileTypeExt;
@@ -6909,8 +6907,7 @@ mod tests {
             let root = tempfile::tempdir().unwrap();
             let fifo = root.path().join("output");
             let moved = root.path().join("moved-output");
-            rfs::mknodat(rfs::CWD, &fifo, rfs::FileType::Fifo, rfs::Mode::from_raw_mode(0o600), 0)
-                .unwrap();
+            make_fifo(&fifo);
             let mut checks = 0;
             let error = open_redirection(
                 &fifo, FileRedirectionMode::Write, &mut LaunchPolicy(|| {

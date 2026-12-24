@@ -21,11 +21,11 @@ pub use crate::runtime::process::{
     cancel_managed, cancellation_escalated_signal, cancellation_requested_signal,
     clear_cancellation_request,
     initialize_interactive_process_group, install_cancellation_signal_handlers,
-    install_interactive_signal_handlers, path_bytes, poll_managed, release_to_reaper,
+    install_interactive_signal_handlers, open_redirection, path_bytes, poll_managed, release_to_reaper,
     resolve_executable, run_capture, run_capture_with_policy, run_capture_with_stderr,
     run_capture_with_stderr_policy, run_inherit, run_inherit_with_policy, run_pipeline_inherit,
     run_pipeline_inherit_with_policy, run_quiet_with_policy, spawn_command, spawn_managed,
-    wait_managed,
+    spawn_managed_with_policy, wait_managed,
 };
 #[cfg(target_os = "macos")]
 pub use crate::runtime::process::session_members;
