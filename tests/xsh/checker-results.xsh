@@ -413,3 +413,23 @@ test test_checker_rejects_reveal_type_bad_argument_shapes { |ctx|
     assert "revealed type" not in checked.stderr, f"{case.source}: {checked.stderr}"
   }
 }
+
+test test_checker_reports_an_unannotated_callee_of_an_optional_return { |ctx|
+  for guarded in [
+    """  let value = entry.get(key)?.require(Str)?
+  guard value != "" else { return Err(error.failure("empty")) }
+  value
+""",
+    """  return Err(error.failure("empty")) when key == ""
+  entry.get(key)?.require(Str)?
+""",
+  ] {
+    let source = "pure text(entry, key) {\n" + guarded + """}
+pure optional_text(entry, key) {
+  return Ok(text(entry, key)?) when key in entry
+  Ok("")
+}
+"""
+    expect_rejected(ctx, source, ["check.try-error"])
+  }
+}

@@ -1,0 +1,103 @@
+{
+  "id": "pre4-image-promote",
+  "split": "pre4",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "json",
+    "partial-failure"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Promote an image tag from one registry channel to the next. The program takes four arguments: `IMAGE`, `TAG`, `FROM` and `TO`, all well formed. Make one service call at a time.\n\nThe image's required architectures are listed by `images_arches` (`svc.imagesArches` in TypeScript), called with the image; each architecture appears at most once. List the manifests of the source channel with `images_manifests` (`svc.imagesManifests`), passing the image and channel `FROM`. Each manifest is `{digest, arch}`, and a channel has at most one manifest per architecture. The source channel has a tag `TAG`, whose digest is the digest being promoted.\n\nIf any required architecture has no manifest in the source channel, promote nothing: make no further service calls, print one JSON line `{\"status\": \"blocked\", \"copied\": [], \"missing\": [ARCH, ...], \"tag\": null}` with the missing required architectures in ascending byte order, and exit with status 4.\n\nOtherwise read the source tag with `images_tag_get` (`svc.imagesTagGet`), passing the image, channel `FROM` and tag `TAG`; its digest is the desired digest. List the manifests of the target channel with `images_manifests`, passing the image and channel `TO`. Then for each required architecture in ascending byte order of architecture: when the target channel has no manifest with that architecture and the source digest for it, copy it with `images_copy` (`svc.imagesCopy`), passing the image, `FROM` as `from`, `TO` as `to` and the source digest; each copy returns the copied manifest. Record one `{\"arch\": ARCH, \"digest\": DIGEST}` for each copy made, in call order. Target manifests for architectures outside the required list are left alone.\n\nRead the target tag with `images_tag_get`, passing the image, channel `TO` and tag `TAG`; its digest is null when the tag is absent. If the target tag already names the desired digest, do not call `images_tag_set` (`svc.imagesTagSet`) and use status `unchanged`. Otherwise call `images_tag_set`, passing the image, channel `TO`, tag `TAG` and the desired digest, and use status `promoted`. A tag that already names the digest is never re-tagged.\n\nPrint one JSON line to standard output: `{\"status\": STATUS, \"copied\": [{\"arch\": ARCH, \"digest\": DIGEST}, ...], \"missing\": [], \"tag\": DESIRED_DIGEST}`. Print nothing to standard error, change no files, and exit with status 0 for `promoted` and `unchanged` (status 4 only for `blocked`).",
+  "variants": [
+    "public",
+    "multi-arch",
+    "already",
+    "same-tag",
+    "missing-arch"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Manifest": {
+      "type": "{digest: Str, arch: Str}",
+      "doc": "One architecture manifest of an image in a channel."
+    },
+    "Tag": {
+      "type": "{digest: Str?}",
+      "doc": "The digest a tag names in a channel, or null when the tag is absent."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "images.arches",
+      "effect": "read",
+      "input": {
+        "image": "Str"
+      },
+      "output": "List[Str]",
+      "description": "Lists the architectures an image must have."
+    },
+    {
+      "id": "images.manifests",
+      "effect": "read",
+      "input": {
+        "image": "Str",
+        "channel": "Str"
+      },
+      "output": "List[Manifest]",
+      "description": "Lists the manifests of an image in a channel."
+    },
+    {
+      "id": "images.copy",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "image": "Str",
+        "from": "Str",
+        "to": "Str",
+        "digest": "Str"
+      },
+      "output": "Manifest",
+      "description": "Copies a manifest into a channel."
+    },
+    {
+      "id": "images.tag_get",
+      "effect": "read",
+      "input": {
+        "image": "Str",
+        "channel": "Str",
+        "tag": "Str"
+      },
+      "output": "Tag",
+      "description": "Reads the digest a tag names in a channel."
+    },
+    {
+      "id": "images.tag_set",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "image": "Str",
+        "channel": "Str",
+        "tag": "Str",
+        "digest": "Str"
+      },
+      "output": "Tag",
+      "description": "Makes a tag name a digest in a channel."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "language:core.results",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.exit"
+  ],
+  "ts_modules": []
+}

@@ -603,7 +603,7 @@ these lessons.
 - **Capture with a FIFO and `poll_fds`; keep chunks in a list.** Repeated
   `bytes.concat` in the read loop is quadratic; push chunks and join once.
 - **There is no rusage for a spawned child.** `cpu_ns` and `max_rss_bytes`
-  are null (XSH-476); say so in the report's `resource_scope` and the commit.
+  are null; say so in the report's `resource_scope` and the commit.
 - **Reserved words and small spellings.** `run` is reserved, so name the
   module `harness` or the function `launch`. A `const` cannot call a
   constructor: return a list from a `pure fn`. Map literals take no `name:`

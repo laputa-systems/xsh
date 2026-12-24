@@ -1,11 +1,11 @@
-use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, Label};
+use crate::diagnostic::{Diagnostic, DiagnosticCode, DiagnosticRenderer, FixHint, Label};
 use crate::modules::api_spec;
 use crate::sema::check::{
     CheckOptions, CheckOutput, Checker, CompactDeclOutput, CompactFunctionSig, CompactTypeDefInfo,
-    ErrorFamilyInfo,
+    ErrorFamilyInfo, UndeclaredNamespace,
 };
-use crate::source::{SourceId, SourceMap, Span};
-use crate::symbol::{Name, QualifiedName};
+use crate::source::{SourceFile, SourceId, SourceMap, Span};
+use crate::symbol::{Name, QualifiedName, SymbolOwner};
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaProgram, ArenaProgramBuilder, ArenaRange, ArenaStmtKind, CliEntryProjection, StmtId, UseStmtId,
 };
@@ -485,28 +485,28 @@ fn collect_exported_top_level_binding_name(
     statement: StmtId,
     names: &mut BTreeSet<Name>,
 ) {
-    let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind else {
-        return;
-    };
-    match program.arena.stmt(inner).kind {
+    if let ArenaStmtKind::Export(inner) = program.arena.stmt(statement).kind {
+        names.extend(declared_name(program, inner));
+    }
+}
+
+/// The name a declaration or a plain binding introduces.
+fn declared_name(program: &ArenaProgram, statement: StmtId) -> Option<Name> {
+    match program.arena.stmt(statement).kind {
         ArenaStmtKind::Let { target, .. }
         | ArenaStmtKind::Const { target, .. }
         | ArenaStmtKind::Var { target, .. } => {
             if let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind {
-                names.insert(name);
+                Some(name)
+            } else {
+                None
             }
         }
         ArenaStmtKind::ProcDef(def)
         | ArenaStmtKind::PureDef(def)
-        | ArenaStmtKind::StreamDef(def) => {
-            names.insert(program.arena.function_def(def).name);
-        }
-        ArenaStmtKind::TypeDef(def) => {
-            names.insert(program.arena.type_def(def).name);
-        }
-        ArenaStmtKind::ErrorDef(def) => {
-            names.insert(program.arena.error_def(def).name);
-        }
+        | ArenaStmtKind::StreamDef(def) => Some(program.arena.function_def(def).name),
+        ArenaStmtKind::TypeDef(def) => Some(program.arena.type_def(def).name),
+        ArenaStmtKind::ErrorDef(def) => Some(program.arena.error_def(def).name),
         ArenaStmtKind::Use(_)
         | ArenaStmtKind::Export(_)
         | ArenaStmtKind::Assign { .. }
@@ -529,7 +529,7 @@ fn collect_exported_top_level_binding_name(
         | ArenaStmtKind::Match { .. }
         | ArenaStmtKind::Command(_)
         | ArenaStmtKind::TailBareIdent(_)
-        | ArenaStmtKind::Expr(_) => {}
+        | ArenaStmtKind::Expr(_) => None,
     }
 }
 
@@ -608,7 +608,7 @@ pub fn parse_load_check_entry_source_with_token_table(
 ) -> CheckedEntry {
     let _ = token_table;
     let entry_source_id = entry_source.source_id;
-    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots);
+    let (sources, parsed) = parse_load_entry_source_arena_only(file, entry_source, module_roots.clone());
     sources
         .get(entry_source_id)
         .expect("entry source id must exist in the source map");
@@ -618,7 +618,7 @@ pub fn parse_load_check_entry_source_with_token_table(
         diagnostics,
     } = parsed;
     let type_program = Arc::new(arena);
-    let checked = diagnostics.is_empty().then(|| {
+    let mut checked = diagnostics.is_empty().then(|| {
         Checker::check_arena_with_sources_options_and_type_program(
             &type_program,
             &sources,
@@ -627,6 +627,9 @@ pub fn parse_load_check_entry_source_with_token_table(
             Arc::clone(&type_program),
         )
     });
+    if let Some(checked) = &mut checked {
+        offer_missing_imports(&mut checked.diagnostics, &sources, &module_roots);
+    }
     let arena = match Arc::try_unwrap(type_program) {
         Ok(arena) => arena,
         Err(_) => panic!("checker retained the loader's type program"),
@@ -1881,6 +1884,105 @@ fn resolve_user_module_recording(
         }
     }
     Ok(ObservedImportResolution { resolution: UserModuleResolution::Missing(candidates.into()), identity: None })
+}
+
+/// Names the import a file lacks. The first diagnostic about each namespace
+/// that nothing declares becomes `check.missing-import`, with the edit that
+/// adds the `use`, when that `use` would load a module exporting the member.
+pub fn offer_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap, module_roots: &[PathBuf]) {
+    let mut offers = FxHashMap::default();
+    for diagnostic in diagnostics {
+        let Some(UndeclaredNamespace { file, namespace, member }) = UndeclaredNamespace::of(diagnostic, sources) else {
+            continue;
+        };
+        if !diagnostic.fix_hints.is_empty() {
+            continue;
+        }
+        let supplied = offers.entry((file.id(), namespace))
+            .or_insert_with(|| missing_import_exports(file, namespace, module_roots));
+        if !supplied.contains(member) {
+            continue;
+        }
+        supplied.clear();
+        let (offset, on_import) = first_code_line(file.text());
+        diagnostic.code = Some(DiagnosticCode::CheckMissingImport);
+        diagnostic.message = format!("module `{namespace}` is not imported");
+        diagnostic.notes.clear();
+        diagnostic.fix_hints.push(FixHint::replacement(
+            Span::new(file.id(), offset, offset),
+            format!("add `use {namespace}` at the top of the file"),
+            format!("use {namespace}\n{}", if on_import { "" } else { "\n" }),
+        ));
+    }
+}
+
+/// What `use namespace` would supply to `file`: nothing when the file already
+/// declares that name or imports that module, or when the module does not load
+/// or imports `file` itself.
+fn missing_import_exports(file: &SourceFile, namespace: &str, module_roots: &[PathBuf]) -> BTreeSet<String> {
+    SymbolOwner::new().with_current(|| {
+        let namespace = Name::intern(namespace);
+        let program = Parser::parse_source_arena_only(file.id(), file.text()).arena;
+        let taken = program.statement_ids().any(|statement| match program.arena.stmt(statement).kind {
+            ArenaStmtKind::Use(import) => {
+                let import = program.arena.use_stmt(import);
+                import.alias == Some(namespace) || program.arena.names(import.path).last() == Some(namespace)
+            }
+            ArenaStmtKind::Export(inner) => declares(&program, inner, namespace),
+            _ => declares(&program, statement, namespace),
+        });
+        if taken {
+            return BTreeSet::new();
+        }
+        let importer = file.origin().map_or_else(|| entry_import_path(Path::new(file.name())), Path::to_path_buf);
+        let Ok(UserModuleResolution::Found { path, bytes }) = resolve_user_module(&importer, &[namespace], module_roots)
+        else {
+            return BTreeSet::new();
+        };
+        let mut sources = SourceMap::new();
+        let mut arena = ArenaProgramBuilder::with_token_capacity(bytes.len() / 4 + 1);
+        let mut loader = ModuleLoader::new(&mut sources, &mut arena);
+        let key = loader.load(path, bytes, module_roots.to_vec());
+        let modules = loader.finish();
+        let loads = modules.values().all(|module| {
+            module.diagnostics.is_empty()
+                && module.imports.iter().all(|import| {
+                    import.diagnostic.is_none() && !matches!(import.resolution, ImportResolution::Missing(_))
+                })
+        });
+        if !loads || modules.contains_key(&module_key(&importer)) {
+            return BTreeSet::new();
+        }
+        let module = arena.finish_with_statements(modules[&key].statements);
+        collect_exported_top_level_binding_names(&module).iter().map(|name| name.as_str().to_string()).collect()
+    })
+}
+
+/// Whether a top-level statement binds `name`, also by destructuring.
+fn declares(program: &ArenaProgram, statement: StmtId, name: Name) -> bool {
+    match program.arena.stmt(statement).kind {
+        ArenaStmtKind::Let { target, .. } | ArenaStmtKind::Const { target, .. } | ArenaStmtKind::Var { target, .. } => {
+            crate::sema::check::binding_names(program, target).contains(&name)
+        }
+        _ => declared_name(program, statement) == Some(name),
+    }
+}
+
+/// Where a file's first statement starts, before its doc comment, and whether
+/// that statement is an import.
+fn first_code_line(text: &str) -> (usize, bool) {
+    let mut offset = 0;
+    let mut doc = None;
+    for line in text.split_inclusive('\n') {
+        let code = line.trim_start();
+        if code.starts_with("##") && !code.starts_with("##!") {
+            doc.get_or_insert(offset);
+        } else if !code.is_empty() && !code.starts_with('#') {
+            return (doc.unwrap_or(offset), code.starts_with("use "));
+        }
+        offset += line.len();
+    }
+    (offset, false)
 }
 
 /// The embedded source always answers the import. A different file on the search

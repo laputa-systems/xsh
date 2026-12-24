@@ -276,9 +276,9 @@ read pre3 after its registered result was known, so they are exploratory.
 `muse-explore-1` ran the explore split through `--route muse-ember` on `e5f24f65` with
 `luna-7.md`: 97 of 100 pairs scored. XSH first shot was 79% [65, 91], TypeScript 95.5%;
 XSH − TS −16.5% [−30.5, −3.5]; XSH static rejections were 14/113. Three XSH cells on
-held-log-rotate exceeded the 8192 output-token cap, which muse cannot enforce. Each call
+held-log-rotate exceeded that run's 8192 output-token cap, which muse cannot enforce. Each call
 took 162 s on average and used about 28k tokens per solved XSH task, of which roughly
-12.5k is muse's own run context. muse scored higher than Luna on TypeScript but not on
+12.5k is run context: muse's own, and the user's rules and skills, which that run did not exclude. muse scored higher than Luna on TypeScript but not on
 XSH; the run was not concurrent with a Luna run.
 
 ### Checker feedback replay (2026-12-13)
@@ -383,9 +383,32 @@ written before a harness file changed cannot resume; start a fresh run.
 `luna-plan` and `luna-trials` take `--route muse-ember` with `--split explore` only: each author call
 then runs `muse exec` with `muse-ember-1.1` at `medium` effort, the empty preset and the harness
 system prompt (`-c run.system_prompt`), and the plan records the route for resume and `luna-report`.
-muse cannot cap output tokens, so the 8192-token cap is checked after each call, as on the Luna route;
+muse cannot cap output tokens, so the route's 32768-token limit (Luna's is 8192) is checked after each call;
 it reports no reasoning effort, so that effort is requested but not attested; and it adds its own
-run context, about 12.5k input tokens on an empty prompt, which the route cannot remove.
+run context, which the route cannot remove. The run has its own muse config directory,
+`OUT/muse-config`, which links the login and holds nothing else, because the empty preset still
+loads the user's `AGENTS.md` and skills catalog. On one short prompt that personal context was
+10,951 of 14,933 input tokens (muse 1.5.4, 2026-12-23).
+
+## Guide trials
+
+```sh
+CODEMODE_TOOLCHAIN=DIR bench/codemode/codemode guide-trials --guides GUIDES --split dev \
+  --out .work/codemode-runs/NAME [--task ID] [--samples 2] [--jobs 4] [--repair]
+```
+
+`guide-trials` compares XSH guides with each other, without a TypeScript arm. `GUIDES` holds one `NAME.md`
+per guide; every task runs with every guide, and the guide that goes first alternates by task and sample. The
+author is `muse-ember-1.1` on the route above and the ordinary trial judges each program. The toolchain may be
+any revision, because the question is often how a new checker and a new guide work together: `inputs.json`
+records its digests with those of the guides, tasks, images and harness files. The same command resumes a run,
+and refuses to when any input changed. The held split is refused.
+
+`--repair` gives a rejected program the toolchain's own exact repairs (`xsht lint --fix --only exact`) and checks
+it once more before the author sees any feedback. The repaired program is what the trial judges, records as
+`code-N.repaired.xsh` and shows in the next prompt; `code-N.xsh` keeps the submission and
+`attempt-N/submitted-check.json` its rejection. A toolchain without the `exact` profile is refused before any
+call, and a repair that fails to run ends the trial as an infrastructure error.
 
 ## Sessions
 
@@ -488,4 +511,5 @@ failure exits 3 where Python exited 1 with a traceback.
 
 A task is a directory `tasks/SPLIT/ID/` with `task.json`, `fixture.py` (`setup` and
 `judge`), `reference.xsh`, `reference.mts`, and `wrong/` programs its judge must reject.
-Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows).
+Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows), and `pre`, `pre2`, `pre3` and
+`pre4` (24 tasks each, written before any model saw them). `guide-trials` runs `pre4`; no Luna plan is registered for it.

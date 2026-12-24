@@ -158,6 +158,8 @@ test test_test_help_lists_parallelism_option {
   assert help.status.exited_with(0), help.stderr
   assert "xsht test [OPTIONS] [FILTER...]" in help.stdout, help.stdout
   assert "--jobs N" in help.stdout, help.stdout
+  assert "default: one per CPU core capped at 32; per file half of N, 8 to 16" in help.stdout, help.stdout
+  assert help.stderr == "", help.stderr
   assert "--api" in help.stdout, help.stdout
   assert "--examples" not in help.stdout, help.stdout
   assert "--all" not in help.stdout, help.stdout

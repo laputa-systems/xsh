@@ -162,3 +162,18 @@ test test_fold_recounts_invalid_bytes_in_a_retained_word { |ctx|
   assert byte_locale.stderr == b""
   assert byte_locale.stdout == b"a \n\x08\xff\x01\nAB\n"
 }
+
+test test_fold_counts_bytes_without_splitting_utf8_characters { |ctx|
+  let input = test.temp_file(ctx, name: "byte-mode", contents: b"\xe4\xb8\xad\xe4\xb8\xad\n")?
+  let utf8 = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -bw2 $input
+  assert utf8.status.exited_with(0) and utf8.stderr == b""
+  assert utf8.stdout == b"\xe4\xb8\xad\n\xe4\xb8\xad\n"
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -bw2 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"\xe4\xb8\n\xad\xe4\n\xb8\xad\n"
+
+  let mixed = test.temp_file(ctx, name: "mixed", contents: b"a\xe2\x80\x83b\xc3\xa7d e\n")?
+  let wrapped = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/fold.xsh" -- -bsw4 $mixed
+  assert wrapped.status.exited_with(0) and wrapped.stderr == b""
+  assert wrapped.stdout == b"a\xe2\x80\x83\nb\xc3\xa7d\n e\n"
+}

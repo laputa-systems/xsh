@@ -1225,7 +1225,7 @@ fn declaration_dependency_order(edges: &[Vec<usize>]) -> (Vec<Vec<usize>>, FxHas
     (components, cyclic)
 }
 
-fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
+pub(crate) fn binding_names(program: &ArenaProgram, target: BindingTargetId) -> Vec<Name> {
     let mut names = Vec::new();
     let mut work = vec![target];
     while let Some(target) = work.pop() {

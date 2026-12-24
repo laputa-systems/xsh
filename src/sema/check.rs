@@ -383,6 +383,7 @@ mod effect_solver_conformance;
 mod infer_param;
 #[path = "check/infer_return.rs"]
 mod infer_return;
+pub(crate) use infer_return::binding_names;
 
 pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
     if left.contains_inference() || right.contains_inference() || left.contains_recovery() || right.contains_recovery() { return None; }
@@ -396,6 +397,7 @@ mod local_inference;
 #[path = "check/module_driver.rs"]
 mod module_driver;
 pub use module_driver::CheckSession;
+pub(crate) use module_driver::UndeclaredNamespace;
 #[path = "check/module_record.rs"]
 mod module_record;
 pub(crate) use module_record::SharedModuleRecords;

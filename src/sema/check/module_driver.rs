@@ -3,7 +3,7 @@ use super::{
     FunctionEffectFact, RecordConstructors, ResourceTransferFacts, UserModuleSig,
 };
 use crate::diagnostic::{Diagnostic, DiagnosticCode};
-use crate::source::{SourceId, SourceMap};
+use crate::source::{SourceFile, SourceId, SourceMap};
 use rustc_hash::{FxHashMap, FxHashSet};
 use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaTypeExprTag, ArenaUserModule, TypeDefId, TypeExprId};
 use std::sync::{Arc, Mutex};
@@ -39,27 +39,39 @@ fn note_missing_imports(diagnostics: &mut [Diagnostic], sources: &SourceMap) {
         if !diagnostic.notes.is_empty() || !diagnostic.fix_hints.is_empty() {
             continue;
         }
-        let Some(span) = diagnostic.labels.first().map(|label| label.span) else {
+        let Some(UndeclaredNamespace { file, namespace, .. }) = UndeclaredNamespace::of(diagnostic, sources) else {
             continue;
         };
-        let Some(written) = sources.get(span.source_id).and_then(|file| file.text().get(span.start()..)) else {
-            continue;
-        };
-        let namespace = match diagnostic.code {
-            Some(DiagnosticCode::CheckUnresolvedName) => sources.span_text(span),
-            Some(DiagnosticCode::CheckUnknownNamespace) => written.split_once('.').map(|(namespace, _)| namespace),
-            _ => None,
-        };
-        let Some(namespace) = namespace else { continue };
-        let qualifies = written
-            .strip_prefix(namespace)
-            .and_then(|rest| rest.strip_prefix('.'))
-            .is_some_and(|member| member.starts_with(|first: char| first.is_ascii_alphabetic()));
-        if qualifies && noted.insert((span.source_id, namespace)) {
+        if noted.insert((file.id(), namespace)) {
             diagnostic.notes.push(format!(
                 "nothing in this file is named `{namespace}`; if it is a module, add `use {namespace}`"
             ));
         }
+    }
+}
+
+/// A name written as `namespace.member` whose namespace nothing declares.
+pub(crate) struct UndeclaredNamespace<'source> {
+    pub(crate) file: &'source SourceFile,
+    pub(crate) namespace: &'source str,
+    pub(crate) member: &'source str,
+}
+
+impl<'source> UndeclaredNamespace<'source> {
+    pub(crate) fn of(diagnostic: &Diagnostic, sources: &'source SourceMap) -> Option<Self> {
+        let span = diagnostic.labels.first()?.span;
+        let file = sources.get(span.source_id)?;
+        let (namespace, rest) = file.text().get(span.start()..)?.split_once('.')?;
+        let reported = match diagnostic.code? {
+            DiagnosticCode::CheckUnresolvedName => sources.span_text(span) == Some(namespace),
+            DiagnosticCode::CheckUnknownNamespace => {
+                namespace.chars().all(|part| part.is_ascii_alphanumeric() || part == '_')
+            }
+            _ => false,
+        };
+        let member = rest.split(|part: char| !part.is_ascii_alphanumeric() && part != '_').next()?;
+        (reported && member.starts_with(|first: char| first.is_ascii_alphabetic()))
+            .then_some(Self { file, namespace, member })
     }
 }
 
@@ -3468,6 +3480,12 @@ export pure check(payload) -> Result[Int, Failure] {
     );
 
     fn converge_with_and_without_transfer_closure(source: &str) -> [usize; 2] {
+        let (passes, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+        passes
+    }
+
+    fn converge_and_compare_transfer_closure(source: &str) -> ([usize; 2], Vec<crate::diagnostic::Diagnostic>) {
         let parsed = Parser::parse_source_arena_only(crate::source::SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         parsed.arena.symbol_owner().with_current(|| {
@@ -3494,14 +3512,29 @@ export pure check(payload) -> Result[Int, Failure] {
             };
             let (replayed_passes, replayed) = converge(false);
             let (closed_passes, closed) = converge(true);
-            assert!(replayed.diagnostics.is_empty(), "{source}: {:?}", replayed.diagnostics);
             assert_eq!(closed.diagnostics, replayed.diagnostics);
             assert_eq!(closed.effect_summaries, replayed.effect_summaries);
             assert_eq!(closed.stream_origin_outputs, replayed.stream_origin_outputs);
             assert_eq!(closed.stream_expr_origins, replayed.stream_expr_origins);
             assert_eq!(closed.stream_stmt_origins, replayed.stream_stmt_origins);
-            [replayed_passes, closed_passes]
+            ([replayed_passes, closed_passes], replayed.diagnostics)
         })
+    }
+
+    #[test]
+    fn a_call_checked_before_its_callee_settles_leaves_no_opaque_origin_in_an_unknown_return() {
+        let source = concat!(
+            "pure text(entry, key) {\n",
+            "  return Err(error.failure(\"x\")) when key == \"\"\n",
+            "  entry.get(key)?.require(Str)?\n",
+            "}\n",
+            "pure optional_text(entry, key) {\n",
+            "  return Ok(text(entry, key)?) when key == \"\"\n",
+            "  Ok(\"\")\n",
+            "}\n",
+        );
+        let (_, diagnostics) = converge_and_compare_transfer_closure(source);
+        assert!(diagnostics.iter().all(|diagnostic| diagnostic.code.is_some()) && !diagnostics.is_empty(), "{diagnostics:?}");
     }
 
     #[test]

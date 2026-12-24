@@ -25,6 +25,21 @@ test test_signed_fields {
   test.error_kind(bytes.unpack_signed(b"x", 0, 1, "native"), "bytes-unpack")
 }
 
+test test_unpack_signed_respects_endian_view_bounds {
+  let data = b"z\x80\0z"[1..3]
+  let big = "  big ".trim()
+  let little = " little  ".trim()
+  assert bytes.unpack_signed(data, 0, 2, big)? == -32768
+  assert bytes.unpack_signed(data, 0, 2, little)? == 128
+  let invalid = bytes.unpack_signed(data, -1, 0, " native ".trim())
+  test.error_kind(invalid, "bytes-unpack")
+  if let Err(error) = invalid {
+    assert error.message == "endian must be little or big"
+  } else {
+    assert false
+  }
+}
+
 test test_module_arguments_resume_in_order_and_stop_at_control_flow { |ctx|
   let output = test.expect(
     ctx,
@@ -358,4 +373,52 @@ test test_text_trim_end_ord_and_fixed_decimals {
   assert "e\u{301}".ord() == null
   let x = 1.25
   assert f"v={x.format(precision: 4)}" == "v=1.2500"
+}
+
+test test_base_decoders_keep_normalization_and_error_positions {
+  for text in ["YQ", "YQ==", " Y\tQ=\r=\n"] {
+    assert text.base64_decode()? == b"a"
+  }
+  for text in ["MY", "MY======", "mY", " m\tY=\r=====\n"] {
+    assert text.base32_decode()? == b"f"
+  }
+  for text in ["", " \t\r\n\u{000c}"] {
+    assert text.base64_decode()? == b""
+    assert text.base32_decode()? == b""
+  }
+  assert "+/8=".base64_decode()? == b"\xfb\xff"
+  assert "Y\u{000c}WJj".base64_decode()? == b"abc"
+  assert "M\u{000c}Y".base32_decode()? == b"f"
+
+  for text in ["YW%j", "Y W%\n j"] {
+    test.error_kind(text.base64_decode(), "invalid-base64", message: "invalid base64: invalid symbol at 2")
+  }
+  for text in ["YQ=", "YQ=\n"] {
+    test.error_kind(text.base64_decode(), "invalid-base64", message: "invalid base64: invalid length at 0")
+  }
+  for text in ["M!", "m \t!"] {
+    test.error_kind(text.base32_decode(), "invalid-base32", message: "invalid base32: invalid symbol at 1")
+  }
+  for text in ["MY=====", " mY===\n=="] {
+    test.error_kind(text.base32_decode(), "invalid-base32", message: "invalid base32: invalid length at 0")
+  }
+  # Vertical tab and nonbreaking space are not ASCII whitespace here.
+  test.error_kind("Y\u{000b}WJj".base64_decode(), "invalid-base64", message: "invalid base64: invalid length at 4")
+  test.error_kind("YW\u{00a0}Jj".base64_decode(), "invalid-base64", message: "invalid base64: invalid symbol at 2")
+  test.error_kind("M\u{000b}Y".base32_decode(), "invalid-base32", message: "invalid base32: invalid length at 2")
+  test.error_kind("M\u{00a0}Y".base32_decode(), "invalid-base32", message: "invalid base32: invalid symbol at 1")
+}
+
+test test_base_decoders_decode_retained_large_text {
+  let clean64 = "QUJD".repeat(32768)?
+  let dirty64 = "QUJD\n".repeat(32768)?
+  let wanted64 = b"ABC".repeat(32768)?
+  assert clean64.base64_decode()? == wanted64
+  assert dirty64.base64_decode()? == wanted64
+
+  let clean32 = "MZXW6YTB".repeat(16384)?
+  let dirty32 = "mzxw6ytb ".repeat(16384)?
+  let wanted32 = b"fooba".repeat(16384)?
+  assert clean32.base32_decode()? == wanted32
+  assert dirty32.base32_decode()? == wanted32
 }

@@ -1925,9 +1925,9 @@ print $quoted
     },
     {
       name: "type_of_a_module_not_imported",
-      source: "proc show(order: store.Order) { print a }\nshow({id: 1})\n",
+      source: "proc show(order: depot.Order) { print a }\nshow({id: 1})\n",
       code: "check.unknown-namespace",
-      note: "no module is loaded as `store`",
+      note: "no module is loaded as `depot`",
     },
     {
       name: "uncalled_error_variant_of_an_imported_module",
@@ -1949,9 +1949,9 @@ print $quoted
     },
     {
       name: "error_variant_of_a_module_not_imported",
-      source: "pure name(e: Error) -> Str {\n  match e {\n    store.Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
-      code: "check.pattern-constructor",
-      note: "no module is loaded as `store`",
+      source: "pure name(e: Error) -> Str {\n  match e {\n    depot.Store.Closed => \"closed\"\n    else => \"other\"\n  }\n}\nprint \${name(error(\"x\"))}\n",
+      code: "check.unknown-namespace",
+      note: "no module is loaded as `depot`",
     },
     {
       name: "unknown_error_variant_of_an_imported_module",

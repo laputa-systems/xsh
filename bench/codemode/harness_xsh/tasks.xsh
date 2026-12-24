@@ -8,7 +8,7 @@ const REQUIRED = ["id", "split", "track", "families", "description", "variants",
 const CRASH_STATUSES = [1, 3]
 
 ## A task split.
-export enum Split: Str { Dev = "dev", Held = "held", Session = "session", Pre = "pre", Pre2 = "pre2", Pre3 = "pre3" }
+export enum Split: Str { Dev = "dev", Held = "held", Session = "session", Pre = "pre", Pre2 = "pre2", Pre3 = "pre3", Pre4 = "pre4" }
 
 ## A task as the planner, the prompt and the smoke read it.
 export type Task = {
