@@ -1991,11 +1991,12 @@ test script_list_inference_leaves_exports_records_and_factories_as_they_are { |c
 
 test extend_supplies_the_item_type_of_an_empty_list_literal { |ctx|
   for source in [
-    "proc total() { let out = [].extend([7]); assert out.len() == 1 }\ntotal()\n",
-    "let out = [].extend([7])\nassert out.len() == 1\n",
-    "let out = [].push(7)\nassert out.len() == 1\n",
+    "proc total() [io] { let out = [].extend([7]); print (out.len()) }\ntotal()\n",
+    "let out = [].extend([7])\nprint (out.len())\n",
+    "let out = [].push(7)\nprint (out.len())\n",
   ] {
     let output = test.expect(ctx, source, status: 0)?
+    assert output.stdout == "1\n", output.stdout
     assert output.stderr == "", output.stderr
   }
 }
