@@ -174,15 +174,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
-### XSH-303 · P3 · Typed-callable containment ignores modules inside records and optionals
-
-- **Area:** Runtime, IR verifier
-- **Where:** `checked_type_contains_typed_callable` in `src/runtime/eval/indexed/full.rs`
-- **Problem:** The test sees a module only at the top level of a type. Lane 81 tried widening it to `contains_typed_callable() || reaches_module_callable_export()` for XSH-288 and reverted: it refuses the valid `let box = {m: a}` in a top-level `if` body with "temporary driver slot has no writer", because temporary record slots have no recorded initializer. The driver-step overwrite check (`385cb3758` on the lane, landed with lane 81) closes the forgery XSH-288 showed, so this is defense in depth.
-- **Recommendation:** Record the structural initializer of a temporary record slot, then widen the containment test and keep `driver_step_local_writers_cannot_overwrite_an_active_local_slot` passing.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-307 · P3 · Module preparation keys follow the path spelling, and the tail oracle differs from production
 
 - **Area:** Prepared cache, modules, test oracle
@@ -192,12 +183,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-313 · P3 · Forged cached IR passes the verifier in four places and is caught only at run time
+### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
-- **Where:** `slot_type_fact`, `verify_callable_slot_initializer`, `verify_temporary_driver_slot_types` and `verify_local_let_annotation` in `src/runtime/eval/indexed/full.rs`; `GroundProducerIndex::new_with_types` and `verify` in `full/producers.rs`; `slot_holds_plain_data` and `declare_slot` readers
-- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. (1) In a ground function or a driver step, a slot type fact that names no typed callable is not checked against its writers, so a forged fact admits a plain-data `let` of a stream or callable, and a write to a slot outside its scope finds another owner scope on the driver than on frames. (2) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (3) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters. (4) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
-- **Recommendation:** Check every non-callable slot fact of a ground function and of a temporary driver slot against the verified type of each writer, demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing, and refuse a write to a slot outside its declaring block. Measure verification on the Laputa rows first. Add one forged-store test for each case.
+- **Where:** `slot_holds_plain_data` and `verify_slot_writer` in `src/runtime/eval/indexed/full.rs`; `ProducerDemand`, `GroundProducerIndex::new_with_types` and `verify` in `full/verify_schemes/producers.rs`
+- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
+- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
