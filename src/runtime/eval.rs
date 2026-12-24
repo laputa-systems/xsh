@@ -63,6 +63,8 @@ mod declaration_trace;
 mod statement_cases_tests;
 #[cfg(test)]
 mod result_diagnostics_tests;
+#[cfg(test)]
+mod guarded_postfix_tests;
 mod indexed;
 
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
@@ -976,13 +978,30 @@ struct EvaluatorSignalState {
     shutdown_complete: bool,
     pre_cancel_deadline: Option<Instant>,
     hook_span: Option<Span>,
+    /// The failure of the signal's hook, kept because the statement it failed
+    /// may take the error as a value (`wait`, `within`, `try`) and report nothing.
+    hook_failure: Option<Box<HookFailure>>,
     /// The harness's test cancellation has been delivered once.
     test_cancel_delivered: bool,
     run_outcome_call: Option<LoweredFunctionKey>,
     outcome_decided: bool,
 }
 
+/// How a failed signal hook is reported.
+#[derive(Clone, Debug)]
+struct HookFailure {
+    error: RuntimeError,
+    traceback: Traceback,
+    /// Cleanup already reported the error, so only the status is still owed.
+    reported: bool,
+}
+
 impl EvaluatorSignalState {
+    /// Whether a hook failed and nothing since then chose another status.
+    fn hook_failed(&self) -> bool {
+        self.hook_failure.is_some() && self.shutdown_status.is_none()
+    }
+
     fn finish_hook_exit(&mut self, status: u8, force: bool) {
         // Leave the script-selected status in place after a decided success.
         if !self.outcome_decided || status != 0 {
@@ -3814,10 +3833,31 @@ fn lowered_method_name(name: &str) -> bool {
 pub(super) struct WithinDeadline {
     id: u64,
     at: Instant,
+    /// While [`coarse_monotonic`] reads less than this, `at` has not passed.
+    quiet_until: Duration,
     limit: Duration,
     span: Span,
     delivered: bool,
 }
+
+/// A monotonic reading for a fraction of the cost of `Instant::now`, which
+/// every statement under a live deadline would otherwise pay. It lags by at
+/// most one timer tick, 10 ms on the slowest kernel configuration. A platform
+/// without one reads as if every quiet time had passed.
+#[inline]
+fn coarse_monotonic() -> Duration {
+    #[cfg(target_os = "linux")]
+    {
+        let now = rustix::time::clock_gettime(rustix::time::ClockId::MonotonicCoarse);
+        Duration::new(now.tv_sec as u64, now.tv_nsec as u32)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Duration::MAX
+    }
+}
+
+const COARSE_LAG: Duration = Duration::from_millis(20);
 
 #[must_use]
 struct CleanupShield(Vec<WithinDeadline>);
@@ -4930,7 +4970,7 @@ impl Evaluator {
     }
 
     /// Runs one scalar call on `plan` under observation. Under coverage a
-    /// plan whose branches or calls need their own events declines, and a
+    /// plan whose branches or calls lack their own events declines, and a
     /// kept result counts each of the plan's statements once, as the frame
     /// route does for a call that completes.
     #[inline(never)]
@@ -4963,7 +5003,7 @@ impl Evaluator {
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_call(site, evaluate);
+        let result = recorder.observe_call(site, self.coverage.is_some(), evaluate);
         let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, 0);
         debug_assert!(trace_unwind.is_empty());
         result
@@ -5024,6 +5064,27 @@ impl Evaluator {
                             self.trace_exit_at(TraceKind::MethodResult, Some(method.span), Some(&name), at);
                         }
                     },
+                }
+            }
+        }
+        if let Some(coverage) = &self.coverage {
+            for &event in recorder.coverage_events() {
+                match event {
+                    profile::ScalarCoverageEvent::Bool(span, Some(taken)) =>
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
+                    profile::ScalarCoverageEvent::Bool(span, None) => {
+                        for taken in [false, true] {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 0);
+                        }
+                    }
+                    profile::ScalarCoverageEvent::IfSelection { span, branches, selected } => {
+                        for ordinal in 0..branches {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::IfArm(usize::from(ordinal))), u64::from(selected == ordinal));
+                        }
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::IfElse), u64::from(selected == branches));
+                    }
+                    profile::ScalarCoverageEvent::Statement(span) =>
+                        coverage_count(coverage, sources, span, None, 1),
                 }
             }
         }
@@ -5545,6 +5606,7 @@ impl Evaluator {
     pub(super) fn open_within_deadline(&mut self, limit: Duration, span: Span) -> u64 {
         let id = self.next_within_id;
         self.next_within_id += 1;
+        let coarse = coarse_monotonic();
         let now = Instant::now();
         self.within_deadlines.push(WithinDeadline {
             id,
@@ -5552,6 +5614,7 @@ impl Evaluator {
             at: now
                 .checked_add(limit)
                 .unwrap_or(now + Duration::from_secs(u32::MAX as u64)),
+            quiet_until: coarse.saturating_add(limit).saturating_sub(COARSE_LAG),
             limit,
             span,
             delivered: false,
@@ -5566,8 +5629,12 @@ impl Evaluator {
 
     /// The open scope whose deadline has passed and has not been delivered:
     /// the earliest deadline, and of equal ones the outermost scope.
-    fn due_within_deadline(&self) -> Option<usize> {
+    pub(super) fn due_within_deadline(&self) -> Option<usize> {
         if self.within_deadlines.is_empty() {
+            return None;
+        }
+        let coarse = coarse_monotonic();
+        if self.within_deadlines.iter().all(|deadline| coarse < deadline.quiet_until) {
             return None;
         }
         let now = Instant::now();
@@ -5689,16 +5756,17 @@ impl Evaluator {
 
     /// Whether the fast routes may run. Observation does not change the
     /// answer: each route emits the profile, trace and coverage events the
-    /// frame route emits, or declines where it cannot.
+    /// frame route emits, or declines where it cannot. Nor does a deadline, a
+    /// child, a stream or a job that is live but idle: every loop a fast route
+    /// runs takes a checkpoint after a bounded amount of work. An interruption
+    /// that is pending, or was delivered and not yet rearmed, needs the
+    /// statement checkpoints of the frame route.
     #[inline]
     pub(in crate::runtime::eval) fn scalar_fast_path_ready(&self) -> bool {
         !self.force_frames
             && self.route_witness_sink.is_none()
             && self.pending_value_block_flow.is_none()
-            && self.within_deadlines.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
+            && self.within_deadlines.iter().all(|deadline| !deadline.delivered)
             && self.network_wait_depth == 0
             && !self.signal_state.hook_running
             && !self.signal_state.hook_started
@@ -5831,7 +5899,7 @@ impl Evaluator {
             self.cancel_net_jobs_for_signal(span)?;
         }
 
-        match hook_result {
+        let outcome = match hook_result {
             Ok(Flow::Continue(Value::Result(ResultValue::Err(error)))) => {
                 let error_value = *error;
                 let error = runtime_error_from_value(error_value.clone(), hook.span);
@@ -5872,10 +5940,60 @@ impl Evaluator {
                     Ok(())
                 } else {
                     self.signal_state.shutdown_complete = true;
+                    if !error.propagated {
+                        // What is recorded then belongs to an `Err` the hook handled.
+                        self.pending_traceback = None;
+                    }
                     Err(error)
                 }
             }
+        };
+        if let Err(error) = &outcome
+            && error.abort.is_none()
+        {
+            self.record_hook_failure(error, hook.span);
         }
+        outcome
+    }
+
+    #[cold]
+    fn record_hook_failure(&mut self, error: &RuntimeError, hook_span: Span) {
+        let mut error = error.clone();
+        let span = *error.span.get_or_insert(hook_span);
+        let traceback = self.pending_traceback.clone().unwrap_or_else(|| {
+            self.traceback_for_value(span, "signal.hook", &Value::Error(Box::new(error.clone())))
+        });
+        self.signal_state.hook_failure = Some(Box::new(HookFailure { error, traceback, reported: false }));
+    }
+
+    /// Ends the script with its hook's failure if nothing else has failed it,
+    /// whatever became of the error in the statement the signal interrupted
+    /// (12.2). A status the script chose gives way, as to any failure (12.3).
+    fn report_hook_failure(
+        &mut self,
+        diagnostics: &mut Vec<Diagnostic>,
+        traceback: &mut Option<Traceback>,
+        abort: &mut Option<AbortSignal>,
+        status: &mut u8,
+    ) {
+        if traceback.is_some() || abort.is_some_and(|signal| signal.force) || !self.signal_state.hook_failed() {
+            return;
+        }
+        let Some(failure) = self.signal_state.hook_failure.as_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut failure.reported, true) {
+            *status = 3;
+            *abort = Some(AbortSignal { status: 3, force: false, shutdown: true });
+            return;
+        }
+        diagnostics.push(runtime_diagnostic(
+            failure.error.span.unwrap_or_else(zero_span),
+            &failure.error.message,
+            DiagnosticCode::RuntimeError,
+        ));
+        *traceback = Some(failure.traceback.clone());
+        *abort = None;
     }
 
     fn service_signal_escalation(&mut self, primary: &HookSignal, escalation: i32, span: Span) {
@@ -6257,6 +6375,13 @@ impl Evaluator {
         if self.signal_state.escalated_traced && error.abort.is_some_and(|signal| signal.shutdown) {
             return;
         }
+        if let Some(failure) = &mut self.signal_state.hook_failure
+            && failure.error.span == error.span
+            && failure.error.kind == error.kind
+            && failure.error.message == error.message
+        {
+            failure.reported = true;
+        }
         let contextual =
             self.cleanup_error_contexts
                 .iter()
@@ -6616,7 +6741,9 @@ impl Evaluator {
             crate::runtime::eval::lower::StdlibLowerLinkage::Local,
             scope,
         )
-        .map_err(|error| compact_build_diagnostic(error, entry_source_id))?;
+        .map_err(|error| {
+            compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
+        })?;
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();
         let main_scheme = root.iter().find_map(|&statement| compact_root_proc_main_def(program, statement))
             .and_then(|definition| {
@@ -7285,6 +7412,7 @@ impl Evaluator {
                     }),
             );
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if self.signal_state.shutdown_complete
             && traceback.is_none()
             && abort.is_none()
@@ -7403,6 +7531,7 @@ impl Evaluator {
         }
 
         self.signal_state.run_outcome_call = None;
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
             self.signal_state.outcome_decided = true;
         } else if traceback.is_some() && abort.is_none() {
@@ -7433,7 +7562,7 @@ impl Evaluator {
                     .driver_step_defers_on_error(index)
                     .expect("a verified deferred step carries its trigger");
                 let cleanup_failed = cleanup.is_err() || matches!(cleanup, Ok(Flow::Propagate(_)));
-                if on_error && !script_failed && !cleanup_failed {
+                if on_error && !script_failed && !cleanup_failed && !self.signal_state.hook_failed() {
                     continue;
                 }
                 let action = self
@@ -7529,6 +7658,7 @@ impl Evaluator {
                 }
             }
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none()
             && abort.is_none()
             && !stopped
@@ -9255,6 +9385,20 @@ impl CancellationPolicy for Evaluator {
         self.signal_ending_wait().is_none()
     }
 
+    fn launch_canceled(&mut self) -> Option<i32> {
+        let stage_stopped = self.stage_abandonment_pending();
+        if stage_stopped {
+            self.stage_stop_observed = true;
+        }
+        if self.due_within_deadline().is_some()
+            || stage_stopped
+            || self.test_cancel_request() != TestCancelRequest::None
+        {
+            return Some(libc::SIGTERM);
+        }
+        self.signal_ending_wait()
+    }
+
     fn check_process_group(&mut self, group: ProcessGroup) -> CancellationDecision {
         self.track_process_group(group);
         // A foreground child that outlives a `within` deadline is stopped the
@@ -10408,6 +10552,64 @@ fn compact_build_diagnostic(error: indexed::IrBuildError, entry_source_id: Sourc
     compact_lowerability_diagnostic(span, &message, DiagnosticCode::CompactIndexedBuild)
 }
 
+// A standalone top-level reveal is a checker directive. A nested one can
+// obstruct preparation, but preparation still has to report failed builds.
+fn compact_checker_only_build_diagnostic(
+    error: indexed::IrBuildError,
+    entry_source_id: SourceId,
+    program: &ArenaProgram,
+    allow_checker_only: bool,
+) -> Diagnostic {
+    let reveal = if allow_checker_only {
+        error.span.and_then(|blocker| {
+            let function_blocker = error.construct == "full_ir_function_blocker"
+                && error.detail.as_deref() == Some("call `reveal_type`");
+            let statement_blocker = matches!(
+                error.construct,
+                "top_level_boundary_blocker" | "module_top_level_boundary_blocker"
+            );
+            if !function_blocker && !statement_blocker {
+                return None;
+            }
+            (0..program.arena.expr_tags.len()).find_map(|index| {
+                let expr = ExprId::from_index(index);
+                let span = program.arena.expr(expr).span;
+                if span.source_id != blocker.source_id
+                    || !compact_expr_is_reveal_type_call(program, expr)
+                {
+                    return None;
+                }
+                let ArenaExprKind::Call { callee, .. } = program.arena.expr(expr).kind else {
+                    return None;
+                };
+                if function_blocker {
+                    (program.arena.expr(callee).span == blocker).then_some(span)
+                } else {
+                    (blocker.start() <= span.start() && span.end() <= blocker.end()
+                        && blocker != span)
+                        .then_some(span)
+                }
+            })
+        })
+    } else {
+        None
+    };
+    let diagnostic = compact_build_diagnostic(error, entry_source_id);
+    let Some(reveal) = reveal else {
+        return diagnostic;
+    };
+    let blocker = diagnostic.labels[0].span;
+    // A statement blocker can have other unsupported constructs as well.
+    // Keep the original failed-build code, location, and explanation.
+    compact_lowerability_diagnostic(
+        blocker,
+        "cannot prepare code containing a nested `reveal_type`; use a standalone top-level call in `xsht check`",
+        DiagnosticCode::CompactIndexedBuild,
+    )
+    .with_label(crate::diagnostic::Label::secondary(reveal, "checker-only directive"))
+    .with_note(diagnostic.message)
+}
+
 fn compact_lowerability_diagnostic(span: Span, message: &str, code: DiagnosticCode) -> Diagnostic {
     crate::diagnostic::Diagnostic::error(message)
         .with_code(code)
@@ -10777,7 +10979,9 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
     let work = std::sync::Mutex::new(Some(f));
+    let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {
+        let _ending = progress.worker();
         let f = work.lock().expect("evaluation work lock").take()
             .expect("evaluation work runs once");
         restore_parent_death_signal(parent_death_signal);
@@ -10791,7 +10995,7 @@ pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Se
             Ok(worker) => {
                 let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
                 routed
-                    .join(worker)
+                    .join(worker, &progress)
                     .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             }
             // A process limit may forbid creating a thread while still allowing

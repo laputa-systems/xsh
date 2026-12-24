@@ -10,15 +10,20 @@ corpora_dir="$repo_root/formal/corpora"
 corpora=(
   ApplicationProvenanceCases
   ArithCases
+  AuthoredCallableCases
+  AuthoredTailCases
   CleanupOrderCases
   CleanupPolicyCases
   ContextualResultCases
+  ConversionCases
   DeadlinePolicyCases
+  DefaultParameterCases
   EffectCases
   EffectSolverCases
   EffectPredicateCases
   FiniteIterationCases
   GuardControlCases
+  GuardedPostfixCases
   MembershipCases
   MembershipPreparedCases
   OrdinaryInvocationCases
@@ -30,6 +35,7 @@ corpora=(
   QuantifiedRowCases
   ResultControlCases
   ResultDiagnosticsCases
+  ReturnDomainCases
   StatementCases
   StatementPositionCases
   StatusConditionCases
@@ -44,8 +50,9 @@ usage: scripts/check-corpora.sh
 
 Regenerates every Lean corpus under scripts/*Cases.lean with `lean --run` and
 fails when one differs from the committed copy in corpora/. With --write,
-replaces the committed copies instead. Run scripts/audit-axioms.sh first: it
-builds the modules the corpora import.
+replaces the committed copies instead. The finite-model generators below also regenerate
+native tests under formal/tests/scripts. Run scripts/audit-axioms.sh
+first: it builds the modules the generators import.
 EOF
 }
 
@@ -104,13 +111,34 @@ for name in "${corpora[@]}"; do
   fi
 done
 
-# SpecCases writes native tests from the repository root. The other generators
-# print corpora that the loop above compares with their committed copies.
+# These finite models emit native tests, not Rust-read corpora.
+for entry in ListExecutionCases:test-list-execution ListSpliceCases:test-list-splice MapLiteralCases:test-map-literal ListAccessCases:test-list-access RecordUpdateCases:test-record-update; do
+  name=${entry%%:*}
+  native=${entry#*:}
+  generated="$tmp/$name.xsh"
+  committed="$repo_root/formal/tests/scripts/$native.xsh"
+  lean --run "scripts/$name.lean" >"$generated"
+  if $write; then
+    cp "$generated" "$committed"
+    printf 'wrote %s\n' "${committed#"$repo_root"/}"
+  elif cmp -s "$generated" "$committed"; then
+    printf 'ok %s (generated native tests)\n' "$name"
+  else
+    printf '%s differs from %s: run formal/scripts/check-corpora.sh --write\n' \
+      "$name" "${committed#"$repo_root"/}" >&2
+    status=1
+  fi
+done
+
+# SpecCases writes native tests from the repository root. The finite-model
+# generators above print native tests; the remaining generators print corpora.
 for script in scripts/*Cases.lean; do
   name=$(basename "$script" .lean)
   if [[ "$name" == SpecCases ]]; then
     (cd "$repo_root" && TMPDIR="$repo_root/.work/tmp" LAKE_CACHE_DIR="$repo_root/.work/lake-cache" \
       lake --dir="$repo_root/.work" --file="$repo_root/formal/lakefile.toml" exe spec-cases --check) || status=1
+  elif [[ "$name" == ListExecutionCases || "$name" == ListSpliceCases || "$name" == MapLiteralCases || "$name" == ListAccessCases || "$name" == RecordUpdateCases ]]; then
+    continue # The native generator was checked above.
   elif grep -q '^def main' "$script" && [[ " ${corpora[*]} " != *" $name "* ]]; then
     printf 'corpus script %s is not checked: add it to formal/scripts/check-corpora.sh\n' "$script" >&2
     status=1

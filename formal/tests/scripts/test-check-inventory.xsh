@@ -122,6 +122,31 @@ proc expect_rejected(root: Path, live: inventory.Live, mutations: List[Mutation]
 # ---------------------------------------------------------------------------------------------------------
 # The recorded inventory.
 
+# Pin the membership of the reviewed baseline, not a global count that changes whenever a new
+# theorem is registered. Identity is a JSON tuple rather than a joined string, so distinct tuples
+# cannot collide. The live validator separately checks every new row and all certificate/obligation
+# boundaries. Updating the baseline is an explicit review decision, not an automatic count bump.
+pure frozen_fragment_membership(roots: List[Any], baseline: List[Any]) -> Result[Bool] {
+  let ids = set.from([text(row, ["id"]) for row in roots])
+  return Ok(false) when ids.len() != roots.len() or baseline.is_empty()
+  let actual = set.from(collect {
+    for row in roots { yield encoded([text(row, ["id"]), text(row, ["module"]), text(row, ["declaration"])])? }
+  })
+  let pinned = collect {
+    for row in baseline {
+      let identity = row.require(List[Str])?
+      return Ok(false) when identity.len() != 3
+      yield encoded(identity)?
+    }
+  }
+  return Ok(false) when set.from(pinned).len() != pinned.len()
+  Ok([key for key in pinned if !(key in actual)].is_empty())
+}
+
+proc frozen_baseline(ctx: TestContext) [fs, error] -> Result[List[Any]] {
+  inventory.load_json(fixture(ctx, "frozen-fragment-membership.json")?)?.require()
+}
+
 test test_current_owner_sets_match_frozen_inventory { |ctx|
   let root = repository(ctx)?
   let recorded = recorded_coverage(root)?
@@ -135,8 +160,9 @@ test test_current_owner_sets_match_frozen_inventory { |ctx|
   assert summary.owners == inventory.owner_specs().len()
   assert summary.owners == 91
   assert set.from(get(recorded, ["core_inventory"]).require(Record)?.keys()) == set.from([spec.id for spec in inventory.owner_specs()])
-  assert summary.fragment_roots == 1518
-  assert summary.fragment_roots == items(recorded, ["fragment_roots"]).len()
+  let roots = items(recorded, ["fragment_roots"])
+  assert summary.fragment_roots == roots.len()
+  assert frozen_fragment_membership(roots, frozen_baseline(ctx)?)?, "the reviewed fragment root baseline changed"
   let certificates = set.from([text(row, ["id"]) for row in items(recorded, ["artifact_certificates"])])
   assert certificates == set.from([
     "artifact.integer-arithmetic-locals", "artifact.integer-calls-conditional", "artifact.integer-assignments",
@@ -173,6 +199,29 @@ test test_current_owner_sets_match_frozen_inventory { |ctx|
     "structurally_malformed_assignments_are_rejected",
   ]]]
   assert [text(case, ["test_id"]) for case in items(recorded, ["finite_conformance", "cases"])] == expected_cases
+}
+
+test test_frozen_fragment_membership_rejects_removal_replacement_and_duplicate { |ctx|
+  let roots = items(recorded_coverage(repository(ctx)?)?, ["fragment_roots"])
+  let baseline = frozen_baseline(ctx)?
+  let pinned_id = baseline[0].require(List[Str])?[0]
+  let matching = [row for row in roots if text(row, ["id"]) == pinned_id]
+  assert matching.len() == 1
+  let first = matching[0]
+  let dropped = [row for row in roots if text(row, ["id"]) != pinned_id]
+  let replacement = with_value(first, ["id"], quoted("fragment.synthetic.replacement")?)?
+  let renamed_theorem = with_value(first, ["declaration"], quoted("Xsh.Synthetic.replacement")?)?
+  let moved_theorem = with_value(first, ["module"], quoted("Xsh.Synthetic")?)?
+  assert frozen_fragment_membership(roots, baseline)?
+  assert !frozen_fragment_membership(dropped, baseline)?
+  assert !frozen_fragment_membership(dropped.push(replacement), baseline)?
+  assert !frozen_fragment_membership(dropped.push(renamed_theorem), baseline)?
+  assert !frozen_fragment_membership(dropped.push(moved_theorem), baseline)?
+  assert !frozen_fragment_membership(roots.push(first), baseline)?
+  assert !frozen_fragment_membership(roots, baseline.push(baseline[0]))?
+  # This only tests that a distinct addition does not erase baseline membership; the live validator
+  # still independently rejects synthetic or invalid theorem declarations.
+  assert frozen_fragment_membership(roots.push(replacement), baseline)?
 }
 
 test test_root_import_reaches_every_project_module { |ctx|

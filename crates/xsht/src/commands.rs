@@ -353,7 +353,7 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
                 names: &["--only"],
                 arg: OptionArg::value_or_equals("RULE[,RULE...]"),
                 repeatable: true,
-                description: "Report and fix only the named lint codes",
+                description: "Report and fix only the named lint codes; `exact` names every exact repair",
             },
             OptionSpec {
                 names: &["--runless"],

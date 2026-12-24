@@ -373,6 +373,175 @@ run sh -c r"trap '' USR1; (sleep 2; printf leaked > $1) & kill -USR1 $PPID; wait
   assert ! leaked.exists()?
 }
 
+# A hook that fails ends the script with 3 and a traceback, also when the
+# statement it interrupted takes the error as a value instead of failing.
+test test_signal_hook_failure_kept_as_a_value_still_ends_the_script { |ctx|
+  let fails = """on TERM [fs, error] {
+  print "hook"
+  let _ = p"/nonexistent/hook".read_text()?
+}
+"""
+  let fails_in_its_defer = """on TERM [fs, error] {
+  defer { let _ = p"/nonexistent/hook".read_text()? }
+  print "hook"
+}
+"""
+  let outlasts_the_deadline = """on TERM [time, error] {
+  print "hook"
+  time.sleep(10s)
+  print "hook end"
+}
+"""
+  let sender = r"""let h = spawn run sh -c r"sleep 0.2; kill -TERM $PPID; exec sleep 5" ?
+"""
+  let signal_self = """process.kill(process.current_pid()?, signal: "TERM")?"""
+  let cases = [
+    {name: "wait", hook: fails, setup: sender, statement: "let r = wait h", message: "/nonexistent/hook"},
+    {name: "wait-defer", hook: fails_in_its_defer, setup: sender, statement: "let r = wait h", message: "/nonexistent/hook"},
+    {
+      name: "within", hook: outlasts_the_deadline, setup: "",
+      statement: f"let r = within 300ms {{\n  {signal_self}\n  time.sleep(10s)\n}}",
+      message: "within",
+    },
+    {
+      name: "try-defer", hook: fails_in_its_defer, setup: "",
+      statement: f"let r = try {{\n  {signal_self}\n  time.sleep(10s)\n}}",
+      message: "/nonexistent/hook",
+    },
+  ]
+  for case in cases {
+    let {name, hook, setup, statement, message} = case
+    let forms = [
+      {place: "top", script: f"""{setup}{statement}
+print "after"
+"""},
+      {place: "proc", script: f"""proc stage() [process, fs, error, io, time] -> Result[Int] {{
+{setup}{statement}
+print "after"
+Ok(1)
+}}
+let staged = stage()
+print "after"
+"""},
+      {place: "main", script: f"""proc main() [process, fs, error, io, time] {{
+{setup}{statement}
+print "after"
+}}
+"""},
+    ]
+    for form in forms {
+      let output = test.expect(
+        ctx,
+        f"""{hook}
+errdefer {{ print "cleanup" }}
+{form.script}""",
+        status: 3,
+        name: f"hook-failure-{name}-{form.place}",
+      )?
+      assert output.stdout == "hook\ncleanup\n", f"{name} {form.place}: {output.stdout}"
+      assert message in output.stderr, f"{name} {form.place}: {output.stderr}"
+    }
+  }
+}
+
+# After a decided success the same failure makes the script a failed one: it
+# ends with 3, and the errdefer actions cleanup has not passed yet run.
+test test_signal_hook_failure_kept_as_a_value_in_cleanup_fails_the_script { |ctx|
+  let hook = """on TERM [time, error] {
+  print "hook"
+  time.sleep(10s)
+}
+"""
+  let action = """defer {
+  let r = within 300ms {
+    process.kill(process.current_pid()?, signal: "TERM")?
+    time.sleep(10s)
+  }
+}
+"""
+  let forms = [
+    {place: "top", script: f"""{hook}
+errdefer {{ print "undo" }}
+{action}
+print "body"
+"""},
+    {place: "exit", script: f"""{hook}
+errdefer {{ print "undo" }}
+{action}
+print "body"
+exit 0
+"""},
+    {place: "main", script: f"""{hook}
+proc main() [process, error, io, time] {{
+  errdefer {{ print "undo" }}
+  {action}
+  print "body"
+}}
+"""},
+    {place: "exit-in-main", script: f"""{hook}
+proc main() [process, error, io, time] {{
+  errdefer {{ print "undo" }}
+  if true {{
+    {action}
+    print "body"
+    exit 0
+  }}
+}}
+"""},
+  ]
+  for form in forms {
+    let output = test.expect(ctx, form.script, status: 3, name: f"hook-failure-cleanup-{form.place}")?
+    assert output.stdout == "body\nhook\nundo\n", f"{form.place}: {output.stdout}"
+    assert "300ms" in output.stderr, f"{form.place}: {output.stderr}"
+  }
+}
+
+# The report names the hook's own failure, not an `Err` the hook handled before,
+# and appears once when cleanup has already reported it.
+test test_signal_hook_failure_is_reported_once_and_as_itself { |ctx|
+  let handled = test.expect(
+    ctx,
+    r"""error Early = Handled(message: Str)
+pure other() -> Result[Int] {
+  Err(Early.Handled(message: "handled earlier"))
+}
+on TERM [error] {
+  let items = [1]
+  let _ = {first: other(), second: items[5]}
+}
+
+let h = spawn run sh -c r"sleep 0.2; kill -TERM $PPID; exec sleep 5" ?
+let r = wait h
+""",
+    status: 3,
+    name: "hook-failure-after-handled",
+  )?
+  assert "list index" in handled.stderr, handled.stderr
+  assert "handled earlier" not in handled.stderr, handled.stderr
+
+  let reported = test.expect(
+    ctx,
+    """on TERM [fs, error] {
+  let _ = p"/nonexistent/hook".read_text()?
+}
+
+proc main() [process, error, io, time] {
+  let r = try {
+    defer {
+      process.kill(process.current_pid()?, signal: "TERM")?
+      time.sleep(10s)
+    }
+    run false
+  }
+  print "after"
+}
+""",
+    status: 3,
+    name: "hook-failure-reported-by-cleanup",
+  )?
+  assert reported.stderr.split("os error 2").len() == 2, reported.stderr
+}
+
 # A shell without job control starts a background command that ignores INT and
 # QUIT, so the forwarded signal ends the shell and leaves its child. The child
 # keeps the captured output open, so a survivor also delays this test.

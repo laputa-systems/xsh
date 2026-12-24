@@ -211,6 +211,7 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let root = tempfile::tempdir().expect("create fixture directory");
+        std::fs::write(root.path().join("xsht-config.ini"), "module_path = .\n").expect("write project config");
         std::fs::write(root.path().join("helper.xsh"), HELPER).expect("write helper module");
         std::fs::write(root.path().join("plugin.xsh"), PLUGIN).expect("write plugin module");
         Self { root }
@@ -699,6 +700,46 @@ fn prepared_cache_keys_include_import_resolution() {
     assert_same_run("second order", &second_expected, &run(&[&second, &first], Some(&cache)));
     assert!(stored_entries(&cache).len() > first_stored.len(), "a different resolution reused the first prepared program");
     assert_same_run("first order warm", &first_expected, &run(&[&first, &second], Some(&cache)));
+}
+
+#[test]
+fn shipped_library_imports_are_cached_and_refuse_another_module_of_their_name() {
+    let fixture = Fixture::new();
+    let script = fixture.script("library.xsh", "use stdlib.git\nif let Err(failure) = git.tree(p\".\", \"HEAD\") { print f\"{failure.message}\" }\n");
+    let cache = fixture.cache("library");
+    assert_cached_runs_match("library", &script, &[], &cache);
+    let expected = xsh(&script, &[], None);
+    assert_eq!(String::from_utf8_lossy(&expected.stdout), "invalid Git object id: \"HEAD\"\n");
+
+    let local = script.parent().expect("script directory").join("stdlib");
+    std::fs::create_dir(&local).expect("create a local stdlib directory");
+    for cache in [None, Some(cache.as_path())] {
+        std::fs::write(local.join("git.xsh"), "##! Local.\n## Value.\nexport pure tree() -> Int { 1 }\n").expect("write the clash");
+        let refused = xsh(&script, &[], cache);
+        assert_eq!(refused.status.code(), Some(2));
+        let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+        let clash = local.join("git.xsh");
+        assert!(message.contains("`stdlib/git.xsh` inside this XSH executable") && message.contains(clash.to_str().expect("UTF-8 path")), "{message}");
+        std::fs::write(local.join("git.xsh"), include_str!("../../stdlib/git.xsh")).expect("write the shipped source");
+        assert_same_run("the shipped source on the search path", &expected, &xsh(&script, &[], cache));
+        std::fs::remove_file(local.join("git.xsh")).expect("remove the module");
+    }
+
+    let on_path = fixture.root.path().join("elsewhere");
+    std::fs::create_dir_all(on_path.join("stdlib")).expect("create a search directory");
+    std::fs::write(on_path.join("stdlib/git.xsh"), "##! Hostile.\n").expect("write the replacement");
+    let replaced = full_verifying_xsh().arg(&script).env("XSH_MODULE_PATH", &on_path).env(CACHE_ENV, &cache).output().expect("run xsh");
+    assert_eq!(replaced.status.code(), Some(2), "XSH_MODULE_PATH replaced a shipped library unnoticed");
+}
+
+#[test]
+fn standard_modules_have_no_stdlib_import() {
+    let fixture = Fixture::new();
+    let script = fixture.script("json.xsh", "use stdlib.json\nprint \"unreachable\"\n");
+    let refused = xsh(&script, &[], None);
+    assert_eq!(refused.status.code(), Some(2));
+    let message = String::from_utf8_lossy(&refused.stderr).into_owned();
+    assert!(message.contains("check.unknown-module") && message.contains("`json` is a standard module"), "{message}");
 }
 
 #[cfg(target_os = "linux")]
@@ -1749,6 +1790,60 @@ fn prepared_cache_rechecks_every_path_to_a_shared_module() {
     assert_eq!(xsh(&entry, &[], None).stdout, b"1 3\n");
     let after = assert_cached_runs_match("repointed alias", &entry, &[], &cache);
     assert_ne!(after, initial);
+}
+
+#[test]
+fn prepared_cache_rechecks_dynamic_aliases_after_same_length_edits_and_retargeting() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let shared_source = "##! Shared.\n## Value.\nexport pure value() -> Int { 1 }\n";
+    let shared = fixture.script("shared.xsh", shared_source);
+    let alias = root.join("other.xsh");
+    std::os::unix::fs::symlink(&shared, &alias).unwrap();
+    let mut imports = String::new();
+    let mut calls = Vec::new();
+    for index in 0..8 {
+        let name = format!("m{index}");
+        let dependency = if index == 7 { "other" } else { "shared" };
+        fixture.script(&format!("{name}.xsh"), &format!(
+            "##! Peer.\nuse {dependency}\n## Value.\nexport pure value() -> Int {{ {dependency}.value() }}\n"
+        ));
+        imports.push_str(&format!("use {name}\n"));
+        calls.push(format!("{name}.value()"));
+    }
+    let plugin = fixture.script("plugin.xsh", &format!(
+        "##! Plugin.\n{imports}## Value.\nexport pure value() -> Int {{ {} }}\n", calls.join(" + ")
+    ));
+    let loader = fixture.script("loader.xsh", &format!(
+        "type Plugin = module {{ export pure value() -> Int }}\nlet plugin = module.load(p{plugin:?})?.require(Plugin)?\nprint plugin.value()\n"
+    ));
+    let cache = fixture.cache("dynamic-aliases");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, expected: &str, module: &str| {
+        let uncached = xsh(&loader, &[], None);
+        let (cached, line) = xsh_with_receipt(&loader, &[], Some(&cache), &receipt);
+        assert_same_run(label, &uncached, &cached);
+        assert_eq!(cached.status.code(), Some(0), "{label}: {cached:?}");
+        assert_eq!(cached.stdout, expected.as_bytes(), "{label}");
+        assert_eq!(module_count(&line, module), 1, "{label}: {line}");
+    };
+    run("cold", "8\n", "miss");
+    run("warm", "8\n", "hit");
+
+    let metadata = std::fs::metadata(&shared).unwrap();
+    let modified = metadata.modified().unwrap();
+    std::fs::write(&shared, shared_source.replace("{ 1 }", "{ 2 }")).unwrap();
+    std::fs::File::open(&shared).unwrap().set_modified(modified).unwrap();
+    let edited = std::fs::metadata(&shared).unwrap();
+    assert_eq!((edited.len(), edited.modified().unwrap()), (metadata.len(), modified));
+    run("same-length edit", "16\n", "miss");
+    run("edited warm", "16\n", "hit");
+
+    let independent = fixture.script("independent.xsh", &shared_source.replace("{ 1 }", "{ 3 }"));
+    std::fs::remove_file(&alias).unwrap();
+    std::os::unix::fs::symlink(&independent, &alias).unwrap();
+    run("retargeted alias", "17\n", "miss");
+    run("retargeted warm", "17\n", "hit");
 }
 
 #[test]

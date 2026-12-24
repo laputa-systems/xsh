@@ -1602,7 +1602,7 @@ impl Checker {
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                    if is_builtin_type_name(&def.name.as_str()) {
                         self.report_builtin_type_name(
                             span,
                             def.name,
@@ -1832,7 +1832,7 @@ impl Checker {
             match kind {
                 ArenaStmtKind::TypeDef(def_id) => {
                     let def = program.arena.type_def(def_id);
-                    if is_builtin_or_standard_record_type_name(def.name.as_str()) {
+                    if is_builtin_type_name(&def.name.as_str()) {
                         self.report_builtin_type_name(
                             span,
                             def.name,
@@ -2561,7 +2561,7 @@ impl Checker {
                     .unwrap_or(body),
             };
             if diagnose {
-                if is_builtin_or_standard_record_type_name(name.as_str())
+                if is_builtin_type_name(&name.as_str())
                     || self.type_defs.contains_key(&name)
                 {
                     self.error(
@@ -2828,6 +2828,15 @@ impl Checker {
                             .collect::<Vec<_>>()
                             .join(", ")
                     ),
+                ));
+            }
+            if let [root, name] = path_names.as_slice()
+                && *root == "stdlib"
+                && api_spec().module(&name.as_str()).is_some()
+            {
+                diagnostic.labels.push(Label::secondary(
+                    span,
+                    format!("`{name}` is a standard module: write `{name}.…` without `use`"),
                 ));
             }
             self.diagnostics.push(diagnostic);
@@ -3172,7 +3181,11 @@ impl Checker {
 
 pub(super) fn is_builtin_or_standard_record_type_name(name: impl AsRef<str>) -> bool {
     let name = name.as_ref();
-    Type::from_name(name) != Type::Unknown || standard_record_type(name).is_some()
+    is_builtin_type_name(name) || standard_record_type(name).is_some()
+}
+
+fn is_builtin_type_name(name: &str) -> bool {
+    Type::from_name(name) != Type::Unknown
 }
 
 #[cfg(test)]

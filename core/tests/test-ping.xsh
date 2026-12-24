@@ -28,17 +28,17 @@ proc ping(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran]
 
 # Skips the test unless the kernel lets this user open an ICMP datagram socket
 # of the family ("inet" or "inet6") and the loopback address is configured.
-# Linux host prerequisite errnos used only by ordinary IPv4 datagram tests.
-pure ipv4_echo_unavailable(errno: Int?) -> Bool {
+# Linux host prerequisite errnos for ICMP datagram tests of either family.
+pure echo_socket_unavailable(errno: Int?) -> Bool {
   errno == 1 or errno == 13 or errno == 93 or errno == 97
 }
 
-pure ipv4_address_unavailable(errno: Int?) -> Bool {
+pure loopback_address_unavailable(errno: Int?) -> Bool {
   errno == 99
 }
 
-proc need_icmp(family: Str, strict_ipv4 = false) [process, env, net, error] {
-  if strict_ipv4 and system.uname()?.sysname != "Linux" {
+proc need_icmp(family: Str) [process, env, net, error] {
+  guard system.uname()?.sysname == "Linux" else {
     test.skip("ICMP datagram sockets are not permitted for this group")
     return
   }
@@ -46,7 +46,7 @@ proc need_icmp(family: Str, strict_ipv4 = false) [process, env, net, error] {
   let domain = if family == "inet6" { c.AF_INET6 } else { c.AF_INET }
   let protocol = if family == "inet6" { c.IPPROTO_ICMPV6 } else { c.IPPROTO_ICMP }
   let fd = linux.socket(domain, c.SOCK_DGRAM, protocol) ?? { |failure|
-    assert !strict_ipv4 or ipv4_echo_unavailable(failure.errno), failure.message
+    assert echo_socket_unavailable(failure.errno), failure.message
     test.skip("ICMP datagram sockets are not permitted for this group")
     return
   }
@@ -55,7 +55,7 @@ proc need_icmp(family: Str, strict_ipv4 = false) [process, env, net, error] {
   let probe = linux.socket(domain, c.SOCK_DGRAM)?
   defer unix.close_fd(probe)
   if let Err(failure) = linux.bind(probe, {family: family, address: address, port: 0}) {
-    assert !strict_ipv4 or ipv4_address_unavailable(failure.errno), failure.message
+    assert loopback_address_unavailable(failure.errno), failure.message
     eprint f"could not bind the {family} loopback probe to {address}"
     test.skip("requires a configured loopback address")
   }
@@ -64,16 +64,16 @@ proc need_icmp(family: Str, strict_ipv4 = false) [process, env, net, error] {
 
 test test_ping_ipv4_only_skips_known_datagram_prerequisite_errors {
   for errno in [1, 13, 93, 97] {
-    assert ipv4_echo_unavailable(errno)
-    assert !ipv4_address_unavailable(errno)
+    assert echo_socket_unavailable(errno)
+    assert !loopback_address_unavailable(errno)
   }
-  assert ipv4_address_unavailable(99)
-  assert !ipv4_echo_unavailable(99)
-  assert !ipv4_echo_unavailable(null)
-  assert !ipv4_address_unavailable(null)
+  assert loopback_address_unavailable(99)
+  assert !echo_socket_unavailable(99)
+  assert !echo_socket_unavailable(null)
+  assert !loopback_address_unavailable(null)
   for errno in [9, 24, 98] {
-    assert !ipv4_echo_unavailable(errno)
-    assert !ipv4_address_unavailable(errno)
+    assert !echo_socket_unavailable(errno)
+    assert !loopback_address_unavailable(errno)
   }
 }
 
@@ -138,7 +138,7 @@ test test_icmp_error_wording_and_address_text {
 }
 
 test test_ping_reports_replies_and_statistics_over_ipv4 { |ctx|
-  need_icmp("inet", strict_ipv4: true)
+  need_icmp("inet")
   let ran = ping(ctx, ["-c", "2", "-i", "0.2", "127.0.0.1"])?
   assert ran.status == 0, ran.stderr
   assert ran.stderr == ""
@@ -167,7 +167,7 @@ test test_ping_reports_replies_over_ipv6 { |ctx|
 }
 
 test test_ping_size_quiet_timestamps_and_pattern { |ctx|
-  need_icmp("inet", strict_ipv4: true)
+  need_icmp("inet")
   let sized = ping(ctx, ["-c", "1", "-s", "100", "127.0.0.1"])?
   assert sized.status == 0, sized.stderr
   let sized_lines = sized.stdout.split("\n")
@@ -196,7 +196,7 @@ test test_ping_size_quiet_timestamps_and_pattern { |ctx|
 }
 
 test test_ping_source_interface_and_address_in_the_header { |ctx|
-  need_icmp("inet", strict_ipv4: true)
+  need_icmp("inet")
   let by_name = ping(ctx, ["-c", "1", "-I", "lo", "127.0.0.1"])?
   assert by_name.status == 0, by_name.stderr
   assert by_name.stdout.split("\n")[0] == "PING 127.0.0.1 (127.0.0.1) from 127.0.0.1 lo: 56(84) bytes of data."
@@ -215,7 +215,7 @@ test test_ping_source_interface_and_address_in_the_header { |ctx|
 }
 
 test test_ping_names_follow_numeric_and_resolve_options { |ctx|
-  need_icmp("inet", strict_ipv4: true)
+  need_icmp("inet")
   if let Err(_) = dns.resolve_host("localhost", "ipv4") {
     test.skip("localhost does not resolve here")
   }

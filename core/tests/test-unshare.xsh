@@ -15,18 +15,76 @@ proc invoke(ctx: TestContext, args: List[Str], stdin = b"") [fs, process, error]
 
 # Skips the calling test when the kernel refuses an unprivileged user
 # namespace, which every namespace test below needs.
-proc require_user_namespaces(ctx: TestContext) [fs, process, error] -> Result[Bool] {
+proc require_user_namespaces(ctx: TestContext) [fs, process, env, error] -> Result[Bool] {
+  guard requires.mapped_user_namespace(ctx) else { return false }
   let probe = invoke(ctx, ["-r", "true"])?
-  if probe.status != 0 {
-    test.skip("the kernel refuses unprivileged user namespaces")
-    return false
-  }
+  assert probe.status == 0 and probe.stdout == "" and probe.stderr == "", f"unshare -r probe failed ({probe.status}): {probe.stdout}{probe.stderr}"
   true
 }
 
 # A child xsh program, so no test depends on which shell the host provides.
 proc program(ctx: TestContext, name: Str, source: Str) [fs, error] -> Path {
   test.temp_file(ctx, name:, contents: bytes.from_text(source))?
+}
+
+test test_unshare_user_namespace_skip_requires_setup_failure { |ctx|
+  requires.linux_kernel("namespaces are Linux-only")
+  for text in [
+    "write failed /proc/self/setgroups: Permission denied",
+    "unshare failed: Operation not permitted",
+    "unshare failed: Permission denied",
+  ] {
+    let refusal: Result[Status, Error] = Err(ProcessError.Spawn(text, null))
+    let unrelated: Result[Status, Error] = Err(ProcessError.Spawn(text + ": unrelated", null))
+    let different_kind: Result[Status, Error] = Err(error.failure(text))
+    assert requires.mapped_user_namespace_refused(refusal)
+    assert ! requires.mapped_user_namespace_refused(unrelated)
+    assert ! requires.mapped_user_namespace_refused(different_kind)
+  }
+
+  let root = test.temp_dir(ctx, name: "mapped-user-namespace-receipt")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let plan = process.command_argv("true", ["true"], root, {LC_ALL: "C"}, b"", out, err, timeout: 5s)
+  let capability = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+  match capability {
+    Err(failure) => assert requires.mapped_user_namespace_refused(capability), failure.message
+    Ok(status) => {
+      assert status.exited_with(0)
+      assert ! requires.mapped_user_namespace_refused(capability)
+    }
+  }
+
+  # These are real child failures, irrespective of a wrapper's wording.
+  # They must never be mistaken for a namespace setup failure.
+  for text in ["unshare: unshare failed: Operation not permitted", "wrapper could not load its applet"] {
+    let child = process.command_argv(
+      "sh",
+      ["sh", "-c", r"""printf '%s\n' "$1" >&2; exit 1""", "sh", text],
+      root,
+      {LC_ALL: "C"},
+      b"",
+      out,
+      err,
+      timeout: 5s,
+    )
+    let ordinary = process.run(child)
+    assert ordinary?.exited_with(1)
+    assert err.read_text()? == text + "\n"
+    assert ! requires.mapped_user_namespace_refused(ordinary)
+    let mapped = linux.run_in_namespaces(child, unshare: ["user"], map_root_user: true, propagation: "unchanged")
+    if requires.mapped_user_namespace_refused(capability) {
+      assert requires.mapped_user_namespace_refused(mapped)
+    } else {
+      assert mapped?.exited_with(1)
+      assert err.read_text()? == text + "\n"
+      assert ! requires.mapped_user_namespace_refused(mapped)
+    }
+  }
+
+  let invalid = linux.run_in_namespaces(plan, unshare: ["bogus"])
+  test.error_kind(invalid, "invalid-argument")
+  assert ! requires.mapped_user_namespace_refused(invalid)
 }
 
 test test_unshare_map_root_user_makes_the_caller_root { |ctx|
@@ -49,8 +107,8 @@ test test_unshare_user_namespace_without_a_map_has_the_overflow_uid { |ctx|
 
 test test_unshare_creates_the_namespace_each_flag_names { |ctx|
   guard require_user_namespaces(ctx) else { return }
-  # -p and -T change the namespaces of children, which the kernel shows as
-  # the *_for_children links; every other flag changes the process itself.
+  # -p changes the namespace of children, which the kernel shows as
+  # pid_for_children; every other flag here changes the process itself.
   let cases = [
     {flag: "-m", link: "mnt"},
     {flag: "-u", link: "uts"},
@@ -58,21 +116,80 @@ test test_unshare_creates_the_namespace_each_flag_names { |ctx|
     {flag: "-n", link: "net"},
     {flag: "-C", link: "cgroup"},
     {flag: "-p -f", link: "pid_for_children"},
-    {flag: "-T", link: "time_for_children"},
   ]
   for entry in cases {
     let here = fp"/proc/self/ns/{entry.link}".readlink()?
     let probe = program(ctx, f"link-{entry.link}.xsh", f"print fp\"/proc/self/ns/{entry.link}\".readlink()?.display()\nprint fp\"/proc/self/ns/user\".readlink()?.display()\n")
     let ran = invoke(ctx, ["-r", @entry.flag.split(" "), ctx.xsh_bin.display(), probe.display()])?
-    # A kernel without time namespaces refuses -T; that is not a failure here.
-    if ran.status != 0 and entry.flag == "-T" and ran.stderr.find("unshare failed") != null {
-      continue
-    }
     assert ran.status == 0, f"{entry.flag}: {ran.stderr}"
     let lines = ran.stdout.lines()
     assert lines[0] != here.display(), f"{entry.flag} left {entry.link} unchanged"
     assert lines[1] != p"/proc/self/ns/user".readlink()?.display(), "-r creates a user namespace"
   }
+}
+
+pure time_namespace_refused(outcome: Result[Status, Error]) -> Bool {
+  if let Err(failure) = outcome {
+    return failure is ProcessError.Spawn and failure.message == "unshare failed: Invalid argument"
+  }
+  false
+}
+
+# The namespace API retains the failing step in its typed spawn diagnostic.
+# Use exactly the mapped user+time tuple before interpreting any child result.
+proc probe_time_namespace() [process, error] -> Result[Status, Error] {
+  let plan = process.command_argv("true", ["true"])
+  linux.run_in_namespaces(plan, unshare: ["user", "time"], map_root_user: true, propagation: "unchanged")
+}
+
+test test_unshare_creates_the_time_namespace { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let capability = probe_time_namespace()
+  if time_namespace_refused(capability) {
+    test.skip("the kernel refuses the mapped time namespace")
+    return
+  }
+  assert capability?.exited_with(0)
+  let here = p"/proc/self/ns/time_for_children".readlink()?
+  let probe = program(ctx, "time-link.xsh", "print p\"/proc/self/ns/time_for_children\".readlink()?.display()\nprint p\"/proc/self/ns/user\".readlink()?.display()\n")
+  let ran = invoke(ctx, ["-r", "-T", ctx.xsh_bin.display(), probe.display()])?
+  assert ran.status == 0, ran.stderr
+  let lines = ran.stdout.lines()
+  assert lines.len() == 2, ran.stdout
+  assert lines[0] != here.display(), "-T left the time namespace unchanged"
+  assert lines[1] != p"/proc/self/ns/user".readlink()?.display(), "-r creates a user namespace"
+}
+
+test test_unshare_time_skip_requires_typed_setup_refusal { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let actual = probe_time_namespace()
+  match actual {
+    Err(failure) => assert time_namespace_refused(actual), failure.message
+    Ok(status) => {
+      assert status.exited_with(0)
+      assert ! time_namespace_refused(actual)
+    }
+  }
+
+  let root = test.temp_dir(ctx, name: "time-namespace-child")?
+  let out = fp"{root}/stdout"
+  let err = fp"{root}/stderr"
+  let command = process.command_argv("sh", ["sh", "-c", "printf 'unshare failed: Invalid argument\\n' >&2; exit 1"], root, {LC_ALL: "C"}, b"", out, err, timeout: 5s)
+  # On a capable host the child runs in the exact same tuple. If the time
+  # setup is unavailable, use the mapped user namespace already proven above.
+  let namespaces = if time_namespace_refused(actual) { ["user"] } else { ["user", "time"] }
+  let child = linux.run_in_namespaces(command, unshare: namespaces, map_root_user: true, propagation: "unchanged")
+  assert child?.exited_with(1)
+  assert err.read_text()? == "unshare failed: Invalid argument\n"
+  assert ! time_namespace_refused(child)
+
+  let invalid = linux.run_in_namespaces(process.command_argv("true", ["true"]), unshare: ["bogus"])
+  test.error_kind(invalid, "invalid-argument")
+  assert ! time_namespace_refused(invalid)
+  let unrelated: Result[Status, Error] = Err(ProcessError.Spawn("unshare failed: Invalid argument: unrelated", null))
+  assert ! time_namespace_refused(unrelated)
+  let other_kind: Result[Status, Error] = Err(error.failure("unshare failed: Invalid argument"))
+  assert ! time_namespace_refused(other_kind)
 }
 
 test test_unshare_leaves_other_namespaces_alone { |ctx|
@@ -170,14 +287,55 @@ test test_unshare_propagation_marks_the_new_mount_tree { |ctx|
   assert explicit.stdout == "private\n"
 }
 
+pure procfs_mount_refused(ran: Ran) -> Bool {
+  ! ran.signaled and ran.status == 90 and ran.stdout == "procfs mount refused\n" and ran.stderr == ""
+}
+
+# The applet reports mount errors as text. First qualify the same mount in a
+# private, forked PID namespace with the typed kernel operation. A later
+# applet or child failure is not evidence of an unavailable host capability.
+proc require_procfs_mount(ctx: TestContext, target: Path) [fs, process, error] -> Result[Bool] {
+  let probe = program(ctx, "procfs-capability.xsh", """
+proc mount_probe(target: Path) -> Result[Unit] {
+  match linux.mount(b"proc", target, fstype: "proc", options: ["nosuid", "noexec", "nodev"]) {
+    Ok(_) => Ok()
+    Err(failure) => {
+      if failure.errno == 1 {
+        print "procfs mount refused"
+        exit 90
+      }
+      Err(failure)
+    }
+  }
+}
+mount_probe(fp"{args[0]}")?
+""")
+  let ran = invoke(ctx, ["-r", "-p", "-f", "-m", ctx.xsh_bin.display(), probe.display(), target.display()])?
+  if procfs_mount_refused(ran) {
+    test.skip("procfs cannot be mounted in this environment")
+    return false
+  }
+  assert ran.status == 0 and ran.stdout == "" and ran.stderr == "", f"procfs capability probe failed ({ran.status}): {ran.stdout}{ran.stderr}"
+  true
+}
+
+test test_unshare_mount_proc_skip_requires_typed_receipt { |ctx|
+  requires.linux_kernel("namespaces are Linux-only")
+  let unrelated = program(ctx, "unrelated.xsh", "proc fail() -> Result[Unit] { Err(error.failure(\"mount /proc failed: Operation not permitted\")) }\nfail()?\n")
+  let failed = invoke(ctx, [ctx.xsh_bin.display(), unrelated.display()])?
+  assert failed.status == 3 and "mount /proc failed: Operation not permitted" in failed.stderr, failed.stderr
+  assert ! procfs_mount_refused(failed)
+  let status_only = program(ctx, "status.xsh", "exit 90\n")
+  assert ! procfs_mount_refused(invoke(ctx, [ctx.xsh_bin.display(), status_only.display()])?)
+  let receipt_only = program(ctx, "receipt.xsh", "print \"procfs mount refused\"\n")
+  assert ! procfs_mount_refused(invoke(ctx, [ctx.xsh_bin.display(), receipt_only.display()])?)
+}
+
 test test_unshare_mount_proc_shows_the_new_pid_namespace { |ctx|
   guard require_user_namespaces(ctx) else { return }
+  guard require_procfs_mount(ctx, p"/proc") else { return }
   let probe = program(ctx, "proc.xsh", "print fp\"/proc/self/stat\".read_text()?.fields()[0]\n")
   let ran = invoke(ctx, ["-r", "-p", "-f", "--mount-proc", ctx.xsh_bin.display(), probe.display()])?
-  if ran.status != 0 and ran.stderr.find("mount /proc failed") != null {
-    test.skip("procfs cannot be mounted in this environment")
-    return
-  }
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "1\n", ran.stdout
 }
@@ -189,11 +347,8 @@ test test_unshare_mount_proc_accepts_a_directory { |ctx|
   let missing = invoke(ctx, ["-r", "-m", f"--mount-proc={dir}/absent", "true"])?
   assert missing.status == 1
   assert missing.stderr == f"unshare: mount {dir}/absent failed: No such file or directory\n"
+  guard require_procfs_mount(ctx, dir) else { return }
   let ran = invoke(ctx, ["-r", "-p", "-f", f"--mount-proc={dir}", ctx.xsh_bin.display(), probe.display()])?
-  if ran.status != 0 and ran.stderr.find("failed: Operation not permitted") != null {
-    test.skip("procfs cannot be mounted in this environment")
-    return
-  }
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "1\n", ran.stdout
 }

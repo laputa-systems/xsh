@@ -1761,7 +1761,7 @@ impl FullBuilder {
                 scheme_parameter: IR_NONE,
                 requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
-                constructor_defaults: Arc::from([]),
+                constructor_defaults: Arc::default(),
             });
         let mut instances = Vec::with_capacity(expectation.instances.len());
         for instance in &expectation.instances {
@@ -1823,7 +1823,7 @@ impl FullBuilder {
                 scheme_parameter: IR_NONE,
                 requirement_owner: IR_NONE,
                 constructor_template: IR_NONE,
-                constructor_defaults: Arc::from([]),
+                constructor_defaults: Arc::default(),
             children: super::table_range(
                 children_start,
                 self.store.scheme_schema_children.len(),

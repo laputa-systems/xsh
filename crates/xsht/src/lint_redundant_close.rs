@@ -180,7 +180,6 @@ fn check_has_errors_in_source(
 ) -> bool {
     checked.diagnostics.iter().any(|diagnostic| {
         diagnostic.severity == Severity::Error
-            && diagnostic.code != Some(DiagnosticCode::CheckRedundantParens)
             && (diagnostic.labels.is_empty()
                 || diagnostic
                     .labels
@@ -404,10 +403,12 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = xsh::frontend::check::Checker::check_arena(&parsed.arena, source);
-        assert!(checked.diagnostics.iter().any(|diagnostic| {
-            diagnostic.severity == xsh::diagnostic::Severity::Error
-                && diagnostic.code != Some(DiagnosticCode::CheckRedundantParens)
-        }));
+        assert!(
+            checked
+                .diagnostics
+                .iter()
+                .any(|diagnostic| diagnostic.severity == xsh::diagnostic::Severity::Error)
+        );
         let linted = Linter::lint(
             &parsed.arena,
             source,

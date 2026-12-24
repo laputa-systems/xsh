@@ -65,9 +65,10 @@ form reports `parse.repeat-statement`.
 Builtin type and constructor names:
 
 ```text
-Any Bool Bytes Command Digest Duration Err Error Float Int List Map Module Null
-Ok Path ProcessError ProcessHandle Proc Pure Record Regex Result Status Str
-Stream UInt Union Unit
+Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsLock FsRoot
+FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path ProcessError
+ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb SshSession Status
+Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -82,7 +83,12 @@ function even where `error` is bound.
 A type or `error` declaration may not take the name of a builtin error
 family such as `NetError` or `ProcessError` (`check.duplicate-name`): the builtin family
 takes precedence wherever the name resolves, so the declaration could never
-be named.
+be named. The builtin names in section 2.3 are reserved the same way, except
+`List`, `Stream`, `Union`, `Ok` and `Err`.
+
+A `type` declaration may take the name of a library record such as `User`, and
+replaces it in that file or module (`tests/xsh/checker-boundaries.xsh`); an
+`error` declaration or an enum constructor may not.
 
 Record destructuring may bind fields named like modules, because standard
 records commonly have fields such as `path`.
@@ -535,6 +541,14 @@ importing file (for a symlinked entry script, beside its resolved target),
 then through each directory in `XSH_MODULE_PATH` (separated by
 the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
+
+`use stdlib.git` is an ordinary dotted import of a library whose source every
+XSH executable carries; `git` is the only one. The search above still runs: a
+file it finds at `stdlib/git.xsh` with other contents is an error that names
+both, so neither replaces the other unnoticed. A byte-identical file passes,
+because XSH's own source tree holds the library there. Every other `stdlib.`
+path is a user module, and `use stdlib.json` is not another spelling of the
+standard module `json` (`check.unknown-module`).
 
 The project module roots are the `module_path` entries of the nearest
 `xsht-config.ini`: the one in the entry script's directory, or else in the
@@ -1341,8 +1355,8 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 - `Command` is a typed process plan from `process.command_argv(...)`. The `env:` option of `process.command_argv` accepts a record or a
   `Map[Str, Bytes]`; byte map values overlay inherited entries losslessly and
   share record environment-name and NUL validation. It is not a block literal and runs only when
-  passed to `spawn`, `process.run`, or `process.spawn`. `FsRoot.command`
-  builds a plan whose executable is an open file beneath a root.
+  passed to `spawn`, `process.run`, `process.capture`, or `process.spawn`. `FsRoot.command`
+  builds a plan whose executable is an open file beneath a root; `process.capture` refuses it.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; `xsht api method:FsRoot` lists its
   methods.
@@ -1907,12 +1921,16 @@ like a method chain and needs no grouping: `xs |> drop(1).join("")` applies
 expression stage (`xs |> map x * 2`), a suffix or operator is part of the
 stage's expression, and a later `|>` adds a stage.
 
-The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses
-(`xsht lint --only <code> --fix`).
+The fixes for `check.mixed-logical` and `check.ambiguous-grouping` insert the parentheses.
+A `??` beside `and` or `or` is grouped only where a literal shows which operand
+the fallback belongs to; `flag ?? other and ready` gets no fix, because
+`(flag ?? other) and ready` and `flag ?? (other and ready)` differ. Apply one
+with `xsht lint --fix --only <code>`, or every exact repair of an error with
+`--only exact`.
 
-Parentheses are legal only where removing them would change the parse or break
-one of these grouping rules (`check.redundant-parens`, whose fix removes
-them). Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
+Parentheses that neither change the parse nor satisfy one of these grouping
+rules have no effect; `xsht fmt` and `lint.redundant-parens` remove
+them. Required parentheses include `(a + b) * c`, `(a < b) < c`, `(x?)?`,
 `(x?).name` (otherwise `?.`), `(-x).abs()`, `-(text as Int)` and
 `(text as Int).float()` (a conversion is looser than a prefix and takes no
 suffix), a command form followed by more of
@@ -2506,7 +2524,7 @@ A statement that begins with a name or a `.name` chain followed by a word is
 a command (10.1), except where the word continues an expression: an operator,
 `is`, or `as`. `count as UInt` alone on a line is therefore a conversion and
 never runs a command named `count`, and the grouping `(count as UInt)` is
-redundant there as it is anywhere else (`check.redundant-parens`). A command
+redundant there as it is anywhere else (`lint.redundant-parens`). A command
 that takes the text `as` as its first argument quotes it or uses `run`:
 `run label "as" draft`.
 
@@ -4681,7 +4699,10 @@ pipeline. A pipeline that breaks these form rules is a check-time error
 Redirection targets are typed path values or non-negative file descriptors
 (`>& 2`). `>`/`2>` truncate and `>>`/`2>>` append. Stdin `<` also accepts
 `Bytes`, sent exactly with no temporary file (empty bytes closes stdin at
-once); a `Str` is a file path. `NAME=value` words before the target set the
+once); a `Str` is a file path. A FIFO target is opened before the child starts
+and waits for its other end. On Linux a deadline (10.4), a signal or a stopped
+stage ends that wait; `--timeout` measures from spawn and does not. On other
+platforms only the other end does. `NAME=value` words before the target set the
 child's environment only. Traces record argv, environment overlays, cwd,
 segments, and redirections as structure, never as reconstructed shell
 strings.
@@ -4811,6 +4832,13 @@ as `Int` and `Bool`. When the executable is `argv[0]`, the vector alone is
 the command (`run @argv`, 11.1); `command_argv` is for an executable that
 intentionally differs from it. `process.run(plan)` returns `Ok(Status)` for any
 completed process and `Err` for setup, timeout, or cancellation failures.
+`process.capture(plan, max_output:, address_space:)` runs a plan the same way and
+returns `{status, stdout, stderr}` with the output as `Bytes`. `max_output`
+bounds each stream in bytes, 16 MiB by default. A stream over it kills the
+child's process group, reaps the child and fails with `CaptureLimit`; a
+descendant that left the group is not killed. `address_space` sets the child's
+`RLIMIT_AS` in bytes, never above the inherited hard bound. The limit holds for
+each process on its own. It requires Linux; elsewhere a value fails before launch.
 Pipelines, captures, propagation, and redirection syntax are not plan inputs;
 use the `stdin`, `stdout`, and `stderr` arguments for redirections. `same_group` applies to `spawn`: the
 child stays in the caller's process group instead of leading its own, so

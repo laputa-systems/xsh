@@ -258,19 +258,12 @@ fn format_one_file(index: usize, file: &str) -> FormatResult {
         .checked
         .as_ref()
         .expect("checked program after clean parse");
-    // Formatting removes exactly the parentheses `check.redundant-parens` rejects.
-    let blocking = checked
-        .diagnostics
-        .iter()
-        .filter(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckRedundantParens))
-        .cloned()
-        .collect::<Vec<_>>();
-    if !blocking.is_empty() {
+    if !checked.diagnostics.is_empty() {
         return FormatResult {
             index,
             file: file.to_string(),
             kind: FormatResultKind::Diagnostics(render_diagnostics_with_keys(
-                &blocking,
+                &checked.diagnostics,
                 &checked_program.sources,
             )),
         };

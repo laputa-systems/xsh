@@ -331,11 +331,11 @@ proc main() [fs, process, env, time, error, io] {{
   test.expect(ctx, source, status: 0, stdout: ["1 passed"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  fp"{root}/tests/xsh/required.xsh".write("test required { assert (true) }\n")
+  fp"{root}/tests/xsh/required.xsh".write("test required { assert true + 1 }\n")
   let invalid = test.expect(ctx, source, status: 2, stdout: ["incomplete"], args: [],
     env: {PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev",
       HOST_UID: env.get("HOST_UID")?, HOST_GID: env.get("HOST_GID")?, XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification"})?
-  assert "check.redundant-parens" in invalid.stdout or "check.redundant-parens" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
+  assert "err[check." in invalid.stdout or "err[check." in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
   assert "tests/xsh/required.xsh:1:" in invalid.stdout or "tests/xsh/required.xsh:1:" in invalid.stderr, f"stdout={invalid.stdout} stderr={invalid.stderr}"
   fp"{root}/tests/xsh/line\nbreak.xsh".write("test required { assert true }\n")
   let newline_id = json.encode("native-tests/xsh/line\nbreak.xsh")?
@@ -1157,6 +1157,9 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert unit in stages
       }
       assert "test-lib" in stages
+      let xsht_unit = [spec for spec in plan |> where .stage == "test-xsht-unit"]
+      assert xsht_unit.len() == 1
+      assert xsht_unit[0].argv[7..] == ["-p", "xsht", "--lib"]
       let allocator = [spec for spec in plan |> where .stage.starts_with("test-allocator-")]
       assert [spec.argv[7..] for spec in allocator] == [
         ["-p", "xsh-allocator", "--lib"],
@@ -1189,7 +1192,7 @@ test test_process_plan_uses_the_selected_target_profile_and_required_oracles {
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
         assert tests.profile_name(profile) in spec.argv
-        if spec.stage in ["test-lib", "test-allocator-unit", "test-ssh-unit"] {
+        if spec.stage in ["test-lib", "test-xsht-unit", "test-allocator-unit", "test-ssh-unit"] {
           assert "--lib" in spec.argv
         } else {
           assert "--lib" not in spec.argv
@@ -1355,7 +1358,7 @@ test test_rust_prebuilds_compile_every_plan_test_target_without_unplanned_librar
         assert ctx.target.triple in spec.argv
         assert ! spec.environment.keys().is_empty()
       }
-      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client"]]
+      assert [cargo_flag_values(spec.argv, "-p") for spec in prebuilds |> where "--lib" in .argv] == [["xsh"], ["oxish-client", "xsht"]]
       for spec in plan |> where .argv[1] == "test" {
         let package = cargo_flag_values(spec.argv, "-p")[0]
         let target = cargo_flag_values(spec.argv, "--test")
@@ -1416,7 +1419,7 @@ p"{observed}".write(args.join("|"))?
     "test-products",
     "test-rust-integration", "test-rust-ambient_fs_policy", "test-rust-symbol_plateau", "test-rust-core_compat_boundaries",
     "test-rust-core_compat_extra", "test-rust-fs_transfer",
-    "test-soundness", "test-lib", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
+    "test-soundness", "test-lib", "test-xsht-unit", "test-allocator-unit", "test-allocator-raw", "test-allocator-fork", "test-allocator-global",
     @ci_shards.lint_slice_units(), "test-xsht",
     "test-ssh-unit", @[f"test-ssh-{harness}" for harness in tests.ssh_offline_harnesses],
     "test-linux-priv-core_compat_extra", "test-linux-priv-linux_priv",

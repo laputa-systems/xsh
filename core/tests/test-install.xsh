@@ -345,7 +345,7 @@ test test_install_strip_runs_program_before_publishing { |ctx|
   let source = fp"{root}/source"
   source.write("payload")
   let strip = fp"{root}/strip"
-  strip.write("#!/bin/sh\n: > \"$1\"\n", mode: 0o755)
+  strip.symlink(to: fp"{ctx.core_dir}/tests/data/install/strip-truncate.sh")
   let target = fp"{root}/target"
   run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/install.xsh" -- -s --strip-program $strip $source $target
   assert target.read_bytes()? == b""
@@ -357,7 +357,7 @@ test test_install_strip_failure_does_not_publish { |ctx|
   let source = fp"{root}/source"
   source.write("payload")
   let strip = fp"{root}/strip"
-  strip.write("#!/bin/sh\nexit 1\n", mode: 0o755)
+  strip.symlink(to: fp"{ctx.core_dir}/tests/data/install/strip-fail.sh")
   let target = fp"{root}/target"
   let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/install.xsh" -- -s --strip-program $strip $source $target
   assert result.status.exited_with(1)

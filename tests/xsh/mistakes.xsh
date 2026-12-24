@@ -284,9 +284,116 @@ test test_a_value_named_like_an_enum_is_still_a_value { |ctx|
   assert [shown.code for shown in found] == []
 }
 
+test test_enum_qualifier_fix_refuses_a_shadowed_variant_value { |ctx|
+  let source = r"""enum Shape { Dot, Line(Int) }
+proc check(Dot: Shape) {
+  let shape: Shape = Shape.Dot
+  print ${shape == .Dot}
+}
+check(Line(3))
+"""
+  let wrong = source.replace("Shape.Dot", with: "Dot")
+  let intended = source.replace("Shape.Dot", with: ".Dot")
+  for case in [{source: wrong, expected: "false\n"}, {source: intended, expected: "true\n"}] {
+    let file = test.temp_file(ctx, contents: bytes.from_text(case.source))?
+    let ran = run.capture --text "xsh" $file
+    assert ran.status.exited_with(0) and ran.stdout == case.expected, ran.stderr
+  }
+
+  let found = check_json(ctx, "shadowed_enum_value", bytes.from_text(source))?
+  assert [shown.code for shown in found] == ["check.unresolved-name"]
+  assert found[0].fixes == [] and found[0].helps == [], json.encode(found)?
+  assert found[0].notes == [
+    "the bare name `Dot` is bound here; use `.Dot` with an expected `Shape` type, or rename the binding",
+  ]
+}
+
+test test_enum_qualifier_fix_refuses_a_shadowed_constructor_call { |ctx|
+  let source = r"""enum Shape { Dot, Line(Int) }
+pure other(n: Int) -> Shape { Dot }
+proc check(Line: pure(n: Int) -> Shape) {
+  let shape: Shape = Shape.Line(3)
+  print ${shape == .Dot}
+}
+check(other)
+"""
+  let wrong = source.replace("Shape.Line", with: "Line")
+  let intended = source.replace("Shape.Line", with: ".Line")
+  for case in [{source: wrong, expected: "true\n"}, {source: intended, expected: "false\n"}] {
+    let file = test.temp_file(ctx, contents: bytes.from_text(case.source))?
+    let ran = run.capture --text "xsh" $file
+    assert ran.status.exited_with(0) and ran.stdout == case.expected, ran.stderr
+  }
+
+  let found = check_json(ctx, "shadowed_enum_constructor", bytes.from_text(source))?
+  assert [shown.code for shown in found] == ["check.unresolved-name"]
+  assert found[0].fixes == [] and found[0].helps == [], json.encode(found)?
+  assert found[0].notes == [
+    "the bare name `Line` is bound here; use `.Line` with an expected `Shape` type, or rename the binding",
+  ]
+}
+
+test test_enum_qualifier_fix_keeps_pattern_edits_with_a_shadowed_value { |ctx|
+  let source = r"""enum Shape { Dot, Line(Int) }
+proc check(Dot: Shape) {
+  let shape: Shape = .Dot
+  match shape {
+    Shape.Dot => print matched
+    Line(n) => print other
+  }
+}
+check(Line(3))
+"""
+  let found = check_json(ctx, "shadowed_pattern", bytes.from_text(source))?
+  assert [shown.code for shown in found] == ["check.unresolved-name"]
+  assert found[0].fixes.len() == 1
+  let fix = found[0].fixes[0]
+  assert fix.message == "write `Dot`" and fix.replacement == ""
+  assert source[fix.start_offset..fix.end_offset] == "Shape."
+  let file = test.temp_file(ctx, contents: bytes.from_text(source.replace("Shape.Dot", with: "Dot")))?
+  let ran = run.capture --text "xsh" $file
+  assert ran.status.exited_with(0) and ran.stdout == "matched\n", ran.stderr
+}
+
+test test_enum_qualifier_fix_keeps_unshadowed_value_call_and_pattern_edits { |ctx|
+  let variants = "enum Shape { Dot, Line(Int) }\n"
+  for case in [
+    {
+      name: "value",
+      source: variants + "let shape = Shape.Dot\nprint \${shape == Dot}\n",
+      variant: "Dot",
+    },
+    {
+      name: "call",
+      source: variants + "let shape = Shape.Line(3)\nprint \${shape == Dot}\n",
+      variant: "Line",
+    },
+    {
+      name: "pattern",
+      source: variants + "let shape: Shape = Dot\nmatch shape { Shape.Dot => print dot; Line(size) => print $size }\n",
+      variant: "Dot",
+    },
+  ] {
+    let found = check_json(ctx, "unshadowed_enum_" + case.name, bytes.from_text(case.source))?
+    assert [shown.code for shown in found] == ["check.unresolved-name"], json.encode(found)?
+    assert found[0].fixes.len() == 1
+    let fix = found[0].fixes[0]
+    assert fix.replacement == "" and fix.message == f"write `{case.variant}`"
+    assert case.source[fix.start_offset..fix.end_offset] == "Shape."
+  }
+
+  let missing = check_json(
+    ctx,
+    "unknown_variant",
+    bytes.from_text(variants + "let shape = Shape.Dto\nprint \${shape == Dot}\n"),
+  )?
+  assert [shown.code for shown in missing] == ["check.unresolved-name"]
+  assert missing[0].fixes == []
+}
+
 test test_a_chain_of_fallbacks_is_grouped_before_its_comparison { |ctx|
   let script = test.temp_file(ctx, name: "chain.xsh", contents: b"let a: Str? = null\nlet b: Str? = null\nif a ?? b ?? \"\" != \"x\" { print yes }\n")?
-  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,check.redundant-parens $script
+  let _ = run.capture --text "xsht" lint --fix --only check.ambiguous-grouping,lint.redundant-parens $script
   assert "if (a ?? b ?? \"\") != \"x\" { print yes }" in script.read_text()?
 }
 
@@ -1175,16 +1282,6 @@ print $count
       fix: "",
     },
     {
-      name: "builtin_record_type_redeclared",
-      source: r"""type User = {name: Str, shell: Str}
-pure describe(user: User) -> Str { user.name + user.shell }
-print ${describe({name: "a", shell: "b"})}
-""",
-      code: "check.duplicate-name",
-      cause: "XSH already defines a type `User` in every file; choose another name for this one",
-      fix: "",
-    },
-    {
       name: "builtin_type_redeclared",
       source: r"""type Command = {argv: List[Str]}
 let first: Command = {argv: ["ls"]}
@@ -1634,14 +1731,12 @@ test test_every_explicit_fix_checks_once_applied { |ctx|
     {name: "comparison_before_fallback_name", source: "let ports = {web: 80}\nlet n = 3\nlet other = 2\nlet ok = n == ports.get(\"web\") ?? other\nprint $ok\n"},
     {name: "membership_before_fallback", source: "let groups = {web: [80]}\nlet n = 80\nlet ok = n in groups.get(\"web\") ?? []\nprint $ok\n"},
     {name: "dollar_name_assignment", source: "var count = 1\n$count = 2\nprint $count\n"},
-    {name: "bool_fallback_and", source: "let flag: Bool? = null\nlet n = 1\nlet ok = flag ?? n > 2 and n < 4\nprint $ok\n"},
     {name: "not_prefix_name", source: "let done = false\nif not done { print yes }\n"},
     {name: "not_prefix_comparison", source: "let count = 1\nif not count == 2 and count > 0 { print yes }\n"},
     {name: "not_prefix_membership", source: "let ok = not 2 in [1]\nprint $ok\n"},
     {name: "not_prefix_pattern_test", source: "let found: Int? = 1\nlet ok = not found is null\nprint $ok\n"},
     {name: "not_prefix_nested", source: "let done = false\nlet ok = not not done\nprint $ok\n"},
     {name: "not_prefix_nested_comparison", source: "let count = 1\nlet ok = not not count == 2\nprint $ok\n"},
-    {name: "null_safe_field_after_parentheses", source: "let r = {a: {b: 1}}\nlet q = r.a\nprint \${(q)?.b}\n"},
   ] {
     programs += [{name: extra.name, source: bytes.from_text(extra.source)}]
   }

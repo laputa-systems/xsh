@@ -16,7 +16,7 @@ use super::{
     linux_rfkill_type, linux_uevent_type, measured_command_type, mime_info_type,
     mime_parse_type, labeled_param, module_sig, net_pool_type, net_response_type, param, patch_result_type,
     process_entry_type, process_port_type, process_stats_type, process_thread_type,
-    process_wait_any_type, result, script_sig, script_sig_with_arg_check, sig, sig_with_arg_check,
+    process_capture_type, process_wait_any_type, result, script_sig, script_sig_with_arg_check, sig, sig_with_arg_check,
     signal_record_type, spawn_record_type, system_execution_units_type, system_memory_type,
     system_os_release_type, uname_record_type, unix_child_event_type, unix_id_type,
     unix_kill_all_result_type, unix_logged_process_group_type, unix_pid1_event_type,
@@ -1157,6 +1157,20 @@ fn crypto_module() -> ModuleSig {
                 RuntimeOp::CryptoHmacSha256Verify,
             ),
         ),
+        (
+            "pbkdf2_hmac_sha256",
+            sig(
+                vec![
+                    param("password", Type::Bytes),
+                    param("salt", Type::Bytes),
+                    param("iterations", Type::Int),
+                    param("length", Type::Int),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoPbkdf2HmacSha256,
+            ),
+        ),
     ])
 }
 
@@ -1229,6 +1243,20 @@ fn net_module() -> ModuleSig {
                 net_result(Type::TcpConnection),
                 false,
                 RuntimeOp::NetConnect,
+            ),
+        ),
+        (
+            "wait_ready",
+            sig(
+                vec![
+                    param("readable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("writable", Type::List(Box::new(Type::TcpConnection))),
+                    default_param("listeners", Type::List(Box::new(Type::TcpListener))),
+                    default_param("timeout", Type::Duration),
+                ],
+                net_result(crate::records::net_ready_type()),
+                false,
+                RuntimeOp::NetWaitReady,
             ),
         ),
         (
@@ -4182,6 +4210,19 @@ fn process_module() -> ModuleSig {
                 Type::Result(Box::new(Type::Status), Box::new(Type::ProcessError)),
                 false,
                 RuntimeOp::ProcessRun,
+            ),
+        ),
+        (
+            "capture",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    default_param("max_output", Type::Int),
+                    default_param("address_space", Type::Optional(Box::new(Type::Int))),
+                ],
+                Type::Result(Box::new(process_capture_type()), Box::new(Type::ProcessError)),
+                false,
+                RuntimeOp::ProcessCapture,
             ),
         ),
         (

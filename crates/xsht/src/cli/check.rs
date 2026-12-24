@@ -426,7 +426,7 @@ fn skipped_roots(files: &[std::path::PathBuf], workspace: &CheckWorkspace) -> Ve
             .map(|source| source.text())
             .unwrap_or("");
         if defines_entry(workspace.program.as_ref(), entry.statements, &standard_records)
-            || !xsh::frontend::syntax::grouping::grouping_diagnostics_in_range(
+            || !xsh::frontend::syntax::grouping::grouping_errors(
                 workspace.program.as_ref(),
                 entry.statements,
                 source,

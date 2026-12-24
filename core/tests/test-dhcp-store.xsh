@@ -5,6 +5,7 @@ use core.lib.dhcp_wire as wire
 
 const MAC = b"\x02\x00\x00\x00\x00\x01"
 const BOOT = "0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0"
+const VERSION_2 = "{\"boot_id\":\"0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0\",\"boottime_ms\":5000,\"client_id\":\"01020000000001\",\"ifindex\":3,\"lease\":{\"acquired_at\":5000,\"address\":\"192.168.1.100\",\"broadcast\":\"192.168.1.255\",\"classless_routes\":[],\"dns\":[\"192.168.1.1\",\"10.0.0.1\"],\"domain\":\"example.org\",\"expire_at\":605000,\"lease_secs\":600,\"prefix\":24,\"rebind_at\":530000,\"renew_at\":305000,\"routers\":[\"192.168.1.1\"],\"server\":\"192.168.1.1\",\"timers\":\"server\"},\"mac\":\"020000000001\",\"name\":\"eth0\",\"owned\":{\"addresses\":[{\"address\":\"192.168.1.100\",\"broadcast\":\"192.168.1.255\",\"prefix\":24}],\"ifindex\":3,\"routes\":[{\"destination\":\"0.0.0.0\",\"gateway\":\"192.168.1.1\",\"prefix\":0,\"priority\":100,\"protocol\":16,\"table\":254,\"tos\":0}]},\"reconcile\":true,\"version\":2}"
 
 pure sample_lease() -> machine.Lease {
   machine.Lease(
@@ -22,6 +23,7 @@ pure sample_lease() -> machine.Lease {
     rebind_at: 530000,
     expire_at: 605000,
     timers: machine.Server,
+    mtu: 1460,
   )
 }
 
@@ -30,6 +32,7 @@ pure sample_owned() -> network.Owned {
     ifindex: 3,
     addresses: [{address: 3232235876, prefix: 24, broadcast: 3232236031}],
     routes: [{destination: 0, prefix: 0, gateway: 3232235777, table: 254, tos: 0, priority: 100, protocol: 16}],
+    mtu: {original: 1500, applied: [1460]},
   }
 }
 
@@ -72,7 +75,7 @@ test test_a_record_round_trips_exactly {
 
 test test_the_document_is_versioned_and_names_addresses_as_text {
   let text = store.encode(sample_record())?
-  assert "\"version\":2" in text and "\"address\":\"192.168.1.100\"" in text and "\"mac\":\"020000000001\"" in text
+  assert "\"version\":3" in text and "\"address\":\"192.168.1.100\"" in text and "\"mac\":\"020000000001\"" in text
 }
 
 pure filler(count: Int) -> Str {
@@ -86,10 +89,10 @@ pure edited(text: Str, from: Str, to: Str) -> Str {
 test test_malformed_documents_are_typed_rejections_never_partial_records {
   let good = store.encode(sample_record())?
   let cases = [
-    ["version", edited(good, "\"version\":2", "\"version\":3")],
-    ["version", edited(good, "\"version\":2", "\"version\":\"2\"")],
+    ["version", edited(good, "\"version\":3", "\"version\":4")],
+    ["version", edited(good, "\"version\":3", "\"version\":\"3\"")],
     ["schema", edited(good, "\"boot_id\":", "\"boot\":")],
-    ["unknown", edited(good, "\"version\":2", "\"version\":2,\"extra\":true")],
+    ["unknown", edited(good, "\"version\":3", "\"version\":3,\"extra\":true")],
     ["unknown", edited(good, "\"reconcile\":true", "\"reconcile\":true,\"owned_by\":\"someone\"")],
     ["schema", edited(good, "\"prefix\":24,\"rebind_at\"", "\"prefix\":\"24\",\"rebind_at\"")],
     ["value", edited(good, "\"address\":\"192.168.1.100\",\"broadcast\"", "\"address\":\"192.168.1.1000\",\"broadcast\"")],
@@ -100,6 +103,12 @@ test test_malformed_documents_are_typed_rejections_never_partial_records {
     ["value", edited(good, "\"name\":\"eth0\"", "\"name\":\"../x\"")],
     ["value", edited(good, "\"timers\":\"server\"", "\"timers\":\"fast\"")],
     ["value", edited(good, "\"ifindex\":3,\"lease\"", "\"ifindex\":4,\"lease\"")],
+    ["value", edited(good, "\"mtu\":1460", "\"mtu\":1279")],
+    ["value", edited(good, "\"mtu\":1460", "\"mtu\":65536")],
+    ["value", edited(good, "\"applied\":[1460]", "\"applied\":[]")],
+    ["value", edited(good, "\"applied\":[1460]", "\"applied\":[0]")],
+    ["value", edited(good, "\"original\":1500", "\"original\":-1")],
+    ["value", edited(good, "\"original\":1500", "\"original\":4294967296")],
     ["json", "not json"],
     ["json", ""],
     ["schema", "[1]"],
@@ -111,19 +120,36 @@ test test_malformed_documents_are_typed_rejections_never_partial_records {
       Err(_) => {}
     }
   }
-  if let Err(store.StoreReject.Version {found}) = store.decode(edited(good, "\"version\":2", "\"version\":3")) {
-    assert found == 3
+  if let Err(store.StoreReject.Version {found}) = store.decode(edited(good, "\"version\":3", "\"version\":4")) {
+    assert found == 4
   } else {
     assert false, "an unknown version is its own rejection"
   }
-  if let Err(store.StoreReject.Version {found}) = store.decode(edited(good, "\"version\":2", "\"version\":1")) {
+  if let Err(store.StoreReject.Version {found}) = store.decode(edited(good, "\"version\":3", "\"version\":1")) {
     assert found == 1, "a record from before classless routes is refused, not guessed at"
   } else {
-    assert false, "the previous layout is its own rejection"
+    assert false, "a retired layout is its own rejection"
   }
-  if let Err(store.StoreReject.Unknown) = store.decode(edited(good, "\"version\":2", "\"version\":2,\"extra\":true")) {} else {
+  if let Err(store.StoreReject.Unknown) = store.decode(edited(good, "\"version\":3", "\"version\":3,\"extra\":true")) {} else {
     assert false, "an unknown field is its own rejection"
   }
+}
+
+test test_a_record_from_before_the_mtu_is_read_as_claiming_none {
+  let unsized = {...sample_record(), lease: {...sample_lease(), mtu: null}, owned: {...sample_owned(), mtu: null}}
+  let upgraded = store.decode(VERSION_2)?
+  assert upgraded == unsized
+  assert "\"version\":3" in store.encode(upgraded)?
+  let lease_start = VERSION_2.find("\"lease\":{") ?? 0
+  let lease_end = VERSION_2.find(",\"mac\"") ?? 0
+  let idle = VERSION_2.byte_slice(0, length: lease_start) + "\"lease\":null" + VERSION_2.byte_slice(lease_end, length: VERSION_2.byte_len() - lease_end)
+  assert store.decode(idle)? == {...unsized, lease: null}
+  for smuggled in [edited(VERSION_2, "\"owned\":{", "\"owned\":{\"mtu\":null,"), edited(VERSION_2, "\"lease\":{", "\"lease\":{\"mtu\":1460,"), edited(VERSION_2, "\"reconcile\":true", "\"extra\":1,\"reconcile\":true")] {
+    if let Err(store.StoreReject.Unknown) = store.decode(smuggled) {} else {
+      assert false, smuggled
+    }
+  }
+  assert store.decode(edited(VERSION_2, "\"lease\":{", "\"rent\":{")) is Err(_)
 }
 
 test test_oversized_documents_and_lists_are_refused {
@@ -164,7 +190,7 @@ test test_revalidation_trusts_only_what_still_matches_this_boot_and_this_link {
 
 test test_a_remembered_lease_counts_as_configured_only_when_its_owned_address_is_present {
   let revived = store.revalidate(sample_record(), current(3, BOOT, MAC))
-  let present = {ifindex: 3, name: "eth0", mac: MAC, up: true, carrier: true, addresses: [{address: 3232235876, prefix: 24, broadcast: 3232236031}], routes: []}
+  let present = {ifindex: 3, name: "eth0", mac: MAC, up: true, carrier: true, mtu: 1460, addresses: [{address: 3232235876, prefix: 24, broadcast: 3232236031}], routes: []}
   assert store.configured(revived, present)
   assert ! store.configured(revived, {...present, addresses: []})
   assert ! store.configured(revived, {...present, addresses: [{address: 3232235876, prefix: 16, broadcast: 0}]})

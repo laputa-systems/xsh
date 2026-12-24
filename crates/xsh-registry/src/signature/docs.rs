@@ -565,6 +565,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Returns Ok(true) only when tag is the whole 32-byte tag of message under key. A different, truncated or longer tag returns Ok(false); the time taken does not reveal where a 32-byte tag differs. Missing CPU features return crypto-hmac-hardware, naming the feature.",
             &["crypto", "hmac", "sha256", "verification", "constant-time"],
         )),
+        ("crypto", "pbkdf2_hmac_sha256") => Some((
+            "Derives length bytes from a password with PBKDF2 and HMAC-SHA256.",
+            "This is the RFC 8018 function that SCRAM-SHA-256 logins use to salt a password. The work grows with iterations times the number of 32-byte blocks in length; both must be positive and their product at most 10,000,000, and the call runs to its end once started, so check a count that a peer chose before passing it on. For a password stored by your own program, prefer a function made for that. An out-of-range argument returns crypto-pbkdf2-range, and missing CPU features return crypto-hmac-hardware, naming the feature.",
+            &["crypto", "pbkdf2", "hmac", "sha256", "password", "scram"],
+        )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",
             "mode defaults to .Create; .ReadWrite requires an existing database and .ReadOnly cannot write or create. busy_timeout defaults to 5s and accepts zero through 2147483647ms. Paths retain native bytes and are not SQLite URIs. Foreign keys are enabled. The owning scope closes the connection and rolls back unfinished work. Busy timeout bounds lock waiting only.",
@@ -639,6 +644,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Starts an owned HTTP request and returns its NetJob handle.",
             "The handle is evaluator-owned and must be consumed with wait or cancel; transport work never executes XSH code.",
             &["net", "http", "ownership", "job"],
+        )),
+        ("net", "wait_ready") => Some((
+            "Waits until one of several TCP sockets can be used without waiting.",
+            "readable holds connections to receive from, writable connections to send on and listeners listeners to accept on; a connection may be in both lists. Returns as soon as any is ready, with the positions of all that are in each list. When timeout passes first, or at once with a zero timeout, the lists are empty; without timeout the call waits until one is ready. A connection whose peer has closed it or that failed counts as ready, and the next call on it says so. Ready is a hint: on TLS a received record may not be complete yet, and another worker may take a listener's connection first, so use a zero timeout for the call that follows. The wait also sends TLS records that send_some left queued on any connection given. A closed socket, or one that another worker owns, fails with NetError.Io, as does a listener that another worker closes during the wait. A signal, cancellation or an enclosing within block ends the wait. The cost grows with the number of sockets given, not with the time spent waiting.",
+            &["net", "tcp", "readiness", "multiplex", "server"],
         )),
         ("net", "open") => Some((
             "Sends an HTTP request and returns once the response head arrives, leaving the body to be read.",
@@ -1599,6 +1609,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("process", "run") => Some((
             "Runs a typed command and returns its process status.",
             "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
+            &["process", "status-data", "execution"],
+        )),
+        ("process", "capture") => Some((
+            "Runs a typed command and returns its status and its output as bytes.",
+            "max_output bounds stdout and stderr separately, in bytes, and defaults to 16 MiB. A stream over it kills the child's process group, reaps the child and fails with ProcessError.CaptureLimit; a descendant that left the process group is not killed. A nonzero child status is status data unless the plan has an explicit accept policy. A stream that the plan redirects to a file is empty. On Linux, address_space sets both RLIMIT_AS bounds of the new child, in bytes and never above the inherited hard bound; its descendants inherit the limit, each for its own address space. An invalid bound, or an address_space on another host, fails before launch.",
             &["process", "status-data", "execution"],
         )),
         ("process", "wait_any") => Some((
@@ -3138,8 +3153,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("TcpConnection", "send") => Some((
             "Sends all of data on the connection.",
-            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Sending on a connection the peer has closed fails with NetError.Io.",
+            "Returns once the host has accepted every byte, which does not mean the peer has read them. timeout bounds the whole call and fails with NetError.Timeout; some of data may then have been sent. Each call goes out at once rather than waiting to be joined with the next, so put small pieces together before sending. Sending on a connection the peer has closed fails with NetError.Io.",
             &["net", "tcp", "write"],
+        )),
+        ("TcpConnection", "send_some") => Some((
+            "Sends the start of data and returns how many bytes were taken.",
+            "Waits until the host takes at least one byte and never for more, so a caller can keep the rest and go on with other connections. A zero timeout sends only what fits now. A call that fails with NetError.Timeout has sent nothing. On a TLS connection the session has taken the bytes that count, and the host may still have to accept their last records: later calls on the connection and net.wait_ready with it in either list go on with them, and shutdown waits for them, so call it before close. Empty data returns 0 at once.",
+            &["net", "tcp", "write", "nonblocking"],
         )),
         ("TcpConnection", "shutdown") => Some((
             "Ends one or both directions without releasing the connection.",
@@ -3150,6 +3170,11 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             "Takes the server side of a TLS handshake on the connection.",
             "cert_chain is a PEM file of certificates, the server's own first, and key is the PEM private key of that certificate. After success recv, send, shutdown and close work as before and carry TLS; no client certificate is requested. version limits the handshake to one protocol version; by default the client chooses between TLS 1.2 and TLS 1.3. recv returns an empty result when the client ends the TLS session, and fails with NetError.Io when the connection closes without that. A file that cannot be read or used fails with NetError.Credentials and leaves the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Tls when either side refuses it, NetError.Io when the client leaves during it, and NetError.Timeout when timeout passes.",
             &["net", "tcp", "tls", "server"],
+        )),
+        ("TcpConnection", "tls_connect") => Some((
+            "Takes the client side of a TLS handshake on the connection.",
+            "server_name is the host name or IP address the server's certificate must be valid for, and the name the server is asked for. The certificate is checked as net.request checks it, against the system's roots or only those in the PEM file ca_certificate; there is no way to skip the check. After success recv, send, shutdown and close work as before and carry TLS 1.2 or 1.3. Call it when the protocol allows TLS to start, such as after the server accepts a STARTTLS command, and with no bytes received past that point: bytes read earlier were not protected. A name that is not valid fails with NetError.Tls and an unusable CA file with NetError.TrustStore, and both leave the connection as it was. A connection that already uses TLS fails with NetError.Tls and keeps its session. A handshake that does not finish closes the connection: NetError.Certificate when the certificate is rejected, NetError.Tls for another TLS failure, NetError.Io when the server leaves during it, and NetError.Timeout when timeout passes.",
+            &["net", "tcp", "tls", "client", "starttls"],
         )),
         ("TcpConnection", "close") => Some((
             "Closes the connection.",

@@ -14,7 +14,7 @@ const OBSERVE_CHANGE_OBSERVE = """proc show(result: Result[net_state.State, net_
 
 proc main() [process, env, net, io, error] {
   show(net_state.observe())
-  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0})) {
+  match net_state.apply(net_state.AddAddress({ifindex: 2, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: null})) {
     Ok(_) => print "applied"
     Err(net_state.ChangeFailure.Refused {errno, ..}) => print f"refused {errno}"
     Err(net_state.ChangeFailure.Transport {message}) => print f"transport: {message}"
@@ -68,7 +68,7 @@ pure failure_name(result: Result[net_state.State, net_state.ObserveFailure]) -> 
 }
 
 pure address(local: Str, prefix: Int) -> net_state.Address {
-  {ifindex: 7, family: .Inet, local, prefix, peer: null, broadcast: null, scope: 0, flags: 0}
+  {ifindex: 7, family: .Inet, local, prefix, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: null}
 }
 
 pure default_route(gateway: Str, metric: Int) -> net_state.Route {
@@ -102,7 +102,7 @@ test test_a_complete_dump_projects_links_addresses_and_routes_into_typed_records
   let state = net_state.project(dump("complete", []))?
   assert state.links.len() == 1 and state.links[0].name == "v0" and state.links[0].lower_ifindex == 8
   assert net_state.is_up(state.links[0]) and net_state.has_carrier(state.links[0])
-  let expected: List[net_state.Address] = [{ifindex: 7, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 128}]
+  let expected: List[net_state.Address] = [{ifindex: 7, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 128, lifetimes: null}]
   let hops: List[net_state.Hop] = [{ifindex: 7, gateway: "192.0.2.1"}]
   assert state.addresses == expected
   assert state.routes[0].hops == hops and state.routes[0].priority == 0
@@ -202,6 +202,60 @@ test test_changes_the_library_cannot_express_exactly_are_refused_before_any_requ
   assert unencodable(.AddAddress({...address("192.0.2.3", 24), family: .Inet6}))
 }
 
+pure address6(preferred: net_state.Lifetime, valid: net_state.Lifetime) -> net_state.Address {
+  {ifindex: 7, family: .Inet6, local: "2001:db8::5", prefix: 128, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: {preferred, valid}}
+}
+
+pure bad_lifetimes(change: net_state.Change) -> Bool {
+  match net_state.request(change) {
+    Err(net_state.ChangeFailure.BadLifetimes {..}) => true
+    else => false
+  }
+}
+
+test test_address_lifetimes_and_the_no_prefix_route_flag_are_sent_exactly [error] {
+  let plain = net_state.request(.AddAddress({...address6(.Forever, .Forever), lifetimes: null}))?
+  let limited = net_state.request(.AddAddress(address6(.Seconds(1800), .Seconds(3600))))?
+  assert limited.message_type == 20 and limited.flags == 1541
+  assert limited.payload == bytes.concat([plain.payload, b"\x14\x00\x06\x00\x08\x07\x00\x00\x10\x0e\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00"])
+  let deprecated = net_state.request(.AddAddress(address6(.Seconds(0), .Forever)))?
+  assert deprecated.payload == bytes.concat([plain.payload, b"\x14\x00\x06\x00\x00\x00\x00\x00\xff\xff\xff\xff\x00\x00\x00\x00\x00\x00\x00\x00"])
+  let routeless = net_state.request(.ReplaceAddress({...address6(.Forever, .Forever), flags: net_state.IFA_F_NOPREFIXROUTE.bit_or(128), lifetimes: null}))?
+  assert routeless.message_type == 20 and routeless.flags == 1285
+  assert routeless.payload == bytes.concat([plain.payload, b"\x08\x00\x08\x00\x00\x02\x00\x00"])
+  let removed = net_state.request(.RemoveAddress({...address6(.Seconds(0), .Seconds(0)), flags: net_state.IFA_F_NOPREFIXROUTE}))?
+  assert removed.message_type == 21 and removed.payload == plain.payload
+}
+
+test test_lifetimes_the_kernel_cannot_hold_are_refused_before_any_request [error] {
+  for refused in [
+    {name: "preferred above valid", item: address6(.Seconds(3601), .Seconds(3600))},
+    {name: "endless preferred above valid", item: address6(.Forever, .Seconds(3600))},
+    {name: "valid 0", item: address6(.Seconds(0), .Seconds(0))},
+    {name: "negative preferred", item: address6(.Seconds(-1), .Seconds(3600))},
+    {name: "valid spelled as the endless number", item: address6(.Seconds(0), .Seconds(4294967295))},
+    {name: "preferred spelled as the endless number", item: address6(.Seconds(4294967295), .Forever)},
+  ] {
+    assert bad_lifetimes(.AddAddress(refused.item)), refused.name
+    assert bad_lifetimes(.ReplaceAddress(refused.item)), refused.name
+  }
+  assert !bad_lifetimes(.AddAddress(address6(.Seconds(3600), .Seconds(3600))))
+  assert !bad_lifetimes(.AddAddress(address6(.Seconds(4294967294), .Forever)))
+}
+
+test test_a_listed_address_tells_endless_and_absent_lifetimes_from_expired_ones [error] {
+  let entry = address_entry("inet6", null, "2001:db8::5", 128)
+  var observed = dump("complete", [])
+  observed.addresses = [
+    entry,
+    {...entry, preferred_lifetime_seconds: 0, valid_lifetime_seconds: 60},
+    {...entry, preferred_lifetime_seconds: 4294967295, valid_lifetime_seconds: 4294967295},
+  ]
+  let listed = [item.lifetimes for item in net_state.project(observed)?.addresses]
+  let expected: List[net_state.Lifetimes?] = [null, address6(.Seconds(0), .Seconds(60)).lifetimes, address6(.Forever, .Forever).lifetimes]
+  assert listed == expected
+}
+
 pure header(length: Int, kind: Int) -> Bytes {
   bytes.concat([bytes.pack_le(length, 4) ?? b"", bytes.pack_le(kind, 2) ?? b"", bytes.zero(10) ?? b""])
 }
@@ -253,8 +307,8 @@ test test_changes_converge_on_a_veth_pair_and_leave_foreign_state_alone { |ctx|
   let foreign = net_state.addresses_of(before, v0.ifindex)
   let wanted = [
     net_state.LinkUp(v0.ifindex),
-    net_state.AddAddress({ifindex: v0.ifindex, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: "192.0.2.255", scope: 0, flags: 0}),
-    net_state.AddAddress({ifindex: v0.ifindex, family: .Inet6, local: "2001:db8::2", prefix: 64, peer: null, broadcast: null, scope: 0, flags: 0}),
+    net_state.AddAddress({ifindex: v0.ifindex, family: .Inet, local: "192.0.2.2", prefix: 24, peer: null, broadcast: "192.0.2.255", scope: 0, flags: 0, lifetimes: null}),
+    net_state.AddAddress({ifindex: v0.ifindex, family: .Inet6, local: "2001:db8::2", prefix: 64, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: null}),
     net_state.AddRoute({family: .Inet, table: 254, destination: null, prefix: 0, source: null, source_prefix: 0, preferred_source: null, tos: 0, priority: 100, protocol: 3, scope: 0, route_type: 1, flags: 0, hops: [{ifindex: v0.ifindex, gateway: "192.0.2.1"}], other_attributes: []}),
     net_state.AddRoute({family: .Inet6, table: 254, destination: "2001:db8:5::", prefix: 48, source: null, source_prefix: 0, preferred_source: null, tos: 0, priority: 1024, protocol: 3, scope: 0, route_type: 1, flags: 0, hops: [{ifindex: v0.ifindex, gateway: "2001:db8::1"}], other_attributes: []}),
   ]
@@ -300,6 +354,64 @@ foreign kept true
 """, listing
 }
 
+test test_lifetimes_and_prefix_routes_of_live_addresses_follow_what_was_asked { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("route netlink is Linux-only")
+    return
+  }
+  let body = """pure span(lifetime: net_state.Lifetime) -> Str {
+  match lifetime {
+    net_state.Forever => "forever"
+    net_state.Seconds(0) => "expired"
+    net_state.Seconds(count) => if count <= 100 { "short" } else { "long" }
+  }
+}
+
+pure lifetimes(preferred: net_state.Lifetime, valid: net_state.Lifetime) -> net_state.Lifetimes {
+  {preferred: preferred, valid: valid}
+}
+
+proc show(ifindex: Int) [process, env, net, error] -> Result[Str] {
+  let state = net_state.observe()?
+  let connected = [route.destination ?? "default" for route in state.routes if route.table == net_state.TABLE_MAIN]
+  var lines: List[Str] = []
+  for wanted in ["2001:db8:1::", "2001:db8:2::"] {
+    for item in net_state.addresses_of(state, ifindex) {
+      continue when item.local != f"{wanted}5"
+      guard let held = item.lifetimes else { continue }
+      let bare = item.flags.bit_and(net_state.IFA_F_NOPREFIXROUTE) != 0
+      lines += [f"{item.local} {span(held.preferred)} {span(held.valid)} noprefixroute {bare} route {wanted in connected}"]
+    }
+  }
+  Ok(lines.join("\\n"))
+}
+
+proc main() [fs, process, env, net, io, error] {
+  fixture.link_add_veth("v0", "v1", "02:00:00:00:00:02", "02:00:00:00:00:03")
+  let v0 = [link for link in net_state.observe()?.links if link.name == "v0"][0].ifindex
+  net_state.apply(net_state.LinkUp(v0))?
+  let bare: net_state.Address = {ifindex: v0, family: .Inet6, local: "2001:db8:1::5", prefix: 64, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: null}
+  let leased: net_state.Address = {...bare, local: "2001:db8:2::5", flags: net_state.IFA_F_NOPREFIXROUTE, lifetimes: lifetimes(.Seconds(50), .Seconds(100))}
+  net_state.apply(net_state.AddAddress(bare))?
+  net_state.apply(net_state.ReplaceAddress(leased))?
+  print show(v0)?
+  net_state.apply(net_state.ReplaceAddress({...leased, lifetimes: lifetimes(.Seconds(1800), .Seconds(3600))}))?
+  print show(v0)?
+  net_state.apply(net_state.ReplaceAddress({...leased, lifetimes: lifetimes(.Seconds(0), .Forever)}))?
+  print show(v0)?
+}
+"""
+  guard let listing = in_network_namespace(ctx, "net-state-lifetimes", body)? else { return }
+  let bare = "2001:db8:1::5 forever forever noprefixroute false route true"
+  assert listing == f"""{bare}
+2001:db8:2::5 short short noprefixroute true route false
+{bare}
+2001:db8:2::5 long long noprefixroute true route false
+{bare}
+2001:db8:2::5 expired forever noprefixroute true route false
+""", listing
+}
+
 test test_a_notification_overrun_is_reported_as_lost_so_the_caller_reobserves { |ctx|
   guard system.uname()?.sysname == "Linux" else {
     test.skip("route netlink is Linux-only")
@@ -329,7 +441,7 @@ proc main() [fs, process, env, net, io, time, error] {
   let c = linux.net_constants()
   linux.setsockopt_int(fd, c.SOL_SOCKET, c.SO_RCVBUF, 1)?
   for index in range(64) {
-    net_state.apply(net_state.AddAddress({ifindex: d0.ifindex, family: .Inet, local: f"10.1.{index}.1", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0}))?
+    net_state.apply(net_state.AddAddress({ifindex: d0.ifindex, family: .Inet, local: f"10.1.{index}.1", prefix: 24, peer: null, broadcast: null, scope: 0, flags: 0, lifetimes: null}))?
   }
   print name(net_state.drain(fd)?)
   let observed = net_state.addresses_of(net_state.observe()?, d0.ifindex)

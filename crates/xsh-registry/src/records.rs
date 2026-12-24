@@ -493,6 +493,15 @@ pub fn net_request_head_type() -> Type {
     ]))
 }
 
+pub fn net_ready_type() -> Type {
+    let indexes = || Type::List(Box::new(Type::Int));
+    Type::Record(name_type_map(vec![
+        ("readable".to_string(), indexes()),
+        ("writable".to_string(), indexes()),
+        ("listeners".to_string(), indexes()),
+    ]))
+}
+
 pub fn http_stream_fields() -> BTreeMap<String, Type> {
     name_type_map(vec![
         ("status".to_string(), Type::Int),
@@ -1231,6 +1240,14 @@ pub fn spawn_record_type() -> Type {
         ("detach".to_string(), Type::Bool),
         ("new_session".to_string(), Type::Bool),
         ("ignore_hup".to_string(), Type::Bool),
+    ]))
+}
+
+pub fn process_capture_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("status".to_string(), Type::Status),
+        ("stdout".to_string(), Type::Bytes),
+        ("stderr".to_string(), Type::Bytes),
     ]))
 }
 

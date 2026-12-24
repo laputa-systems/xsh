@@ -2288,6 +2288,7 @@ impl IndexedMaterializedStage {
             let fold = self.fold.as_mut().expect("fold state remains active");
             if let Some(scalar) = &fold.scalar {
                 if fold.scalar_burst == 0 && evaluator.scalar_fast_path_ready() {
+                    evaluator.stage_checkpoint(self.span)?;
                     fold.scalar_burst = SCALAR_BURST;
                 }
                 if fold.scalar_burst > 0
@@ -2295,7 +2296,7 @@ impl IndexedMaterializedStage {
                     && let LoweredValue::Int(item) = &item
                 {
                     fold.scalar_burst -= 1;
-                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item])?.into_value());
+                    fold.accumulator = Some(scalar.eval(&[*accumulator, *item], evaluator.coverage.as_ref())?.into_value());
                     continue;
                 }
             }
@@ -3348,7 +3349,7 @@ impl IndexedSerialPipeline {
                     self.scalar_burst = SCALAR_BURST;
                 }
                 if self.scalar_burst > 0 && let LoweredValue::Int(item) = &value {
-                    let result = match scalar.eval(&[*item]) {
+                    let result = match scalar.eval(&[*item], evaluator.coverage.as_ref()) {
                         Ok(result) => result,
                         Err(error) => {
                             if stage.tag == FullStageTag::Map {
@@ -3701,6 +3702,18 @@ impl IndexedStageEngine {
         self.active
             .as_ref()
             .and_then(|active| active.pending_map_error_item())
+    }
+
+    /// An ordinary suspended map over already materialized input owns no
+    /// producer to cancel. Other stage owners keep their own failure routing.
+    pub(super) fn pending_materialized_map_error(&self) -> bool {
+        self.materialized.is_none()
+            && self.active.as_ref().is_some_and(|active| {
+                matches!(&active.items, Some(IndexedPipelineItems::Materialized(_)))
+                    && active.pending_map_error_item().is_some()
+                    && !active.awaiting_preflight && active.callback_result.is_none()
+                    && !active.stopped && !active.finished
+            })
     }
 
     pub(super) fn pending_item_error(&self) -> Option<(&'static str, usize)> {

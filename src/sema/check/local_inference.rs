@@ -14,7 +14,9 @@ pub(super) struct LocalInference {
     seeds: BTreeSet<Span>,
     bindings: BTreeMap<Span, LocalBindingInference>,
     script_empty_lists: BTreeMap<BindingId, Span>,
+    script_root_empty_lists: BTreeMap<BindingId, Span>,
     script_empty_list_aggregates: BTreeMap<BindingId, ExprId>,
+    script_literal_indexes: BTreeMap<BindingId, ExprId>,
     script_empty_list_uses: BTreeMap<Span, Span>,
     nullable_seed_cells: BTreeSet<TypeVariableId>,
     aggregate_scopes: Vec<AggregateSeedScope>,
@@ -129,7 +131,9 @@ impl LocalInference {
             !other.collecting
                 && other.bindings.is_empty()
                 && other.script_empty_lists.is_empty()
+                && other.script_root_empty_lists.is_empty()
                 && other.script_empty_list_aggregates.is_empty()
+                && other.script_literal_indexes.is_empty()
                 && other.script_empty_list_uses.is_empty()
                 && other.nullable_seed_cells.is_empty()
                 && other.aggregate_scopes.is_empty()
@@ -194,7 +198,7 @@ impl Checker {
         mutable: bool,
     ) {
         let ArenaExprOrRun::Expr(expression) = initializer else { return; };
-        if !self.in_nested_entry_script_block()
+        if !self.in_entry_script()
             || !matches!(program.arena.binding_target(target).kind, ArenaBindingTargetKind::Name(name) if name != "_")
         {
             return;
@@ -202,6 +206,29 @@ impl Checker {
         let Some(binding) = self.resolved_bindings.target(target) else { return; };
         let Some(ty) = self.local_inference.checked_bindings.get(&declaration) else { return; };
         let untyped_list = |ty: &Type| matches!(ty, Type::List(item) if item.as_ref() == &Type::Unknown);
+        // Root script slots deliberately retain their existing inert, len and
+        // is_empty behavior. Track exact origins separately for TextJoin, which
+        // needs a concrete element contract, even through a nested script alias.
+        if untyped_list(ty) {
+            let root_origin = match program.arena.expr_kind(expression) {
+                ArenaExprKind::List(items) if items.is_empty() && !self.in_nested_entry_script_block() =>
+                    Some(program.arena.expr_span(expression)),
+                ArenaExprKind::Ident(_) => self.resolved_bindings.expressions.get(&expression)
+                    .and_then(|binding| self.local_inference.script_root_empty_lists.get(binding).copied()),
+                _ => None,
+            };
+            if let Some(origin) = root_origin {
+                self.local_inference.script_root_empty_lists.insert(binding, origin);
+            }
+        }
+        if !self.in_nested_entry_script_block() { return; }
+        // Keep this diagnostic-only fact local to nested entry bindings. The
+        // shared immutable source resolver intentionally excludes these scopes.
+        if !mutable && *ty == Type::Int
+            && matches!(program.arena.expr_kind(expression), ArenaExprKind::Int(_))
+        {
+            self.local_inference.script_literal_indexes.insert(binding, expression);
+        }
         if untyped_list(ty)
             && let Some(origin) = self.empty_list_query_origin(program, expression, &mut 64)
         {
@@ -291,10 +318,18 @@ impl Checker {
                 let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
                     *remaining = remaining.checked_sub(1)?;
                     let binding = self.resolved_bindings.expressions.get(&index)?;
-                    let declaration = self.resolved_bindings.constant(*binding)?;
-                    let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
-                        arena.stmt_kind(declaration) else { return None; };
-                    value
+                    if let Some(declaration) = self.resolved_bindings.constant(*binding) {
+                        let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
+                            arena.stmt_kind(declaration) else { return None; };
+                        value
+                    } else if self.in_nested_entry_script_block() {
+                        // A checked nested immutable declaration establishes only
+                        // this physical literal for the diagnostic, not a shared
+                        // source or materialization fact.
+                        *self.local_inference.script_literal_indexes.get(binding)?
+                    } else {
+                        return None;
+                    }
                 } else {
                     index
                 };
@@ -321,11 +356,33 @@ impl Checker {
         program: &ArenaProgram,
         receiver: ExprId,
         call: Span,
+        root_join: bool,
     ) {
-        if self.options.interactive_commands.is_none()
-            && let Some(origin) = self.empty_list_query_origin(program, receiver, &mut 64)
-        {
+        if self.options.interactive_commands.is_some() { return; }
+        let origin = self.empty_list_query_origin(program, receiver, &mut 64)
+            .or_else(|| {
+                if !root_join || !self.in_entry_script()
+                    || !matches!(program.arena.expr_kind(receiver), ArenaExprKind::Ident(_))
+                { return None; }
+                let binding = self.resolved_bindings.expressions.get(&receiver)?;
+                self.local_inference.script_root_empty_lists.get(binding).copied()
+            });
+        if let Some(origin) = origin {
             self.local_inference.script_empty_list_uses.entry(origin).or_insert(call);
+        }
+    }
+
+    /// Material updates to an untyped nested script receiver still need an
+    /// annotation on that receiver, even when the argument fixes the result.
+    /// Do not apply the nested policy to working root or callable locals.
+    pub(super) fn note_nested_empty_list_update(
+        &mut self,
+        program: &ArenaProgram,
+        receiver: ExprId,
+        call: Span,
+    ) {
+        if self.in_nested_entry_script_block() {
+            self.note_script_empty_list_method(program, receiver, call, false);
         }
     }
 

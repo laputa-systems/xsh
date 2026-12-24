@@ -253,10 +253,9 @@ export pure xsh_lib_prebuilds(
     [@test_build_arguments(ctx, profile), "-p", "xsh", "--lib"], ctx.root, cargo_environment(ctx)?)]
 }
 
-## Compiles the test executables of `rust_plan` that need no `--lib`, and the
-## `oxish-client` library and harness tests. One Cargo command builds the `xsh`
-## tests and the other packages' tests, so the `xsh` library and `xsht` build
-## once for the products and all of them.
+## Compiles the test executables of `rust_plan` other than the `xsh` library
+## tests. The second command compiles both `xsht` and `oxish-client` library
+## tests with the SSH harness tests, reusing the ordinary library builds.
 export pure test_executable_prebuilds(
   ctx: context.Context,
   profile: TestProfile,
@@ -271,7 +270,7 @@ export pure test_executable_prebuilds(
     stages.command("test-build-executables", ctx.target.triple, "cargo",
       [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @test_selection(targets)], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
-      [@build, "-p", "oxish-client", "--lib", @ssh_harness_selection()], ctx.root, environment),
+      [@build, "-p", "oxish-client", "-p", "xsht", "--lib", @ssh_harness_selection()], ctx.root, environment),
   ]
 }
 
@@ -315,6 +314,8 @@ export pure rust_plan(
       ["cargo", "test", @profile_args, "-p", "xsh-fuzz", "--test", "soundness"], ctx.root, environment),
     stages.command("test-lib", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh", "--lib"], ctx.root, environment),
+    stages.command("test-xsht-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xsht", "--lib"], ctx.root, environment),
     stages.command("test-allocator-unit", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "xsh-allocator", "--lib"], ctx.root, environment),
     stages.command("test-allocator-raw", ctx.target.triple, "cargo",

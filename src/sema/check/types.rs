@@ -540,6 +540,19 @@ impl Checker {
                 conflict.contribution,
                 format!("expected {}, found {}", conflict.expected, conflict.actual),
             ));
+        if let (Type::Callable(expected), Type::Callable(actual)) = (&conflict.expected, &conflict.actual)
+            && expected.kind == actual.kind
+            && expected.sig.params.len() == actual.sig.params.len()
+            && let Some((index, (expected_param, actual_param))) = expected.sig.params.iter()
+                .zip(&actual.sig.params)
+                .enumerate()
+                .find(|(_, (expected, actual))| expected.name != actual.name)
+        {
+            diagnostic = diagnostic.with_note(format!(
+                "parameter {} is named `{}`, expected `{}`",
+                index + 1, actual_param.name, expected_param.name,
+            ));
+        }
         if let Some(origin) = conflict.initializer {
             diagnostic =
                 diagnostic.with_label(Label::secondary(origin, "type inference started here"));
@@ -1710,14 +1723,9 @@ impl Checker {
             .with_note(format!(
                 "the rule: `??` supplies a value when a Result holds an error or an Optional holds null; a value of type {ty} always holds its value, so the fallback is never used"
             ));
-        // Only `??` may stand between the operands: a parenthesis there
-        // belongs to an operand, and deleting up to `right` would split it.
-        // Parentheses around the whole `??` would be left redundant, which is
-        // an error of its own.
-        let fallback = Span::new(left.source_id, left.end(), right.end());
-        let enclosed = source.get(..left.start()).is_some_and(|before| before.trim_end().ends_with('('))
-            && source.get(right.end()..).is_some_and(|after| after.trim_start().starts_with(')'));
-        let separable = !enclosed && source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
+        let (written_left, written_right) = (Self::written_operand(source, left), Self::written_operand(source, right));
+        let fallback = Span::new(left.source_id, written_left.end(), written_right.end());
+        let separable = Self::only_fallback_operator(source, written_left, written_right);
         let written = source.get(fallback.range()).map(str::trim).filter(|text| !text.contains('\n'));
         if separable && let Some(written) = written {
             diagnostic = diagnostic.with_edit(source, FixHint::deletion(fallback, format!("drop the `{written}`")));
@@ -1744,7 +1752,9 @@ impl Checker {
         };
         let comparison = arena.arena.expr_span(left);
         let (fallible, right_span) = (arena.arena.expr_span(fallible), arena.arena.expr_span(right));
-        let ungrouped = source.get(fallible.end()..right_span.start()).is_some_and(|between| between.trim() == "??");
+        let (written_fallible, written_right) = (Self::written_operand(source, fallible), Self::written_operand(source, right_span));
+        // Parentheses around the comparison keep the `??` outside it on purpose.
+        let ungrouped = Self::only_fallback_operator(source, comparison, written_right);
         let separate = matches!(
             arena.arena.expr_kind(right),
             ArenaExprKind::Null | ArenaExprKind::ValueBlock(_) | ArenaExprKind::Binary { op: BinaryOp::And | BinaryOp::Or, .. }
@@ -1773,8 +1783,27 @@ impl Checker {
         }
         let found = self.check_expr_arena(arena, source, right, Some(&value));
         self.expect_type(&value, &found, right_span);
-        self.report_ungrouped_fallback(source, &value, Span::new(fallible.source_id, fallible.start(), right_span.end()));
+        self.report_ungrouped_fallback(source, &value, Span::new(fallible.source_id, written_fallible.start(), written_right.end()));
         Some(Type::Bool)
+    }
+
+    /// `operand` with the parentheses written directly around it. An operator
+    /// stands on one side of `operand`, so each pair holds nothing else.
+    fn written_operand(source: &str, operand: Span) -> Span {
+        let (mut start, mut end) = (operand.start(), operand.end());
+        while let (Some(before), Some(after)) = (source.get(..start), source.get(end..)) {
+            let (outer, rest) = (before.trim_end(), after.trim_start());
+            if !outer.ends_with('(') || !rest.starts_with(')') {
+                break;
+            }
+            start = outer.len() - 1;
+            end = source.len() - rest.len() + 1;
+        }
+        Span::new(operand.source_id, start, end)
+    }
+
+    fn only_fallback_operator(source: &str, left: Span, right: Span) -> bool {
+        source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??")
     }
 
     fn report_ungrouped_fallback(&mut self, source: &str, value: &Type, grouped: Span) {
@@ -1806,7 +1835,8 @@ impl Checker {
         };
         let right = arena.arena.expr_span(right);
         // A parenthesis after `??` groups the comparison on purpose.
-        let ungrouped = source.get(left.end()..right.start()).is_some_and(|between| between.trim() == "??");
+        let left = Self::written_operand(source, left);
+        let ungrouped = Self::only_fallback_operator(source, left, right);
         if !grouping::is_comparison(op) || !ungrouped || value.contains_recovery() || matches!(value, Type::Inference(_)) || Type::Bool.matches_expected(value) {
             return None;
         }
@@ -1815,7 +1845,7 @@ impl Checker {
         self.expect_type(value, &found, fallback_span);
         let compared_with = (!matches!(op, BinaryOp::In | BinaryOp::NotIn)).then_some(value);
         self.check_expr_arena(arena, source, compared, compared_with);
-        let grouped = Span::new(left.source_id, left.start(), fallback_span.end());
+        let grouped = Span::new(left.source_id, left.start(), Self::written_operand(source, fallback_span).end());
         self.report_ungrouped_fallback(source, value, grouped);
         Some(Type::Bool)
     }

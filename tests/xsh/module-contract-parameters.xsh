@@ -441,3 +441,43 @@ print (outer("note", 41))
   assert projected.stdout == "41\n43\n41\n", projected.stdout
   assert projected.stderr == "", projected.stderr
 }
+
+test test_static_module_argument_supplies_its_generic_export { |ctx|
+  let root = test.temp_dir(ctx, name: "static-argument-generic")?
+  fp"{root}/plugin.xsh".write("""##! Static generic export.
+let offset = 2
+## Returns its first argument.
+export pure keep(value, number: Int) { let _ = number + offset; value }
+""")
+  let prelude = """use plugin
+type Ints = module { export pure keep(value: Int, number: Int) -> Int }
+type Texts = module { export pure keep(value: Str, number: Int) -> Str }
+pure number(m: Ints, extra: Int = 1) -> Int { m.keep(40, 0) + extra }
+pure text(m: Texts) -> Str { m.keep("kept", 0) }
+"""
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let output = test.expect(ctx, prelude + r"""pure inside() -> Str { text(plugin) }
+pure again(m: Ints, left: Int) -> Int { if left == 0 { number(m) } else { again(plugin, left - 1) } }
+proc show(m: Ints) { print (m.keep(7, 0)) }
+print (number(plugin))
+print (number(m: plugin, extra: 2))
+print (text(plugin))
+print (inside())
+print (again(plugin, 2))
+show(plugin)
+let alias = text
+print (alias(plugin))
+type Reader = pure(m: Ints) -> Int
+pure read(reader: Reader) -> Int { reader(plugin) }
+pure five(m: Ints) -> Int { m.keep(5, 0) }
+print (read(five))
+""", status: 0, env:)?
+  assert output.stdout == "41\n42\nkept\nkept\n41\n7\nkept\n5\n", output.stdout
+  assert output.stderr == "", output.stderr
+
+  let wrong = test.expect(ctx, prelude + r"""type Other = module { export pure keep(value: Int, number: Int) -> Str }
+pure other(m: Other) -> Str { m.keep(1, 0) }
+print (other(plugin))
+""", status: 2, env:, stderr: ["[check.type-mismatch]"])?
+  assert wrong.stdout == "", wrong.stdout
+}

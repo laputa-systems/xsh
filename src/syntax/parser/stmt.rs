@@ -1144,7 +1144,7 @@ impl<'a> Parser<'a> {
         let mut params = Vec::new();
         let mut reported_untyped = false;
         let mut attempted = 0usize;
-        self.skip_newlines();
+        self.skip_line_breaks();
         while !self.at(TokenKindMatch::RParen) && !self.at(TokenKindMatch::Eof) {
             if attempted != 0 && attempted & 255 == 0
                 && let Some(checkpoint) = self.nested_preparation_checkpoint
@@ -1221,11 +1221,11 @@ impl<'a> Parser<'a> {
                 rest,
                 self.span(start, end),
             ));
-            self.skip_newlines();
+            self.skip_line_breaks();
             if self.consume(TokenKindMatch::Comma).is_none() {
                 break;
             }
-            self.skip_newlines();
+            self.skip_line_breaks();
         }
         params
     }
@@ -1865,7 +1865,7 @@ impl<'a> Parser<'a> {
             );
             if self.source[gap.range()].trim().is_empty() {
                 let closing = self.previous_span();
-                let joined = format!("{} {}", &self.source[closing.range()], &self.source[keyword.range()]);
+                let joined = format!("{} {}", &self.source[closing.range()], if is_elif { "else if" } else { "else" });
                 diagnostic = diagnostic.with_edit(
                     self.source,
                     FixHint::replacement(self.span(closing.start(), keyword.end()), "join `else` to the closing `}`", joined),

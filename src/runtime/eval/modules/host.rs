@@ -186,7 +186,12 @@ pub fn spawn_with_tty(command: &CommandSpec, tty: &str) -> HostResult<SpawnedChi
 
 pub fn exec(command: &CommandSpec) -> HostResult<()> {
     let invocation = command_invocation(command)?;
-    let value = unwrap_result_value(unix::exec(&invocation, command.cwd.as_deref(), host_span())?)?;
+    let value = unwrap_result_value(unix::exec(
+        &invocation,
+        command.cwd.as_deref(),
+        &mut crate::runtime::process::DefaultCancellationPolicy,
+        host_span(),
+    )?)?;
     unit_value(value)
 }
 
@@ -241,6 +246,7 @@ fn command_invocation(command: &CommandSpec) -> HostResult<ProcessInvocation> {
         timeout: command.timeout,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,

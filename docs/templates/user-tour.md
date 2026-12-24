@@ -76,9 +76,9 @@ see that pattern everywhere: anything that can fail says so in its type.
 `"8080" as Int` is the same parse with the failure propagated, for the usual
 case where bad input should stop the function.
 
-Parentheses that do not change parsing are a check error
-(`check.redundant-parens`). Write `total += size + 1`. The checker rejects
-`total += (size + 1)` and accepts grouping that changes precedence, such as
+Parentheses that do not change parsing are accepted, and `xsht fmt` removes
+them (`lint.redundant-parens`): `total += (size + 1)` becomes
+`total += size + 1`. It keeps grouping that changes precedence, such as
 `total += (size + 1) * 2`.
 
 ## Commands and argv
@@ -975,6 +975,7 @@ xsht fmt --check               # exit 1 if anything would change (CI)
 xsht lint                      # report warnings and errors
 xsht lint --fix                # apply the safe autofixes
 xsht lint --only lint.prefer-named-argument-pun --fix bin/
+xsht lint --fix --only exact   # apply only the repairs with one meaning
 ```
 
 `xsht fmt` uses one style; the nearest `[format] line-width` sets its target

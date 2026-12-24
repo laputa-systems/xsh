@@ -2484,8 +2484,11 @@
         "NetTcpAccept",
         "NetTcpRecv",
         "NetTcpSend",
+        "NetTcpSendSome",
+        "NetWaitReady",
         "NetTcpShutdown",
         "NetTcpTlsAccept",
+        "NetTcpTlsConnect",
         "NetUdpBind",
         "NetUdpSendTo",
         "NetUdpRecvFrom",
@@ -2517,6 +2520,7 @@
         "ProcessHandleReadStdoutLine",
         "CryptoHmacSha256",
         "CryptoHmacSha256Verify",
+        "CryptoPbkdf2HmacSha256",
         "RandomSecureBytes",
         "NetParseRequestHead",
         "BytesPackSigned",
@@ -2531,7 +2535,8 @@
         "FloatAsin",
         "FloatAcos",
         "FloatAtan",
-        "ModulePath"
+        "ModulePath",
+        "ProcessCapture"
       ]
     },
     "types.callable_contract": {
@@ -3920,6 +3925,132 @@
     }
   ],
   "fragment_roots": [
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.first_parameter_before_later_fault",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "The first invalid parameter receives the missing-type diagnostic before a later rest fault.",
+      "boundary": "Finite two-parameter example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.rest_before_other_faults",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rest parameter takes diagnostic precedence over missing type, default and duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.default_before_duplicate",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default in an authored callable type takes diagnostic precedence over duplicate name.",
+      "boundary": "Finite conflicting-fault example in the authored callable formation model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.dynamic_cannot_fit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A dynamic callable handle cannot fit any checked authored signature.",
+      "boundary": "The finite Source classification is supplied; dynamic runtime casts are outside the model."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.authored_single_default_is_required",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored callable's single required slot rejects an empty argument list regardless of source default.",
+      "boundary": "A fixed one-slot authored invocation, not arbitrary inferred signatures."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.list_splice_not_fixed_arity",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An authored fixed-slot callable rejects a list splice for every parameter list.",
+      "boundary": "An already classified single written list-splice argument; expression classification is excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_by_empty_clause",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is not permitted by an empty effect clause.",
+      "boundary": "The model's zero-variable effect bound and empty regional path, not inference."
+    },
+    {
+      "id": "fragment.Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "module": "Xsh.Calls.AuthoredCallable",
+      "declaration": "Xsh.Calls.AuthoredCallable.omitted_bound_not_permitted_under_without",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An omitted authored procedure bound is rejected within a region masking filesystem effects.",
+      "boundary": "The model's zero-variable effect bound and singleton filesystem masking path, not inferred effects."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failed_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Err receiver raises its nominal error before any arguments execute.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.absent_receiver_skips_all_operands",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An absent Optional receiver skips all operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.failing_first_operand_stops_after_receiver",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failing first operand runs after the receiver and stops subsequent operand evaluation.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.success_uses_written_order",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Reordered named operands preserve their written order after the receiver.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.owned_result_error_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An ordinary Result-owned method receives Err as data and evaluates its operands.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
+    {
+      "id": "fragment.Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "module": "Xsh.Results.GuardedPostfix",
+      "declaration": "Xsh.Results.GuardedPostfix.raised_preserves_nearest_try",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raised Result receiver error uses the nearest try propagation boundary.",
+      "boundary": "Already-checked ordinary postfix evaluation and nominal errors, not method resolution, generalized inference or resource ownership."
+    },
     {
       "id": "fragment.Xsh.Results.Diagnostics.result_context_preserves_success",
       "module": "Xsh.Results.Diagnostics",
@@ -6763,6 +6894,96 @@
       "status": "fragment",
       "scope": "A concrete mutation witness shows parameter-order sorting changes source events from [21, 20] to [20, 21].",
       "boundary": "Already-checked finite call-layout model only; assumes resolved parameter IDs, pre-evaluated event IDs, and the exact visible fields of checked spreads. No parsing, expression evaluation or checking, duplicate-label or overload resolution, function entry or effects, Rust correspondence, or full G1/G2/G3 closure."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.unannotated_requires_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unannotated default requires concrete checked type evidence.",
+      "boundary": "Primitive, container, structural record and Result evidence; inference solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.annotation_supplies_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An explicit annotation supplies the default parameter type anchor regardless of the default's independent evidence.",
+      "boundary": "The annotation must still pass ordinary expected-type checking; schema inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.nested_any_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested within a record's list field is not concrete default evidence.",
+      "boundary": "Finite nested primitive/container/record evidence example."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.empty_record_is_not_anchor",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A default with an empty record type cannot independently establish the parameter type.",
+      "boundary": "Ordinary inferred structural record type; explicit schema checks separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.typed_list_anchor_is_element_type",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "List default anchoring depends on its element type, not runtime element count.",
+      "boundary": "Checked list type projection; source inference and values excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.result_anchor_requires_both_domains",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Result default anchoring requires concrete success and error evidence.",
+      "boundary": "Checked Result domain projection; error normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.absent_declaration_name_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A name absent from the declaration scope cannot supply default evidence; unannotated defaults additionally lack an anchor.",
+      "boundary": "Already resolved ordinary declaration binding environment; dependency resolution excluded."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.default_before_required_is_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A required ordinary fixed parameter after a defaulted parameter is rejected.",
+      "boundary": "Finite checked parameter layout, no rest."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.valid_rest_may_follow_default",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A valid final List rest parameter may follow an ordinary default.",
+      "boundary": "Finite checked parameter layout."
+    },
+    {
+      "id": "fragment.Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "module": "Xsh.Calls.DefaultParameters",
+      "declaration": "Xsh.Calls.DefaultParameters.layout_faults_are_independent",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Duplicate, misplaced rest, wrong rest type and required-after-default diagnostics can accumulate.",
+      "boundary": "Finite malformed checked parameter layout; parser rejects rest defaults first."
     },
     {
       "id": "fragment.Xsh.Strings.Slice.sliceText_is_scalar_list_slice",
@@ -11679,6 +11900,96 @@
       "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
     },
     {
+      "id": "fragment.Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A concrete Str to Int conversion selects the existing fallible parse_int operation.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.bounded_source_reads_base",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.bounded_source_reads_base",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bounded integer source converts as its underlying integer type.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Int to a bounded integer selects require rather than parsing.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A UInt to a bounded integer selects require.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_optional_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_optional_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Optional source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_result_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_result_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_dynamic_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_dynamic_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any source does not admit a concrete conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rejected pair reports conversion rather than an additional propagation effect requirement.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An admitted conversion in a restricted procedure requires error.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A lexical capture admits the conversion without the enclosing procedure error effect.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
       "id": "fragment.Xsh.Typing.ResultControl.capture_uses_payload",
       "module": "Xsh.Typing.ResultControl",
       "declaration": "Xsh.Typing.ResultControl.capture_uses_payload",
@@ -16431,6 +16742,114 @@
       "boundary": "Ground nominal error domains and ordinary checked returns, including a scalar mixed-source fragment. Finite source witnesses compare exact production typing and runtime values. General inferred Result applications, effect joins and payload normalization are outside the model."
     },
     {
+      "id": "fragment.Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.null_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Null-only return is a closed inferred type.",
+      "boundary": "Ground ordinary return admission; optional payload inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.empty_record_return_is_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An empty structural record return is a closed inferred type.",
+      "boundary": "Ground ordinary structural return admission, not record schema construction."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.nested_any_return_is_not_concrete",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any element nested inside a record's list field is not a concrete inferred return.",
+      "boundary": "Finite nested record/list ground return evidence."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.typed_collection_return_uses_element_domain",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A List return domain depends on its element type, not runtime contents.",
+      "boundary": "Ground ordinary List domain; constraint solver excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.entry_value_requires_written_type_before_resolution",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An entry proc's value completion requires an explicit return even when the type is underdetermined.",
+      "boundary": "Ordinary entry completion classification is supplied."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.ordinary_unresolved_return_needs_annotation",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An unresolved ordinary pure return needs a return annotation.",
+      "boundary": "Already selected ordinary return evidence; recursive inference excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.explicit_dynamic_return_admitted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A checked explicit Any return is admitted without inferring its domain.",
+      "boundary": "The ordinary authored return must have already passed its own type check."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.no_proc_value_completes_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An inferred proc with no value completion has Result[Unit, Error].",
+      "boundary": "Ordinary empty completion list and no separately propagated errors."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_uses_unit",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A sole failure-only completion supplies an error domain and Unit success.",
+      "boundary": "Ordinary ground nominal error; normalization separate."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.failure_only_completion_does_not_fix_another_success",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A failure-only completion does not constrain a separate Int success.",
+      "boundary": "Finite ordinary nominal failure and scalar success completion pair."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.incompatible_proc_completions",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Incompatible Int and Str success completions do not produce a common proc result.",
+      "boundary": "Finite ground scalar completion mismatch; general type solving excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "module": "Xsh.Results.ReturnDomain",
+      "declaration": "Xsh.Results.ReturnDomain.authored_optional_result_is_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result inside an authored optional return stays data, not an automatic failure or nested wrapper.",
+      "boundary": "Ordinary authored Optional Result completion classification using the existing value projection."
+    },
+    {
       "id": "fragment.Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
       "module": "Xsh.Calls.VariadicLayout",
       "declaration": "Xsh.Calls.VariadicLayout.source_schedule_preserves_written_prefix",
@@ -17581,6 +18000,69 @@
       "status": "fragment",
       "scope": "In the 12.2 signal-capture model, unix.signal_setup keeps each named signal once, so unix.take_signals coalesces repeats.",
       "boundary": "Signals are Linux numbers. Runtime agreement, handler installation, thread signal masks and asynchronous delivery lie outside this theorem."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.block_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bare block preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ground actual type, authored non-Unit Result return."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.branch_keeps_direct_completion",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A tail branch preserves the direct function-tail completion judgment.",
+      "boundary": "Checked ordinary branch type; branch inference and incompatible joins excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.direct_result_is_not_implicitly_nested",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A direct Result-valued tail is retained rather than implicitly nested.",
+      "boundary": "Authored non-Unit Result completion, not inferred returns."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.capture_keeps_body_result_as_data",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A capturing scope wraps a Result-valued body as data.",
+      "boundary": "Compatible scope error type supplied; propagation and runtime resource management excluded."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.raw_result_tail_in_capture_rejected",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A raw Result[Int] body in a capture returning a nonnested Result[Int] produces two mismatches.",
+      "boundary": "Ground Int and Error, checker body and outer-value checks."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.plain_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A plain Int body fits the capture of Result[Int].",
+      "boundary": "Ground Int and Error, with compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "module": "Xsh.Results.AuthoredTail",
+      "declaration": "Xsh.Results.AuthoredTail.nested_result_tail_in_capture_accepted",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result[Int] body fits a capture of Result[Result[Int]].",
+      "boundary": "Ground nested result data and compatible scope error."
     }
   ],
   "artifact_certificates": [
