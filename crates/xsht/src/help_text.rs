@@ -143,6 +143,12 @@ validation fails when the current `XSH_MODULE_PATH` resolves a module outside
 ];
 
 pub(crate) const FMT: &[HelpSection] = &[HelpSection {
+    title: "Who runs it",
+    text: r#"
+For a person who wants their own files laid out. Agents, checks, fixes and
+builds do not run it, and no check depends on layout.
+"#,
+}, HelpSection {
     title: "Configuration",
     text: r#"
 The width is `[format] line-width` (default 120). Directory discovery also
@@ -175,9 +181,8 @@ program, such as a detached `else` or `&&` for `and`. It leaves out fixes that
 choose for the author, such as discarding an ignored result. `xsht lint --fix
 --only exact FILE` is therefore safe to run before reading the errors.
 
-A fix scoped by `--only` edits only the selected spans and formats no other
-bytes; an unscoped fix formats each rewritten file. Every fix candidate is
-reparsed and rechecked, and a fix is declined when it adds checker diagnostics
+A fix changes only the text it replaces and never formats the file. Every fix
+candidate is reparsed and rechecked, and a fix is declined when it adds checker diagnostics
 or drops comments. Before that, `--fix` repairs rejected spellings that have one
 exact replacement, such as a detached `else`. Those repairs are kept while
 other errors remain; a file under an invalid config is left unchanged.

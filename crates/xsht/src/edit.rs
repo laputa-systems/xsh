@@ -1,4 +1,3 @@
-use crate::xsht::format::Formatter;
 use crate::xsht::lint::lint_code_selected;
 use xsh::diagnostic::{DiagnosticCode, DiagnosticFamily, DiagnosticRenderer};
 use xsh::frontend::source::{SourceId, SourceMap, Span};
@@ -33,26 +32,6 @@ pub(crate) fn migration_lint_code(code: Option<DiagnosticCode>) -> Option<Diagno
         }
         _ => None,
     }
-}
-
-pub(crate) fn apply_cst_guarded_edits(
-    file: &str,
-    text: &str,
-    edits: &[SourceEdit],
-    line_width: usize,
-) -> Result<Option<String>, String> {
-    apply_cst_edits(file, text, edits, Some(line_width))
-}
-
-/// Removed vocabulary and `xsht lint --only` fixes change exact tokens.
-/// Preserve unrelated literal bytes, line endings and layout while the caller
-/// rechecks the result.
-pub(crate) fn apply_cst_guarded_migration_edits(
-    file: &str,
-    text: &str,
-    edits: &[SourceEdit],
-) -> Result<Option<String>, String> {
-    apply_cst_edits(file, text, edits, None)
 }
 
 /// Whether replacing `span` loses none of its comments. A replacement that
@@ -96,11 +75,12 @@ fn replacement_keeps_comments(
     kept.is_some_and(|kept| kept == comments)
 }
 
-fn apply_cst_edits(
+/// Replaces exactly the text of `edits` and keeps every other byte, line
+/// ending and layout as written. The caller rechecks the result.
+pub(crate) fn apply_cst_guarded_edits(
     file: &str,
     text: &str,
     edits: &[SourceEdit],
-    line_width: Option<usize>,
 ) -> Result<Option<String>, String> {
     let mut sources = SourceMap::new();
     let source_id = sources.add_file(file, text);
@@ -128,21 +108,11 @@ fn apply_cst_edits(
         return Ok(None);
     };
 
-    if migrating_syntax || line_width.is_none() {
-        let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
-        if !rewritten_parse.diagnostics.is_empty() {
-            return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
-        }
-        return Ok(Some(rewritten));
+    let rewritten_parse = Parser::parse_source_arena_only(source_id, &rewritten);
+    if !rewritten_parse.diagnostics.is_empty() {
+        return Err(DiagnosticRenderer::new().render(&rewritten_parse.diagnostics, &sources));
     }
-
-    let formatted = Formatter::new()
-        .with_line_width(line_width.expect("formatted edit width"))
-        .format_source(source_id, &rewritten);
-    if !formatted.diagnostics.is_empty() {
-        return Err(DiagnosticRenderer::new().render(&formatted.diagnostics, &sources));
-    }
-    Ok(Some(formatted.formatted))
+    Ok(Some(rewritten))
 }
 
 /// Rewrites the spellings the parser rejects with one exact replacement, so

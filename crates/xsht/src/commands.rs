@@ -766,7 +766,6 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         details: &[],
         notes: &[
             "Replaces each span `xsht grep PATTERN` matches; captures keep their source text.",
-            "Does not format the result; run `xsht fmt` afterwards.",
         ],
         examples: &["xsht refactor --dry-run 'X.len()' 'X.size()' ."],
     },

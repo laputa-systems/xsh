@@ -45,7 +45,6 @@ Start here:
 Common workflows:
 
   xsht check .
-  xsht fmt --check .
   xsht lint --fix .
   xsht test --cov
 "#,

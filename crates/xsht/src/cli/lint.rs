@@ -5,7 +5,7 @@ use crate::xsht::cli::{
 };
 use crate::xsht::config::FileToolConfig;
 use crate::xsht::edit::{
-    SourceEdit, apply_cst_guarded_edits, apply_cst_guarded_migration_edits, migration_lint_code,
+    SourceEdit, apply_cst_guarded_edits, migration_lint_code,
     repair_rejected_spelling,
 };
 use crate::xsht::export_analysis::{self, ExportModule};
@@ -1236,7 +1236,7 @@ fn migrate_workspace_syntax(
                     replacement,
                 })
                 .collect::<Vec<_>>();
-            match apply_cst_guarded_migration_edits(
+            match apply_cst_guarded_edits(
                 &module.path.to_string_lossy(),
                 &module.text,
                 &edits,
@@ -2125,8 +2125,6 @@ fn apply_cst_fixes(
         .diagnostics
         .iter()
         .any(|diagnostic| migration_lint_code(diagnostic.code).is_some());
-    // An `--only` selection applies exactly the selected edits; formatting the
-    // whole file would rewrite unrelated code.
     let only = config.lint_options.only.as_deref();
     let mut candidate = text.to_owned();
     let mut original_check_diagnostics = original_check_diagnostics.to_vec();
@@ -2161,11 +2159,7 @@ fn apply_cst_fixes(
                 replacement: replacement.clone(),
             })
             .collect::<Vec<_>>();
-        let next = if only.is_some() {
-            apply_cst_guarded_migration_edits(file, &candidate, &edits)?
-        } else {
-            apply_cst_guarded_edits(file, &candidate, &edits, config.line_width)?
-        };
+        let next = apply_cst_guarded_edits(file, &candidate, &edits)?;
         let Some(next) = next else {
             return Ok(None);
         };
