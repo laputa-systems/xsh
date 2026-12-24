@@ -711,12 +711,36 @@ Candidates, best first. The byte estimates are from the
 
 | Candidate | Expected on `xsh` |
 | --- | --- |
+| `-Zbuild-std-features=optimize_for_size` for the standard library | **Measured 2026-12-24: 2.21 MB (6.7%)**, see below. Shipping it is the owner's decision |
 | Safe identical-code folding in mold | Unknown; one link shows it |
 | `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
-| Fewer `BTreeMap` types on cold paths | 0.8 to 1.5 MB |
-| Name-keyed sorts through one helper | 0.5 to 0.8 MB |
+| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it | 0.8 to 1.5 MB |
+| Name-keyed sorts through one helper | 0.5 to 0.8 MB, and little if the standard library's small sorts are used |
 | Table-driven host-call errors | 0.2 to 0.4 MB |
 | What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
+
+**The standard library's small algorithms (2026-12-24, `7be068933`).** Two `dist` builds of `xsh` for
+x86-64 musl that differ only in `-Zbuild-std-features=optimize_for_size`: 33,210,440 bytes against
+30,996,552. Sorting code falls from 2.25 to 0.24 MB, and nearly all of the saving is there, because every
+sorted type otherwise carries its own copy of the large stable sort. Output was identical in every
+workload. Instructions are the medians of 7 alternating runs, 3 for the cold ones and 5 for the last
+four rows; the host was busy, and times varied more between runs than between the builds.
+
+| Workload | Instructions |
+| --- | --- |
+| Empty script; `pm --help`; `core/sort` of 200 lines | +0.5% |
+| `core/sort`, `wc` and `uniq` of 200,000 lines | -0.1% to +0.03% |
+| Laputa `pm repo plan --all`, warm; cold | +1.1%; +2.3% |
+| `pm --help`, cold | +4.7%, which is 0.6 million |
+| Building 200,000 integers and `f"k{x}"` texts | +3.4%, from the smaller number formatting |
+| 20 sorts of 200,000 integers, that building included | -5.6% |
+| 20 sorts of 200,000 texts, that building included | -9.5% |
+
+A separate test of 48 key types at the same flags gives the code for each extra type: standard `BTreeMap`
+6.6 KB, `bbtree` 0.2.2 7.1 KB, a shared `u32` map with a vector 1.1 KB; the standard stable sort 7.0 KB,
+the same with `optimize_for_size` 0.8 KB, one shared index sort 0.9 KB. In that test the small sort was
+about 26% faster at 100 items and 22% slower at 20,000. `bbtree` is rejected: it is no smaller or faster
+here and brings its proof crates along. A shared index sort would add nothing to the flag.
 
 `#[optimize]` is stable since Rust 1.101, and the pinned nightly accepts it without a
 feature gate. On that nightly a summing loop compiled to 43 instructions at `-O2` and
