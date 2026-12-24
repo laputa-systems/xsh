@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 625
+Next: 626
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -124,12 +124,12 @@ export pure optional_text(entry, key)  {
 }
 ```
 
-### XSH-624 · P2 · Hosted CI never runs the tests of seven crates, and some of them fail
+### XSH-624 · P2 · Hosted CI never runs the tests of seven crates
 
 - **Area:** Tests, CI
 - **Where:** the `cargo test` list in `dev/test_workflows.xsh`; `crates/{xshi,xsh-archive,xsh-codec,xsh-fs,xsh-net,xsh-registry,xsh-root}`
-- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, and six failed on master on 2026-12-24: `unsupported_entry_types_are_reported_not_skipped` (xsh-archive), `an_unreadable_directory_is_reported_and_the_rest_is_indexed` (xsh-fs) and four `xshi` parity cases.
-- **Recommendation:** Fix the six, then add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
+- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, so a failure there can stay unnoticed on master.
+- **Recommendation:** Add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -675,6 +675,15 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Recommendation:** Decide which positions convert a module for its contract, and refuse the rest in the checker with a message that names the generic export. Take the expected contract in the verifier from the declaration that receives the value, as for an argument.
 - **Fix with:** architect
 - **Effort:** M
+
+### XSH-625 · P3 · A canceled download can return before its staging file is gone
+
+- **Area:** Network, tests
+- **Where:** `canceled_download_removes_its_staging_file` in `crates/xsh-net/src/lib.rs`; the cancellation completions (`net-canceled`) in `crates/xsh-net/src/runtime.rs`
+- **Problem:** The test failed once in the full run of 2026-12-24 and in 1 of 60 further runs of the `xsh-net` unit tests on Linux amd64: after `receive` returned `net-canceled`, the directory still held 2 entries instead of 1. Unproven: the runtime completes the operation before the file lane drops the staging file, so a caller that cancels can still see it.
+- **Recommendation:** Decide whether a canceled download promises that its staging file is gone. If so, complete the operation after the cleanup; if not, wait for the cleanup in the test.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
