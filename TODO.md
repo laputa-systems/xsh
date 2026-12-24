@@ -101,15 +101,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-624 · P2 · Hosted CI never runs the tests of seven crates
-
-- **Area:** Tests, CI
-- **Where:** the `cargo test` list in `dev/test_workflows.xsh`; `crates/{xshi,xsh-archive,xsh-codec,xsh-fs,xsh-net,xsh-registry,xsh-root}`
-- **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, so a failure there can stay unnoticed on master.
-- **Recommendation:** Add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling

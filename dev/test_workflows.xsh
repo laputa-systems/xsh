@@ -33,6 +33,11 @@ export const ssh_offline_harnesses = [
   "descriptors", "review_probes", "wipe", "private_key_wipe",
 ]
 
+## The library crates whose tests need no XSH product, tested by one command.
+export const library_crates = [
+  "xsh-archive", "xsh-codec", "xsh-fs", "xsh-net", "xsh-registry", "xsh-root",
+]
+
 const products_stage = "test-products"
 
 ## The profiles whose binaries process and native tests accept. `dist` names
@@ -254,7 +259,7 @@ export pure xsh_lib_prebuilds(
 }
 
 ## Compiles the test executables of `rust_plan` other than the `xsh` library
-## tests. The second command compiles both `xsht` and `oxish-client` library
+## tests. The second command compiles the `xsht`, `xshi` and `oxish-client` library
 ## tests with the SSH harness tests, reusing the ordinary library builds.
 export pure test_executable_prebuilds(
   ctx: context.Context,
@@ -265,12 +270,14 @@ export pure test_executable_prebuilds(
   let build = test_build_arguments(ctx, profile)
   var targets = xsh_test_targets(ctx)
   targets += ["linux_priv"] when privileged
-  targets += ["soundness", "allocator", "fork", "global"]
+  targets += ["soundness", "allocator", "fork", "global", "cli", "parity", "stdlib_preparation"]
   [
     stages.command("test-build-executables", ctx.target.triple, "cargo",
-      [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", @test_selection(targets)], ctx.root, environment),
+      [@build, "-p", "xsh", "-p", "xsh-allocator", "-p", "xsh-fuzz", "-p", "xsht", "-p", "xshi", @test_selection(targets)], ctx.root, environment),
     stages.command("test-build-ssh", ctx.target.triple, "cargo",
-      [@build, "-p", "oxish-client", "-p", "xsht", "--lib", @ssh_harness_selection()], ctx.root, environment),
+      [@build, "-p", "oxish-client", "-p", "xsht", "-p", "xshi", "--lib", @ssh_harness_selection()], ctx.root, environment),
+    stages.command("test-build-libraries", ctx.target.triple, "cargo",
+      [@build, @library_selection(), "--tests"], ctx.root, environment),
   ]
 }
 
@@ -285,6 +292,14 @@ export pure rust_prebuilds(
     @xsh_lib_prebuilds(ctx, profile)?,
     @test_executable_prebuilds(ctx, profile, privileged)?,
   ]
+}
+
+pure library_selection() -> List[Str] {
+  collect {
+    for name in library_crates {
+      yield @["-p", name]
+    }
+  }
 }
 
 # `--test NAME` for each offline `oxish-client` harness.
@@ -340,6 +355,18 @@ export pure rust_plan(
     plan += [stages.command(f"test-ssh-{harness}", ctx.target.triple, "cargo",
       ["cargo", "test", @profile_args, "-p", "oxish-client", "--test", harness], ctx.root, environment)]
   }
+  plan += [
+    stages.command("test-xshi-unit", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--lib"], ctx.root, environment),
+    stages.command("test-xshi-cli", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "cli"], ctx.root, environment),
+    stages.command("test-xshi-parity", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "parity", "--", "--test-threads=4"], ctx.root, environment),
+    stages.command("test-xshi-preparation", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, "-p", "xshi", "--test", "stdlib_preparation"], ctx.root, environment),
+    stages.command("test-libraries", ctx.target.triple, "cargo",
+      ["cargo", "test", @profile_args, @library_selection(), "--tests"], ctx.root, environment),
+  ]
   if privileged {
     plan += [
       stages.command("test-linux-priv-core_compat_extra", ctx.target.triple, "cargo",

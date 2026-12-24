@@ -723,6 +723,12 @@ docs.build_release(ctx)?
       f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
+  for unit in ["test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", "test-libraries"] {
+    expected_stdout += [
+      f"[{unit}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+      f"[{unit} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
+    ]
+  }
   test.expect(
     ctx,
     script,
@@ -780,6 +786,18 @@ docs.build_release(ctx)?
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p oxish-client {selection} preload=",
     ]
   }
+  for selection in ["--lib", "--test cli", "--test parity", "--test stdlib_preparation"] {
+    let arguments = if selection == "--test parity" { "-- --test-threads=4 " } else { "" }
+    expected_log += [
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi {selection} --no-run {preloaded}",
+      f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi {selection} {arguments}preload=",
+    ]
+  }
+  let libraries = [f"-p {name}" for name in test_workflows.library_crates].join(" ")
+  expected_log += [
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl {libraries} --tests --no-run {preloaded}",
+    f"test --locked --profile verification --target x86_64-unknown-linux-musl {libraries} --tests preload=",
+  ]
   assert log.read_lines()? == expected_log
 
   # An override replaces repository defaults, so retain static musl linking and
