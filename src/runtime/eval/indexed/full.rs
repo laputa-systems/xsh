@@ -490,7 +490,7 @@ impl FullCheckedExprType {
         if self.function_ref().is_some() {
             return Err(IrVerifyError::new("result constructor fact carries a function reference"));
         }
-        verify_schemes::ensure_substitution_type(ty)?;
+        verify_schemes::ensure_closed_type(ty)?;
         Ok(true)
     }
 }
@@ -3054,6 +3054,12 @@ impl FullProgram {
         &self, target: usize, invocation: &PreparedInvocationBindings,
     ) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
         verify_schemes::invocation_callable_type(&self.store, target, &invocation.substitution)
+    }
+
+    pub(in crate::runtime::eval) fn invocation_ground_type(
+        &self, target: usize, invocation: &PreparedInvocationBindings,
+    ) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
+        verify_schemes::invocation_ground_type(&self.store, target, &invocation.substitution)
     }
 
     pub(in crate::runtime::eval) fn invocation_parameter_types(
@@ -13947,8 +13953,8 @@ impl<'a> FullDecoder<'a> {
             }
             schema::ExprView::MatchExpr { value, arms, .. } => self
                 .checked_match_result_matches_type(value.raw(), arms, expected),
-            schema::ExprView::Loop { body, .. } => {
-                if self.visit_checked_loop_values(instruction, body, |value| self.checked_expression_matches_type(value, expected))? {
+            schema::ExprView::Loop { .. } => {
+                if self.visit_checked_loop_values(instruction, expected, |value| self.checked_expression_matches_type(value, expected))? {
                     Ok(())
                 } else { Err(IrVerifyError::new("checked callable loop has no value-producing break")) }
             }
@@ -15187,6 +15193,9 @@ impl<'a> FullDecoder<'a> {
                 };
                 self.checked_method_return_type(&receiver_type, name, &args)
             }
+            schema::ExprView::Slice { base, .. } => {
+                Ok(self.derive_checked_expression_type(base.raw() as usize)?.and_then(|base| Self::checked_slice_type(base).ok()))
+            }
             schema::ExprView::ModuleCall { op, call_plan, args, .. } => {
                 let arguments = args.map(|argument| argument.map(|value| value.map(|value| value.raw() as usize))).collect::<Result<Vec<_>, _>>()?;
                 Self::checked_module_call_return_type(op, call_plan.map(AsRef::as_ref), &arguments,
@@ -15387,7 +15396,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::ListComp { .. }
             | schema::ExprView::MapComp { .. }
             | schema::ExprView::Field { .. }
-            | schema::ExprView::Slice { .. }
             | schema::ExprView::StrByteLen { .. }
             | schema::ExprView::StrByteAt { .. }
             | schema::ExprView::StrPredicate { .. }
@@ -15420,23 +15428,14 @@ impl<'a> FullDecoder<'a> {
     fn visit_checked_loop_values(
         &self,
         instruction: usize,
-        mut body: decode::ListView<'_, BuildStmtId>,
+        expected: &Type,
         mut visit: impl FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
-        if self.producer_demand == crate::runtime::eval::ProducerDemand::Needed {
-            let analysis = self.return_analysis()?;
-            let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction));
-            for &value in values.into_iter().flatten() { visit(value)?; }
-            return Ok(values.is_some_and(|values| !values.is_empty()));
-        }
-        let mut found = false;
-        for statement in &mut body {
-            if let schema::StmtView::BreakValue { value } = self.statement_view(statement?.raw() as usize)? {
-                found = true;
-                visit(value.raw() as usize)?;
-            }
-        }
-        Ok(found)
+        let analysis = self.return_analysis()?;
+        analysis.verify_loop_unit_exit(instruction, expected)?;
+        let values = analysis.loop_values.get(&instruction);
+        for &value in values.into_iter().flatten() { visit(value)?; }
+        Ok(values.is_some_and(|values| !values.is_empty()))
     }
 
     fn checked_branch_value_instruction(&self, instruction: usize) -> Result<Option<usize>, IrVerifyError> {
@@ -16413,8 +16412,8 @@ impl<'a> FullDecoder<'a> {
                     }
                 }
             }
-            schema::ExprView::Loop { body, .. } => {
-                if !self.visit_checked_loop_values(instruction, body, |value| require_child(value, &ty))? {
+            schema::ExprView::Loop { .. } => {
+                if !self.visit_checked_loop_values(instruction, &ty, |value| require_child(value, &ty))? {
                     return Err(IrVerifyError::new("checked loop fact has no value-producing break"));
                 }
             }
@@ -20344,8 +20343,8 @@ enum ReturnAnalysisSource {
 struct IndexedReturnAnalysis {
     uncaught_try_roots: rustc_hash::FxHashSet<usize>,
     loop_transfers: FxHashMap<usize, u8>,
-    loop_values: Option<FxHashMap<usize, Vec<usize>>>,
-    loop_unit_exits: Option<rustc_hash::FxHashSet<usize>>,
+    loop_values: FxHashMap<usize, Vec<usize>>,
+    loop_unit_exits: rustc_hash::FxHashSet<usize>,
     #[cfg(test)]
     node_visits: usize,
     #[cfg(test)]
@@ -20361,8 +20360,20 @@ impl IndexedReturnAnalysis {
         size_of::<Self>() + 2 * size_of::<usize>()
             + self.uncaught_try_roots.capacity() * size_of::<usize>()
             + self.loop_transfers.capacity() * size_of::<(usize, u8)>()
-            + self.loop_values.as_ref().map_or(0, |values| values.capacity() * size_of::<(usize, Vec<usize>)>() + values.values().map(|values| values.capacity() * size_of::<usize>()).sum::<usize>())
-            + self.loop_unit_exits.as_ref().map_or(0, |exits| exits.capacity() * size_of::<usize>())
+            + self.loop_values.capacity() * size_of::<(usize, Vec<usize>)>()
+            + self.loop_values.values().map(|values| values.capacity() * size_of::<usize>()).sum::<usize>()
+            + self.loop_unit_exits.capacity() * size_of::<usize>()
+    }
+
+    fn loop_exit_count(&self) -> usize {
+        self.loop_values.len() + self.loop_values.values().map(Vec::len).sum::<usize>() + self.loop_unit_exits.len()
+    }
+
+    fn verify_loop_unit_exit(&self, instruction: usize, expected: &Type) -> Result<(), IrVerifyError> {
+        if self.loop_unit_exits.contains(&instruction) && !Type::Unit.matches_expected(expected) {
+            return Err(IrVerifyError::new("ground value loop has a bare exit incompatible with its result"));
+        }
+        Ok(())
     }
 
     fn build(decoder: &FullDecoder<'_>) -> Result<Self, IrVerifyError> {
@@ -20402,11 +20413,6 @@ impl IndexedReturnAnalysis {
         Self::build_full(decoder)
     }
 
-    fn collects_loop_values(decoder: &FullDecoder<'_>) -> bool {
-        decoder.producer_demand == crate::runtime::eval::ProducerDemand::Needed
-            || IrFunctionId::from_raw(decoder.owner).and_then(|owner| decoder.store.functions.get(owner.index())).is_some_and(|function| matches!(function.contract, FullCallableContract::Scheme(_)))
-    }
-
     fn without_try_or_loop(decoder: &FullDecoder<'_>, tags: &[FullTag]) -> Result<Self, IrVerifyError> {
         let start = decoder.instruction_range.start;
         let mut callback_roots = rustc_hash::FxHashSet::default();
@@ -20425,12 +20431,11 @@ impl IndexedReturnAnalysis {
                 #[cfg(not(test))] let _ = visits;
             }
         }
-        let collect_values = Self::collects_loop_values(decoder);
         Ok(Self {
             uncaught_try_roots: rustc_hash::FxHashSet::default(),
             loop_transfers: FxHashMap::default(),
-            loop_values: collect_values.then(FxHashMap::default),
-            loop_unit_exits: collect_values.then(rustc_hash::FxHashSet::default),
+            loop_values: FxHashMap::default(),
+            loop_unit_exits: rustc_hash::FxHashSet::default(),
             #[cfg(test)]
             node_visits: 0,
             #[cfg(test)]
@@ -20609,9 +20614,8 @@ impl IndexedReturnAnalysis {
         }
 
         let mut loop_transfers = FxHashMap::default();
-        let collect_values = Self::collects_loop_values(decoder);
-        let mut loop_values = collect_values.then(FxHashMap::<usize, Vec<usize>>::default);
-        let mut loop_unit_exits = collect_values.then(rustc_hash::FxHashSet::default);
+        let mut loop_values = FxHashMap::<usize, Vec<usize>>::default();
+        let mut loop_unit_exits = rustc_hash::FxHashSet::default();
         let mut reached = vec![false; node_count];
         let mut flow_stack = roots
             .into_iter()
@@ -20637,13 +20641,11 @@ impl IndexedReturnAnalysis {
                         RETURN_ANALYSIS_BREAK;
                     if tag == FullTag::StmtBreak
                         && decoder.store.tags[loop_instruction] == FullTag::ExprLoop
-                        && let Some(exits) = &mut loop_unit_exits
-                    { exits.insert(loop_instruction); }
-                    if let Some(values) = &mut loop_values
-                        && decoder.store.tags[loop_instruction] == FullTag::ExprLoop
+                    { loop_unit_exits.insert(loop_instruction); }
+                    if decoder.store.tags[loop_instruction] == FullTag::ExprLoop
                         && let schema::StmtView::BreakValue { value } = decoder.statement_view(instruction)?
                     {
-                        values.entry(loop_instruction).or_default().push(value.raw() as usize);
+                        loop_values.entry(loop_instruction).or_default().push(value.raw() as usize);
                     }
                 }
             } else if tag == FullTag::StmtContinue {

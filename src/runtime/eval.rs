@@ -1342,7 +1342,7 @@ impl ProducerDemand {
     ) -> impl Iterator<Item = Span> + 'a {
         declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
             if !matches!(ty, Type::Result(_, _)) || ty.contains_typed_callable()
-                || ty.contains_inference() || ty.contains_recovery() || ty.contains_any()
+                || ty.contains_inference() || ty.contains_recovery()
             {
                 return None;
             }

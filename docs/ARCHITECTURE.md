@@ -1592,7 +1592,9 @@ exported function's signature from the verified program, and each callable
 `export let` from the value it evaluates to and that value's verified signature.
 A hit whose interface does not bind runs the checker. It is a miss unless each exported
 function's checked signature equals the verified one, or the function is
-generic; the verified program checks each generic instance when it is bound.
+generic; the verified program checks each generic instance when it is bound. It
+is also a miss when the image lacks an exported function of its source, generic
+or not.
 A bound hit derives each ground function's checked contract and
 each exported qualified scheme from the verified signature and schemas and the
 parsed definition, through the checker's own declaration and generalization

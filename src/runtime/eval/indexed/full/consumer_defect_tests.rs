@@ -524,7 +524,7 @@ const DYNAMIC_SUCCESS_BRANCHES: &str = "proc rows(fail: Bool) -> Result[List[Any
 assert rows(false) is Ok(_)\n";
 
 #[test]
-fn uncontracted_success_constructor_is_proved_by_its_payload() {
+fn dynamic_success_constructor_is_proved_by_its_payload() {
     for (name, source) in [
         ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
         ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
@@ -541,6 +541,27 @@ fn uncontracted_success_constructor_is_proved_by_its_payload() {
             "ground producer value disagrees with its checked contract",
             "{name}",
         );
+    }
+}
+
+#[test]
+fn dynamic_success_constructor_carries_its_checked_type() {
+    for (name, source) in [
+        ("dynamic-success-payload.xsh", DYNAMIC_SUCCESS_PAYLOAD),
+        ("dynamic-success-branches.xsh", DYNAMIC_SUCCESS_BRANCHES),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap();
+        let _symbols = program.symbol_owner().enter();
+        let range = program.store.function_instruction_range(function_index(&program, "rows")).unwrap();
+        let constructor = |fact: &FullCheckedExprType| {
+            fact.is_contract() && range.contains(&(fact.instruction as usize)) && program.store.tags[fact.instruction as usize] == FullTag::ExprOk
+        };
+        let constructors = range.clone().filter(|&instruction| program.store.tags[instruction] == FullTag::ExprOk).count();
+        assert_eq!(program.store.checked_expr_types.iter().filter(|fact| constructor(fact)).count(), constructors, "{name}");
+        let mut forged = program.clone();
+        forged.store.checked_expr_types.retain(|fact| !constructor(fact));
+        assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{name}");
     }
 }
 
@@ -992,4 +1013,18 @@ fn null_fallback_is_optional_in_the_verified_contract() {
     let owner = function_index(&program, "port");
     let forged = reissued(&program, owner, |callable| *callable.return_ty = Type::Int);
     assert!(FullVerifier::verify(&forged).is_err());
+}
+
+#[test]
+fn a_value_loop_has_no_bare_exit() {
+    let program = checked_program(
+        "value-loop-exit.xsh",
+        "pure search(limit: Int) -> Int { let found: Int = loop { if limit > 3 { continue }; break 7 }; found }\n\
+         assert search(1) == 7\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "search");
+    let mut forged = program.clone();
+    forged.store.tags[instruction_with_tag(&program, owner, FullTag::StmtContinue, 0)] = FullTag::StmtBreak;
+    assert_eq!(refusal(&forged), "ground value loop has a bare exit incompatible with its result");
 }

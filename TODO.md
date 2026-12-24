@@ -110,16 +110,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
-
-- **Area:** Compiler, indexed program verifier
-- **Where:** `verify_uint_index_return_contract` in `src/runtime/eval/indexed/full/verify_effects.rs`
-- **Problem:** On e48e6c54, `error E = Bad` with `pure f(record: Str) -> Result[Str, E] { let mode = record[..1].split(" ")[0]; Ok(mode) }` fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground UInt index receiver has no checked type`, reported at line 1. The verifier derives no type for a method call whose receiver is a slice and refuses it, although only a map with UInt keys matters to this rule. The same body checks when the function returns `Result[Str]`, without the slice, or with the `split` result bound to a name first.
-- **Recommendation:** Derive the type of a method call on a slice in `derive_checked_expression_type`, or accept a receiver that cannot be a map. Add the reproduction as a conformance test.
-- **Acceptance:** The reproduction checks and runs.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling
@@ -173,15 +163,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
 - **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
 - **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
-### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
-
-- **Area:** Runtime, lowering, IR verifier
-- **Where:** `records_contract` in `src/runtime/eval/lower.rs` (skips any constructor with `ty.contains_any()` because `authenticates_result_constructor` refuses `Any` in that record); `derived_only_from_uncontracted_success` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** For `proc f() -> Result[List[Any]] { Ok([7]) }` the lowering stores no checked type for the `Ok`, so the verifier derives one from the payload alone and used to refuse the program (CI run 47650124606, the fuzz soundness test). Lane 80 (`bf383e998`) makes the verifier accept a value whose every branch tail is an `Ok` with no checked type, relying on each payload being checked against the declared success type on its own. That helper must walk the same block tails and branch arms as the code that derives the type (`derive_checked_block_tail_expression`, `checked_branch_value_instruction`); if one walk changes, the other must.
-- **Recommendation:** Record a separate contextual type for such constructors that the verifier checks with `ensure_closed_type`, then delete the fallback helper. Keep lane 80's forged-store tests in `consumer_defect_tests.rs` passing.
-- **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
 ### XSH-303 · P3 · Typed-callable containment ignores modules inside records and optionals
@@ -242,8 +223,8 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Modules, prepared cache, trust boundary
 - **Where:** decoded unit acceptance in `Units::finish` with `Origin::Image` (`src/runtime/eval/lowered_run/units.rs`) and `derived_ground_contract` in `src/runtime/eval/lowered_run.rs`
-- **Problem:** A decoded unit is held to its source for the contract of each offered export and for the identities of the schemas it owns. Three kinds of content are not compared: enum wire texts, parameter and record defaults and function bodies of a unit; an exported generic function that is missing from the image, and the checked contract of an `export let` alias (both fail later, at `.require` or at the call, instead of missing and rebuilding); and, from review and not reproduced, the schema content identities of a main program image, which appear to be compared only with the same image. Only the owner of the 0700 cache directory can write such an image.
-- **Recommendation:** Reuse a verified fact only where what it was verified against is identical: derive and compare this content from the digest-pinned source on decode, or key reuse on a digest of the lowered content that a decode recomputes. Measure the warm cost. Add a forged-store test for a default, a wire text, a body, a missing generic export and an alias contract.
+- **Problem:** A decoded unit is held to its source for the contract of each offered export and for the identities of the schemas it owns. An image that lacks an exported function of its source, generic or not, is a miss. Three kinds of content are not compared: enum wire texts, parameter and record defaults and function bodies of a unit; the checked contract of an `export let` alias (it fails later, at `.require` or at the call, instead of missing and rebuilding); and, from review and not reproduced, the schema content identities of a main program image, which appear to be compared only with the same image. Only the owner of the 0700 cache directory can write such an image, and `docs/ARCHITECTURE.md` states that such a writer can already make a different valid program run. Comparing a body needs the source lowered again, which is the work the cache avoids, and a digest stored in the image can be forged with it; an image that is wrong through an encoder defect would go unnoticed all the same.
+- **Recommendation:** Reuse a verified fact only where what it was verified against is identical: derive and compare this content from the digest-pinned source on decode, or key reuse on a digest of the lowered content that a decode recomputes. Measure the warm cost. Add a forged-store test for a default, a wire text, a body and an alias contract.
 - **Fix with:** none
 - **Effort:** M
 
@@ -324,26 +305,17 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker, verifier
 - **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers now convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker still accepts and the loader refuses: a conversion inside a function with an unannotated parameter (`checked expression type row is neither callable, a structured error, nor a With error source`), an argument or result of a generalized function, a copied binding (`let g = wg`, then `let m: C = g`), a branch that joins `wg` with a value of type `C`, an `exact module` contract outside a `let` or an argument, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80`.
+- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): `let m: C = wg` in, or `g(1, wg)` to, a function with an unannotated parameter (`generic expression is outside the supported parameter projection path`); `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`); a copied binding, `let g = wg`, then `let m: C = g`, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80` (both `ground producer value disagrees with its checked contract`); and an `exact module` contract as a return type (`value materialization has incomplete or inconsistent owned evidence`). A branch that joins `wg` with a value of type `C` now runs, in a `let` and in a return.
 - **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
-
-- **Area:** Runtime, verifier
-- **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both read only the values of `break value` and ignore `loop_unit_exits`. An indexed program whose loop has a reachable bare `break` beside `break value` is proven with the value type, although the bare exit yields Unit. The checker refuses such source, so only a forged or corrupt image reaches it. The generic proof in `verify_schemes/body.rs` already refuses the shape.
-- **Recommendation:** Refuse a ground loop whose bare exit is incompatible with its expected type, as `body.rs` does, and add a forged-image test. Found by review of the collected-list fix; read in the source, not run.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
 - **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. On 2026-12-24 the static route was found to fail without any widening: `let m: C = mixed` with `mix(payload: Str, r: A) -> Int` loads, then stops with `prepared callable has no complete runtime signature representation`, while `.require` runs it. `VerifiedCallableSignature::into_erased` in `verify_schemes.rs` rejects any prepared signature that carries a schema, and `module_node` in `materializations.rs` requires the plan's signature to equal the contract's, so both must change before the two routes can agree.
-- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Start with the unwidened static program: retain the export's schemas in the prepared signature. Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
+- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. Without widening the two routes agree (`test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes`). A widened static plan also needs `module_node` in `materializations.rs`, which requires the plan's signature to equal the contract's, to change with it.
+- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
 - **Fix with:** single-source-of-truth
 - **Effort:** M
 

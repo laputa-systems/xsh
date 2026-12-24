@@ -371,7 +371,10 @@ impl<'a> Units<'a> {
             let definition = self.program.arena.function_def(definition);
             let function = QualifiedName::new(module.name, definition.name);
             let key = LoweredFunctionKey::Qualified(function);
-            let Some(index) = program.function_view(key, kind).ok().flatten().map(|view| view.index()) else { continue };
+            let Some(index) = program.function_view(key, kind).ok().flatten().map(|view| view.index()) else {
+                held = false;
+                continue;
+            };
             if !program.function_is_ground(index) { continue; }
             let Some((parameters, result)) = program.verified_ground_schemas(key, kind) else { continue };
             let Some(sig) = program.verified_callable_type(key, kind).filter(|sig| link_plain_contract(kind, sig) && sig.params.len() == parameters.len()) else { continue };

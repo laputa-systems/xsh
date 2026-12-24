@@ -604,3 +604,20 @@ let items: List[Other] = [wg]
 """, status: 2, env:, stderr: ["[check.type-mismatch]"])?
   assert wrong.stdout == "", wrong.stdout
 }
+
+test test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx, name: "static-generic-schema")?
+  let mixed = fp"{root}/mixed.xsh"
+  mixed.write("""##! Mixed.
+## A record.
+export type A = {a: Int}
+## Mix.
+export pure mix(payload, r: A) -> Int { let _ = payload; r.a }
+""")
+  let env = {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"}
+  let header = "use mixed\ntype A = {a: Int}\ntype C = module { export pure mix(payload: Str, r: A) -> Int }\n"
+  for bind in ["let m: C = mixed", "let m = module.load(Path(args[0]))?.require(C)?"] {
+    let result = test.expect(ctx, header + bind + "\nprint (m.mix(\"note\", {a: 3}))\n", status: 0, env:, args: [f"{mixed}"])?
+    assert result.stdout == "3\n", f"{bind}: {result.stdout}"
+  }
+}
