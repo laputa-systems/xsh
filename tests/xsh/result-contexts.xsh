@@ -288,25 +288,22 @@ test test_inferred_stream_failure_respects_the_actual_result_error { |ctx|
     "let result = count_head(bad_input())\n",
     "let result = count_zip(bad_input())\n",
     "let wrapped: Result[Stream[Int]] = Ok(bad_input())\nlet result = count_head(wrapped)\n",
+    "let wrapped: Result[List[Int]] = Ok([1, 2])\nlet result = count_head(wrapped)\n",
+    "let result = count_head(steady_input())\n",
+    "let result = count_head(narrow_input())\n",
+    "let result = count_nested(narrow_input())\n",
   ] {
-    let output = test.expect(ctx, prelude + body + r"""
-match result {
-  Ok(count) => print $count
-  Err(Narrow.Late) => print "wrong error family"
-}
-""", status: 3, stderr: ["original input failure"])?
+    let output = test.expect(ctx, prelude + body, status: 2, stderr: ["check.type-mismatch", "fails only with Narrow"])?
     assert output.stdout == ""
-    assert "match did not match any arm" not in output.stderr, output.stderr
   }
 
   let accepted = test.expect(ctx, prelude + r"""
-let wrapped: Result[List[Int]] = Ok([1, 2])
+let wrapped: Result[List[Int], Narrow] = Ok([1, 2])
 assert count_head(wrapped)? == 2
 assert count_zip(wrapped)? == 1
-assert count_head(steady_input())? == 1
-assert count_head(narrow_input()) is Err(Narrow.Late)
+assert count_nested(wrapped) == Ok(Ok(2))
 assert count_broad(bad_input()) is Err(OtherInput.Unreadable)
-assert count_nested(narrow_input()) is Ok(Err(Narrow.Late))
+assert count_broad(steady_input()) == Ok(1)
 print "accepted"
 """, status: 0, stdout: ["accepted\n"])?
   assert accepted.stderr == "", accepted.stderr
@@ -317,7 +314,8 @@ test test_generic_callback_relay_keeps_the_declared_error_domain { |ctx|
 proc plain_bad() [error] -> Int { bad_input() |> count() }
 proc plain_narrow() [error] -> Int { narrow_input() |> count() }
 proc report_bad() -> Result[Int, Narrow] { Ok(plain_bad()) }
-proc report_pipeline() -> Result[Int, Narrow] { count_head(bad_input()) }
+proc count_plain(source) [error] -> Int { source |> count() }
+proc report_pipeline() -> Result[Int, Narrow] { Ok(count_plain(bad_input())) }
 proc report_narrow() -> Result[Int, Narrow] { Ok(plain_narrow()) }
 proc report_broad() -> Result[Int] { Ok(plain_bad()) }
 proc report_success() -> Result[Int, Narrow] { Ok(11) }

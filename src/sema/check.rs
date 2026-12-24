@@ -394,6 +394,9 @@ pub(crate) fn join_guarded_output(left: &Type, right: &Type) -> Option<Type> {
 mod inferred_variant;
 #[path = "check/local_inference.rs"]
 mod local_inference;
+pub(crate) use local_inference::seeds_empty_list;
+#[path = "check/script_lists.rs"]
+mod script_lists;
 #[path = "check/module_driver.rs"]
 mod module_driver;
 pub use module_driver::CheckSession;
@@ -2150,6 +2153,8 @@ pub struct Checker {
     return_inference_index: Option<Arc<infer_return::ReturnInferenceIndex>>,
     inferred_returns: Option<Vec<infer_return::InferredReturn>>,
     inferred_propagations: Vec<(Type, Span)>,
+    /// Pulls checked before the return type of their pure function is known.
+    inferred_pulls: Vec<(Type, crate::sema::schemes::IterationRequirement<Type>, Span)>,
     producer_propagations: BTreeMap<EffectDeclarationId, BTreeMap<Span, Vec<Type>>>,
     // A proc return probe records disagreeing completions instead of reporting them.
     return_conflicts: Option<Vec<(Type, Type, Span)>>,
@@ -2369,7 +2374,6 @@ impl Checker {
             self.report_stream_origin_boundary(owner.body);
             self.stream_origin_outputs = stream_origins::StreamOriginSummaries::new();
         }
-        self.report_script_empty_list_uses();
         assert!(self.pending_call_instantiations.is_empty());
         assert!(self.prepared_function_call_contracts.is_empty());
         let callable_effects = self.callable_effects();
@@ -2605,6 +2609,7 @@ impl Checker {
             return_inference_index: None,
             inferred_returns: None,
             inferred_propagations: Vec::new(),
+            inferred_pulls: Vec::new(),
             producer_propagations: BTreeMap::new(),
             return_conflicts: None,
             inference_reachable: true,
@@ -2725,6 +2730,7 @@ impl Checker {
         self.collect_type_imports_arena(program, statements.iter().copied());
         self.collect_definitions_arena(program, type_program, source, statements.iter().copied());
         self.infer_default_parameter_types(program, source, statements);
+        self.infer_script_lists(bundle, source, statements);
         self.infer_local_pure_returns(bundle, source, statements);
         self.infer_default_parameter_types(program, source, statements);
         // A signature CLI `main`, or a `proc main` that the last statement does
@@ -2797,6 +2803,7 @@ impl Checker {
         self.check_public_result_types(program, statements);
         self.exit_status_statement = None;
         self.resolve_checked_types();
+        self.report_untyped_lists(program, statements);
         let instances: Vec<_> = self.record_constructor_instances.iter().map(|(&span, fact)| (span, fact.clone())).collect();
         for (span, fact) in instances { self.publish_constructor_type_expressions(program, span, &fact); }
         let (entries, diagnostics) = crate::sema::cli_entry::validate_cli_entry(

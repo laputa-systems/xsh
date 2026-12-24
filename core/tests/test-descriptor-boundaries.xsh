@@ -17,10 +17,6 @@ proc descriptor_child(
 }
 
 test descriptor_exact_create_mode_leaves_existing_file_permissions_alone { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("child-only process umask requires Linux")
-    return
-  }
   let root = test.temp_dir(ctx, name: "descriptor-mode")?
   let existing = fp"{root}/existing"
   existing.write(b"prefix", mode: 0o660)

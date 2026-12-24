@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::ptr;
 
 use crate::keeper::{Control, Stop, as_identity, checked, conclude, json_string, reply};
-use crate::semaphores;
+use crate::{semaphores, sysv};
 
 const SHARED_MEMORY_SIZE: usize = 4096;
 
@@ -98,8 +98,8 @@ fn sysv_control(kind: Kind, id: i32, command: i32, status: *mut SysvStatus) -> i
     // and otherwise a live SysvStatus, which holds the largest status structure.
     unsafe {
         match kind {
-            Kind::SysvQueue => libc::msgctl(id, command, status.cast()),
-            Kind::SysvShmem => libc::shmctl(id, command, status.cast()),
+            Kind::SysvQueue => sysv::msgctl(id, command, status.cast()),
+            Kind::SysvShmem => sysv::shmctl(id, command, status.cast()),
             _ => libc::semctl(id, 0, command, status),
         }
     }
@@ -170,13 +170,10 @@ impl Keeper {
     ) -> Result<(), String> {
         let flags = libc::IPC_CREAT | mode as i32;
         let id = creator.run(|| {
-            // SAFETY: the three calls take only integers.
-            let id = unsafe {
-                match kind {
-                    Kind::SysvQueue => libc::msgget(libc::IPC_PRIVATE, flags),
-                    Kind::SysvShmem => libc::shmget(libc::IPC_PRIVATE, SHARED_MEMORY_SIZE, flags),
-                    _ => libc::semget(libc::IPC_PRIVATE, 2, flags),
-                }
+            let id = match kind {
+                Kind::SysvQueue => sysv::msgget(libc::IPC_PRIVATE, flags),
+                Kind::SysvShmem => sysv::shmget(libc::IPC_PRIVATE, SHARED_MEMORY_SIZE, flags),
+                _ => sysv::semget(libc::IPC_PRIVATE, 2, flags),
             };
             checked(id, "create System V object")
         })?;
@@ -442,7 +439,7 @@ impl Resource {
             Handle::Sysv { id } => {
                 if let Some(address) = self.attachment {
                     // SAFETY: shmat returned this address and nothing uses the memory again.
-                    checked(unsafe { libc::shmdt(address) }, "shmdt")?;
+                    checked(unsafe { sysv::shmdt(address) }, "shmdt")?;
                 }
                 sysv_control(self.kind, id, libc::IPC_RMID, ptr::null_mut())
             }
@@ -500,13 +497,13 @@ fn use_queue(id: i32) -> Result<(), String> {
     for text in [&b"xsh-ipc-first"[..], b"xsh-ipc-second"] {
         message.text[..text.len()].copy_from_slice(text);
         // SAFETY: the message is live and holds at least the given number of text bytes.
-        let sent = unsafe { libc::msgsnd(id, (&raw const message).cast(), text.len(), 0) };
+        let sent = unsafe { sysv::msgsnd(id, (&raw const message).cast(), text.len(), 0) };
         checked(sent, "msgsnd")?;
     }
     // SAFETY: the message is live and its text has room for the given size.
     let received =
-        unsafe { libc::msgrcv(id, (&raw mut message).cast(), message.text.len(), 0, 0) };
-    checked(received as i32, "msgrcv").map(drop)
+        unsafe { sysv::msgrcv(id, (&raw mut message).cast(), message.text.len(), 0, 0) };
+    checked(received, "msgrcv").map(drop)
 }
 
 /// Attaches, writes, detaches and attaches again, so the segment has attach
@@ -514,7 +511,7 @@ fn use_queue(id: i32) -> Result<(), String> {
 fn use_shared_memory(id: i32) -> Result<*mut c_void, String> {
     let attach = || {
         // SAFETY: a null address lets the kernel choose an unused range.
-        let address = unsafe { libc::shmat(id, ptr::null(), 0) };
+        let address = unsafe { sysv::shmat(id, ptr::null(), 0) };
         if address.addr() == usize::MAX {
             return Err(format!("shmat: {}", io::Error::last_os_error()));
         }
@@ -525,7 +522,7 @@ fn use_shared_memory(id: i32) -> Result<*mut c_void, String> {
     // and nothing keeps the address after shmdt.
     unsafe {
         address.cast::<u8>().write(1);
-        checked(libc::shmdt(address), "shmdt")?;
+        checked(sysv::shmdt(address), "shmdt")?;
     }
     attach()
 }

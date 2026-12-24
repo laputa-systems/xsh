@@ -2368,7 +2368,6 @@ enum PropagationBoundary {
     },
     CaptureRelationship { instruction: usize, request: usize },
     StreamProducer(IrFunctionId),
-    PipelineTransport { owner: u32, instruction: usize },
     ProcApplication { owner: IrFunctionId, errors: Arc<[SchemeType]> },
     /// A pure function whose return is not a `Result`: a propagated failure
     /// leaves it the way a proc declared `-> T` fails.
@@ -2528,7 +2527,7 @@ fn body_propagated_error_matches_owner(store: &FullStore, scope: Option<&SchemeS
             }
             true
         }
-        PropagationBoundary::CaptureRelationship { .. } | PropagationBoundary::PipelineTransport { .. } => true,
+        PropagationBoundary::CaptureRelationship { .. } => true,
         PropagationBoundary::StreamProducer(owner) => {
             if !store.function_metadata.get(owner.index()).is_some_and(|metadata| metadata.callable_kind == crate::sema::types::CallableKind::Stream) {
                 return Err(IrVerifyError::new("stream propagation boundary has no actual producer owner"));
@@ -4305,13 +4304,12 @@ fn iteration_contract(
             if matches!(ok.as_ref(), SchemeType::Result(_, _) | SchemeType::Ground(Type::Result(_, _))) { return Err(IrVerifyError::new("iteration source has a nested Result")); }
             let inner = iteration_contract(store, ok, scope, budget)?;
             if inner.source_kind == IterationSourceKind::DirectOrResult && !matches!(inner.policy, IterationPolicy::IterableInfallible | IterationPolicy::PipelineInfallible) { return Err(IrVerifyError::new("iteration source permits a nested Result")); }
-            if matches!(inner.policy, IterationPolicy::PipelineTransport) { return Ok(IterationRequirement { item: inner.item, policy: IterationPolicy::PipelineTransport, source_kind: IterationSourceKind::DirectOrResult }); }
             budget.charge_scheme_clone(error)?;
             let mut bound = (**error).clone();
             if let Some(latent) = inner.policy.error()
                 && !body_type_matches(latent, error, budget)? {
                 if body_type_matches(error, latent, budget)? { budget.charge_scheme_clone(latent)?; bound = latent.clone(); }
-                else { return Ok(IterationRequirement { item: inner.item, policy: IterationPolicy::PipelineTransport, source_kind: IterationSourceKind::DirectOrResult }); }
+                else { return Err(IrVerifyError::new("iteration source and its stream fail with unrelated errors")); }
             }
             let policy = if inner.policy.is_pipeline() { IterationPolicy::PipelinePropagates(bound) } else { IterationPolicy::IterablePropagates(bound) };
             return Ok(IterationRequirement { item: inner.item, policy, source_kind: IterationSourceKind::DirectOrResult });
@@ -4326,11 +4324,11 @@ fn iteration_contract(
             };
             let pipeline = matches!(direct, Type::List(_) | Type::Set(_) | Type::Stream(_));
             let bound = if matches!(direct, Type::Stream(_)) {
-                if error.is_some_and(|error| !error.matches_expected(&Type::Error)) { None } else { Some(Type::Error) }
+                if error.is_some_and(|error| !error.matches_expected(&Type::Error)) { return Err(IrVerifyError::new("iteration source and its stream fail with unrelated errors")); }
+                Some(Type::Error)
             } else { error.cloned() };
             let policy = match (pipeline, bound) {
                 (true, Some(error)) => IterationPolicy::PipelinePropagates(SchemeType::Ground(error)),
-                (true, None) if matches!(direct, Type::Stream(_)) => IterationPolicy::PipelineTransport,
                 (true, None) => IterationPolicy::PipelineInfallible,
                 (false, Some(error)) => IterationPolicy::IterablePropagates(SchemeType::Ground(error)),
                 (false, None) => IterationPolicy::IterableInfallible,
@@ -4347,7 +4345,6 @@ fn iteration_contract_matches(actual: &crate::sema::schemes::IterationRequiremen
     if expected.policy.is_pipeline() && !actual.policy.is_pipeline() || !body_type_matches(&actual.item, &expected.item, budget)? { return Ok(false); }
     if expected.source_kind == IterationSourceKind::Direct && actual.source_kind == IterationSourceKind::DirectOrResult && !matches!(actual.policy, IterationPolicy::IterableInfallible | IterationPolicy::PipelineInfallible) { return Ok(false); }
     match (&actual.policy, &expected.policy) {
-        (_, IterationPolicy::PipelineTransport) => Ok(true),
         (IterationPolicy::IterableInfallible | IterationPolicy::PipelineInfallible, _) => Ok(true),
         (actual, expected) => match (actual.error(), expected.error()) {
             (Some(actual), Some(expected)) => body_type_matches(actual, expected, budget),
@@ -5027,8 +5024,7 @@ fn extend_symbolic_iteration_evidence(
                 let expected = decode_scheme_type(store, callee, *expected, budget, 0)?;
                 verify_symbolic_argument_evidence(&expected, actual, callee, substitution, SymbolicEvidenceSource::Iteration, &mut derived, budget, 0)?;
             }
-            (_, None) if !matches!(actual.policy, crate::sema::schemes::IterationPolicy::PipelineTransport) => {},
-            _ if matches!(iteration.policy, crate::sema::schemes::IterationPolicy::PipelineTransport) => {},
+            (_, None) => {},
             _ => return Err(IrVerifyError::new("generic call does not retain its iteration failure domain")),
         }
         for binder in derived {

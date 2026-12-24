@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 633
+Next: 636
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -20,33 +20,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** reference-parity
 - **Effort:** M
 
-### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
-
-- **Area:** Formal
-- **Where:** `formal/scripts/fresh.xsh:5-7` (`WALL_LIMIT_MS`, `PARANOID_WALL_LIMIT_MS = 1620000`), run log from the EFF-LATTICE integration on 2026-11-21
-- **Problem:** After a clean build (298 jobs), the bundled lean4lean paranoid check of all 35,093 project declarations ran past its 1,620-second cap on one 4-CPU Lean slot and was terminated. Several decode certificates take 1-4.5 s each in lean4lean (`actual_scoped_facts_are_checked` 4.0 s, `scoped_fixture_accepted` 4.6 s). The plan requires every production proof root to pass a separate fresh kernel recheck, and G10 runs it over the whole root import, so the fixed gate cannot pass as the project grows. An exceeded cap is inconclusive evidence, not a pass.
-- **Recommendation:** Recheck each closed root's import closure (`leanchecker --fresh <module>`) as the per-closure gate. Size the whole-project paranoid run from a measured baseline: give it its own budget within the plan's 45-minute clean-room cap, or run the paranoid kernel with more threads in a dedicated slot. Record the measured time per run, and treat certificate-heavy modules as the first optimization target.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-381 · P2 · Hold inferred pipeline inputs and inferred .collect() receivers to the stream pull rule
-
-- **Area:** sema
-- **Where:** src/sema/check/stream.rs check_pipeline_input_type (IterationPolicy::PipelineTransport); src/sema/check/method.rs Stream collect dispatch; src/sema/schemes.rs IterationPolicy; compact FullIterationPolicy and its verifier
-- **Problem:** An inferred (generic) pipeline input keeps PipelineTransport, which imposes no error bound, and .collect() on an inferred receiver and a flat-map callback whose inferred result becomes a Stream are not checked. A generic Result[T, Narrow] function that drains a fallible stream can still return an Err that is not Narrow. Using the context policy refuses tests/fixtures/runtime/generic-pipeline-{shapes,table,aggregates}.xsh, which rely on transport for Result sources and infallible streams. Review reproduction (2026-12-12): `proc g(xs) -> Result[Int, Narrow] { Ok(xs |> count()) }` called as `g(numbers())` with a fallible `numbers()` passes the checker and the run fails with `match did not match any arm` when the caller matches `Err(Narrow.Bad)`; `zip(xs)` with an inferred `xs` is the same. The nearest existing policy, PipelinePropagates(E), would also force a Result source's own error to fit E and refuse `g(r)` for `r: Result[List[Int], Error]`; the policy is generalized into scheme contracts, encoded as a u8 in the indexed program, and re-derived by the verifier (iteration_contract in verify_schemes.rs, PipelineTransport refusals in verify_schemes/body.rs), so the change spans checker constraints, contract comparison, rendering, encoding and verifier. The bound sits on the stream type, which does not say whether its producer can fail, so an inferred input would lose the cannot-fail exemption (the for-loop path already refuses `g(steady())`).
-- **Recommendation:** Add an iteration policy that holds a pull only where the boundary returns it as a value (matching check_stream_pull_failure), carry it through FullIterationPolicy and the verifier, and apply it to inferred pipeline inputs and inferred collect receivers.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-461 · P2 · A redirect to an idle FIFO cannot be interrupted on macOS or in `xshi`
-
-- **Area:** Runtime, process launch and signals
-- **Where:** `open_redirection` in `src/runtime/process.rs` (the `not(target_os = "linux")` one); `InteractiveNoCancellation` in `crates/xshi/src/interactive/app.rs`
-- **Problem:** The parent opens redirect targets before it starts the child. On Linux every launch (`run`, captures, streams, pipelines, `spawn`, `process.run`, `process.spawn`, `time.measure`, `unix.exec`) now waits for the other end of a FIFO in a way that a `within` deadline, a signal, `cancel` or a failed sibling ends. Two cases remain, both known from the source and not reproduced. On macOS the open is still a plain blocking one, so `run cat < $fifo` with no writer stays until it is killed. In `xshi`, on every platform, the launch policy never cancels and `xshi` records `SIGINT` itself, so Ctrl-C does not end the wait.
-- **Recommendation:** On macOS, wait for a reader with the same `O_NONBLOCK` retry, which is portable. The wait for a writer needs its own probe, because `tee` is Linux only; it must not consume input and must tell a writer that came and left from none yet. Remove the platform skip from the `test_fifo_redirect_*` tests in `tests/xsh/stdlib/process.xsh` and qualify natively. In `xshi`, implement `launch_canceled` from its own signal record. Preserve blocking, append and cancellation semantics.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
@@ -55,15 +28,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-513 · P2 · macOS inherited-descriptor identity check races with closes outside `unix.close_fd`
-
-- **Area:** Runtime processes, macOS
-- **Where:** `src/inherited_descriptors.rs` (`Registry`, `Snapshot`, `forget_and_close`), `src/modules/unix/tty.rs` (`close_fd`), descriptor-owning stdlib handles
-- **Problem:** Registry entries now record the descriptor's fstat identity (device, inode, file type, generation) at mark and capture time, and spawn forgets entries whose number is closed, CLOEXEC, or has a different identity before adding `addinherit_np`; `unix.close_fd` and spawn hold the registry lock across remove/close and validation/`posix_spawn`. A close or replacement performed by a path that does not take the registry lock (for example an owning `File` or stream value dropped on another thread) can still close and reuse a registered number between snapshot validation and `posix_spawn`, and a non-CLOEXEC descriptor with the same fstat identity (such as a reopened file) passes the check. Without intercepting every descriptor close, that window remains.
-- **Recommendation:** Coordinate owner closes with the registry: descriptor-owning stdlib values whose number is registered must close under the registry lock, and the identity check stays. Do not keep a registry-owned duplicate. Branch `fix/xsh-513-inherit-ownership` at `3d97a5341` tried that and was parked after review: a dropped pipe writer stays open until the next spawn, so a reader never sees EOF; registration can pin one description and dup2 another; and the private duplicate numbers are reachable through `unix.duplicate_fd`, explicit redirection and route-witness markers. Its regression test (`owner_drop_after_validation_cannot_redirect_inheritance`, which fails on master) is reusable. Retry when owner closes can be routed through the registry.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** M
 
 ### XSH-558 · P2 · Calls whose bodies need the scheduler and record constructions cost 5 to 15 times a scalar call
 
@@ -79,28 +43,10 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Build tooling
 - **Where:** product observation in dev/gates.xsh (`ExecutionError.ProductUnavailable`); kache cargo-gc collection, which runs after each gate cargo step (`Collected N stale units ... in target/aarch64-apple-darwin/debug`)
-- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. A Linux fixture verifies that both cases stay current after simulated eviction and that changed evidence is still stale. It did not exercise Kache on macOS.
-- **Recommendation:** Qualify macOS arm64 with normal Kache collection enabled. Run two Rust harness cases in one gate (for example, test-core-unit and test-ambient-fs-policy), verify that the later Cargo step evicts the first original executable, and confirm both cases show current in that scope's `--status`. A run without an observed eviction does not qualify the original incident.
+- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. Qualified on macOS arm64 with Kache collection on (2026-12-24, `kache/shims` first on `PATH`; without the shim no collection runs). After more than eight later generations Kache removed both original executables (`Collected 198 stale units, 872.7MiB`). `test-ambient-fs-policy` stayed current. `test-core-unit` stayed current through every collection that left its executable, but became `stale (product changed: ...)`: a later case that uses the same `xsh` library harness (between `test-registry` and `test-signatures`) relinked it at the original path, and the new file is 233,556,224 bytes where the executed one is 233,532,720, with the same sources. So cases that share a harness can still go stale in one large run.
+- **Decision (2026-12-24):** `evidence_state` keeps refusing a harness that was relinked at the original path. Accepting it on the source digest alone would hide a change that the digest does not cover, such as a toolchain or a flag.
+- **Recommendation:** Find why the relink differs and make the harness reproducible; that needs no change to the rule. To reproduce, pass `test-core-unit`, run cases that build more than eight new harnesses until its executable is gone, run `test-signatures`, then ask for `--status`.
 - **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-235 · P3 · Model which store an unchecked payload read indexes
-
-- **Area:** Formal model, indexed IR, safety
-- **Where:** `DecodeContext::for_payload` in `src/runtime/eval/indexed/full/decode.rs`; the raw-id functions `instruction_id`, `pattern` and `block_id` beside it
-- **Problem:** Verified string and span fields are read without bounds checks. Every such read now indexes the payload's own store, and takes its proof flag from that payload, so a payload from another store can no longer index the wrong one. No model states this rule, and no test ties the code to it.
-- **Recommendation:** State in a focused Lean model that an unchecked read decoding a payload indexes that payload's store, and that the proof flag comes only from a verified store. Add a production-correspondence test of that boundary, including the raw-id functions. Broad Lean expansion stays paused.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
-
-- **Area:** Runtime, liveness
-- **Where:** `linear_search` in `third_party/regex-lite/src/pikevm.rs`; the regex methods in `src/modules/regex.rs`
-- **Problem:** The matcher runs to its end whatever the deadline says. It reads about 24 MB/s (`Regex.find` over 92 MB took 3.8 s, `Regex.replace` 3.2 s, both past a 5 ms deadline), so a 100 MB text overshoots by about 4 s. The matcher is owned code, and a host that runs agent programs relies on the deadline to bound them. The text builders (`Str.replace`, `Str.split`, `List.join`, `json.encode`) stay as SPEC 10.4 documents: one call is not interrupted, and the deadline is noticed when it returns.
-- **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
-- **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
-- **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
@@ -111,43 +57,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
-
-### XSH-354 · P3 · Verify that non-Linux FIFO copies can cancel before the first peer opens
-
-- **Area:** fs, signals
-- **Where:** `src/modules/fs/prims.rs`, `copy_file_unnamed`, before transfer on non-Linux hosts.
-- **Problem:** [#583](https://github.com/laputa-systems/xsh/pull/583) made Linux wait for the first FIFO peer without blocking signal cancellation. The source-built Linux test covers INT and TERM while either the writer or the reader is absent. The non-Linux open path is unchanged; the first-peer stall has not been reproduced or ruled out there.
-- **Recommendation:** Reproduce on a supported non-Linux host with no source writer and no destination reader. Verify INT and TERM terminate the copy without replacing the destination; if necessary, make the first-peer wait interruptible while preserving empty-stream and ordinary transfer behavior. A write that blocks after a reader has already connected is outside this ticket.
-- **Fix with:** XSH-252
-- **Effort:** S
-
-### XSH-383 · P3 · Decide whether non-loop stream pulls owe the error effect
-
-- **Area:** sema
-- **Where:** src/sema/check/stmt.rs check_stream_pull_failure; SPEC 8.3
-- **Problem:** A for or comprehension source over a fallible stream needs the error effect and a Result context, but a pipeline, .collect(), zip, flat-map stream or archive stream argument over the same stream does not: a `[]` stream producer or a pure List function can pipe a fallible Stream parameter and fail its call. Tests pin the pipeline transport (lint2-recovery, effect-replay, lowering-coverage, checker-control-flow take(0) in try, and lib tests typed_pure_pipeline_collector_preserves_observed_stream_failure and in_place_methods_require_a_synchronous_receiver_and_operands).
-- **Recommendation:** Pick one effect rule for every pull: either loops transport like pipelines, or pipelines owe `error` like loops, and migrate the pinned tests deliberately.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
-
-- **Area:** Stdlib, process
-- **Where:** process.run/process.spawn umask option; niceforge scripts/dogfood-ci.mjs runs children under umask 077 on macOS
-- **Problem:** The `umask:` option is rejected on macOS, so a portable script cannot start a child with a private umask; it blocks a faithful macOS port of niceforge's dogfood-ci.mjs.
-- **Recommendation:** Support `umask:` on Darwin in the child setup path (posix_spawn has no umask attribute, so set it in the pre-exec path the Linux backend uses), with a test on both platforms.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-557 · P3 · An unannotated empty list in a script block reaches lowering without an element type
-
-- **Area:** Checker · lowering
-- **Where:** `src/sema/check/local_inference.rs` (empty-list origins, use tracing), the `.len()` case in `src/sema/check/method.rs`, tests in `tests/xsh/local-inference.xsh`
-- **Problem:** A function body reports `check.local-inference` when no use fixes the element type of `var x = []`, or accepts the use. A script-level binding follows one use at a time instead, so a use the tracing does not know passes the checker and fails in lowering with `compact.indexed-build`. Witnesses on e693503b0, each with `var x = []` inside a script-level `if`, `for`, `while` or `match`: `[v for v in x].len()`, `(x |> collect()).len()`, `(x |> where true |> collect()).len()`, `x[0..0].len()`, `(x + x).len()`, `[@x].len()`, `[x].len()`, `{a: x}` as a map, `(if true { x } else { [] }).len()` and `(collect { yield x }).len()` report that a ground method has no receiver contract; `[@x, 1]` reports that a list splice disagrees with its element contract; `let z: List[Int] = x` reports that a checked value input has no producer contract. At the top level of a script, also after `x += [1]`: `x + [1]`, `[1] + x`, `[x] + [[1]]`, `if true { x } else { [1] }`, a `match` with such arms, `[1].extend(x)`, `z += x` and `collect { yield x }`. The same uses inside a function pass or get the proper diagnostic. An annotation, `var x: List[Int] = []`, avoids all of them.
-- **Decision (2026-12-24):** A script binding follows the function rule: an empty list whose element type no use fixes is refused with `check.local-inference` and asks for the annotation. The inert, shadowed and inferred-global cases that tests pin today keep their results. Accepting an always-empty list was rejected because it hides the likely mistake, a list nobody fills.
-- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. Before migrating, count the scripts the refusal newly rejects over XSH's own sources and the fleet consumers, and make the change on its own branch. Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
-- **Fix with:** root-cause
-- **Effort:** L
 
 ### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
 
@@ -196,3 +105,30 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
 - **Effort:** M
+
+### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
+
+- **Area:** Runtime, checker
+- **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
+- **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
+- **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
+
+- **Area:** Checker, constraints
+- **Where:** `admit_iteration_failure` in `src/sema/constraints/iteration.rs`; the `fallible_stream_pull` exemption in `src/sema/check/stmt.rs`
+- **Problem:** `proc known() [] -> Int { steady() |> count() }` is accepted when `steady()` is a stream producer without the `error` effect, but `proc total(xs) [] -> Int { xs |> count() }` called as `total(steady())` is refused, and so is a `for` loop in `total`. The exemption looks at the expression that produces the stream. The type `Stream[Int]` does not say whether the producer can fail, and only the type reaches the constraint at the call.
+- **Recommendation:** Leave it until a script needs it: declare `error`, or pass `steady().collect()`. A fix has to carry the infallible origin of an argument to the call's constraint, which is a new iteration policy.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-635 · P3 · Two empty-list forms pass the checker and fail in lowering
+
+- **Area:** Checker · lowering
+- **Where:** the list receiver in `src/sema/check/method.rs`; local record contributions in `src/sema/check/local_inference.rs`; `verify_registered_method` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `proc f() [io] { let out = [].extend([7]); print ${out.len()} }` ends with `compact.indexed-build` (ground method has no receiver contract), and so does the statement at the top level of a script. `[].push(7)`, a declared result type (`let out: List[Int] = [].extend([7])`) and the same statement in a script-level block work. `proc f() { var x = []; x += [{a: 1, b: null}]; x += [{a: 1, b: 2}]; let n = x.len() }` ends with `compact.indexed-build` (ground producer value disagrees with its checked contract); outside a function the checker refuses the null with `check.type-mismatch`, expected Int, found Null.
+- **Recommendation:** `checked_fresh_collection_method_receiver` derives the receiver of a call without a declared result only for `push`; derive it for `extend` in the same way. Give the second case the type mismatch that the script route reports.
+- **Fix with:** root-cause
+- **Effort:** S

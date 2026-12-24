@@ -1765,8 +1765,7 @@ impl BoundEquivalence<'_> {
                 let Some(other) = right.iteration_parameters.get(mapped) else { return false };
                 iteration.source_kind == other.source_kind && self.ty(&iteration.item, &other.item) && match (&iteration.policy, &other.policy) {
                     (crate::sema::schemes::IterationPolicy::IterableInfallible, crate::sema::schemes::IterationPolicy::IterableInfallible)
-                    | (crate::sema::schemes::IterationPolicy::PipelineInfallible, crate::sema::schemes::IterationPolicy::PipelineInfallible)
-                    | (crate::sema::schemes::IterationPolicy::PipelineTransport, crate::sema::schemes::IterationPolicy::PipelineTransport) => true,
+                    | (crate::sema::schemes::IterationPolicy::PipelineInfallible, crate::sema::schemes::IterationPolicy::PipelineInfallible) => true,
                     (crate::sema::schemes::IterationPolicy::IterablePropagates(left), crate::sema::schemes::IterationPolicy::IterablePropagates(right))
                     | (crate::sema::schemes::IterationPolicy::PipelinePropagates(left), crate::sema::schemes::IterationPolicy::PipelinePropagates(right)) => self.ty(left, right),
                     _ => false,
@@ -2767,7 +2766,7 @@ mod tests {
         assert_eq!(pipeline.to_string(), shifted.to_string());
         assert!(!pipeline.equivalent_to(&iterable));
         assert_ne!(pipeline.to_string(), iterable.to_string());
-        assert!(pipeline.to_string().contains("pipeline-transport"));
+        assert!(pipeline.to_string().contains("domain=pipeline"));
         assert!(pipeline.source_annotation().is_none());
     }
 

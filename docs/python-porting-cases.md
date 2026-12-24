@@ -332,7 +332,8 @@ output independently. They were ported with XSH 0.0.1 on Linux x86_64.
   bytes to a file, make a FIFO with `fs.mkfifo`, `spawn run dd if=$file
   of=$fifo` and capture the product with `< $fifo`; the product still reads a
   pipe. Never redirect a `spawn` into a FIFO from the script itself: the
-  parent opens the FIFO and blocks, deaf to TERM (XSH-461). Let the child
+  parent opens the FIFO and waits for the reader before the child starts, and
+  releases before 2026-12-25 ignore TERM while they wait. Let the child
   shell open it (`sh -c 'exec > "$1"; ...' sh $fifo`).
 - **Pin the thread, not the child.** `os.sched_setaffinity` in a `preexec_fn`
   becomes `process.set_affinity(0, [cpu])` around the launch: children

@@ -220,6 +220,7 @@ import Xsh.IR.Raw.Spec
 import Xsh.IR.Raw.Agreement
 import Xsh.IR.Raw.Certificate
 import Xsh.IR.Raw.FeaturesCertificate
+import Xsh.IR.PayloadStore
 import Xsh.Conformance.Transport.Json
 import Xsh.Conformance.Vertical.Artifact
 import Xsh.Conformance.Vertical.Meaning

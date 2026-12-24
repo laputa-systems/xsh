@@ -1923,6 +1923,33 @@ fn dollar_completion_works_inside_double_quotes_and_ignores_escaped_dollars() {
 }
 
 #[test]
+fn ctrl_c_ends_a_redirection_that_waits_on_an_idle_fifo() {
+    run_xshi_only(&Fixture::new().size(24, 100), |sh| {
+        sh.line("mkfifo pipe");
+        for command in [
+            "/bin/cat < pipe",
+            "/bin/ls > pipe",
+            "/bin/ls | /bin/cat > pipe",
+            "echo hi > pipe",
+            "echo $(/bin/cat < pipe)",
+            "echo $(/bin/ls | /bin/cat > pipe)",
+        ] {
+            sh.text(&format!("{command}; touch remainder"));
+            sh.enter();
+            std::thread::sleep(Duration::from_millis(300));
+            sh.keys_to_prompt(key::CTRL_C);
+            assert!(!sh.home().join("remainder").exists(), "{command}: the rest of the line ran");
+            sh.line("printf 'status[%s]\\n' $?");
+            let status = if command.starts_with("echo $(") { "status[0]" } else { "status[130]" };
+            assert!(sh.screen_text().contains(status), "{command}:\n{}", sh.screen_text());
+            sh.line("c");
+        }
+        sh.line("/bin/sh -c '/bin/echo kept > pipe & exec /bin/cat < pipe'");
+        assert!(sh.screen_text().contains("\nkept"), "{}", sh.screen_text());
+    });
+}
+
+#[test]
 fn forced_exit_terminates_a_stopped_job() {
     let fixture = Fixture::new().executable(
         "bin/job",

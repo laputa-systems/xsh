@@ -18082,6 +18082,51 @@
       "status": "fragment",
       "scope": "A Result[Int] body fits a capture of Result[Result[Int]].",
       "boundary": "Ground nested result data and compatible scope error."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.opened_proof_is_of_a_verified_store",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.opened_proof_is_of_a_verified_store",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A payload that a raw-id function opens names the execution's own store, and carries the proof flag only when that store is well formed.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.opened_payload_reads_are_defined",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.opened_payload_reads_are_defined",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A string or span read of an opened payload stays inside the payload's own store under any execution.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.named_rows_open_in_their_store",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.named_rows_open_in_their_store",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A row id that an opened payload names opens in an execution of the payload's store.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only. A raw id carries no store, so the caller must supply that execution."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.unproved_reads_are_checked",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.unproved_reads_are_checked",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A read without a proof never skips its bounds check.",
+      "boundary": "A model of the rows, payload words and string and location pools of one store; WellFormed is a premise that the Rust structural verifier is not proved to establish. The Rust code is compared on a finite corpus only."
+    },
+    {
+      "id": "fragment.Xsh.IR.PayloadStore.execution_store_rule_is_unsound",
+      "module": "Xsh.IR.PayloadStore",
+      "declaration": "Xsh.IR.PayloadStore.execution_store_rule_is_unsound",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "Taking the store from the execution reads out of bounds for two well-formed stores, where taking it from the payload answers.",
+      "boundary": "One pair of concrete stores."
     }
   ],
   "artifact_certificates": [

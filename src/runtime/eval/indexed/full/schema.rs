@@ -381,8 +381,7 @@ macro_rules! pattern_schema {
                 tag: FullPatternTag,
                 payload: FullPayload<'e>,
             ) -> Result<PatternView<'e>, IrVerifyError> {
-                payload.check_store(execution)?;
-                let context = DecodeContext::new(execution);
+                let context = DecodeContext::for_payload(execution, &payload);
                 let mut input = payload.cursor;
                 let view = match tag {
                     $(FullPatternTag::$variant => pattern_borrow_row!(

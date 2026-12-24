@@ -50,3 +50,40 @@ if false { let _ = rx\"""[\""" }
     assert "check.regex-literal" in output.stderr
   }
 }
+
+test test_regex_searches_stop_at_a_deadline_inside_one_call {
+  let text = "a".repeat(4000000)?
+  let search = rx"(?:a|b)*c"
+  let backtracking = rx"(?=a)(?:a|b)*c"
+  let nothing = rx"(b)|c"
+  # A body that ends with one call has no later checkpoint, so only the search
+  # itself can notice the deadline.
+  for result in [
+    within 1ms { search.matches(text) },
+    within 1ms { search.find(text).is_empty() },
+    within 1ms { search.captures(text).is_empty() },
+    within 1ms { search.replace(text, with: "") == text },
+    within 1ms { nothing.replace(text, with: "$1") == text },
+    within 1ms { rx"a".replace(text, with: "b") == text },
+    within 1ms { backtracking.matches(text) },
+  ] {
+    match result {
+      Ok(_) => assert false, "the search ignored the deadline"
+      Err(failure) => assert failure is Timeout, failure.message
+    }
+  }
+  assert search.captures("abc") == ["abc"]
+}
+
+test test_long_lines_match_like_short_ones { |ctx|
+  let long = "a".repeat(200000)?
+  let lines = test.temp_file(ctx, name: "lines.txt", contents: bytes.from_text(f"{long}1\n{long}\nb2\n"))?
+  let found = collect {
+    for line in lines.lines()? {
+      if let [_, letters, digits] = rx"^([ab]+)([0-9])$".captures(line) {
+        yield @[letters.byte_len(), digits as Int]
+      }
+    }
+  }
+  assert found == [200000, 1, 1, 2]
+}
