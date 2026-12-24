@@ -4,6 +4,20 @@ test test_nl_numbering_sections_and_negative_zero_padding { |ctx|
   assert output == "-00012\ta\n       \n\n-00012\tb\n"
 }
 
+test test_nl_reuses_numbering_patterns_across_section_switches { |ctx|
+  let sections = test.temp_file(ctx, name: "pattern-sections", contents: b"B1\nbody\n\\:\\:\\:\nH2\nB3\n\\:\nF4\nH5\n\\:\\:\nB6\n\xff\n")?
+  let numbered = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- "-bp^B" "-hp^H" "-fp^F" -p -w1 -s: $sections
+  assert numbered == b"1:B1\n  body\n\n2:H2\n  B3\n\n3:F4\n  H5\n\n4:B6\n  \xff\n"
+
+  let malformed = test.temp_file(ctx, name: "malformed", contents: b"\xff\n\ntext\n")?
+  # Malformed UTF-8 is still matched as empty text by a pattern,
+  # while an ordinary numbering style uses the original raw record.
+  let matched = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- "-bp^$" -w1 -s: $malformed
+  assert matched == b"1:\xff\n2:\n  text\n"
+  let ordinary = run.bytes env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- $malformed
+  assert ordinary == b"     1\t\xff\n       \n     2\ttext\n"
+}
+
 test test_nl_groups_blank_lines { |ctx|
   let input = test.temp_file(ctx, name: "lines", contents: b"a\n\n\nb\n")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -b a -l 2 -w 1 -s : $input
