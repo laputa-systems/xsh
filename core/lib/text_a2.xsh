@@ -368,6 +368,7 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
       held = at
     } else {
       let unit = if by_bytes { {size: 1, width: if value == 0 { 0 } else { 1 }} } else { character(data, at) }
+      let width = tab_column_width(data, at, unit, by_bytes)
       at += unit.size
       if value == 10 {
         column = 0
@@ -379,7 +380,7 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
         let next = next_stop(column, spec)
         column = if next < 0 { column + 1 } else { next }
       } else {
-        column += unit.width
+        column += width
         if value != 32 { leading = false }
       }
     }
