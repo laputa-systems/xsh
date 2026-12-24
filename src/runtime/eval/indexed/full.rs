@@ -51259,6 +51259,29 @@ proc configured() [] -> Int {
     }
 
     #[test]
+    fn collected_list_slot_type_is_proven_against_every_yield() {
+        let program = fixture("collected-list-slot.xsh", r#"let roots = collect { yield p"." }
+let names = ["a"]
+for root in roots {
+  let found = fs.children(root)
+  if found is Err(_) { print "refused" }
+}
+print ${names.len()}
+"#);
+        FullVerifier::verify(&program).unwrap();
+        let slot_of = |item: Type, temporary: bool| program.store.driver_slots.iter().position(|slot| {
+            (slot.flags & DRIVER_SLOT_TEMPORARY != 0) == temporary
+                && program.store.semantic.to_type(slot.type_id).unwrap() == Type::List(Box::new(item.clone()))
+        }).unwrap();
+        let collected = slot_of(Type::Path, true);
+        let names = program.store.driver_slots[slot_of(Type::Str, false)].type_id;
+        let mut forged = program.clone();
+        forged.store.driver_slots[collected].type_id = names;
+        let error = FullVerifier::verify(&forged).unwrap_err();
+        assert!(error.message.contains("ground producer value disagrees with its checked contract"), "{}", error.message);
+    }
+
+    #[test]
     fn record_proof_precise_types_and_unreachable_fallback_survive_frontend_drop() {
         run_with_large_stack(|| {
             let source =

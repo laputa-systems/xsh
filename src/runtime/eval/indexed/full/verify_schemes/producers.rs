@@ -4910,6 +4910,12 @@ impl<'a> ProducerProof<'a> {
                     arms.map(|arm| arm.map(|(_, value)| value.raw() as usize))
                         .chain(fallback.map(|value| Ok(value.raw() as usize))));
             }
+            schema::ExprView::Loop { .. } => {
+                let analysis = &self.index.owners[&decoder.owner].return_analysis;
+                if analysis.loop_unit_exits.as_ref().is_some_and(|exits| exits.contains(&instruction)) { return Ok(None); }
+                let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).cloned().unwrap_or_default();
+                return self.conditional_producer_type(decoder, instruction, values.into_iter().map(Ok));
+            }
             schema::ExprView::StrByteLen { .. } => Some(Type::Int),
             schema::ExprView::StrByteAt { .. } => FullDecoder::registered_method_return_type(&Type::Str, "byte_at")?,
             schema::ExprView::StrPredicate { .. } => Some(Type::Bool),
@@ -5654,6 +5660,7 @@ impl<'a> ProducerProof<'a> {
                     }
                     schema::ExprView::Range { .. } if path.is_empty() => continue,
                     schema::ExprView::RunCapture(_) | schema::ExprView::RunPipeline { .. } | schema::ExprView::FsFiles { .. } | schema::ExprView::FsWalk { .. }
+                    | schema::ExprView::FsList { .. }
                         if path.is_empty() || path.as_slice() == [FunctionProjection::ResultPayload(true)] =>
                     {
                         self.verify_host_stream_projection(&decoder, instruction, &path)?;
