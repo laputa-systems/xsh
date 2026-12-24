@@ -37,7 +37,7 @@ cli main status(...names: List[Str]) {
 """
 
 type Run = {code: Int, stdout: Bytes, stderr: Bytes}
-type Entry = {lookup: Str, store: Str}
+type Entry = {lookup: Str, store: Str, proof: Str}
 type Receipt = {receipt: Str, version: Int, policy: Str, entry: Entry}
 type Image = {name: Str, ino: Int, mtime_ns: Int, data: Bytes}
 
@@ -99,7 +99,7 @@ proc check_run(
   let row = json.decode(lines[0])?.require(Receipt)?
   assert row.receipt == "xsh-prepared-cache" and row.version == 1
   assert row.policy == "directory"
-  assert row.entry == {lookup, store}, label
+  assert row.entry.lookup == lookup and row.entry.store == store, label
   Ok(())
 }
 
