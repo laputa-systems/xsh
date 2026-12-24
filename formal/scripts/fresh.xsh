@@ -1,15 +1,37 @@
-##! The pieces of `check-fresh.xsh`: the sandbox workspace and a guarded process runner that bounds wall
-##! time and address space and relays the output of the whole process group.
+##! The pieces of `check-fresh.xsh`: the sandbox workspace, the closed proof roots and a guarded process
+##! runner that bounds wall time and address space and relays the output of the whole process group.
 
+## The wall-time limit of the whole check: the clean-room cap of `xsh-lean.md`.
+export const TOTAL_WALL_LIMIT_MS = 2700000
 ## The wall-time limit of the Lean build.
-export const WALL_LIMIT_MS = 1800000
-## The wall-time limit of the paranoid kernel check.
-export const PARANOID_WALL_LIMIT_MS = 1620000
+export const BUILD_WALL_LIMIT_MS = 1800000
+## The wall-time limit of the export of the closed proof roots.
+export const EXPORT_WALL_LIMIT_MS = 120000
+## The wall-time limit of the six bundled kernels on the closed proof roots.
+export const CLOSED_WALL_LIMIT_MS = 300000
 const TERM_GRACE_MS = 5000
 const ADDRESS_SPACE_LIMIT = 8GiB
 
 ## The Lean thread count and stack size, in KiB, from the `-j` and `-s` options of `moreLeanArgs`.
 export type LeanLimits = {threads: Str, stack_size_kb: Str}
+
+## The declarations of the closed obligations in the text of `coverage.json`.
+export pure closed_roots(coverage: Str) -> Result[List[Str], Error] {
+  let obligations = json.decode(coverage)?.require(Record)?.get("universal_theorems")?.require(List[Record])?
+  let roots = collect {
+    for obligation in obligations {
+      continue unless obligation.get("status")?.require(Str)? == "closed"
+      yield obligation.get("declaration")?.require(Str)?
+    }
+  }
+  if roots.is_empty() { fail "coverage.json has no closed obligation" }
+  Ok(roots)
+}
+
+## The command that exports `roots` and everything they depend on to `file`.
+export pure export_command(lake: List[Str], roots: List[Str], file: Path) -> List[Str] {
+  ["/bin/sh", "-c", "output=\$1; shift; exec \"\$@\" >\"\$output\"", "closed-roots", file.display(), @lake, "env", "leanexport", "Xsh", "--", @roots]
+}
 
 ## Read the Lean limits from the text of `lakefile.toml`.
 export pure lean_limits(lakefile: Str) -> Result[LeanLimits, Error] {

@@ -534,8 +534,9 @@ fn lean_export_module(definition: &str, document: &str, point_field_word: Option
         output.push_str(&lean_definition(&format!("{definition}{index}"), chunk));
         output.push('\n');
     }
-    let parts = (0..chunks.len()).map(|index| format!("{definition}{index}")).collect::<Vec<_>>().join(" ++ ");
-    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}\n\n"));
+    let parts = (0..chunks.len()).map(|index| format!("{definition}{index}")).collect::<Vec<_>>().join(" ++ (");
+    let close = ")".repeat(chunks.len() - 1);
+    output.push_str(&format!("def {definition} : List Nat :=\n  {parts}{close}\n\n"));
     if let Some(word) = point_field_word {
         output.push_str(&format!("def exportedPointFieldWord : String := \"\\\"{word:08x}\\\"\"\n\n"));
     }

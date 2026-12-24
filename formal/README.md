@@ -2937,7 +2937,7 @@ the 216-row prepared corpus has SHA-256
 `05e19b43625c88be161c19eb4acc85982f0c475e5cbb978e183e76149256d50e`.
 
 From `formal/`, run the [project axiom audit](scripts/audit-axioms.sh), its
-self-test, and the [fresh paranoid check](scripts/check-fresh.xsh):
+self-test, and the [fresh kernel check](scripts/check-fresh.xsh):
 
 ```sh
 /bin/bash scripts/audit-axioms.sh
@@ -2952,12 +2952,33 @@ The audit rejects unsafe declarations, project axioms, `native_decide`, and
 `sorry`; its permitted dependency list is defined in the linked script. The
 Test workflow's `formal` job runs the audit and its self-test on every pull
 request and every push to master; the audit builds every module first. The
-paranoid kernel check is separate. It requires `bubblewrap` on `PATH` and
-enabled user namespaces or a working setuid installation, and checks a
-temporary workspace under `.work/tmp/`. Its sandbox passes the Lake thread
-limit to con-leche's `--jobs` option as well as to Lean. Con-ron uses one worker
-to fit its per-worker stack and scratch storage alongside the complete export
-within the same 8 GiB address-space limit.
+fresh check is separate, and no CI job runs it. It builds a temporary
+workspace under `.work/tmp/` and rechecks the result twice:
+
+- All six kernels bundled with Lean (`lake check --paranoid`) check the closed
+  roots of `coverage.json` with everything they depend on, exported by
+  `leanexport`. Every one of them must accept.
+- Lean's own kernel rechecks the whole root, fragments and artifact
+  certificates included, with `leanchecker --fresh Xsh`.
+
+The other five kernels do not see the whole root. Four of them fail on it
+whatever the time limit: nanoda overflows its stack, and con-leche, con-ron and
+lean4lean exhaust their fuel or step limit in the raw-IR certificates, each of
+which evaluates a whole document. Those limits also mean that a proof under a
+closed root can be valid for Lean and still need smaller pieces;
+`as_aux_lemma` in `round_magnitude_bits_nearest` is there for that.
+
+The steps share the plan's 45-minute limit, and the build, the export and the
+six kernels also have limits of 30, 2 and 5 minutes. On four CPUs of a busy
+arm64 host (2026-12-24) the build took 570 s, the export 4 s, the six kernels
+54 s and the whole root 695 s, 1323 s in all. On a busier x86-64 host the six
+kernels took 83 s.
+
+The check requires `bubblewrap` on `PATH` and enabled user namespaces or a
+working setuid installation. Its sandbox passes the Lake thread limit to
+con-leche's `--jobs` option as well as to Lean. Con-ron uses one worker to fit
+its per-worker stack and scratch storage alongside the export within the same
+8 GiB address-space limit.
 The fresh build limits [glibc malloc arenas](https://sourceware.org/glibc/manual/latest/html_node/Malloc-Tunable-Parameters.html)
 to the configured worker count. The official prebuilt compiler otherwise fails
 to create a thread under that limit on the qualification host. The same module

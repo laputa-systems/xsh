@@ -116,36 +116,73 @@ test test_sandbox_adapter_replaces_itself_with_bwrap { |ctx|
     "32768", "--", "/lean/bin/con-leche", "--jobs=3", "it's here"]
 }
 
-test test_failed_build_stops_check_and_removes_its_scratch { |ctx|
+test test_closed_roots_are_the_closed_obligations_of_the_ledger { |ctx|
+  assert "Xsh.Proofs.Base.Num.numeric_semantics" in fresh.closed_roots(fp"{repository(ctx)?}/formal/coverage.json".read_text()?)?
+  let mixed = r"""{"universal_theorems": [{"status": "closed", "declaration": "A"}, {"status": "open"}, {"status": "closed", "declaration": "B"}]}"""
+  assert fresh.closed_roots(mixed)? == ["A", "B"]
+  for broken in [r"""{"universal_theorems": [{"status": "open"}]}""", r"""{"universal_theorems": [{"status": "closed"}]}"""] {
+    assert fresh.closed_roots(broken) is Err(_), broken
+  }
+}
+
+type Checked = {status: Status, stdout: Str, stderr: Str, copy: Path, calls: List[Str]}
+
+# Run the checker in a small repository with its own copy, so the run changes no file of this one. The fake
+# `lake` logs each call and exits 17 at the call whose arguments start with `failing`.
+proc check_with_fake_lake(ctx: TestContext, failing: Str) [fs, process, net, env, error] -> Result[Checked] {
   let root = repository(ctx)?
   let directory = test.temp_dir(ctx)?
-  # A small repository with the checker's own copy, so the run changes no file of this one.
   let copy = fp"{directory}/repository"
   fp"{copy}/formal/scripts".mkdir()
   for script in ["check-fresh.xsh", "fresh.xsh", "sandbox.xsh", "check-sandbox.xsh"] {
     let _ = fs.copy_file(fp"{root}/formal/scripts/{script}", fp"{copy}/formal/scripts/{script}")?
   }
-  for file in ["lakefile.toml", "lean-toolchain"] { let _ = fs.copy_file(fp"{root}/formal/{file}", fp"{copy}/formal/{file}")? }
+  for file in ["lakefile.toml", "lean-toolchain", "coverage.json"] { let _ = fs.copy_file(fp"{root}/formal/{file}", fp"{copy}/formal/{file}")? }
   fp"{copy}/formal/Xsh.lean".write("theorem t : True := trivial\n")
   run git init -q $copy
   let tools = fp"{directory}/tools"
   tools.mkdir()
   let log = fp"{directory}/lake.log"
   let lake = fp"{tools}/lake"
-  lake.write("#!/bin/sh\n[ \"$MALLOC_ARENA_MAX\" = \"$LEAN_NUM_THREADS\" ] || exit 99\ncase \"$TMPDIR\" in \"$PWD\"|\"$PWD\"/*) ;; *) exit 98 ;; esac\n[ -x \"$COMPARATOR_BWRAP\" ] || exit 97\necho incomplete > \"$TMPDIR/interrupted-export\"\necho \"$PWD $* $(ls formal)\" >> \"$FAKE_LAKE_LOG\"\nexit 17\n", mode: 0o700)
+  lake.write("#!/bin/sh\n[ \"$MALLOC_ARENA_MAX\" = \"$LEAN_NUM_THREADS\" ] || exit 99\ncase \"$TMPDIR\" in \"$PWD\"|\"$PWD\"/*) ;; *) exit 98 ;; esac\n[ -x \"$COMPARATOR_BWRAP\" ] || exit 97\necho incomplete > \"$TMPDIR/interrupted-export\"\nshift\necho \"$PWD $LEAN_ABORT_ON_PANIC|$*|$(ls formal)|$(cat closed-roots.ndjson 2>/dev/null)\" >> \"$FAKE_LAKE_LOG\"\ncase \"$*\" in \"$FAKE_LAKE_FAILS\"*) exit 17 ;; \"env leanexport\"*) echo exported ;; esac\n", mode: 0o700)
   let bwrap = fp"{tools}/bwrap"
   bwrap.write("#!/bin/sh\nexit 1\n", mode: 0o700)
   let search = env.get_or("PATH", "/usr/bin:/bin")?
-  let result = run.capture --text /usr/bin/env f"PATH={tools}:{search}" f"FAKE_LAKE_LOG={log}" $ctx.xsh_bin fp"{copy}/formal/scripts/check-fresh.xsh"
+  let result = run.capture --text /usr/bin/env f"PATH={tools}:{search}" f"FAKE_LAKE_LOG={log}" f"FAKE_LAKE_FAILS={failing}" $ctx.xsh_bin fp"{copy}/formal/scripts/check-fresh.xsh"
+  Ok(Checked(status: result.status, stdout: result.stdout, stderr: result.stderr, copy:, calls: log.read_lines()?))
+}
+
+test test_failed_build_stops_check_and_removes_its_scratch { |ctx|
+  let result = check_with_fake_lake(ctx, "build")?
   assert result.status.exited_with(17), result.stderr
   assert result.stdout == "" and result.stderr == ""
-  let calls = log.read_lines()?
-  assert calls.len() == 1
-  let workspace = calls[0].split(" ")[0]
-  assert calls[0] == f"{workspace} --dir={workspace} build Xsh.lean"
-  assert workspace.starts_with(f"{copy.resolve()?}/.work/tmp/")
+  assert result.calls.len() == 1
+  let workspace = result.calls[0].split(" ")[0]
+  assert result.calls[0] == f"{workspace} |build|Xsh.lean|"
+  assert workspace.starts_with(f"{result.copy.resolve()?}/.work/tmp/")
   assert !fp"{workspace}".exists()?
-  assert ".work/" in fp"{copy}/.git/info/exclude".read_lines()?
+  assert ".work/" in fp"{result.copy}/.git/info/exclude".read_lines()?
+}
+
+test test_closed_roots_and_the_whole_root_are_rechecked_after_the_build { |ctx|
+  let roots = fresh.closed_roots(fp"{repository(ctx)?}/formal/coverage.json".read_text()?)?
+  let result = check_with_fake_lake(ctx, "no call")?
+  assert result.status.ok, result.stderr
+  let workspace = result.calls[0].split(" ")[0]
+  let expected = [
+    f"{workspace} |build|Xsh.lean|",
+    # The export aborts on a panic, which is how leanexport reports a root it does not find.
+    f"{workspace} 1|env leanexport Xsh -- {roots.join(" ")}|Xsh.lean|",
+    f"{workspace} |check --paranoid --from-export={workspace}/closed-roots.ndjson|Xsh.lean|exported",
+    f"{workspace} |env leanchecker --fresh Xsh|Xsh.lean|exported",
+  ]
+  assert result.calls == expected
+  for step in range(1, expected.len()) {
+    let failing = expected[step].split("|")[1].split(" ")[..2].join(" ")
+    let stopped = check_with_fake_lake(ctx, failing)?
+    assert stopped.status.exited_with(17), failing
+    assert stopped.calls.len() == step + 1, failing
+  }
 }
 
 test test_workspace_keeps_proof_sources_and_targets_inside_sandbox { |ctx|

@@ -42,7 +42,7 @@ Open tickets by area, XSH-273 (fast-path and ordinary evaluation disagree) first
 | Runtime integrity | XSH-273 |
 | Process control and liveness | XSH-461, XSH-274 |
 | Performance | XSH-558, XSH-483 |
-| Tooling and formal verification | XSH-443, XSH-149 |
+| Tooling and formal verification | XSH-443 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
 The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
