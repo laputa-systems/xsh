@@ -2198,6 +2198,23 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     },
                     _ => None,
                 };
+                if slots.postfix_receivers.contains_key(&base)
+                    && let Some(Type::Optional(payload) | Type::Result(payload, _)) = self.checked_expr_type(base)
+                    && let Type::Module(exports) = payload.as_ref()
+                    && let Some(ModuleExportType::Callable { sig, .. }) = exports.get(&name)
+                {
+                    let args = self.lower_function_call_args(
+                        &args_vec,
+                        Some(CheckedCallParameters::Ground(&sig.params)),
+                        self.call_argument_slots(id),
+                        None,
+                        slots,
+                        current_function,
+                        item_slot,
+                    )?;
+                    let callee = self.lower_expr(callee, slots, current_function, item_slot)?;
+                    return Some(push_build_row!(self, expr, BuildExprRow::DynamicCall { callee, args, span }));
+                }
                 if name == "call"
                     && let Some(kind) = erased_kind
                     && !self.bodies.statically_resolved_calls.contains(&id)

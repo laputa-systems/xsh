@@ -381,7 +381,8 @@ impl ScopeChecker<'_> {
     }
 
     fn predeclare(&mut self, statements: impl IntoIterator<Item = StmtId>, global: bool) {
-        for statement in statements {
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_group(index);
             self.predeclare_statement(statement, global);
         }
     }
@@ -433,7 +434,10 @@ impl ScopeChecker<'_> {
         let id = self.declare(BindingOrigin::Args, args,
             Span::at(crate::source::SourceId::new(0), 0), BindingKind::Runtime, false, false);
         self.bind(args, id);
-        for statement in statements { self.stmt(statement); }
+        for (index, statement) in statements.into_iter().enumerate() {
+            self.checkpoint_group(index);
+            self.stmt(statement);
+        }
         self.scopes.pop();
         self.assignment_raw_blocks.truncate(block_anchor_count);
         self.assignment_raw_statements.truncate(statement_anchor_count);
@@ -990,6 +994,45 @@ mod tests {
                         (declaration.name == "seed" && matches!(declaration.kind, BindingKind::Constant(_))).then_some(id)
                     }).expect("the block predeclares the constant");
                     assert!(plain.expressions.values().any(|&id| id == seed), "the earlier initializer resolves the later constant");
+                    assert!(plain.same_facts(&polled));
+                    assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn preparation_polls_between_lexical_file_statement_groups() {
+        std::thread_local! {
+            static POLLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+        }
+        fn poll() {
+            POLLS.with(|polls| polls.set(polls.get() + 1));
+        }
+
+        for length in [3, 256, 257, 512, 513] {
+            for unresolved in [false, true] {
+                let mut source = String::from("let first = seed\n");
+                for index in 0..length - 2 {
+                    let value = if unresolved && index == 0 { "missing" } else { "first" };
+                    source.push_str(&format!("let value_{index} = {value}\n"));
+                }
+                source.push_str("const seed = 7\n");
+                let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
+                assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
+                parsed.arena.symbol_owner().with_current(|| {
+                    let view = CheckBundleView::whole_program(&parsed.arena);
+                    let (plain, plain_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, || {});
+                    let (polled, polled_assignments) =
+                        ResolvedBindings::collect_bundle_with_block_checkpoint(&view, poll);
+                    // Predeclaration and resolution each visit the same physical
+                    // file statements; no nested statement or list contributes.
+                    assert_eq!(POLLS.with(|polls| polls.replace(0)), 2 * ((length - 1) / 256));
+                    let seed = plain.declarations.iter().find_map(|(&id, declaration)| {
+                        (declaration.name == "seed" && matches!(declaration.kind, BindingKind::Constant(_))).then_some(id)
+                    }).expect("the file predeclares the constant");
+                    assert!(plain.expressions.values().any(|&id| id == seed));
                     assert!(plain.same_facts(&polled));
                     assert_eq!(format!("{plain_assignments:?}"), format!("{polled_assignments:?}"));
                 });

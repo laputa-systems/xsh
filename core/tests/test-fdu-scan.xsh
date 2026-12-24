@@ -91,14 +91,46 @@ proc program(ctx: TestContext, name: Str, source: Str, root: Path) [fs, error] -
 }
 
 # Runs `args` with xsh's module path set and returns its status and output.
-proc run_argv(ctx: TestContext, args: List[Str]) [fs, process, error] -> Result[Ran] {
+proc run_argv(
+  ctx: TestContext,
+  args: List[Str],
+  namespaces: List[Str] = [],
+  mapped = false,
+) [fs, process, error] -> Result[Ran] {
   let root = test.temp_dir(ctx, name: "fdu-probe")?
   let out = fp"{root}/stdout"
   let err = fp"{root}/stderr"
   let vars = {LC_ALL: "C", XSH_MODULE_PATH: f"{ctx.core_dir}:{ctx.core_dir.parent()}"}
-  let plan = process.command_argv(ctx.xsh_bin, [ctx.xsh_bin.display()].extend(args), root, vars, b"", out, err, timeout: 20s)
-  let status = process.run(plan)?
+  let plan = process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin.display()].extend(args),
+    root,
+    vars,
+    b"",
+    out,
+    err,
+    timeout: 20s,
+  )
+  let status = if namespaces.is_empty() {
+    process.run(plan)?
+  } else {
+    let propagation = if "mnt" in namespaces { "private" } else { "unchanged" }
+    linux.run_in_namespaces(plan, unshare: namespaces, map_root_user: mapped, propagation:)?
+  }
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
+}
+
+# Namespace setup errors currently retain the failing step as a Spawn
+# message, not an errno. Never interpret a launched child's diagnostics as
+# a namespace setup refusal.
+pure fixture_namespace_refused(outcome: Result[Ran], mapped: Bool) -> Bool {
+  if let Err(failure) = outcome {
+    return failure is ProcessError.Spawn
+      and (failure.message in ["unshare failed: Operation not permitted", "unshare failed: Permission denied"]
+        or (mapped and failure.message == "write failed /proc/self/setgroups: Permission denied"))
+  }
+
+  false
 }
 
 # The node of `tree` at the root-relative path `relative`, or null.
@@ -213,13 +245,22 @@ print f"root {word(model.node(tree, model.ROOT).state)}"
 """, root)
   # Root reads every directory, so as root the probe runs in a user
   # namespace without a mapping, where root's files are only other-readable.
-  var args = [probe.display()]
-  if user.current()?.uid == 0 {
-    guard system.uname()?.sysname == "Linux" else { test.skip("a root caller needs a Linux user namespace"); return }
-    args = [fp"{ctx.core_dir}/unshare.xsh".display(), "-U", ctx.xsh_bin.display()].extend(args)
+  let root_user = user.current()?.uid == 0
+  let launched = if root_user {
+    guard system.uname()?.sysname == "Linux" else {
+      test.skip("a root caller needs a Linux user namespace")
+      return
+    }
+    run_argv(ctx, [probe.display()], namespaces: ["user"])
+  } else {
+    run_argv(ctx, [probe.display()])
   }
-  let ran = run_argv(ctx, args)?
-  if ran.status != 0 and "unshare failed" in ran.stderr { test.skip("the kernel refuses unprivileged user namespaces"); return }
+  if root_user and fixture_namespace_refused(launched, false) {
+    test.skip("the kernel refuses unprivileged user namespaces")
+    return
+  }
+
+  let ran = launched?
   assert ran.status == 0, ran.stderr
   let lines = [@ran.stdout.lines()] |> sort
   assert lines[0].starts_with("locked Incomplete "), ran.stdout
@@ -227,6 +268,39 @@ print f"root {word(model.node(tree, model.ROOT).state)}"
   assert lines[0].ends_with(" 0"), ran.stdout
   assert lines[1] == "open.txt Complete - 0", ran.stdout
   assert lines[2] == "root Incomplete", ran.stdout
+}
+
+test test_fdu_namespace_skip_requires_typed_setup_refusal { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("namespace setup requires Linux"); return }
+  let root = test.temp_dir(ctx, name: "fdu-namespace-receipt")?
+  let child = program(ctx, "unrelated.xsh", "eprint args[0]\nexit 1\n", root)
+  let invalid = run_argv(ctx, [child.display()], namespaces: ["bogus"])
+  test.error_kind(invalid, "invalid-argument")
+  assert ! fixture_namespace_refused(invalid, true)
+  let unrelated: Result[Ran] = Err(error.failure("unshare failed: Operation not permitted"))
+  assert ! fixture_namespace_refused(unrelated, true)
+
+  # The same text and status in a child failure formerly triggered the skip.
+  # Exercise both actual namespace operations under two wrapper wordings.
+  for row in [
+    {namespaces: [], mapped: false},
+    {namespaces: ["user"], mapped: false},
+    {namespaces: ["mnt", "user"], mapped: true},
+  ] {
+    for message in ["unshare: unshare failed: Operation not permitted", "unshare failed: provider wrapper refused"] {
+      let launched = run_argv(ctx, [child.display(), message], ...row)
+      if let Err(failure) = launched {
+        assert ! row.namespaces.is_empty()
+        assert fixture_namespace_refused(launched, row.mapped), failure.message
+        test.skip("the kernel refuses the namespace for the classifier fixture")
+        return
+      }
+      let ran = launched?
+      assert ran.status == 1 and ran.stdout == "", ran.stderr
+      assert ran.stderr == message + "\n", ran.stderr
+      assert ! fixture_namespace_refused(launched, row.mapped)
+    }
+  }
 }
 
 pure fixture_mount_refused(ran: Ran) -> Bool {
@@ -275,17 +349,13 @@ for node in model.nodes(tree, tree.children(model.ROOT, by: "name")) {
   print f"{node.name.utf8() ?? ""} {word(node.state)} {tree.children(node.id, by: "name").len()}"
 }
 """, root)
-  let ran = run_argv(ctx, [fp"{ctx.core_dir}/unshare.xsh".display(), "-r", "-m", ctx.xsh_bin.display(), probe.display()])?
-  # Namespace launch still reports errors as text; accept only the known
-  # permission refusals from that outer applet, not arbitrary setup failures.
-  if ran.status == 1 and ran.stdout == "" and ran.stderr in [
-    "unshare: write failed /proc/self/setgroups: Permission denied\n",
-    "unshare: unshare failed: Operation not permitted\n",
-    "unshare: unshare failed: Permission denied\n",
-  ] {
+  let launched = run_argv(ctx, [probe.display()], namespaces: ["mnt", "user"], mapped: true)
+  if fixture_namespace_refused(launched, true) {
     test.skip("the kernel refuses a private mount namespace")
     return
   }
+
+  let ran = launched?
   # The child emits this receipt only for an actual EPERM on a fixture mount.
   # Errors from fs.scan or another operation must fail, even with the same text.
   if fixture_mount_refused(ran) {

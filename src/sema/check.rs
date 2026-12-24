@@ -404,6 +404,8 @@ mod method;
 pub(crate) use method::nearest_name;
 #[path = "check/conversion.rs"]
 mod conversion;
+#[cfg(test)]
+mod conversion_cases_tests;
 #[path = "check/path_literal.rs"]
 mod path_literal;
 #[path = "check/pattern.rs"]
@@ -2712,7 +2714,7 @@ impl Checker {
         records.install(self, program);
         let statements = records.root().statements();
         self.diagnostics
-            .extend(crate::syntax::grouping::grouping_diagnostics_in_range(
+            .extend(crate::syntax::grouping::grouping_errors(
                 program,
                 bundle.root_statements,
                 source,

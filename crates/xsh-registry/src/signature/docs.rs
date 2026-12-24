@@ -1613,6 +1613,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "A nonzero child status is status data unless the plan has an explicit accept policy; policy rejection returns ProcessError.UnexpectedExit with the actual status. Setup and execution failures remain errors. On Linux, optional umask (0..=0o777) sets the file creation mask only in the new child; omitted inherits the parent's mask. The option does not affect redirections opened by the parent. An invalid mask or a request on another host fails before launch.",
             &["process", "status-data", "execution"],
         )),
+        ("process", "capture") => Some((
+            "Runs a typed command and returns its status and its output as bytes.",
+            "max_output bounds stdout and stderr separately, in bytes, and defaults to 16 MiB. A stream over it kills the child's process group, reaps the child and fails with ProcessError.CaptureLimit; a descendant that left the process group is not killed. A nonzero child status is status data unless the plan has an explicit accept policy. A stream that the plan redirects to a file is empty. On Linux, address_space sets both RLIMIT_AS bounds of the new child, in bytes and never above the inherited hard bound; its descendants inherit the limit, each for its own address space. An invalid bound, or an address_space on another host, fails before launch.",
+            &["process", "status-data", "execution"],
+        )),
         ("process", "wait_any") => Some((
             "Waits for one process from an owned handle set.",
             "Waiting consumes the selected handle lifecycle and returns status data for the child that completed.",

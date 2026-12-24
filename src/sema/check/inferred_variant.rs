@@ -71,9 +71,9 @@ impl Checker {
         variants
     }
 
-    /// Reports `Shape.Dot` where `Shape` is an enum in scope: a variant is
-    /// written without its enum. `span` begins at the qualifier. Returns the
-    /// type the bare variant has, or `None` when `qualifier` names no enum.
+    /// Reports `Shape.Dot` where `Shape` is an enum in scope and a value
+    /// or call was expected. Returns the bare variant's type, or `None`
+    /// when `qualifier` names no enum.
     pub(super) fn reject_enum_qualifier(
         &mut self,
         source: &str,
@@ -81,13 +81,42 @@ impl Checker {
         variant: Name,
         span: Span,
     ) -> Option<Type> {
+        // Removing the qualifier would make expression lookup select a lexical
+        // value (even one of the same enum type) instead of the variant.
+        let shadowed = self.lookup(variant).is_some();
+        self.reject_enum_qualifier_impl(source, qualifier, variant, span, shadowed)
+    }
+
+    pub(super) fn reject_enum_pattern_qualifier(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+    ) -> Option<Type> {
+        // Constructor patterns resolve bare variants independently of value
+        // bindings, so their existing bare-name repair remains valid.
+        self.reject_enum_qualifier_impl(source, qualifier, variant, span, false)
+    }
+
+    fn reject_enum_qualifier_impl(
+        &mut self,
+        source: &str,
+        qualifier: Name,
+        variant: Name,
+        span: Span,
+        shadowed: bool,
+    ) -> Option<Type> {
         let variants = self.bare_variants(qualifier);
         if variants.is_empty() || self.error_families.contains_key(&qualifier) {
             return None;
         }
         let declared = variants.contains(&variant.to_string());
+        let shadowed = declared && shadowed;
         let label = Span::new(span.source_id, span.start(), span.start() + qualifier.as_str().len());
-        let mut diagnostic = Diagnostic::error(if declared {
+        let mut diagnostic = Diagnostic::error(if shadowed {
+            format!("enum variant `{qualifier}.{variant}` cannot be qualified here")
+        } else if declared {
             format!("write the variant `{variant}` without its enum `{qualifier}`")
         } else {
             format!("enum `{qualifier}` has no variant `{variant}`")
@@ -98,6 +127,10 @@ impl Checker {
         if !declared {
             let listed = variants.iter().map(|variant| format!("`{variant}`")).collect::<Vec<_>>().join(", ");
             diagnostic = diagnostic.with_note(format!("its variants, written bare, are {listed}"));
+        } else if shadowed {
+            diagnostic = diagnostic.with_note(format!(
+                "the bare name `{variant}` is bound here; use `.{variant}` with an expected `{qualifier}` type, or rename the binding"
+            ));
         } else if source.get(written.range()) == Some(format!("{qualifier}.").as_str()) {
             diagnostic = diagnostic.with_note("the rule: an enum's variants are in scope by their own names").with_edit(source, super::FixHint::deletion(written, format!("write `{variant}`")));
         }

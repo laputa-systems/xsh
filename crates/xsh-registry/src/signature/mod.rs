@@ -11,7 +11,7 @@ use crate::records::{
     linux_modinfo_type, linux_module_type, linux_network_dump_type, linux_open_file_type,
     linux_partition_table_type, linux_rfkill_type, linux_uevent_type,
     measured_command_type, mime_info_type, mime_parse_type, net_pool_type, net_response_type,
-    patch_result_type, process_entry_type, process_port_type, process_stats_type,
+    patch_result_type, process_capture_type, process_entry_type, process_port_type, process_stats_type,
     process_thread_type, process_wait_any_type, regex_match_type, signal_record_type,
     spawn_record_type, system_execution_units_type, system_memory_type, system_os_release_type,
     uname_record_type, unix_child_event_type, unix_id_type, unix_kill_all_result_type,

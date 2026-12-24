@@ -980,13 +980,30 @@ struct EvaluatorSignalState {
     shutdown_complete: bool,
     pre_cancel_deadline: Option<Instant>,
     hook_span: Option<Span>,
+    /// The failure of the signal's hook, kept because the statement it failed
+    /// may take the error as a value (`wait`, `within`, `try`) and report nothing.
+    hook_failure: Option<Box<HookFailure>>,
     /// The harness's test cancellation has been delivered once.
     test_cancel_delivered: bool,
     run_outcome_call: Option<LoweredFunctionKey>,
     outcome_decided: bool,
 }
 
+/// How a failed signal hook is reported.
+#[derive(Clone, Debug)]
+struct HookFailure {
+    error: RuntimeError,
+    traceback: Traceback,
+    /// Cleanup already reported the error, so only the status is still owed.
+    reported: bool,
+}
+
 impl EvaluatorSignalState {
+    /// Whether a hook failed and nothing since then chose another status.
+    fn hook_failed(&self) -> bool {
+        self.hook_failure.is_some() && self.shutdown_status.is_none()
+    }
+
     fn finish_hook_exit(&mut self, status: u8, force: bool) {
         // Leave the script-selected status in place after a decided success.
         if !self.outcome_decided || status != 0 {
@@ -4956,7 +4973,7 @@ impl Evaluator {
     }
 
     /// Runs one scalar call on `plan` under observation. Under coverage a
-    /// plan whose branches or calls need their own events declines, and a
+    /// plan whose branches or calls lack their own events declines, and a
     /// kept result counts each of the plan's statements once, as the frame
     /// route does for a call that completes.
     #[inline(never)]
@@ -4989,7 +5006,7 @@ impl Evaluator {
         evaluate: impl FnOnce(&mut profile::ScalarCallRecorder) -> Result<Option<T>, E>,
     ) -> Result<Option<T>, E> {
         let mut recorder = std::mem::take(&mut self.scalar_call_recorder);
-        let result = recorder.observe_call(site, evaluate);
+        let result = recorder.observe_call(site, self.coverage.is_some(), evaluate);
         let trace_unwind = self.replay_scalar_calls(&mut recorder, sources, 0);
         debug_assert!(trace_unwind.is_empty());
         result
@@ -5050,6 +5067,27 @@ impl Evaluator {
                             self.trace_exit_at(TraceKind::MethodResult, Some(method.span), Some(&name), at);
                         }
                     },
+                }
+            }
+        }
+        if let Some(coverage) = &self.coverage {
+            for &event in recorder.coverage_events() {
+                match event {
+                    profile::ScalarCoverageEvent::Bool(span, Some(taken)) =>
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 1),
+                    profile::ScalarCoverageEvent::Bool(span, None) => {
+                        for taken in [false, true] {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::Bool(taken)), 0);
+                        }
+                    }
+                    profile::ScalarCoverageEvent::IfSelection { span, branches, selected } => {
+                        for ordinal in 0..branches {
+                            coverage_count(coverage, sources, span, Some(CoverageOutcome::IfArm(usize::from(ordinal))), u64::from(selected == ordinal));
+                        }
+                        coverage_count(coverage, sources, span, Some(CoverageOutcome::IfElse), u64::from(selected == branches));
+                    }
+                    profile::ScalarCoverageEvent::Statement(span) =>
+                        coverage_count(coverage, sources, span, None, 1),
                 }
             }
         }
@@ -5864,7 +5902,7 @@ impl Evaluator {
             self.cancel_net_jobs_for_signal(span)?;
         }
 
-        match hook_result {
+        let outcome = match hook_result {
             Ok(Flow::Continue(Value::Result(ResultValue::Err(error)))) => {
                 let error_value = *error;
                 let error = runtime_error_from_value(error_value.clone(), hook.span);
@@ -5905,10 +5943,60 @@ impl Evaluator {
                     Ok(())
                 } else {
                     self.signal_state.shutdown_complete = true;
+                    if !error.propagated {
+                        // What is recorded then belongs to an `Err` the hook handled.
+                        self.pending_traceback = None;
+                    }
                     Err(error)
                 }
             }
+        };
+        if let Err(error) = &outcome
+            && error.abort.is_none()
+        {
+            self.record_hook_failure(error, hook.span);
         }
+        outcome
+    }
+
+    #[cold]
+    fn record_hook_failure(&mut self, error: &RuntimeError, hook_span: Span) {
+        let mut error = error.clone();
+        let span = *error.span.get_or_insert(hook_span);
+        let traceback = self.pending_traceback.clone().unwrap_or_else(|| {
+            self.traceback_for_value(span, "signal.hook", &Value::Error(Box::new(error.clone())))
+        });
+        self.signal_state.hook_failure = Some(Box::new(HookFailure { error, traceback, reported: false }));
+    }
+
+    /// Ends the script with its hook's failure if nothing else has failed it,
+    /// whatever became of the error in the statement the signal interrupted
+    /// (12.2). A status the script chose gives way, as to any failure (12.3).
+    fn report_hook_failure(
+        &mut self,
+        diagnostics: &mut Vec<Diagnostic>,
+        traceback: &mut Option<Traceback>,
+        abort: &mut Option<AbortSignal>,
+        status: &mut u8,
+    ) {
+        if traceback.is_some() || abort.is_some_and(|signal| signal.force) || !self.signal_state.hook_failed() {
+            return;
+        }
+        let Some(failure) = self.signal_state.hook_failure.as_mut() else {
+            return;
+        };
+        if std::mem::replace(&mut failure.reported, true) {
+            *status = 3;
+            *abort = Some(AbortSignal { status: 3, force: false, shutdown: true });
+            return;
+        }
+        diagnostics.push(runtime_diagnostic(
+            failure.error.span.unwrap_or_else(zero_span),
+            &failure.error.message,
+            DiagnosticCode::RuntimeError,
+        ));
+        *traceback = Some(failure.traceback.clone());
+        *abort = None;
     }
 
     fn service_signal_escalation(&mut self, primary: &HookSignal, escalation: i32, span: Span) {
@@ -6289,6 +6377,13 @@ impl Evaluator {
     pub(super) fn report_cleanup_error(&mut self, error: &RuntimeError, fallback: Span) {
         if self.signal_state.escalated_traced && error.abort.is_some_and(|signal| signal.shutdown) {
             return;
+        }
+        if let Some(failure) = &mut self.signal_state.hook_failure
+            && failure.error.span == error.span
+            && failure.error.kind == error.kind
+            && failure.error.message == error.message
+        {
+            failure.reported = true;
         }
         let contextual =
             self.cleanup_error_contexts
@@ -7320,6 +7415,7 @@ impl Evaluator {
                     }),
             );
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if self.signal_state.shutdown_complete
             && traceback.is_none()
             && abort.is_none()
@@ -7438,6 +7534,7 @@ impl Evaluator {
         }
 
         self.signal_state.run_outcome_call = None;
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none() && abort.is_none() && !stopped && self.signal_state.shutdown_status.is_none() {
             self.signal_state.outcome_decided = true;
         } else if traceback.is_some() && abort.is_none() {
@@ -7468,7 +7565,7 @@ impl Evaluator {
                     .driver_step_defers_on_error(index)
                     .expect("a verified deferred step carries its trigger");
                 let cleanup_failed = cleanup.is_err() || matches!(cleanup, Ok(Flow::Propagate(_)));
-                if on_error && !script_failed && !cleanup_failed {
+                if on_error && !script_failed && !cleanup_failed && !self.signal_state.hook_failed() {
                     continue;
                 }
                 let action = self
@@ -7564,6 +7661,7 @@ impl Evaluator {
                 }
             }
         }
+        self.report_hook_failure(&mut diagnostics, &mut traceback, &mut abort, &mut status);
         if traceback.is_none()
             && abort.is_none()
             && !stopped
@@ -10884,7 +10982,9 @@ fn run_eval<R: Send>(f: impl FnOnce() -> R + Send) -> R {
 pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Send) -> R {
     let parent_death_signal = inherited_parent_death_signal();
     let work = std::sync::Mutex::new(Some(f));
+    let progress = crate::runtime::process::WorkerProgress::for_this_thread();
     let execute = || {
+        let _ending = progress.worker();
         let f = work.lock().expect("evaluation work lock").take()
             .expect("evaluation work runs once");
         restore_parent_death_signal(parent_death_signal);
@@ -10898,7 +10998,7 @@ pub(crate) fn on_stack_of<R: Send>(stack_size: usize, f: impl FnOnce() -> R + Se
             Ok(worker) => {
                 let routed = crate::runtime::process::SignalsRoutedToWorker::on_this_thread();
                 routed
-                    .join(worker)
+                    .join(worker, &progress)
                     .unwrap_or_else(|payload| std::panic::resume_unwind(payload))
             }
             // A process limit may forbid creating a thread while still allowing

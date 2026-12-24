@@ -11,6 +11,7 @@ use super::walk::{BindingOrigin, CallableVisibility};
 use xsh::frontend::check::CheckBundleView;
 use xsh::frontend::syntax::arena::ArenaMatchArm;
 use xsh::frontend::syntax::grammar::RunOption;
+use xsh::frontend::syntax::grouping::redundant_parens;
 
 #[cfg(test)]
 use super::nested_pipeline_index_tests;
@@ -237,6 +238,7 @@ lint_rules! {
     LintRedundantNewlineTripleString: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Expression(run_redundant_newline_triple_string)]);
     LintRedundantOkReturn: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::RedundantOkReturn, |linter, statement, _| { if let ArenaStmtKind::Return(Some(value)) = linter.arena.stmt(statement).kind { linter.lint_return_value(&value); } })]);
     LintRedundantOkTail: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::Function(FunctionSite::TailOkReturn, |linter, body, _, _, result_ok, _| if result_ok.is_some() { linter.lint_tail_redundant_ok_return(body, result_ok) })]);
+    LintRedundantParens: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::AfterProgram, run_redundant_parens_hook)]);
     LintRedundantPathDisplay: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionSite(ExpressionSite::PathDisplay, |linter, expr, site| linter.lint_redundant_path_display(expr, site))]);
     LintRedundantPathInterpolation: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::SingleInterpolation, lint_redundant_single_interpolation_expression)]);
     LintRedundantPipelineStage: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::StructuredPipeline(|linter, _, stages| linter.lint_redundant_stream_stages(stages))]);
@@ -623,6 +625,18 @@ fn run_fail_candidates_finalizer(
     linter.diagnostics.extend(findings);
 }
 
+fn run_redundant_parens_hook(
+    linter: &mut Linter<'_>,
+    view: &CheckBundleView<'_>,
+    _statements: &[StmtId],
+) {
+    linter.diagnostics.extend(redundant_parens(
+        view.program(),
+        view.root_statements(),
+        linter.source,
+    ));
+}
+
 fn run_implicit_message_finalizer(
     linter: &mut Linter<'_>,
     view: &CheckBundleView<'_>,
@@ -632,10 +646,7 @@ fn run_implicit_message_finalizer(
         checked
             .diagnostics
             .iter()
-            .all(|diagnostic| {
-                diagnostic.severity != Severity::Error
-                    || diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-            })
+            .all(|diagnostic| diagnostic.severity != Severity::Error)
             .then_some(&checked.message_payload_constructors)
     });
     #[cfg(test)]
@@ -1934,7 +1945,7 @@ impl<'a> Linter<'a> {
             || !snapshot
                 .checked
                 .as_ref()
-                .is_some_and(super::probes::checked_without_layout_diagnostics)
+                .is_some_and(|checked| checked.diagnostics.is_empty())
         {
             return;
         }
@@ -2780,7 +2791,7 @@ mod tests {
     #[test]
     fn table_contains_every_lint_code_once() {
         let codes: Vec<_> = LINT_RULES.iter().map(|rule| rule.code).collect();
-        assert_eq!(codes.len(), 148);
+        assert_eq!(codes.len(), 149);
         for (index, code) in codes.iter().enumerate() {
             assert_eq!(code.family(), DiagnosticFamily::Lint);
             assert!(codes[..index].iter().all(|previous| previous != code), "duplicate rule: {}", code.name());

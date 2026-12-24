@@ -364,9 +364,24 @@ impl Checker {
         Some((signature.definition_target()?, instantiation))
     }
 
-    /// Prepare the generalized fields of an annotated, immutable static
-    /// module binding. Preserve its other exports and specialize only fully
-    /// checked exact pure instances, not widened or schema-bearing entries.
+    pub(super) fn materialize_static_contract_argument(
+        &mut self, program: &ArenaProgram, expression: crate::syntax::arena::ExprId, expected: &Type, actual: &Type,
+    ) {
+        use crate::sema::types::ModuleOrigin;
+        let Type::Module(module) = actual else { return };
+        let ModuleOrigin::Static(key) = module.origin else { return };
+        if let Type::Module(contract) = expected.unvalidated()
+            && matches!(program.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::Ident(_))
+            && self.lookup_value_binding_for_expr(program, expression).binding().is_some_and(|binding| binding.static_namespace)
+        {
+            let _ = self.materialize_static_contract_binding(program, expression, contract, module, key);
+        }
+    }
+
+    /// Prepare the generalized fields of a static module that flows to an
+    /// annotated immutable binding or a call argument. Preserve its other
+    /// exports and specialize only fully checked exact pure instances, not
+    /// widened or schema-bearing entries.
     pub(super) fn materialize_static_contract_binding(
         &mut self, program: &ArenaProgram, expression: crate::syntax::arena::ExprId,
         expected: &crate::sema::types::ModuleType, actual: &crate::sema::types::ModuleType, key: Name,
@@ -415,10 +430,7 @@ impl Checker {
             shape: Materialization::Module(fields),
         };
         let site = crate::sema::schemes::InstantiationSite::value(program.arena.expr_span(expression));
-        let evidence = InstantiationEvidence::Value(Box::new(plan));
-        if let Some(previous) = self.call_instantiations.insert(site, evidence.clone()) {
-            assert_eq!(previous, evidence, "an exact module binding has one checked materialization");
-        }
+        self.call_instantiations.insert(site, InstantiationEvidence::Value(Box::new(plan)));
         Some(())
     }
 

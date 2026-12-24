@@ -792,8 +792,7 @@ pub(super) mod tests {
 
     const BOTH: &str = "pure both(text: Str, tail: Str) -> Str {\n  text + tail\n}\n\n";
 
-    /// The findings for a layout of a program. Parentheses that group
-    /// nothing are a check error of their own and are part of a layout.
+    /// The findings for a layout of a program.
     fn lint_layout(source: &str) -> Vec<Diagnostic> {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(
@@ -801,10 +800,7 @@ pub(super) mod tests {
             "{source}\n{:?}",
             parsed.diagnostics
         );
-        let mut checked = Checker::check_arena(&parsed.arena, source);
-        checked
-            .diagnostics
-            .retain(|diagnostic| diagnostic.code != Some(DiagnosticCode::CheckRedundantParens));
+        let checked = Checker::check_arena(&parsed.arena, source);
         assert!(
             checked.diagnostics.is_empty(),
             "{source}\n{:?}",

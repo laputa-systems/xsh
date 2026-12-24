@@ -2061,14 +2061,14 @@ impl RecordConstructors {
                 let name = Name::from_symbol(Symbol::from_raw(data.lhs));
                 if let Some(ty) = bindings.get(&name) {
                     ty.clone()
-                } else if let Some(ty) = Type::builtin_from_name(&name.as_str())
-                    .or_else(|| standard_record_type(&name.as_str()))
-                {
+                } else if let Some(ty) = Type::builtin_from_name(&name.as_str()) {
                     ty
                 } else if let Some(ty) = self.error_types.get(&(namespace, name)) {
                     ty.clone()
                 } else if let Some(id) = self.definition(namespace, name) && !is_builtin_error_family(name) {
                     self.instantiate(arena, id, &[], active)?
+                } else if let Some(ty) = standard_record_type(&name.as_str()) {
+                    ty
                 } else if is_builtin_error_family(name) {
                     Type::ErrorFamily(name)
                 } else if xsh_registry::errors::ErrorFacet::from_name(&name.as_str()).is_some() {

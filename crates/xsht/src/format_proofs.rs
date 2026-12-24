@@ -3,7 +3,7 @@
 
 use super::{Formatter, Parser, SourceId, format_equivalence};
 use xsh::diagnostic::{Diagnostic, DiagnosticCode};
-use xsh::frontend::syntax::grouping::grouping_diagnostics;
+use xsh::frontend::syntax::grouping::{grouping_errors, redundant_parens};
 
 const OPERATORS: [&str; 16] = [
     "??", "or", "and", "==", "!=", "<", "<=", ">", ">=", "in", "not in", "+", "-", "*", "/", "%",
@@ -139,7 +139,9 @@ fn canonical(source: &str) -> Option<String> {
 
 fn grouping(source: &str) -> Vec<Diagnostic> {
     let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
-    grouping_diagnostics(&parsed.arena, source)
+    let mut found = grouping_errors(&parsed.arena, parsed.arena.statements, source);
+    found.extend(redundant_parens(&parsed.arena, parsed.arena.statements, source));
+    found
 }
 
 fn format(source: &str) -> String {
@@ -173,7 +175,7 @@ fn remove_redundant_parens(source: &str) -> String {
     for _ in 0..16 {
         let mut fixes: Vec<(usize, usize, String)> = grouping(&text)
             .iter()
-            .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckRedundantParens))
+            .filter(|diagnostic| diagnostic.code == Some(DiagnosticCode::LintRedundantParens))
             .flat_map(|diagnostic| &diagnostic.fix_hints)
             .map(|hint| {
                 (
@@ -200,7 +202,7 @@ fn remove_redundant_parens(source: &str) -> String {
 
 /// Every parent slot with every child form, the child written in
 /// parentheses: the printer's output parses to the same tree and is a
-/// fixpoint, and `check.redundant-parens` reports the parentheses exactly when
+/// fixpoint, and `lint.redundant-parens` reports the parentheses exactly when
 /// the source without them parses to the same tree with no grouping error.
 #[test]
 fn needs_parens_is_exact_for_every_slot_and_form() {
@@ -228,7 +230,7 @@ fn needs_parens_is_exact_for_every_slot_and_form() {
             );
             let group_end = hole + child.len() + 2;
             let reported = grouping(&grouped).iter().any(|diagnostic| {
-                diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
+                diagnostic.code == Some(DiagnosticCode::LintRedundantParens)
                     && diagnostic.labels[0].span.start() == hole
                     && diagnostic.labels[0].span.end() == group_end
             });

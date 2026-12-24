@@ -6,7 +6,7 @@
 //! Grouping delimiters, separators, comments, and newlines are not significant, so the
 //! anchor survives the layout changes the formatter is allowed to make.
 //!
-//! `check.redundant-parens` judges source parentheses, which formatting
+//! `lint.redundant-parens` judges source parentheses, which formatting
 //! removes: it is excluded from the comparison, and formatted output must
 //! have none.
 
@@ -38,7 +38,7 @@ struct Anchor {
 
 type DiagnosticSet = BTreeMap<(String, String), Vec<Anchor>>;
 
-const REDUNDANT_PARENS: &str = "[check.redundant-parens]";
+const REDUNDANT_PARENS: &str = "[lint.redundant-parens]";
 
 /// Removes the source-parenthesis diagnostics, returning their locations.
 fn without_redundant_parens(diagnostics: &mut DiagnosticSet) -> Vec<String> {
@@ -283,42 +283,6 @@ impl LexedFile {
     }
 }
 
-fn redundant_parens_are_the_only_check_errors(diagnostics: &DiagnosticSet) -> bool {
-    let has_redundant_parens = diagnostics
-        .keys()
-        .any(|(_, code)| code.ends_with(REDUNDANT_PARENS));
-    let only_lint_and_redundant_parens_errors = diagnostics.keys().all(|(_, code)| {
-        !code.starts_with("err[")
-            || code.starts_with("err[lint.")
-            || code.ends_with(REDUNDANT_PARENS)
-    });
-    has_redundant_parens && only_lint_and_redundant_parens_errors
-}
-
-fn lint_status_is_acceptable(
-    status: Option<i32>,
-    historical: bool,
-    diagnostics: &DiagnosticSet,
-) -> bool {
-    status.is_some_and(|code| {
-        code <= 1
-            || (code == 2
-                && (historical || redundant_parens_are_the_only_check_errors(diagnostics)))
-    })
-}
-
-fn diagnostics_for(codes: &[&str]) -> DiagnosticSet {
-    codes
-        .iter()
-        .map(|code| {
-            (
-                (String::from("main.xsh"), String::from(*code)),
-                Vec::new(),
-            )
-        })
-        .collect()
-}
-
 fn lint_tree(root: &Path, historical: bool) -> DiagnosticSet {
     lint_tree_with_modules(root, historical, None)
 }
@@ -382,7 +346,7 @@ fn lint_tree_with_modules(
     }
     let status = output.status.code();
     assert!(
-        lint_status_is_acceptable(status, historical, &diagnostics),
+        status.is_some_and(|code| code <= 1 || (historical && code == 2)),
         "xsht lint failed in {}:\n{stderr}",
         root.display()
     );
@@ -775,7 +739,7 @@ fn redundant_parentheses_preserve_default_parameter_and_close_lints() {
     let mut after = lint_tree(&perturbed, false);
     assert!(after.contains_key(&(
         String::from("main.xsh"),
-        String::from("err[check.redundant-parens]")
+        String::from("warn[lint.redundant-parens]")
     )));
     without_redundant_parens(&mut after);
     assert_same_diagnostics("redundant-parentheses fixture", &before, &after);
@@ -822,36 +786,10 @@ fn redundant_parentheses_preserve_default_parameter_lint_for_collection_returns(
     let mut after = lint_tree(&perturbed, false);
     assert!(after.contains_key(&(
         String::from("main.xsh"),
-        String::from("err[check.redundant-parens]")
+        String::from("warn[lint.redundant-parens]")
     )));
     without_redundant_parens(&mut after);
     assert_same_diagnostics("collection return fixture", &before, &after);
-}
-
-#[test]
-fn layout_perturbation_rejects_other_check_errors() {
-    let diagnostics = diagnostics_for(&[
-        "err[lint.shadowing]",
-        "err[check.redundant-parens]",
-        "err[check.type-mismatch]",
-    ]);
-    assert!(!lint_status_is_acceptable(Some(2), false, &diagnostics));
-}
-
-#[test]
-fn layout_perturbation_rejects_parse_errors() {
-    let diagnostics = diagnostics_for(&[
-        "err[lint.shadowing]",
-        "err[check.redundant-parens]",
-        "err[parse.enum-migration]",
-    ]);
-    assert!(!lint_status_is_acceptable(Some(2), false, &diagnostics));
-}
-
-#[test]
-fn layout_perturbation_requires_redundant_parens() {
-    let diagnostics = diagnostics_for(&["err[lint.shadowing]"]);
-    assert!(!lint_status_is_acceptable(Some(2), false, &diagnostics));
 }
 
 /// Keeps the edit groups whose application still formats to `canonical`,

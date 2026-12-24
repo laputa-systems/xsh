@@ -8,8 +8,8 @@ use super::{
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
-    CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
-    cancel_managed, open_child_exit_fd, spawn_duplex_child, with_cleanup_error,
+    CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
+    cancel_managed, open_child_exit_fd, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
 };
 use crate::runtime::value::ProcessHandleValue;
 use crate::trace::{TraceKind, TracePayload};
@@ -27,6 +27,47 @@ pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunErr
 }
 
 impl Evaluator {
+    pub(super) fn eval_process_capture(
+        &mut self,
+        mut values: NativeArgumentValues,
+        span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "process.capture";
+        let refused = |message: &str| Ok(lowered_process_run_error(RunError::new("spawn", message).with_span(span)));
+        let limit = match lowered_optional_int_arg(values.get(1), OP, span)?.map(usize::try_from) {
+            None => CAPTURE_LIMIT,
+            Some(Ok(limit)) => limit,
+            Some(Err(_)) => return refused("max_output must not be negative"),
+        };
+        let address_space = match lowered_optional_int_arg(values.get(2), OP, span)? {
+            None => None,
+            Some(_) if !cfg!(target_os = "linux") => return refused("address_space requires Linux"),
+            Some(bytes) => match u64::try_from(bytes) {
+                Ok(bytes) if bytes > 0 => Some(bytes),
+                _ => return refused("address_space must be positive"),
+            },
+        };
+        let plan = lowered_command_arg(values.remove(0), OP, span)?;
+        let mut invocation = self.invocation_from_command_plan(&plan, span)?;
+        invocation.address_space = address_space;
+        let profile_wait = self.profile.as_ref().map(|_| Instant::now());
+        self.trace_process_run_start(span, &invocation);
+        let captured = run_capture_with_limit(&invocation, limit, self);
+        self.profile_opaque("external-command", span, profile_wait, false);
+        let output = match captured {
+            Ok(output) => output,
+            Err(error) => return self.failed_process_invocation(error, span),
+        };
+        let status = output.end.status.clone().expect("completed process has status");
+        self.last_status = Some(status.clone());
+        self.trace_process_run_end(span, &output.end);
+        Ok(lowered_result_ok(LoweredValue::Record(Arc::new(BTreeMap::from([
+            (Arc::from("status"), LoweredValue::Status(Box::new(status))),
+            (Arc::from("stdout"), LoweredValue::Bytes(output.stdout.into())),
+            (Arc::from("stderr"), LoweredValue::Bytes(output.stderr.into())),
+        ])))))
+    }
+
     pub(super) fn eval_lowered_process_which_values(
         &mut self, mut values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
@@ -57,6 +98,7 @@ impl Evaluator {
                     timeout: None,
                     cpu_max: None,
                     child_umask: None,
+                    address_space: None,
                     accepted_exit_codes: None,
                     namespaces: None,
                     confinement: None,

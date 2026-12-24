@@ -23,5 +23,5 @@ fn production_matches_lean_guarded_postfix_order() {
         assert!(output.stderr.is_empty(), "{name}: {:?}", output.stderr);
         count += 1;
     }
-    assert_eq!(count, 19);
+    assert_eq!(count, 27);
 }

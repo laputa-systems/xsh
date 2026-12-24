@@ -127,6 +127,36 @@ test test_concat_preserves_shared_chunks_and_slice_boundaries {
   assert input == b"a\0\xffz"
 }
 
+test test_bytes_from_ints_preserves_order_ranges_and_input_aliases {
+  var input: List[Int] = [0, 127, 128, 255]
+  let alias = input
+  let packed = bytes.from_ints(input)?
+  input[0] = 42
+  assert packed == b"\0\x7f\x80\xff"
+  assert bytes.from_ints(alias)? == packed
+  assert bytes.from_ints(input)? == b"*\x7f\x80\xff"
+  let empty = []
+  assert bytes.from_ints(empty)? == b""
+  assert bytes.from_ints([65])? == b"A"
+  for width in [0, 1, 16, 17, 128, 4096] {
+    let values = [index % 256 for index in range(width)]
+    let retained = values
+    let output = bytes.from_ints(values)?
+    assert output.len() == width
+    for index in range(width) { assert output.byte_at(index) == index % 256 }
+    assert bytes.from_ints(retained)? == output
+  }
+
+  for invalid in [[-1], [256], [0, 256], [0, 255, -1]] {
+    test.error_kind(bytes.from_ints(invalid), "bytes-from-ints")
+    if let Err(error) = bytes.from_ints(invalid) {
+      assert error.message == "byte values must be between 0 and 255"
+    } else {
+      assert false
+    }
+  }
+}
+
 test test_bytes_construction_encoding_and_copy { |ctx|
   let data = bytes.concat([bytes.from_text("A"), bytes.from_ints([66, 67])?, bytes.zero(2)?])
   assert data == b"ABC\0\0"

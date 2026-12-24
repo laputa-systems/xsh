@@ -934,7 +934,7 @@ impl Checker {
                     && let Some((qualifier, variant)) = name.as_str().rsplit_once('.')
                 {
                     let (qualifier, variant) = (Name::intern(qualifier), Name::intern(variant));
-                    match self.reject_enum_qualifier(source, qualifier, variant, span) {
+                    match self.reject_enum_pattern_qualifier(source, qualifier, variant, span) {
                         Some(Type::Tag(_)) => {
                             bare = variant;
                             name = &bare;
@@ -1080,7 +1080,7 @@ impl Checker {
                     .and_then(|family| family.variants.get(variant))
                     .cloned()
                 else {
-                    if self.reject_enum_qualifier(source, *family, *variant, span).is_some() {
+                    if self.reject_enum_pattern_qualifier(source, *family, *variant, span).is_some() {
                         let payload = self
                             .tag_variants
                             .get(variant)

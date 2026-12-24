@@ -1,3 +1,5 @@
+use core.tests.support.requires
+
 type Probe = {status: Int, stdout: Str}
 
 pure inode_of(link: Str) -> Int {
@@ -22,22 +24,12 @@ proc probe(
   Ok({status: status.shell_code()?, stdout: out.read_text()?})
 }
 
-proc require_user_namespaces() [process, env, error] -> Result[Bool] {
+proc require_user_namespaces(ctx: TestContext) [fs, process, env, error] -> Result[Bool] {
   guard system.uname()?.sysname == "Linux" else {
     test.skip("namespaces are Linux-only")
     return false
   }
-  let plan = process.command_argv("true", ["true"])
-  if let Ok(status) = linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true) {
-    guard status.shell_code()? == 0 else {
-      test.skip("the kernel refuses unprivileged user namespaces")
-      return false
-    }
-    true
-  } else {
-    test.skip("the kernel refuses unprivileged user namespaces")
-    false
-  }
+  requires.mapped_user_namespace(ctx)
 }
 
 test test_linux_namespaces_lists_the_callers_own_namespaces {
@@ -93,7 +85,7 @@ test test_linux_namespaces_of_a_missing_process_is_empty {
 }
 
 test test_linux_namespaces_reports_a_bound_namespace_file { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let root = test.temp_dir(ctx, name: "ns-bound")?
   let bound = fp"{root}/net"
   bound.write("")
@@ -116,7 +108,7 @@ for row in rows {{
 # of the calling process. Sysfs is a mount-scoped view of the namespace that
 # mounted it, so a reader built on it would list the host's devices here.
 test test_linux_network_state_follows_the_network_namespace { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let root = test.temp_dir(ctx, name: "ns-net-state")?
   let helper = test.temp_file(ctx, name: "net-state.xsh", contents: bytes.from_text("""let dump = linux.network_dump()?
 for link in dump.links {
@@ -152,7 +144,7 @@ for route in dump.routes {
 }
 
 test test_linux_run_in_namespaces_maps_the_caller_to_root { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let ran = probe(ctx, "id -u; cat /proc/self/uid_map", ["user"])?
   assert ran.status == 0
   let outer = unix.id()?.uid
@@ -163,7 +155,7 @@ test test_linux_run_in_namespaces_maps_the_caller_to_root { |ctx|
 }
 
 test test_linux_run_in_namespaces_unshares_each_kind { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let here = fp"/proc/self/ns/uts".readlink()?.display()
   let there = probe(ctx, "readlink /proc/self/ns/uts", ["user", "uts"])?
   assert there.status == 0
@@ -173,7 +165,7 @@ test test_linux_run_in_namespaces_unshares_each_kind { |ctx|
 }
 
 test test_linux_run_in_namespaces_fork_relays_the_status_and_signal { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let first = probe(ctx, "echo $$", ["user", "pid"], fork: true)?
   assert first.status == 0
   assert first.stdout == "1\n", "the command is the first process of the pid namespace"
@@ -186,7 +178,7 @@ test test_linux_run_in_namespaces_fork_relays_the_status_and_signal { |ctx|
 }
 
 test test_linux_run_in_namespaces_joins_namespace_files_in_order { |ctx|
-  guard require_user_namespaces() else { return }
+  guard require_user_namespaces(ctx) else { return }
   let root = test.temp_dir(ctx, name: "ns-join")?
   let ready = fp"{root}/ready"
   let release = fp"{root}/release"

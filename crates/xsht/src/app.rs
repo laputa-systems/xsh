@@ -1007,7 +1007,6 @@ mod tests {
         };
         let exact = selected("exact");
         assert!(exact.contains(&"parse.detached-else"));
-        assert!(exact.contains(&"check.redundant-parens"));
         for judged in ["check.bool-statement", "check.dynamic-boundary", "check.ignored-result"] {
             assert!(!exact.contains(&judged), "{judged}");
         }
@@ -1026,8 +1025,8 @@ mod tests {
             .copied()
             .filter(|code| code.family() != DiagnosticFamily::Lint && code.fixable())
             .collect::<Vec<_>>();
-        assert_eq!(lint_codes.len(), 148);
-        assert_eq!(aliases.len(), 16);
+        assert_eq!(lint_codes.len(), 149);
+        assert_eq!(aliases.len(), 15);
         assert!(aliases.iter().all(|code| code.lint_selectable()));
 
         let expected = lint_codes
