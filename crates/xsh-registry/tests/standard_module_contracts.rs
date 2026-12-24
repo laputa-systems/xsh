@@ -36,6 +36,27 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ),
     ("module.sqlite.memory", &["busy_timeout defaults to 5s"]),
     (
+        "module.sqlite.rows",
+        &[
+            "Two result columns with the same name fail with SqliteError.InvalidArgument, also when there are no rows",
+            "The statement has run by then",
+        ],
+    ),
+    (
+        "module.sqlite.migrate",
+        &[
+            "no write and no write lock",
+            "one immediate transaction",
+            "a failed or killed upgrade leaves the old version",
+            "the caller commits or rolls back",
+            "fails with SqliteError.Newer",
+        ],
+    ),
+    (
+        "module.sqlite.check",
+        &["does not run it", "Parameters are only counted"],
+    ),
+    (
         "method.SqliteDb.execute",
         &[
             "exactly one statement",

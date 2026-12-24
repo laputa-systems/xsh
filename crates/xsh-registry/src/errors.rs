@@ -495,6 +495,7 @@ pub const SQLITE_ERROR_VARIANTS: &[ErrorVariant] = &[
     ErrorVariant { name: "Canceled", facets: &[ErrorFacet::Canceled] },
     ErrorVariant { name: "Limit", facets: &[ErrorFacet::CaptureLimit] },
     ErrorVariant { name: "Engine", facets: &[ErrorFacet::HostIo] },
+    ErrorVariant { name: "Newer", facets: &[] },
 ];
 
 pub const SSH_ERROR_VARIANTS: &[ErrorVariant] = &[
