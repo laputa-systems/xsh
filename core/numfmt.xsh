@@ -100,9 +100,6 @@ type NumfmtOptions = {
 # is the empty list.
 const BASE = 1000000000
 
-# Fields are separated by single-byte locale blanks, not Unicode whitespace.
-const BLANKS = "\\x09-\\x0d\\x20"
-
 pure trim_limbs(parts: List[Int]) -> List[Int] {
   var end = parts.len()
 
@@ -498,16 +495,13 @@ pure float_syntax(text: Str) -> Bool {
   rx"^-?([0-9]+\.?[0-9]*|\.[0-9]+)$".matches(text)
 }
 
-pure blank_regex(pattern: Str) -> Regex {
-  regex.compile(pattern.replace("BL", with: BLANKS)) ?? rx"x"
-}
-
+# Fields are separated by single-byte locale blanks, not Unicode whitespace.
 pure trim_end(text: Str) -> Str {
-  blank_regex("[BL]+$").replace(text, with: "")
+  rx"[\x09-\x0d\x20]+$".replace(text, with: "")
 }
 
 pure trim_start(text: Str) -> Str {
-  blank_regex("^[BL]+").replace(text, with: "")
+  rx"^[\x09-\x0d\x20]+".replace(text, with: "")
 }
 
 pure is_digit(char: Str) -> Bool {
@@ -1195,7 +1189,7 @@ pure field_selected(settings: Settings, n: Int) -> Bool {
 type Split = {prefix: Str, field: Str, rest: Str}
 
 pure split_next_field(s: Str) -> Split {
-  let parts = blank_regex("(?s)^([BL]*)([^BL]*)(.*)$").captures(s)
+  let parts = rx"(?s)^([\x09-\x0d\x20]*)([^\x09-\x0d\x20]*)(.*)$".captures(s)
 
   {prefix: parts[1], field: parts[2], rest: parts[3]}
 }
@@ -1203,7 +1197,7 @@ pure split_next_field(s: Str) -> Split {
 # With an explicit blank unit separator a suffix may be a field of its own:
 # the separator and the suffix field, or null.
 pure mergeable_suffix(rest: Str, settings: Settings) -> Split? {
-  return null when ! settings.explicit_separator or settings.separator == "" or ! blank_regex("^[BL]+$").matches(
+  return null when ! settings.explicit_separator or settings.separator == "" or ! rx"^[\x09-\x0d\x20]+$".matches(
     settings.separator,
   )
   return null when ! rest.starts_with(settings.separator)

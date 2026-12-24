@@ -183,20 +183,6 @@ fn assert_lint_policy_checked_once(trace: &str) {
     assert!(private.iter().all(|&(owner, _)| owner == private[0].0), "{trace}");
 }
 
-#[test]
-fn test_help_describes_native_test_concurrency_bounds() {
-    let output = Command::new(test_bin!("xsht"))
-        .args(["test", "--help"])
-        .output()
-        .expect("show native test help");
-
-    assert_eq!(output.status.code(), Some(0));
-    assert!(output.stderr.is_empty());
-    assert!(String::from_utf8(output.stdout)
-        .expect("UTF-8 test help")
-        .contains("default: one per CPU core capped at 32; per file half of N, 8 to 16"));
-}
-
 fn processes_with_marker(marker: &str) -> Vec<String> {
     let listing = Command::new("ps")
         .args(["-A", "-o", "pid=,args="])

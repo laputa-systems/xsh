@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.text_a2 as text_locale
 use lib.textio_a1 as tio
 
 const USAGE = """Usage: tac [OPTION]... [FILE]...
@@ -314,10 +315,14 @@ proc regex_cuts_in_text(text: Str, pattern: Str, source_offsets: List[Int]) [err
   Ok({starts: starts, ends: ends})
 }
 
-proc regex_cuts(data: Bytes, pattern: Bytes) [error] -> Result[Cuts] {
+proc regex_cuts(data: Bytes, pattern: Bytes, by_bytes: Bool) [error] -> Result[Cuts] {
   if let Ok(text) = data.utf8() {
     if let Ok(regex_pattern) = pattern.utf8() {
-      return regex_cuts_in_text(text, regex_pattern, [index for index in range(data.len() + 1)])
+      # In C/POSIX the GNU regex treats each byte as a character, even
+      # when both operands happen to be valid UTF-8. ASCII stays on the fast path.
+      if ! by_bytes or (! rx"[^\x00-\x7f]".matches(text) and ! rx"[^\x00-\x7f]".matches(regex_pattern)) {
+        return regex_cuts_in_text(text, regex_pattern, [index for index in range(data.len() + 1)])
+      }
     }
   }
 
@@ -410,7 +415,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     continue when data.is_empty()
 
     let cuts = if opts.regex {
-      guard let found = regex_cuts(data, separator_value) else { |failure|
+      guard let found = regex_cuts(data, separator_value, text_locale.byte_columns()) else { |failure|
         gnu.error(failure.message)
         failed = true
         continue

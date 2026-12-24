@@ -106,6 +106,33 @@ fn iteration_counts_are_not_byte_sizes() {
 }
 
 #[test]
+fn arithmetic_iteration_bounds_are_not_byte_sizes() {
+    for source in [
+        "let values = range(0, 2 * 1024 + 1) |> collect()\nprint (values.len())\n",
+        "let values = range(2 * 1024 - 3, 2 * 1024 + 1) |> collect()\nprint (values.len())\n",
+        "let values = range(0, (2 * 1024 + 1) / 1024) |> collect()\nprint (values.len())\n",
+        "let values = range(2 * 1024 + 1) |> take(2) |> collect()\nprint (values.len())\n",
+        "let values = range(-(2 * 1024 + 1), -2 * 1024) |> collect()\nprint (values.len())\n",
+    ] {
+        let diagnostics = lint(source);
+        assert!(diagnostics.is_empty(), "{source}: {diagnostics:?}");
+    }
+
+    for source in [
+        // The argument to another call can have byte-size semantics.
+        "pure amount(x: Int) -> Int { x / 1024 }\nlet values = range(amount(2 * 1024 + 1)) |> collect()\nprint (values.len())\n",
+        // The user function named range has no builtin count semantics.
+        "pure range(start: Int, count: Int) -> Int { count }\nprint (range(0, 2 * 1024 + 1))\n",
+        // The surrounding arithmetic alone is not an iteration count.
+        "print (2 * 1024 + 1)\n",
+    ] {
+        let diagnostics = lint(source);
+        assert_eq!(diagnostics.len(), 1, "{source}: {diagnostics:?}");
+        assert_eq!(diagnostics[0].fix_hints.len(), 1, "{source}");
+    }
+}
+
+#[test]
 fn a_user_defined_range_does_not_hide_a_byte_size() {
     let source = "proc range(start: Int, count: Int) -> Int { return count }\nfp\"range-shadow-output\".truncate(range(0, 5 * 1024 * 1024))?\n";
     let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
