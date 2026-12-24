@@ -546,7 +546,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 self.checked_expr_type(value).is_some_and(|ty| !ty.contains_any() || ty == *field)
                     || self.bodies.api_calls.get(&value).is_some_and(|call| call.sig.op == RuntimeOp::SetEmpty)
             }
-            _ => false,
+            ArenaExprKind::Regex(..) | ArenaExprKind::Item | ArenaExprKind::NullSafeField { .. } | ArenaExprKind::Slice { .. } | ArenaExprKind::EnvString(..)
+            | ArenaExprKind::EnvPathList | ArenaExprKind::GlobStr(..) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::If { .. }
+            | ArenaExprKind::Match { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Pipeline { .. }
+            | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(..) | ArenaExprKind::Spawn(..) | ArenaExprKind::Wait(..) | ArenaExprKind::Capture(..)
+            | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(..) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. }
+            | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(..) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. }
+            | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => false,
         }
     }
 
