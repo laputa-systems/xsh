@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 631
+Next: 634
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -20,14 +20,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
+### XSH-633 · P3 · A release still offers a second full copy of the program for `xshi`
 
 - **Area:** Release, binary size
-- **Where:** `crates/xshi`, `dev/targets.xsh`, `dev/release.xsh`, `docs/RELENG.md` (Size record); Laputa's seed and image, usr's and other consumers' locks
-- **Problem:** `xshi` was a 46 KB stub until `5ccfb8e02` (2026-12-20). It is now a complete program of 34,793,112 bytes beside the 33,492,504 bytes of `xsh` (x86_64 Linux, `4a325019f`), and both contain the same runtime. The x86_64 archive grew from 22.1 MB to 34.1 MB, and a system that installs both holds about 33 MB twice.
-- **Recommendation:** Build one executable that acts as `xsh` or `xshi` by the name it was started with, and install the second name as a link. Keep `xsht` apart, because it alone has the test seams. `xshi` is built today without `ssh` and without the Bun allocator, so measure its startup, memory and behaviour before and after. Keep the published asset names until every consumer's lock has moved. Start once the open issue lanes have landed.
-- **Fix with:** reference-parity
-- **Effort:** M
+- **Where:** `package_binaries` in `dev/release.xsh`, the `xshi` binary target in `crates/xshi/Cargo.toml`; in Laputa, `seed/xsh_seed.xsh`, `packages/xsh/PKGBUILD.xsh`, `pm/build.xsh`, the `xsh-native` rule of its `Makefile` and `guest/qemu-developer-proof.xsh`
+- **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Two leftovers remain for consumers. Each release still publishes `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa builds the `xshi` Cargo target from source, which is a separate program, and copies `xsh` and `xshi` as two files into its packages, so its image does not get the saving yet.
+- **Recommendation:** In Laputa, build only `xsh` and install `xshi` as a link to it. Then remove the Cargo target with its `laputa-asterinas` feature, and the `xshi-TAG-TARGET` assets.
+- **Fix with:** delete
+- **Effort:** S
 
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 

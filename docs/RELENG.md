@@ -326,10 +326,18 @@ for stripped x86_64 musl `dist` products. The baseline is `6ab55223c`.
 | 2026-12-24 | `4a325019f` | `xsh` | 33,492,504 |
 | 2026-12-24 | `4a325019f` | `xsht` | 48,789,144 |
 | 2026-12-24 | `4a325019f` | `xshi` | 34,793,112 |
+| 2026-12-24 | `9b4da8716` | `xsh` | 34,940,320 |
+| 2026-12-24 | `9b4da8716` | `xsht` | 48,878,496 |
+| 2026-12-24 | `9b4da8716` | `xshi` | link to `xsh` |
 
-The December rows are the published x86_64 Linux release assets. `xshi` was a
-stub until `5ccfb8e02` (2026-12-20) put the real shell in every product, so each
-release has since carried the runtime a second time (XSH-630).
+The rows from 2026-12-17 to `4a325019f` are the published x86_64 Linux release
+assets. `xshi` was a stub until `5ccfb8e02` (2026-12-20) put the real shell in
+every product, and each release then carried the runtime a second time.
+`9b4da8716` put the shell in `xsh` and made `xshi` a link to it. Its rows are a
+`cargo dev dist --docker never` build with the pinned Crabc. The same build of
+its base, `76126d335`, has an `xsh` of 33,532,704 bytes and an `xshi` of
+34,833,056, so the shell adds 1,407,616 bytes to `xsh` and an installation of
+both names is 33,425,440 bytes smaller.
 
 When a product of a release is more than 1 MB larger than its last row, add rows
 for that release and name the change that caused it.
