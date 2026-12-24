@@ -213,3 +213,19 @@ test test_unused_export_reproduces_project_shapes {
   assert "warn[lint.unused-const]: unused constant `case_dir`" in unread, constants.stderr
   assert "warn[lint.unused-const]: unused constant `nul`" in unread, constants.stderr
 }
+
+# A program cannot edit the library it imports, so only the program's own
+# findings are reported.
+test test_lint_reports_no_finding_inside_an_embedded_library { |ctx|
+  let root = test.temp_dir(ctx, name: "embedded-library")?
+  fp"{root}/helper.xsh".write(
+    "##! Helper module.\nuse stdlib.git\n\n## The commit at `HEAD`.\nexport proc head(root: Path) [process, error] -> Result[Str, Error] {\n  git.commit_id(root, \"HEAD\")\n}\n\n## Unreferenced.\nexport pure dead() -> Int { 1 }\n",
+  )
+  fp"{root}/main.xsh".write("use helper\n\nlet commit = helper.head(p\".\")?\nprint $commit\n")
+  for flags in [[], ["--fix"]] {
+    let reported = lint_dir(root, flags)?
+    assert "xsh-library" not in reported.stderr, reported.stderr
+  }
+  let reported = lint_dir(root, ["--only", "lint.unused-export"])?
+  assert headers(reported.stderr) == ["warn[lint.unused-export]: unused export `dead`"], reported.stderr
+}
