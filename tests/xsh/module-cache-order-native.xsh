@@ -25,6 +25,7 @@ proc invoke(
   args: List[Str] = [],
   receipt: Path? = null,
   oracle = false,
+  xsh: Path? = null,
 ) -> Result[Run] {
   let stdout = test.temp_path(ctx, name: "module-cache-order-stdout")
   let stderr = test.temp_path(ctx, name: "module-cache-order-stderr")
@@ -36,9 +37,10 @@ proc invoke(
     XSH_PREPARED_CACHE_ORACLE: if oracle { b"1" } else { b"0" },
   }
   if let path = receipt { settings["XSH_PREPARED_CACHE_RECEIPT"] = path.bytes() }
+  let binary = xsh ?? ctx.xsh_bin
   let command = process.command_argv(
-    ctx.xsh_bin,
-    [ctx.xsh_bin, script, @args],
+    binary,
+    [binary, script, @args],
     cwd: script.parent(),
     env: settings,
     stdin: p"/dev/null",
@@ -101,6 +103,7 @@ for name in args {
 
 test test_prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test { |ctx|
   let root = test.temp_dir(ctx, name: "module-cache-unexecuted-test")?.resolve()?
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
   fp"{root}/xsht-config.ini".write("module_path = .\n")
   fp"{root}/tested_arith.xsh".write("##! Arithmetic.\n## Doubles.\nexport pure twice(n: Int) -> Int { n * 2 }\n")
   let plugin = fp"{root}/tested.xsh"
@@ -108,30 +111,31 @@ test test_prepared_cache_rejects_a_new_type_error_in_an_unexecuted_module_test {
   let host = fp"{root}/test-host.xsh"
   host.write(HOST.replace("PLUGIN_SOURCE", with: plugin.display()))
   let cache = fp"{root}/cache"
-  let expected = invoke(ctx, host, "off")?
+  let expected = invoke(ctx, host, "off", xsh:)?
   assert expected == {code: 0, stdout: b"42\n", stderr: b""}, expected.stderr.decode_lossy()
   let cold = test.temp_path(ctx, name: "tested-module-cold-receipt")
-  assert invoke(ctx, host, cache.display(), receipt: cold)? == expected
+  assert invoke(ctx, host, cache.display(), receipt: cold, xsh:)? == expected
   let cold_receipt = read_receipt(cold)?
   assert cold_receipt.modules.miss == 1
   assert cold_receipt.modules.stored == 1
   let warm = test.temp_path(ctx, name: "tested-module-warm-receipt")
-  assert invoke(ctx, host, cache.display(), receipt: warm)? == expected
+  assert invoke(ctx, host, cache.display(), receipt: warm, xsh:)? == expected
   let warm_receipt = read_receipt(warm)?
   assert warm_receipt.modules.hit == 1
   assert warm_receipt.modules.hit_checked == 0
   let stored = module_images(cache)?
   assert stored.len() == 1
   plugin.write(TESTED_PLUGIN.replace("twice(2)", with: "twice(\"bad\")"))
-  let rejected = invoke(ctx, host, "off")?
+  let rejected = invoke(ctx, host, "off", xsh:)?
   assert rejected.code == 3
   assert "failed to check" in rejected.stderr.decode_lossy(), rejected.stderr.decode_lossy()
-  assert invoke(ctx, host, cache.display())? == rejected
+  assert invoke(ctx, host, cache.display(), xsh:)? == rejected
   assert module_images(cache)? == stored
 }
 
 test test_prepared_cache_binds_dynamic_module_with_a_test_in_its_import { |ctx|
   let root = test.temp_dir(ctx, name: "module-cache-test-in-import")?.resolve()?
+  let xsh = fp"{env.get_or("XSH_TEST_XSH_BIN", ctx.xsh_bin.display())?}"
   fp"{root}/xsht-config.ini".write("module_path = .\n")
   fp"{root}/tested_helper.xsh".write("##! Helper.\n## Doubles.\nexport pure double(n: Int) -> Int { n * 2 }\ntest doubles { assert double(2) == 4 }\n")
   let plugin = fp"{root}/tested_import.xsh"
@@ -139,15 +143,15 @@ test test_prepared_cache_binds_dynamic_module_with_a_test_in_its_import { |ctx|
   let host = fp"{root}/import-host.xsh"
   host.write(HOST.replace("PLUGIN_SOURCE", with: plugin.display()))
   let cache = fp"{root}/cache"
-  let expected = invoke(ctx, host, "off")?
+  let expected = invoke(ctx, host, "off", xsh:)?
   assert expected == {code: 0, stdout: b"42\n", stderr: b""}, expected.stderr.decode_lossy()
   let cold = test.temp_path(ctx, name: "tested-import-cold-receipt")
-  assert invoke(ctx, host, cache.display(), receipt: cold)? == expected
+  assert invoke(ctx, host, cache.display(), receipt: cold, xsh:)? == expected
   let cold_receipt = read_receipt(cold)?
   assert cold_receipt.modules.miss == 1
   assert cold_receipt.modules.stored == 1
   let warm = test.temp_path(ctx, name: "tested-import-warm-receipt")
-  assert invoke(ctx, host, cache.display(), receipt: warm, oracle: true)? == expected
+  assert invoke(ctx, host, cache.display(), receipt: warm, oracle: true, xsh:)? == expected
   let warm_receipt = read_receipt(warm)?
   assert warm_receipt.modules.hit == 1
   assert warm_receipt.modules.hit_checked == 0
