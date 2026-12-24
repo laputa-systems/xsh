@@ -50,19 +50,6 @@ export const library_crates: List[LibraryCrate] = [
 ## A step's stage and the Cargo arguments that select its one test executable.
 export type LibraryTest = {stage: Str, selection: List[Str]}
 
-## One step for each library crate's unit tests and for each of its harnesses,
-## because a Linux test step runs exactly one test executable.
-export pure library_tests() -> List[LibraryTest] {
-  collect {
-    for library in library_crates {
-      yield {stage: f"test-{library.package}-unit", selection: ["-p", library.package, "--lib"]}
-      for name in library.tests {
-        yield {stage: f"test-{library.package}-{name}", selection: ["-p", library.package, "--test", name]}
-      }
-    }
-  }
-}
-
 const products_stage = "test-products"
 
 ## The profiles whose binaries process and native tests accept. `dist` names
@@ -317,6 +304,19 @@ export pure rust_prebuilds(
     @xsh_lib_prebuilds(ctx, profile)?,
     @test_executable_prebuilds(ctx, profile, privileged)?,
   ]
+}
+
+## One step for each library crate's unit tests and for each of its harnesses,
+## because a Linux test step runs exactly one test executable.
+export pure library_tests() -> List[LibraryTest] {
+  collect {
+    for library in library_crates {
+      yield {stage: f"test-{library.package}-unit", selection: ["-p", library.package, "--lib"]}
+      for name in library.tests {
+        yield {stage: f"test-{library.package}-{name}", selection: ["-p", library.package, "--test", name]}
+      }
+    }
+  }
 }
 
 # `--test NAME` for each offline `oxish-client` harness.

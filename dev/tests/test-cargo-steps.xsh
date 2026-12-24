@@ -723,7 +723,7 @@ docs.build_release(ctx)?
       f"[test-ssh-{harness} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
     ]
   }
-  for unit in ["test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", @[library.stage for library in test_workflows.library_tests()]] {
+  for unit in ["test-xshi-unit", "test-xshi-cli", "test-xshi-parity", "test-xshi-preparation", @[step.stage for step in test_workflows.library_tests()]] {
     expected_stdout += [
       f"[{unit}-build target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
       f"[{unit} target=x86_64-unknown-linux-musl] cargo test --locked --profile verification",
@@ -793,8 +793,8 @@ docs.build_release(ctx)?
       f"test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi {selection} {arguments}preload=",
     ]
   }
-  for library in test_workflows.library_tests() {
-    let selection = library.selection.join(" ")
+  for step in test_workflows.library_tests() {
+    let selection = step.selection.join(" ")
     expected_log += [
       f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} --no-run {preloaded}",
       f"test --locked --profile verification --target x86_64-unknown-linux-musl {selection} preload=",
@@ -894,7 +894,7 @@ docs.build_release(ctx)?
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test cli preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test parity -- --test-threads=4 preload=",
     "test --locked --profile verification --target x86_64-unknown-linux-musl -p xshi --test stdlib_preparation preload=",
-    @[f"test --locked --profile verification --target x86_64-unknown-linux-musl {library.selection.join(" ")} preload=" for library in test_workflows.library_tests()],
+    @[f"test --locked --profile verification --target x86_64-unknown-linux-musl {step.selection.join(" ")} preload=" for step in test_workflows.library_tests()],
   ]
 }
 
