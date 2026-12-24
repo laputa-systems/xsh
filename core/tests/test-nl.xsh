@@ -143,3 +143,21 @@ test test_nl_utf8_locale_counts_characters_and_malformed_bytes_separately { |ctx
   assert colon_status.exited_with(0)
   assert colon_output.read_bytes()? == b"     1\ta\n     2\t\xc3\xff:\xc3\xff:\xc3\xff:\n     3\tb\n"
 }
+
+test test_nl_retains_blank_groups_across_sections { |ctx|
+  let input = test.temp_file(ctx, name: "sections", contents: b"\n\\:\\:\\:\nignored\n\\:\\:\n\n")?
+  let output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -l2 -w1 -s: $input
+  assert output == "  \n\n  ignored\n\n1:\n"
+
+  let other_styles = test.temp_file(ctx, name: "other-styles", contents: b"\n\\:\\:\\:\nheader\n\\:\nfooter\n\\:\\:\n\n")?
+  let held = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ht "-fp^footer$" -l2 -w1 -s: -p $other_styles
+  assert held == "  \n\n1:header\n\n2:footer\n\n3:\n"
+
+  let all_styles = test.temp_file(ctx, name: "all-styles", contents: b"\n\\:\\:\\:\n\n\\:\\:\n\n\n")?
+  let all = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ha -l2 -w1 -s: $all_styles
+  assert all == "  \n\n1:\n\n  \n1:\n"
+
+  let reset = test.temp_file(ctx, name: "reset", contents: b"\n\\:\\:\\:\nnumbered\n\\:\\:\n\n\n")?
+  let reset_output = run.text env LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/nl.xsh" -- -ba -ha -l2 -w1 -s: $reset
+  assert reset_output == "  \n\n1:numbered\n\n  \n1:\n"
+}

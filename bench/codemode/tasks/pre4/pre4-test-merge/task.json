@@ -1,0 +1,45 @@
+{
+  "id": "pre4-test-merge",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "json",
+    "data-validation",
+    "small-reusable-script"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Merge test-result JSON Lines files from retries into one verdict per test. The program takes one or more arguments, each the path of a result file in order; zero arguments is a usage error: print a message to standard error, print nothing to standard output, and exit with status 2.\n\n`/work/tests.txt` is text that always exists. Split it at line feeds, trim spaces and tabs from both ends of each line, and ignore empty lines. Each remaining line is a test name. A test name appears at most once.\n\nRead each result file in argument order. If a file cannot be read, print a message to standard error, print nothing to standard output, and exit with status 2. Split the file's text at line feeds and trim spaces and tabs from both ends of each line. Ignore an empty line. Every other line must be a JSON object with a string field `test` and a string field `status`; extra fields are allowed and ignored, and `status` must be `pass` or `fail`. If any nonempty line is not such an object, print a message to standard error, print nothing to standard output, and exit with status 2. Every result line names a test that appears in `/work/tests.txt`.\n\nEach result line appends its `status` to the history of the named test, in file order and, within a file, in line order. A test's verdict is:\n\n- `missing` when its history is empty;\n- `passed` when every result in its history is `pass`;\n- `failed` when every result in its history is `fail`;\n- `flaky` otherwise (its history contains both `pass` and `fail`).\n\nPrint one line per test from `/work/tests.txt`, in ascending byte order of the test name: `NAME VERDICT`, with one space between them. If no test appears in `/work/tests.txt`, print nothing. Print nothing to standard error. Exit with status 0 when every test's verdict is `passed` or `flaky`; exit with status 4 when any test's verdict is `failed` or `missing`. Change nothing on disk.",
+  "variants": [
+    "public",
+    "retries",
+    "missing",
+    "malformed",
+    "usage",
+    "unreadable",
+    "no-tests",
+    "malformed-json",
+    "malformed-field"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.decode",
+    "language:core.schema-validation",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Path.read_text",
+    "method:Map.get",
+    "method:Map.set",
+    "language:stream.all",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

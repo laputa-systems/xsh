@@ -1,0 +1,43 @@
+{
+  "id": "pre4-patch-series",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "file-tree-walking",
+    "text-processing",
+    "reporting"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Check a quilt-style patch series. Read the UTF-8 file `/work/series` with `\\n` line endings and possibly empty, and list the directory `/work/patches`, which always exists and may be empty. Print findings to standard output, one line each, print nothing to standard error, change no files, and exit with status 0 when there are no findings and status 4 otherwise.\n\nA line of `/work/series` whose text with leading and trailing spaces and tabs removed is empty or starts with `#` is ignored. Otherwise that trimmed text is a patch name. A patch name is listed once for each time it appears in a non-ignored line.\n\nIn `/work/patches`, only regular files count as patches; directories and other entries are ignored, and a regular file's name is compared directly with patch names. Whether a patch file's name ends in `.patch` has no effect.\n\nReport, in this order, with each group sorted in ascending byte order of the name:\n\n1. `duplicate NAME` for each name listed two or more times in `/work/series`.\n2. `missing NAME` for each distinct name listed in `/work/series` with no regular file of that name in `/work/patches`.\n3. `unlisted NAME` for each regular file in `/work/patches` whose name does not appear on any non-ignored line of `/work/series`.\n4. `empty NAME` for each regular file in `/work/patches` whose content is zero bytes.\n\nThe four groups are independent: a name can appear in more than one group. Print nothing when there are no findings.",
+  "variants": [
+    "public",
+    "missing",
+    "unlisted",
+    "duplicate",
+    "empty",
+    "empty-series",
+    "empty-patches"
+  ],
+  "exit_codes": [
+    0,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Str.starts_with",
+    "api:fs.children",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

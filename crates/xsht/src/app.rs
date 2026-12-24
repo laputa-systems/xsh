@@ -1026,7 +1026,7 @@ mod tests {
             .filter(|code| code.family() != DiagnosticFamily::Lint && code.fixable())
             .collect::<Vec<_>>();
         assert_eq!(lint_codes.len(), 149);
-        assert_eq!(aliases.len(), 15);
+        assert_eq!(aliases.len(), 16);
         assert!(aliases.iter().all(|code| code.lint_selectable()));
 
         let expected = lint_codes

@@ -1,0 +1,42 @@
+{
+  "id": "pre4-apk-upgrade-plan",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "version-comparison",
+    "reporting"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "The program takes no arguments. Read two UTF-8 files, `/work/installed` and `/work/available`, each with `\\n` line endings and possibly empty. In either file, a line that is empty or contains only spaces and tabs is ignored. Every other line is a package record of two fields, `NAME` and `VERSION`, separated by one or more spaces or tabs; every record line has exactly these two fields, and a name appears at most once in each file. `NAME` contains no spaces or tabs.\n\nA `VERSION` is one or more dot-separated parts, optionally followed by `-r` and a revision: each part and the revision is a non-empty string of decimal digits (leading zeros are allowed and have no effect on comparison). A missing revision counts as 0. Compare two versions by comparing their dot-separated parts left to right by numeric value; if one version has fewer parts, the missing parts count as 0. If all compared parts are equal, compare the revisions by numeric value. A version is greater only when this comparison says so.\n\nPrint to standard output, in ascending byte order of package name, one line for each package that differs between the files, where `NAME` and the versions print as written in the files:\n\n- A package only in `/work/installed`: `vanished NAME VERSION`.\n- A package only in `/work/available`: `new NAME VERSION`.\n- A package in both files whose available version is greater than its installed version: `upgrade NAME OLD -> NEW`.\n- A package in both files whose available version is equal to or less than its installed version prints nothing.\n\nPrint nothing to standard error, change no files, and exit with status 0.",
+  "variants": [
+    "public",
+    "versions",
+    "revision",
+    "equal",
+    "empty-installed",
+    "empty-available"
+  ],
+  "exit_codes": [
+    0
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Str.lines",
+    "method:Str.trim",
+    "method:Str.is_empty",
+    "method:Str.fields",
+    "method:Str.split",
+    "method:Str.parse_int",
+    "method:Map.set",
+    "method:Map.get",
+    "method:Map.keys",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "language:core.results"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

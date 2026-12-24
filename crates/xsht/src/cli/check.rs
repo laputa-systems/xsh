@@ -672,6 +672,7 @@ fn check_entry(
         Checker::check_public_module_docs_for(view.program(), view.root_statements())
     }));
     if !checked.diagnostics.is_empty() {
+        loader::offer_missing_imports(&mut checked.diagnostics, &report.sources, &module_roots);
         return report.failed(2, EntryOutput::Diagnostics(checked.diagnostics));
     }
 
