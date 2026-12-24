@@ -47,6 +47,7 @@ struct FixedStorageCheck {
 enum FixedStorageInput {
     NullableSeed { seed: TypeVariableId, actual: Type },
     NullPayload(TypeVariableId),
+    UnanchoredItem { expected: Type, actual: Type },
 }
 
 #[derive(Clone)]
@@ -89,6 +90,12 @@ struct AggregateSeedScope {
     initializer: Span,
     origins: BTreeMap<Span, FreshAggregateOrigin>,
     open_spread_override: bool,
+}
+
+fn holds_null(ty: &Type) -> bool {
+    let mut found = *ty == Type::Null;
+    ty.for_each_child(|child| found |= holds_null(child));
+    found
 }
 
 fn prepare_record_payloads(
@@ -487,6 +494,14 @@ impl Checker {
         for check in checks {
             assert_eq!(check.owner, self.stream_origin_owner);
             let checked = match check.input {
+                FixedStorageInput::UnanchoredItem { expected, actual } => {
+                    match self.type_constraints.resolve(&expected) {
+                        Ok(resolved) if resolved.contains_inference() => {}
+                        Ok(resolved) => self.expect_type(&resolved, &actual, check.contribution),
+                        Err(error) => { self.reject_host_inference_resolution(error, check.contribution); }
+                    }
+                    continue;
+                }
                 FixedStorageInput::NullableSeed { seed, actual } => self.type_constraints.check_nullable_seed(seed, &actual, check.contribution),
                 FixedStorageInput::NullPayload(seed) => {
                     let field = Type::Inference(seed);
@@ -549,6 +564,24 @@ impl Checker {
         });
     }
 
+    /// A null establishes no item type, so an item of a local list is compared
+    /// with the type that the rest of the body establishes.
+    pub(super) fn record_unanchored_list_input_check(&mut self, expected: &Type, actual: &Type, contribution: Span) {
+        if !self.local_inference.collecting || !holds_null(actual) || actual.contains_inference() || actual.contains_recovery() { return; }
+        let Some(owner) = self.local_inference_owner() else { return };
+        let Ok(resolved) = self.type_constraints.resolve(expected) else { return };
+        let item = match (&resolved, actual) {
+            (Type::List(item), Type::List(_)) => item.as_ref(),
+            _ => &resolved,
+        };
+        if !matches!(item, Type::Inference(_)) || !self.is_local_list_item(owner, item).is_ok_and(|local| local) { return; }
+        self.local_inference.fixed_storage_checks.push(FixedStorageCheck {
+            owner: self.stream_origin_owner,
+            input: FixedStorageInput::UnanchoredItem { expected: expected.clone(), actual: actual.clone() },
+            contribution,
+        });
+    }
+
     pub(super) fn collecting_local_constraints(&self) -> bool {
         self.local_inference.collecting
     }
@@ -571,9 +604,13 @@ impl Checker {
             || !actual.contains_any() || actual.contains_inference() || actual.contains_recovery()
             || actual.contains_builtin_parameter()
         { return Ok(false); }
+        self.is_local_list_item(owner, expected)
+    }
+
+    fn is_local_list_item(&self, owner: super::EffectDeclarationId, item: &Type) -> Result<bool, crate::sema::constraints::ConstraintResolutionError> {
         for inference in self.local_inference.bindings.values().filter(|inference| inference.owner == Some(owner)) {
-            let Type::List(item) = &inference.ty else { continue; };
-            if self.type_constraints.resolve(item)? == *expected { return Ok(true); }
+            let Type::List(local) = &inference.ty else { continue; };
+            if self.type_constraints.resolve(local)? == *item { return Ok(true); }
         }
         Ok(false)
     }

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 636
+Next: 639
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -58,23 +58,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
+### XSH-622 · P3 · A module value cannot be used in a generic body
 
-- **Area:** Checker, verifier
-- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): `let m: C = wg` in, or `g(1, wg)` to, a function with an unannotated parameter (`generic expression is outside the supported parameter projection path`); `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`); a copied binding, `let g = wg`, then `let m: C = g`, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80` (both `ground producer value disagrees with its checked contract`); and an `exact module` contract as a return type (`value materialization has incomplete or inconsistent owned evidence`). A branch that joins `wg` with a value of type `C` now runs, in a `let` and in a return.
-- **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
+- **Area:** Checker, lowering, verifier
+- **Where:** the scheme body lowering in `src/runtime/eval/lower.rs` (`lower_scheme_*`); `body::verify_body` and `BindingAccess::StaticCallableNamespace` in `src/runtime/eval/indexed/full/verify_schemes`; `static_contract_instance` in `src/sema/check/callable_contract.rs`
+- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
+- **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
-
-- **Area:** Modules
-- **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. Without widening the two routes agree (`test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes`). A widened static plan also needs `module_node` in `materializations.rs`, which requires the plan's signature to equal the contract's, to change with it.
-- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
@@ -106,12 +97,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
+### XSH-636 · P3 · A `try` with a narrow error type captures any error from `collect` and `flat-map`
 
-- **Area:** Runtime, checker
-- **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
-- **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
-- **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
+- **Area:** Checker, verifier
+- **Where:** the callers of `check_pull_propagation` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** With `stream bad()` failing with `Other.Unread`, `proc f() -> Result[List[Int], Narrow] { try { bad().collect() } }` is accepted and returns the `Other` error as a `Narrow`. So does `try { [1] |> flat-map { |x| bad() } }`. A `for` loop, a comprehension, a pipeline source and a `zip` side are refused with `check.type-mismatch`. `check_pull_propagation` returns early in a `try`, because the checker decides from the stages whether the pull can leave the block, and these two pulls are never charged.
+- **Recommendation:** Charge both as pipeline sources are (`check_pipeline_source_propagation`), and count them in the verifier in the same change, because it compares the two lists of errors exactly.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -124,11 +115,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-635 · P3 · Two empty-list forms pass the checker and fail in lowering
+### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
 
-- **Area:** Checker · lowering
-- **Where:** the list receiver in `src/sema/check/method.rs`; local record contributions in `src/sema/check/local_inference.rs`; `verify_registered_method` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `proc f() [io] { let out = [].extend([7]); print ${out.len()} }` ends with `compact.indexed-build` (ground method has no receiver contract), and so does the statement at the top level of a script. `[].push(7)`, a declared result type (`let out: List[Int] = [].extend([7])`) and the same statement in a script-level block work. `proc f() { var x = []; x += [{a: 1, b: null}]; x += [{a: 1, b: 2}]; let n = x.len() }` ends with `compact.indexed-build` (ground producer value disagrees with its checked contract); outside a function the checker refuses the null with `check.type-mismatch`, expected Int, found Null.
-- **Recommendation:** `checked_fresh_collection_method_receiver` derives the receiver of a call without a declared result only for `push`; derive it for `extend` in the same way. Give the second case the type mismatch that the script route reports.
+- **Area:** Lowering
+- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
+- **Recommendation:** Find what the lowering of a call on `EXPR?` asks of its receiver that a bound receiver satisfies, and give both one path.
 - **Fix with:** root-cause
 - **Effort:** S
