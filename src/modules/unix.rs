@@ -1389,7 +1389,8 @@ pub(crate) fn notify_close_native(fd: i64, _span: Span) -> Result<(), RuntimeErr
     if fd < 0 {
         return Ok(());
     }
-    unsafe { rio::close(fd as RawFd) };
+    // SAFETY: the script owns the notification descriptor it passes.
+    unsafe { crate::script_descriptors::close(fd as RawFd) };
     Ok(())
 }
 

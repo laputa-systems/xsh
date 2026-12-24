@@ -150,9 +150,8 @@ fn duplicate_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let span = args.span();
     let source = descriptor(args.int(0)?, kind, span)?;
     let min_fd = descriptor(args.int_or(1, 3)?, kind, span)?;
-    let source_fd = checked_fd(source, kind, span)?;
-    let saved = rio::fcntl_dupfd_cloexec(source_fd, min_fd)
-        .map_err(|error| host_error(kind, io::Error::from(error), span))?;
+    let saved = crate::script_descriptors::duplicate(source, min_fd)
+        .map_err(|error| host_error(kind, error, span))?;
     Ok(Value::ok(Value::Int(i64::from(saved.into_raw_fd()))))
 }
 

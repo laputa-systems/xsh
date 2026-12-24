@@ -1736,7 +1736,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "sendto") => Some((
             "Sends one datagram or stream chunk, optionally to an address.",
-            "Returns the byte count sent. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. Interruption is retried.",
+            "Returns the byte count sent. For Unix sockets, rights borrows up to 253 open descriptors without closing them, and credentials sends the calling process’s real pid, uid, and gid. No raw control messages are accepted. MSG_NOSIGNAL is always set so a closed peer reports EPIPE instead of raising SIGPIPE. Interruption is retried.",
             &["linux", "network", "socket"],
         )),
         ("linux", "recvfrom") => Some((

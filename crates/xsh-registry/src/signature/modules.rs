@@ -2751,7 +2751,7 @@ fn linux_module() -> ModuleSig {
         ("bind", sig(vec![param("fd", Type::Int), param("address", crate::records::linux_socket_address_argument_type())], result(Type::Unit), false, RuntimeOp::LinuxBind)),
         ("listen", sig(vec![param("fd", Type::Int), default_param("backlog", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxListen)),
         ("accept", sig(vec![param("fd", Type::Int), default_param("nonblock", Type::Bool)], result(crate::records::linux_accepted_socket_type()), false, RuntimeOp::LinuxAccept)),
-        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int)], result(Type::Int), false, RuntimeOp::LinuxSendto)),
+        ("sendto", sig(vec![param("fd", Type::Int), param("data", Type::Bytes), default_param("address", Type::Optional(Box::new(crate::records::linux_socket_address_argument_type()))), default_param("flags", Type::Int), default_param("rights", Type::List(Box::new(Type::Int))), default_param("credentials", Type::Bool)], result(Type::Int), false, RuntimeOp::LinuxSendto)),
         ("recvfrom", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int), default_param("flags", Type::Int), default_param("rights", Type::Str)], result(crate::records::linux_received_message_type()), false, RuntimeOp::LinuxRecvfrom)),
         ("shutdown", sig(vec![param("fd", Type::Int), param("how", Type::Int)], result(Type::Unit), false, RuntimeOp::LinuxShutdown)),
         ("getsockname", sig(vec![param("fd", Type::Int)], result(crate::records::linux_socket_address_type()), false, RuntimeOp::LinuxGetsockname)),

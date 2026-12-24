@@ -757,15 +757,6 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
-
-- **Area:** stdlib, sockets
-- **Where:** `linux.sendto` (src/modules/linux/net_prims/sockets.rs); `linux.recvfrom` already returns `LinuxControlMessage` records; `net.udp_bind` is IP-only and cannot reach the syslog Unix socket
-- **Problem:** A script can receive descriptors and credentials with `linux.recvfrom`, but it cannot send a control message, so it cannot pass descriptors over a Unix socket. `test-syslog-service.xsh` checks that `syslogd` closes descriptors that clients send with their datagrams. After the Python-to-XSH slice P4, `core/tests/support/syslog_sender.xsh` sends every other scenario, and `core/tests/support/syslog_sender.py` stays only for the `rights` scenario.
-- **Recommendation:** Add a `control: List[LinuxControlMessage]` argument to `linux.sendto` (or a `linux.sendmsg`) for `SCM_RIGHTS` and `SCM_CREDENTIALS`, with the same limits as `recvfrom`. Then move the `rights` scenario into `syslog_sender.xsh` and delete the Python sender.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-601 · P4 · Two Code Mode tasks fail their own reference on a case-insensitive disk
 
 - **Area:** Code Mode, bench
