@@ -18,7 +18,8 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
     )
   }
 
-  let metadata = product.metadata()?
+  let contents = product.resolve()?
+  let metadata = contents.metadata()?
 
   if metadata.size < 1024 {
     return Err(
@@ -41,7 +42,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
   }
 
   if ctx.target.os == "linux" {
-    let data = product.read_bytes()?
+    let data = contents.read_bytes()?
 
     if data.len() < 4 or data[..4] != b"\x7fELF" {
       return Err(
@@ -53,7 +54,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
       )
     }
 
-    let header = run.capture --text readelf -h $product
+    let header = run.capture --text readelf -h $contents
 
     if ! header.status.ok or ctx.target.elf_machine not in header.stdout {
       return Err(
@@ -65,7 +66,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
       )
     }
 
-    let program_headers = run.capture --text readelf -lW $product
+    let program_headers = run.capture --text readelf -lW $contents
 
     if ! program_headers.status.ok or "INTERP" in program_headers.stdout {
       return Err(
@@ -77,7 +78,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
       )
     }
 
-    let dynamic = run.capture --text readelf -d $product
+    let dynamic = run.capture --text readelf -d $contents
 
     if ! dynamic.status.ok or "NEEDED" in dynamic.stdout {
       return Err(
@@ -89,7 +90,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
       )
     }
 
-    let notes = run.capture --text readelf -n $product
+    let notes = run.capture --text readelf -n $contents
 
     if ! notes.status.ok or "NT_GNU_BUILD_ID" not in notes.stdout {
       return Err(
@@ -101,7 +102,7 @@ export proc binary(ctx: context.Context, name: Str, run_help: Bool) [fs, process
       )
     }
   } else {
-    let description = run.capture --text file -b $product
+    let description = run.capture --text file -b $contents
 
     if ! description.status.ok or ctx.target.executable_format not in description.stdout or "arm64" not in description.stdout {
       return Err(

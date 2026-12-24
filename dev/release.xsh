@@ -29,7 +29,7 @@ export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error
   stages.ensure_dir(ctx.artifact_dir)
 
   for product in targets.products {
-    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}"
+    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}".resolve()?
     let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
     fs.install(source, artifact, 0o755, parents: true, overwrite: true)
     fp"{artifact}.sha256".write(checksum_line(artifact)?)

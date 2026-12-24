@@ -3245,6 +3245,17 @@ run $executable (Path(args[1])) -- (Path(args[2]))
   assert hash.sha256(ctx.xsh_bin)?.hex() in observed.stdout, observed.stdout
 }
 
+test test_product_observer_binds_the_program_a_linked_product_names { |ctx|
+  let repo = fs.cwd()?
+  let scratch = test.temp_dir(ctx, name: "gate-observer-link")?
+  let program = fp"{scratch}/xsh"
+  program.write("fixture\n", mode: 0o755)
+  fp"{scratch}/xshi".symlink(to: p"xsh")
+  let observed = run.capture --text $ctx.xsh_bin fp"{repo}/dev/gate_product.xsh" -- fp"{scratch}/xshi"
+  assert observed.status.exited_with(0), observed.stderr
+  assert hash.sha256(program)?.hex() in observed.stdout, observed.stdout
+}
+
 test test_focused_json_n_binds_prepared_product_and_rejects_incomplete_report { |ctx|
   if ! p"/usr/local/bin/mold".exists() { test.skip("requires the host mold linker") }
   test.timeout(ctx, 60s)
