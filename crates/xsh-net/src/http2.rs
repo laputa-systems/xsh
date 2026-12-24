@@ -1169,13 +1169,20 @@ mod tests {
         assert!(server.streams.is_empty());
         // Unseen ones are bounded: the session ends instead of queueing them.
         let started = Instant::now();
+        let mut refused = None;
         while matches!(client.ending, Ending::Open) {
-            if let Ok(Http2Step::Done(id)) = client.request("GET", "/", "host", &[], false) {
-                let _ = client.reset(id.into(), 8);
+            // The end can arrive while a request leaves, and is then too late to reset it.
+            if let Ok(Http2Step::Done(id)) = client.request("GET", "/", "host", &[], false)
+                && client.reset(id.into(), 8).is_err()
+            {
+                refused = Some(id);
             }
             server.drive();
             assert!(server.streams.len() <= MAX_STREAMS as usize);
             assert!(started.elapsed() < Duration::from_secs(10));
+        }
+        if let Some(stream) = refused {
+            assert_eq!(event(&mut client, &mut server), Http2Event::Reset { stream, code: 7 });
         }
         assert_eq!(event(&mut client, &mut server), Http2Event::Closed { code: 11 });
         assert_eq!(event(&mut server, &mut client), Http2Event::Closed { code: 11 });
@@ -1267,6 +1274,10 @@ mod tests {
         }
         assert!(matches!(event(&mut client, &mut server), Http2Event::Trailers { .. }));
         // NO_ERROR after a whole answer is no failure, and nothing follows.
+        until(|| {
+            assert_eq!(client.next_event(), Ok(Http2Step::Blocked));
+            client.send_some(id.into(), b"", false).err()
+        }, &mut server);
         for _ in 0..20 {
             server.drive();
             assert_eq!(client.next_event(), Ok(Http2Step::Blocked));
@@ -1303,15 +1314,27 @@ mod tests {
         assert!(matches!(refusal, Http2Refusal::Ended(_)));
         server.respond(id.into(), 200, &[], false).unwrap();
         send(&mut server, &mut client, id, b"done", true);
+        // A request that arrives before the final GOAWAY is still the server's to answer.
+        let mut answered = Vec::new();
         let mut events = Vec::new();
         while events.last() != Some(&Http2Event::Closed { code: 0 }) {
-            events.push(event(&mut client, &mut server));
+            events.push(until(|| {
+                if let Ok(Http2Step::Done(Http2Event::Request { stream, .. })) = server.next_event() {
+                    server.respond(stream.into(), 204, &[], true).unwrap();
+                    answered.push(stream);
+                }
+                done(client.next_event().unwrap())
+            }, &mut pair().0));
         }
         assert!(events.contains(&data(id, b"done", true)), "{events:?}");
-        // Requests that crossed the GOAWAY were never handled.
+        for stream in &answered {
+            let answer = Http2Event::Response { stream: *stream, status: 204, headers: Vec::new(), end: true };
+            assert!(events.contains(&answer), "{stream}: {events:?}");
+        }
+        // Requests that crossed the final GOAWAY were never handled.
         for event in events {
             if let Http2Event::Reset { stream, code } = event {
-                assert!(stream != id && code == 7);
+                assert!(stream != id && !answered.contains(&stream) && code == 7);
             }
         }
     }
@@ -1340,12 +1363,16 @@ mod tests {
 
     /// Plays a client that speaks frames directly.
     fn raw_server() -> (TcpStream, Peer) {
-        let (mut client, server) = sockets();
+        let (client, server) = sockets();
+        greet(client, server)
+    }
+
+    fn greet(mut client: TcpStream, server: TcpStream) -> (TcpStream, Peer) {
         client.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\0\x04\0\0\0\0\0").unwrap();
         (client, Http2Session::server(server, false))
     }
 
-    fn settled(server: &mut Peer) -> Result<Http2Event, String> {
+    fn settled<T: Http2Transport>(server: &mut Http2Session<T>) -> Result<Http2Event, String> {
         let started = Instant::now();
         loop {
             match server.next_event() {
@@ -1353,6 +1380,21 @@ mod tests {
                 Err(error) => return Err(error),
                 Ok(Http2Step::Blocked) => assert!(started.elapsed() < Duration::from_secs(10)),
             }
+        }
+    }
+
+    /// Waits until `count` bytes that nothing has read are at `socket`. On macOS a write to a loopback
+    /// connection returns before its bytes arrive.
+    fn arrive(socket: &TcpStream, count: usize) {
+        let started = Instant::now();
+        let mut unread = vec![0; count];
+        loop {
+            match socket.peek(&mut unread) {
+                Ok(arrived) if arrived == count => return,
+                Ok(_) => {}
+                Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
+            }
+            assert!(started.elapsed() < Duration::from_secs(10));
         }
     }
 
@@ -1374,22 +1416,55 @@ mod tests {
         assert!(settled(&mut server).is_err() && server.is_ready());
     }
 
+    /// A connection that takes `room` more bytes and is then full. A real one that is full makes room
+    /// again on macOS, where its bytes go on to a peer that reads nothing after the write returned.
+    struct Narrow {
+        socket: TcpStream,
+        room: usize,
+    }
+
+    impl Http2Transport for Narrow {
+        fn recv(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.socket.recv(buffer)
+        }
+
+        fn send_some(&mut self, data: &[u8]) -> io::Result<usize> {
+            if self.room == 0 {
+                // Fails once the peer has reset the connection, as a write to it does.
+                self.socket.peek(&mut [0])?;
+                return Err(io::ErrorKind::WouldBlock.into());
+            }
+            let sent = self.socket.send_some(&data[..data.len().min(self.room)])?;
+            self.room -= sent;
+            Ok(sent)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Http2Transport::flush(&mut self.socket)
+        }
+
+        fn shutdown(&mut self) -> io::Result<()> {
+            Http2Transport::shutdown(&mut self.socket)
+        }
+    }
+
     /// A server that has queued a whole answer and called `finish`, for a client
     /// that reads nothing.
-    fn unread_answer(size: usize) -> (TcpStream, Peer) {
+    fn unread_answer(size: usize) -> (TcpStream, Http2Session<Narrow>) {
         let (mut client, server) = sockets();
         // SETTINGS_INITIAL_WINDOW_SIZE of 1 GiB, and as much for the connection.
         client.write_all(b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n\0\0\x06\x04\0\0\0\0\0\0\x04\x40\0\0\0\0\0\x04\x08\0\0\0\0\0\x3f\0\0\0").unwrap();
         let mut request = head(&[]);
         request[4] = 5;
         client.write_all(&request).unwrap();
-        let mut server = Http2Session::server(server, false);
+        // Less than the socket buffers of any host hold.
+        let mut server = Http2Session::server(Narrow { socket: server, room: 32 << 10 }, false);
         assert!(matches!(settled(&mut server), Ok(Http2Event::Request { stream: 1, end: true, .. })));
         server.respond(1, 200, &[], false).unwrap();
         let (body, mut sent) = (vec![b'x'; size], 0);
         while sent < size {
             sent += done(server.send_some(1, &body[sent..], false).unwrap()).unwrap_or(0);
-            // The rest waits here once the socket is full.
+            // The rest waits here once the connection is full.
             if server.wants().1 {
                 break;
             }
@@ -1416,6 +1491,7 @@ mod tests {
         let (client, mut server) = unread_answer(100);
         assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
         assert!(server.streams.is_empty());
+        arrive(&client, 1);
         drop(client);
         assert!(settled(&mut server).is_err());
     }
@@ -1557,14 +1633,18 @@ mod tests {
 
     #[test]
     fn a_reset_by_this_side_of_an_answer_held_back_is_reported() {
-        let (mut client, mut server) = raw_server();
+        let (client, socket) = sockets();
+        let incoming = socket.try_clone().unwrap();
+        let (mut client, mut server) = greet(client, socket);
         let mut request = head(&[]);
         request[4] = 5;
         client.write_all(&request).unwrap();
         assert!(matches!(settled(&mut server), Ok(Http2Event::Request { stream: 1, end: true, .. })));
         server.respond(1, 200, &[], false).unwrap();
         // The window closes under what is queued, and then overflows.
-        client.write_all(&frame(4, 0, 0, &[0, 4, 0, 0, 0, 0])).unwrap();
+        let closed = frame(4, 0, 0, &[0, 4, 0, 0, 0, 0]);
+        client.write_all(&closed).unwrap();
+        arrive(&incoming, closed.len());
         assert_eq!(server.send_some(1, b"hello", true), Ok(Http2Step::Done(5)));
         assert_eq!(server.next_event(), Ok(Http2Step::Blocked));
         client.write_all(&frame(8, 0, 1, &[0x7f, 0xff, 0xff, 0xff]).repeat(2)).unwrap();
