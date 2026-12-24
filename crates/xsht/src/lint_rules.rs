@@ -441,23 +441,89 @@ fn nested_try_tail(linter: &Linter<'_>, value: ExprId) -> Option<(usize, ExprId)
 
 fn lint_try_result_match(linter: &mut Linter<'_>, statement: StmtId, _: bool) {
     let arena = linter.arena;
-    let ArenaStmtKind::Match { value, arms } = arena.stmt(statement).kind else { return };
-    lint_discarded_try_result(linter, value, arena.match_arms(arms));
+    if let ArenaStmtKind::Match { value, arms } = arena.stmt(statement).kind {
+        lint_discarded_try_result(linter, value, arena.match_arms(arms));
+    } else if let Some(value) = outer_err_test_value(linter, statement, false) {
+        lint_outer_try_error_test(linter, value);
+    }
+}
+
+fn adjacent_try_capture(linter: &Linter<'_>, previous: StmtId, value: ExprId) -> Option<ExprId> {
+    let arena = linter.arena;
+    if !matches!(arena.expr(value).kind, ArenaExprKind::Ident(_)) {
+        return None;
+    }
+    let ArenaStmtKind::Let { target, ty: None, initializer: ArenaExprOrRun::Expr(capture) } =
+        arena.stmt(previous).kind else { return None };
+    if !matches!(arena.binding_target(target).kind, ArenaBindingTargetKind::Name(_)) {
+        return None;
+    }
+    let checked = linter.checked_output.as_deref()?;
+    let binding = checked.resolved_bindings.target(target)?;
+    let uses = linter.checked_binding_uses.get(&binding)?;
+    (uses.len() == 1 && uses.contains(&value) && !linter.non_expression_binding_uses.contains_key(&binding))
+        .then_some(capture)
 }
 
 fn lint_bound_try_result_match(linter: &mut Linter<'_>, previous: StmtId, current: StmtId, _: &[StmtId]) {
     let arena = linter.arena;
-    let ArenaStmtKind::Match { value, arms } = arena.stmt(current).kind else { return };
-    let ArenaExprKind::Ident(_) = arena.expr(value).kind else { return };
-    let ArenaStmtKind::Let { target, ty: None, initializer: ArenaExprOrRun::Expr(capture) } =
-        arena.stmt(previous).kind else { return };
-    let ArenaBindingTargetKind::Name(_) = arena.binding_target(target).kind else { return };
-    let Some(checked) = linter.checked_output.as_deref() else { return };
-    let Some(binding) = checked.resolved_bindings.target(target) else { return };
-    let Some(uses) = linter.checked_binding_uses.get(&binding) else { return };
-    if uses.len() == 1 && uses.contains(&value) && !linter.non_expression_binding_uses.contains_key(&binding) {
-        lint_discarded_try_result(linter, capture, arena.match_arms(arms));
+    if let ArenaStmtKind::Match { value, arms } = arena.stmt(current).kind {
+        if let Some(capture) = adjacent_try_capture(linter, previous, value) {
+            lint_discarded_try_result(linter, capture, arena.match_arms(arms));
+        }
+    } else if let Some(value) = outer_err_test_value(linter, current, true)
+        && let Some(capture) = adjacent_try_capture(linter, previous, value)
+    {
+        lint_outer_try_error_test(linter, capture);
     }
+}
+
+// The direct assertion already has its own advice; only follow an assertion
+// here when it tests the adjacent, single-use capture binding.
+fn outer_err_test_value(linter: &Linter<'_>, statement: StmtId, include_assert: bool) -> Option<ExprId> {
+    let arena = linter.arena;
+    let condition = match arena.stmt(statement).kind {
+        ArenaStmtKind::If { branches, .. } => {
+            let [branch] = arena.if_branches(branches) else { return None };
+            branch.condition
+        }
+        ArenaStmtKind::Assert { condition, .. } if include_assert => condition,
+        _ => return None,
+    };
+    let (value, arms) = match arena.expr(condition).kind {
+        ArenaExprKind::PatternCondition { value, arms } | ArenaExprKind::PatternTest { value, arms } => (value, arms),
+        _ => return None,
+    };
+    let [selected, complement] = arena.match_expr_arms(arms) else { return None };
+    if selected.guard.is_some() || complement.guard.is_some()
+        || !matches!(arena.expr(selected.value).kind, ArenaExprKind::Bool(true))
+        || !matches!(arena.expr(complement.value).kind, ArenaExprKind::Bool(false))
+        || !matches!(arena.pattern(complement.pattern).kind, ArenaPatternKind::Wildcard)
+    {
+        return None;
+    }
+    let ArenaPatternKind::Constructor { name, arg: Some(arg) } = arena.pattern(selected.pattern).kind
+    else { return None };
+    (name == "Err" && matches!(arena.pattern(arg).kind, ArenaPatternKind::Wildcard | ArenaPatternKind::Binding(_)))
+        .then_some(value)
+}
+
+fn lint_outer_try_error_test(linter: &mut Linter<'_>, capture: ExprId) {
+    let arena = linter.arena;
+    let Some((1, call)) = nested_try_tail(linter, capture) else { return };
+    let expression = arena.expr(call);
+    let ArenaExprKind::Call { callee, .. } = expression.kind else { return };
+    if matches!(arena.expr(callee).kind, ArenaExprKind::Ident(name) if name == "Ok" || name == "Err")
+        || !simple_try_tail_call(arena, call)
+    {
+        return;
+    }
+    linter.diagnostics.push(
+        Diagnostic::note("this test checks the outer Result, not the call's returned Result")
+            .with_code(DiagnosticCode::LintTryResultMatch)
+            .with_label(Label::primary(expression.span, "a returned Err is kept inside Ok"))
+            .with_note("test the call directly, or add `?` to the call inside `try` to capture its propagation"),
+    );
 }
 
 fn lint_discarded_try_result(linter: &mut Linter<'_>, value: ExprId, arms: &[ArenaMatchArm]) {
@@ -500,15 +566,28 @@ fn lint_try_result_assertion(linter: &mut Linter<'_>, statement: StmtId, _: bool
         return;
     }
     let Some((1, call)) = nested_try_tail(linter, value) else { return };
+    if !simple_try_tail_call(arena, call) {
+        return;
+    }
     let call = arena.expr(call);
-    let ArenaExprKind::Call { callee, args } = call.kind else { return };
+    linter.diagnostics.push(
+        Diagnostic::note("this assertion checks the outer Result, not the call's returned Result")
+            .with_code(DiagnosticCode::LintTryResultAssertion)
+            .with_label(Label::primary(call.span, "a returned Err is kept inside Ok"))
+            .with_note("to assert on the call's returned Result, test it directly; to capture its propagation, add `?` inside `try`"),
+    );
+}
+
+fn simple_try_tail_call(arena: &AstArena, call: ExprId) -> bool {
+    let call = arena.expr(call);
+    let ArenaExprKind::Call { callee, args } = call.kind else { return false };
     let simple_callee = match arena.expr(callee).kind {
         ArenaExprKind::Ident(_) => true,
         ArenaExprKind::Field { base, .. } => matches!(arena.expr(base).kind, ArenaExprKind::Ident(_)),
         _ => false,
     };
-    if !simple_callee
-        || arena.call_args(args).iter().any(|arg| {
+    simple_callee
+        && !arena.call_args(args).iter().any(|arg| {
             let value = match arg.kind {
                 ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } => value,
                 _ => return true,
@@ -520,15 +599,6 @@ fn lint_try_result_assertion(linter: &mut Linter<'_>, statement: StmtId, _: bool
                     | ArenaExprKind::Float(_) | ArenaExprKind::Duration(_) | ArenaExprKind::PathStr(_)
             )
         })
-    {
-        return;
-    }
-    linter.diagnostics.push(
-        Diagnostic::note("this assertion checks the outer Result, not the call's returned Result")
-            .with_code(DiagnosticCode::LintTryResultAssertion)
-            .with_label(Label::primary(call.span, "a returned Err is kept inside Ok"))
-            .with_note("to assert on the call's returned Result, test it directly; to capture its propagation, add `?` inside `try`"),
-    );
 }
 
 fn run_try_capture_hook(
