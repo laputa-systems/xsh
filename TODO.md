@@ -101,27 +101,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-620 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
-
-- **Area:** Checker
-- **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
-- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
-- **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
-- **Fix with:** root-cause
-- **Effort:** M
-
-```xsh
-export pure text(entry, key)  {
-  let value = entry.get(key)?.require(Str)?
-  guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
-  value
-}
-export pure optional_text(entry, key)  {
-  return Ok(text(entry, key)?) when key in entry
-  null
-}
-```
-
 ### XSH-624 · P2 · Hosted CI never runs the tests of seven crates
 
 - **Area:** Tests, CI
