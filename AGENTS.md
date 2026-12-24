@@ -31,6 +31,7 @@ and add any reusable lessons from your port.
 - Process tests use verification or release binaries; reserve release for final and performance checks.
 - Bug fixes and features merge on green Test and Lint. Do not hold them for performance gates or benchmarks; measure only when the change's purpose is performance, and file a suspected regression in TODO.md.
 - Publish a release from a green commit without waiting for hosted runners when they are busy: [Publish a release](docs/RELENG.md#publish-a-release).
+- Do not open a PR for each small change. Every PR runs the full hosted suite, and those queued runs delay every other change and the releases. Collect finished small changes on one integration branch, keep one commit for each, and open one PR for the batch. A change gets its own PR only when it is large, needs the owner's decision, or repairs a red master. When a batch includes a change that already has a PR, cancel that PR's runs and let the batch close it.
 - Keep master green. A PR whose own tests fail stays out of a batch and gets a comment naming the failure; it does not hold the other PRs. A test that fails intermittently on master gets a TODO.md entry with its failure and an owner the same day, rather than blocking merges.
 - Run one full native suite at a time; bound ad-hoc probes and clean up owned processes.
 - Linux verification uses the pinned container and target flags.
