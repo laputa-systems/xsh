@@ -309,10 +309,19 @@ impl Checker {
                 let index = if matches!(arena.expr_kind(index), ArenaExprKind::Ident(_)) {
                     *remaining = remaining.checked_sub(1)?;
                     let binding = self.resolved_bindings.expressions.get(&index)?;
-                    let declaration = self.resolved_bindings.constant(*binding)?;
-                    let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
-                        arena.stmt_kind(declaration) else { return None; };
-                    value
+                    if let Some(declaration) = self.resolved_bindings.constant(*binding) {
+                        let ArenaStmtKind::Const { initializer: ArenaExprOrRun::Expr(value), .. } =
+                            arena.stmt_kind(declaration) else { return None; };
+                        value
+                    } else if self.in_nested_entry_script_block() {
+                        // A same-owner immutable let with a literal initializer
+                        // proves the same index as a literal const. The shared
+                        // source resolver excludes mutable bindings and captures;
+                        // below still require a physical in-bounds Int literal.
+                        self.resolved_bindings.immutable_value_source(program, index)?
+                    } else {
+                        return None;
+                    }
                 } else {
                     index
                 };

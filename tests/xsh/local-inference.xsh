@@ -1480,6 +1480,50 @@ if true { const i = 0; let row = [[], []]; print f"{row[i].is_empty()}" }
   assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
 }
 
+test empty_list_queries_follow_immutable_literal_indexes { |ctx|
+  for source in [
+    r"""if true { let rows = [[], []]; let i = 0; print f"{rows[i].len()}" }
+""",
+    r"""let i = 8
+if true { let i = 0; let rows = [[], []]; print f"{rows[i].is_empty()}" }
+""",
+    r"""for item in [1] { let i = 1; let rows = [[], []]; print f"{rows[i].join(",")}" }
+""",
+    r"""let n = if true { let i = 0; let rows = [[]]; rows[i].len() } else { 1 }
+print $n
+""",
+    r"""if true { let rows = [[]]; let i = 0; let _ = rows[i].push(7) }
+""",
+  ] {
+    let output = test.expect(ctx, source, status: 2)?
+    assert "check.local-inference" in output.stderr, output.stderr
+    assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+    assert !("compact.indexed-build" in output.stderr), output.stderr
+  }
+
+  let good = test.expect(ctx, r"""if true {
+  let i = 0
+  let typed: List[List[Int]] = [[]]
+  let inferred = [[], [1]]
+  let inert = [[], []]
+  let _ = inert
+  print f"{typed[i].len()}:{inferred[i].len()}"
+  var changing = 0
+  changing = 1
+  print f"{inferred[changing].len()}"
+}
+""", status: 0)?
+  assert good.stdout == "0:0\n1\n", good.stdout
+
+  let arg = test.expect(ctx, r"""if true { let i = 0; let rows = [[]]; print f"{rows[i].join(13)}" }
+""", status: 2)?
+  assert "check.type-mismatch" in arg.stderr and ! ("check.local-inference" in arg.stderr), arg.stderr
+
+  let bounds = test.expect(ctx, r"""if true { let i = 1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
+""", status: 3)?
+  assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
+}
+
 test nested_empty_list_provenance_preserves_inferred_and_inert_shapes { |ctx|
   let output = test.expect(ctx, r"""if true {
   let mixed = if true { [] } else { [1] }
