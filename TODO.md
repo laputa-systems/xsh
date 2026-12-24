@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 636
+Next: 641
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -113,6 +113,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
 - **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-640 · P3 · An atomic write to a long name can fail on macOS because the staged name ends inside a character
+
+- **Area:** Filesystem, macOS
+- **Where:** `atomic_temp_prefix` in `crates/xsh-root/src/staging.rs` and its copy in `src/modules/fs.rs`; `docs/templates/SPEC.md` ("cut from its end, by bytes")
+- **Problem:** The staged name `.NAME.RANDOM.tmp` keeps the first 243 bytes of `NAME`. APFS refuses a name that is not UTF-8 with EILSEQ (errno 92), so a cut inside a character makes the staged file impossible to create. APFS allows 255 characters rather than 255 bytes: a file named with 200 `é` (400 bytes) can be created there (measured on macOS arm64, 2026-12-24), but its staged name would end in half an `é`, so an atomic write or a download to that name fails. Linux filesystems take any bytes.
+- **Recommendation:** When the cut falls inside a valid UTF-8 character, drop the whole character, on every host, and keep cutting other bytes as now. The SPEC states the cut by bytes, so change its sentence too. Keep one builder: `src/modules/fs.rs` can use the one in `xsh-root`.
+- **Fix with:** single-source-of-truth
 - **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
