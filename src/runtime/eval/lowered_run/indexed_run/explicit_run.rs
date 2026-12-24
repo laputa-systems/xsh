@@ -897,6 +897,7 @@ impl ProcessInvocationBuilder {
             timeout: self.timeout,
             cpu_max: self.cpu_max,
             child_umask: None,
+            address_space: None,
             accepted_exit_codes: self.accepted_exit_codes,
             namespaces: None,
             confinement: None,
@@ -1914,6 +1915,8 @@ impl ScanLinesSource {
 }
 
 struct CleanupActionGuard {
+    /// Whether a signal hook had failed before the action started.
+    hook_failed: bool,
     shield: crate::runtime::eval::CleanupShield,
     previous_cleanup_contexts: Vec<crate::runtime::value::ErrorContext>,
 }
@@ -13030,11 +13033,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let Some(FrameWork::CleanupBoundary(guard)) = self.calls[index].work.pop() else {
             unreachable!("successful cleanup action owns its boundary");
         };
+        // A signal hook that failed during the action makes the script a failed
+        // one from there, even if the action kept the error as a value (12.2).
+        let hook_failed = !guard.hook_failed && self.evaluator.signal_state.hook_failed();
         let cleanup_contexts = self.restore_cleanup_action_guard(guard);
         let Some(FrameWork::CleanupGroup(group)) = self.calls[index].work.pop() else {
             unreachable!("successful cleanup action owns its group");
         };
         let mut group = group;
+        group.leaves_with_error |= hook_failed;
         group.cleanup_contexts = cleanup_contexts;
         self.evaluator.pending_traceback = None;
         self.calls[index].work.push(FrameWork::CleanupGroup(group));
@@ -13078,6 +13085,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             let guard = CleanupActionGuard {
                 shield: self.evaluator.enter_cleanup_action(),
+                hook_failed: self.evaluator.signal_state.hook_failed(),
                 previous_cleanup_contexts: std::mem::replace(
                     &mut self.evaluator.cleanup_error_contexts,
                     std::mem::take(&mut group.cleanup_contexts),
@@ -15662,12 +15670,14 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     /// Whether what is unwinding the frames is `exit 0`. The script is ending
     /// in success, so the scopes it unwinds do not leave with an error and
     /// their `errdefer` actions stay skipped; a nonzero `exit`, a failure, and
-    /// a cancellation are errors to them.
+    /// a cancellation are errors to them, and so is `exit 0` once a signal hook
+    /// has failed.
     fn unwinding_successful_exit(&self) -> bool {
         self.pending_error
             .as_ref()
             .and_then(|error| error.abort.as_ref())
             .is_some_and(|signal| signal.status == 0)
+            && !self.evaluator.signal_state.hook_failed()
     }
 
     fn discard_work_from(&mut self, index: usize, keep: usize) -> Result<(), RuntimeError> {

@@ -415,7 +415,7 @@ test test_lint_only_fix_leaves_bytes_outside_edited_spans { |ctx|
 # author, who still sees it from `xsht check`.
 test test_lint_only_exact_repairs_one_meaning_and_leaves_the_rest { |ctx|
   let source = "proc data() [io] -> Int { print data; 1 }\nlet ready = true\nif ready && data() == 1 {\n  print yes\n}\nelse {\n  print no\n}\nlet total = (1 + 2)\nprint $total\n"
-  let repaired = "proc data() [io] -> Int { print data; 1 }\nlet ready = true\nif ready and data() == 1 {\n  print yes\n} else {\n  print no\n}\nlet total = 1 + 2\nprint $total\n"
+  let repaired = "proc data() [io] -> Int { print data; 1 }\nlet ready = true\nif ready and data() == 1 {\n  print yes\n} else {\n  print no\n}\nlet total = (1 + 2)\nprint $total\n"
   let root = project(ctx, {"main.xsh": source, "ignored.xsh": source + "data()\nprint end\n"})?
 
   let fixed = xsht(root, ["lint", "--fix", "--only", "exact", "main.xsh"])?
@@ -514,7 +514,7 @@ test test_formatting_preserves_identical_match_arm_lints { |ctx|
   assert warning_codes(relinted.stderr) == merged, relinted.stderr
   assert "arms.xsh:4:3\n    1 => print \"small\"\n" in relinted.stderr, relinted.stderr
   assert "arms.xsh:10:3\n    1 => [1, 2],\n" in relinted.stderr, relinted.stderr
-  assert "check.redundant-parens" not in relinted.stderr, relinted.stderr
+  assert "lint.redundant-parens" not in relinted.stderr, relinted.stderr
 }
 
 # A lint gate is `xsht lint` over a tree being clean. A finding in a module

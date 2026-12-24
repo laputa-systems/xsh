@@ -130,7 +130,7 @@ test test_api_boolean_guards_explains_exits_refinements_and_no_error_input {
 test test_api_core_explains_redundant_parentheses {
   api(["language:core.parentheses"])? |> assert_contains(
     _,
-    ["check.redundant-parens", "total += size + 1", "total += (size + 1) * 2"],
+    ["lint.redundant-parens", "total += size + 1", "total += (size + 1) * 2"],
   )
 }
 

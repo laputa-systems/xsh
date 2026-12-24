@@ -222,6 +222,7 @@ enum NativeParameterDomain {
     Invariant,
     ReadonlyArgv,
     ReadonlyJsonKeyPath,
+    ReadonlyJsonLines,
 }
 
 impl NativeParameterDomain {
@@ -230,7 +231,11 @@ impl NativeParameterDomain {
     }
 
     fn for_operation(op: super::super::RuntimeOp, ty: &Type) -> Self {
-        if op == super::super::RuntimeOp::JsonDeclaredKeys { Self::ReadonlyJsonKeyPath } else { Self::declared(ty) }
+        match op {
+            super::super::RuntimeOp::JsonDeclaredKeys => Self::ReadonlyJsonKeyPath,
+            super::super::RuntimeOp::JsonWriteLines if matches!(ty, Type::List(item) if **item == Type::Any) => Self::ReadonlyJsonLines,
+            _ => Self::declared(ty),
+        }
     }
 
     fn accepts(self, parameter: &Type, actual: &Type) -> bool {
@@ -238,6 +243,7 @@ impl NativeParameterDomain {
             Self::Invariant => false,
             Self::ReadonlyArgv => parameter.accepts_readonly_argv_argument(actual),
             Self::ReadonlyJsonKeyPath => parameter.accepts_json_declared_key_path(actual),
+            Self::ReadonlyJsonLines => matches!(actual.unvalidated(), Type::List(_)),
         }) && ensure_closed_type(actual).is_ok()
     }
 }
@@ -3698,6 +3704,36 @@ impl<'a> ProducerProof<'a> {
             || validation.schema.is_some() || annotation.id != validation.ty.id
         { return Ok(None); }
         self.contract_type(annotation.id).map(Some)
+    }
+
+    /// The declared contract of the fixed parameter that receives this value
+    /// in a call of an annotated function or through a callable type. The
+    /// producer walk checks the callee of the second against the same type.
+    pub(super) fn static_module_argument_contract(&mut self, instruction: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        self.budget.charge(1)?;
+        let owner = self.index.instruction_owner(instruction)?;
+        let decoder = self.owner(owner)?;
+        let Some(prefix) = &decoder.producer_prefix else { return Ok(None); };
+        prefix.verify_guard_value_owner(&decoder, instruction)?;
+        let Some(call) = decoder.instruction_parent_of(instruction)? else { return Ok(None); };
+        if !matches!(decoder.store.tags[call], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall | FullTag::ExprTypedCall) { return Ok(None); }
+        let arguments = call_values(&decoder, call)?;
+        self.budget.charge(arguments.len())?;
+        if arguments.iter().any(|argument| matches!(argument, ProducerArgument::Splice(_))) { return Ok(None); }
+        let Some(position) = arguments.iter().position(|argument| matches!(argument, ProducerArgument::Single(value) if *value == instruction)) else { return Ok(None); };
+        if let schema::ExprView::TypedCall { signature, .. } = decoder.expression_view(call)? {
+            let contract = self.contract_type(signature.id)?;
+            let Type::Callable(callable) = contract.as_ref() else { return Ok(None); };
+            let Some(parameter) = callable.sig.params.get(position).filter(|parameter| !parameter.rest) else { return Ok(None); };
+            self.budget.charge_clone(&parameter.ty)?;
+            return Ok(Some(Arc::new(parameter.ty.clone())));
+        }
+        let (function, _) = call_parts(&decoder, call)?;
+        let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(None); };
+        if position >= self.store.semantic.signature_param_count(signature)? { return Ok(None); }
+        let (_, contract, flags) = self.store.semantic.signature_param(signature, position)?;
+        if flags & 2 != 0 { return Ok(None); }
+        self.contract_type(contract).map(Some)
     }
 
     pub(super) fn static_module_binding_export(&mut self, instruction: usize, field: Name, expected: &crate::sema::types::ModuleType) -> Result<Option<IrFunctionId>, IrVerifyError> {
@@ -10808,6 +10844,21 @@ if true {
         }
         let invariant = NativeParameterDomain::declared(&Type::List(Box::new(Type::Any)));
         assert!(!invariant.accepts(&parameter, &Type::List(Box::new(Type::Str))));
+    }
+
+    #[test]
+    fn only_json_write_lines_reads_a_list_of_another_item_type() {
+        use crate::runtime::eval::RuntimeOp;
+        let parameter = Type::List(Box::new(Type::Any));
+        let rows = Type::List(Box::new(Type::Int));
+        let lines = NativeParameterDomain::for_operation(RuntimeOp::JsonWriteLines, &parameter);
+        assert!(lines.accepts(&parameter, &rows));
+        for actual in [Type::Str, Type::Map(Box::new(Type::Str), Box::new(Type::Int)), Type::List(Box::new(Type::Unknown))] {
+            assert!(!lines.accepts(&parameter, &actual), "{actual}");
+        }
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonWriteLines, &Type::Path).accepts(&Type::Path, &rows));
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonDeclaredKeys, &parameter).accepts(&parameter, &Type::Str));
+        assert!(!NativeParameterDomain::for_operation(RuntimeOp::JsonWrite, &parameter).accepts(&parameter, &rows));
     }
 
     #[test]

@@ -398,6 +398,20 @@ impl Command {
         }
     }
 
+    /// Lowers both `RLIMIT_AS` bounds in the child, never above its inherited hard bound.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn child_address_space(&mut self, bytes: u64) {
+        // SAFETY: getrlimit and setrlimit are async-signal-safe and change only this child.
+        unsafe {
+            self.pre_exec(move || {
+                let inherited = rprocess::getrlimit(rprocess::Resource::As);
+                let bound = Some(inherited.maximum.map_or(bytes, |maximum| maximum.min(bytes)));
+                rprocess::setrlimit(rprocess::Resource::As, rprocess::Rlimit { current: bound, maximum: bound })
+                    .map_err(io::Error::from)
+            });
+        }
+    }
+
     pub(crate) fn spawns_directly(&self) -> bool {
         if !direct::SUPPORTED
             || !self.hooks.is_empty()

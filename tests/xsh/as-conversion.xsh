@@ -240,14 +240,11 @@ print ${kept ?? 0} ${width("5") ?? 0} ${cell({cell: "6"}) ?? 0} ${width("wide") 
   assert converted.stdout == "4 5 6 -1\n"
 
   # The grouping that the statement once needed is redundant now.
-  let grouped = check_errors(
-    ctx,
-    r"""let field = "4"
+  let grouped = test.expect(ctx, r"""let field = "4"
 let width = try { (field as Int) }
 print ${width ?? 0}
-""",
-  )?
-  assert "err[check.redundant-parens]" in grouped, grouped
+""", status: 0)?
+  assert grouped.stdout == "4\n"
 
   # A word that is not a type does not make the statement a command again.
   let command = check_errors(
@@ -288,7 +285,7 @@ pure width(text: Str) -> Result[Int] {
 }
 """
   let candidate = test.temp_file(ctx, name: "as.xsh", contents: bytes.from_text(source))?
-  let fixed = run.capture --text --accept=[0, 1] "xsht" lint --fix --only check.redundant-parens $candidate
+  let fixed = run.capture --text --accept=[0, 1] "xsht" lint --fix --only lint.redundant-parens $candidate
   assert fixed.status.exited_with(0), fixed.stderr
   let formatted = run.capture --text "xsht" fmt $candidate
   assert formatted.status.exited_with(0), formatted.stderr

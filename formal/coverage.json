@@ -2535,7 +2535,8 @@
         "FloatAsin",
         "FloatAcos",
         "FloatAtan",
-        "ModulePath"
+        "ModulePath",
+        "ProcessCapture"
       ]
     },
     "types.callable_contract": {
