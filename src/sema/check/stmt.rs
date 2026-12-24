@@ -3535,9 +3535,6 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, false, stmt.span);
-                if ty.is_none() {
-                    self.record_script_empty_list(arena, target, initializer, stmt.span, false);
-                }
                 self.record_discardable_binding(arena, target, ty, initializer, stmt.span);
             }
             ArenaStmtKind::Const {
@@ -3573,9 +3570,6 @@ impl Checker {
                 initializer,
             } => {
                 self.check_binding_arena(arena, source, target, ty, initializer, true, stmt.span);
-                if ty.is_none() {
-                    self.record_script_empty_list(arena, target, initializer, stmt.span, true);
-                }
             }
             ArenaStmtKind::Assign { target, op, value } => {
                 self.check_assignment_arena(arena, source, target, op, value, stmt.span);
@@ -4602,7 +4596,6 @@ impl Checker {
         self.push_scope();
         let item_origin = self.stream_iteration_origin(arena, iter, &iter_ty);
         self.define_binding_target_arena(arena, target, &item_ty, false, span, &item_origin);
-        self.record_script_empty_list_iteration(arena, target, iter, &item_ty);
         self.enter_stream_loop(arena, block, super::stream_origins::StreamLoopKind::For(iter));
         self.boundary.loop_depth += 1;
         self.check_block_arena(arena, source, block);
