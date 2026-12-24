@@ -165,12 +165,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
+### XSH-274 · P3 · A regular expression match over a large text holds a deadline or signal until it returns
 
 - **Area:** Runtime, liveness
-- **Where:** string, bytes and regex methods, `json.encode`, `List.join` and list spread; `begin_error_unwind_traced` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** Stages, their input copies and comprehensions now end at a deadline or signal while they run, on the default route and with forced frames (`tests/xsh/stage-deadlines.xsh`). One call into the runtime still runs to its end, as SPEC 10.4 allows: over 92 MB of text `Regex.find` took 3.8 s, `Regex.replace` 3.2 s, `Str.replace` 0.7 s and `Str.split` 0.45 s, and `List.join` of 4 million strings 0.1 s, each past a 5 ms deadline. A signal from another process that arrives within 1,024 items before a stage's own fault still loses to that fault, because only a deadline is rechecked when a failure starts to unwind. With no deadline, hook or stage owner open, a sort polls every 1,048,576 items instead of every 8,192.
-- **Recommendation:** Decide whether regular expression and text calls over large inputs should stop at a deadline. If so, give the matcher and the text builders the same bounded polling the stages use, and change SPEC 10.4 with them.
+- **Where:** `linear_search` in `third_party/regex-lite/src/pikevm.rs`; the regex methods in `src/modules/regex.rs`
+- **Problem:** The matcher runs to its end whatever the deadline says. It reads about 24 MB/s (`Regex.find` over 92 MB took 3.8 s, `Regex.replace` 3.2 s, both past a 5 ms deadline), so a 100 MB text overshoots by about 4 s. The matcher is owned code, and a host that runs agent programs relies on the deadline to bound them. The text builders (`Str.replace`, `Str.split`, `List.join`, `json.encode`) stay as SPEC 10.4 documents: one call is not interrupted, and the deadline is noticed when it returns.
+- **Recommendation:** Give the matcher the bounded polling that pipeline stages use, end the call with the same deadline or signal failure, and name regular expressions as the exception in SPEC 10.4. Compare instruction counts on short matches before and after.
+- **Acceptance:** A match over 100 MB ends within 100 ms of a 5 ms deadline and of a signal, and short matches cost no more instructions beyond noise.
 - **Fix with:** root-cause, lifecycle-concurrency
 - **Effort:** M
 
