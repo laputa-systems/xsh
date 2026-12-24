@@ -120,16 +120,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-629 · P2 · Indexing a method call on a slice fails to compile in a function with its own error family
-
-- **Area:** Compiler, indexed program verifier
-- **Where:** `verify_uint_index_return_contract` in `src/runtime/eval/indexed/full/verify_effects.rs`
-- **Problem:** On e48e6c54, `error E = Bad` with `pure f(record: Str) -> Result[Str, E] { let mode = record[..1].split(" ")[0]; Ok(mode) }` fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': ground UInt index receiver has no checked type`, reported at line 1. The verifier derives no type for a method call whose receiver is a slice and refuses it, although only a map with UInt keys matters to this rule. The same body checks when the function returns `Result[Str]`, without the slice, or with the `split` result bound to a name first.
-- **Recommendation:** Derive the type of a method call on a slice in `derive_checked_expression_type`, or accept a receiver that cannot be a map. Add the reproduction as a conformance test.
-- **Acceptance:** The reproduction checks and runs.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling

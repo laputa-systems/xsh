@@ -15187,6 +15187,9 @@ impl<'a> FullDecoder<'a> {
                 };
                 self.checked_method_return_type(&receiver_type, name, &args)
             }
+            schema::ExprView::Slice { base, .. } => {
+                Ok(self.derive_checked_expression_type(base.raw() as usize)?.and_then(|base| Self::checked_slice_type(base).ok()))
+            }
             schema::ExprView::ModuleCall { op, call_plan, args, .. } => {
                 let arguments = args.map(|argument| argument.map(|value| value.map(|value| value.raw() as usize))).collect::<Result<Vec<_>, _>>()?;
                 Self::checked_module_call_return_type(op, call_plan.map(AsRef::as_ref), &arguments,
@@ -15387,7 +15390,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::ListComp { .. }
             | schema::ExprView::MapComp { .. }
             | schema::ExprView::Field { .. }
-            | schema::ExprView::Slice { .. }
             | schema::ExprView::StrByteLen { .. }
             | schema::ExprView::StrByteAt { .. }
             | schema::ExprView::StrPredicate { .. }
