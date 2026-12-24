@@ -11,6 +11,15 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-627 · P1 · An HTTP/2 peer that stops reading can crash XSH
+
+- **Area:** Networking, dependencies
+- **Where:** `laputa-h2-futures-lite` 0.4.20-beta.2 (`proto/ping_pong.rs:100`, and the same assertion in `settings.rs:84`), pinned in `Cargo.toml`; `net.request` uses it, and so do the HTTP/2 connections (`TcpConnection.http2_client`, `http2_server`)
+- **Problem:** When the peer stops reading and our output stalls, two PINGs hit an assertion in the engine. Release builds abort on a panic, so a remote peer can end the process. Reproduced with the HTTP/2 connections, which are on master. The SETTINGS assertion and `net.request` were read, not run.
+- **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-149 · P2 · The whole-project paranoid kernel recheck exceeds its time cap
 
 - **Area:** Formal
@@ -120,15 +129,6 @@ export pure optional_text(entry, key)  {
 - **Problem:** The hosted Rust shards build and run `xsh`, `xsht`, `xsh-allocator`, `xsh-fuzz` and `oxish-client`. About 1,150 tests of the other crates run only through a local `cargo dev gate` whose changed paths select them, so a failure there can stay unnoticed on master.
 - **Recommendation:** Add the seven crates to the hosted Rust shards. All of them run in under a minute once built; measure the added build time. The `xshi` command-line tests need a verification build.
 - **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-627 · P2 · An HTTP/2 peer that stops reading can crash XSH
-
-- **Area:** Networking, dependencies
-- **Where:** `laputa-h2-futures-lite` 0.4.20-beta.2 (`proto/ping_pong.rs:100`, and the same assertion in `settings.rs:84`), pinned in `Cargo.toml`; `net.request` uses it, and so do the HTTP/2 connections of #1375
-- **Problem:** When the peer stops reading and our output stalls, two PINGs hit an assertion in the engine. Release builds abort on a panic, so a remote peer can end the process. Reproduced with the connections of #1375. The SETTINGS assertion and `net.request` were read, not run.
-- **Recommendation:** smolith's main branch queues the answers instead of asserting, but has no release with that change. Release it, move the pin, and add a test with a peer that sends two PINGs and never reads. Then merge #1375, whose other findings are fixed on `fix/http2`.
-- **Fix with:** none
 - **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
