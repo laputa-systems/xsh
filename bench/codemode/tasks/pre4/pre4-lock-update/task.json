@@ -1,0 +1,41 @@
+{
+  "id": "pre4-lock-update",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-update",
+    "input-failures"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Update named pins in a lock file from an updates file. The program takes no arguments.\n\n`/work/lock.txt` is UTF-8 text whose lines are separated by `\\n`; every line ends with `\\n` except possibly the last. The text of a line is the characters before its ending `\\n`, or the rest of the file for the last line when it has no `\\n`. A line is a pin line when it contains `=` and the text before its first `=` is a non-empty name made only of the characters `A` to `Z`, `a` to `z`, `0` to `9`, `_`, `.` and `-`. Everything after that first `=` in the line is the pin's value, exactly as written; it may be empty, and it may contain `=`, spaces and other characters. No name is the name of two pin lines in the lock file. Lines that are not pin lines, such as blank lines, comments and any other text, are kept byte for byte.\n\n`/work/updates.txt` is UTF-8 text in the same line form. An empty line is ignored. For each other line, in file order, the first rule below that applies gives the line's outcome:\n\n1. If the line contains no `=`, or the text before its first `=` is not a non-empty name made only of the characters `A` to `Z`, `a` to `z`, `0` to `9`, `_`, `.` and `-`, the line is refused with reason `malformed`.\n2. Otherwise, if the name is not the name of a pin line in `/work/lock.txt`, the line is refused with reason `unknown`.\n3. Otherwise, if an earlier line of `/work/updates.txt` was accepted with the same name, the line is refused with reason `repeated`.\n4. Otherwise, the line is accepted. Its new value is the text after its first `=`, exactly as written.\n\nIf any line is refused: change nothing on disk (do not rewrite the lock file either), print nothing to standard output, print one line to standard error for each refused line in updates-file order, `refused LINE REASON` where `LINE` is the whole line exactly as written and `REASON` is `malformed`, `unknown` or `repeated`, and exit with status 2.\n\nOtherwise apply the accepted updates to the lock file in updates-file order. For each update, replace its pin line's value with the new value after the first `=`, keeping the name, the first `=` and every other byte of the lock file exactly as written; a last line without a terminating `\\n` stays without one, and a line with `\\n` keeps it. Write the resulting text to `/work/lock.txt` atomically, leaving no temporary file behind, and change nothing else in `/work`. Print one line to standard output for each accepted update, in updates-file order: `NAME OLD -> NEW`, where `OLD` is the pin's value before this run and `NEW` is the new value, both exactly as written. Print nothing to standard error and exit with status 0.",
+  "variants": [
+    "public",
+    "edges",
+    "unknown",
+    "repeated",
+    "malformed"
+  ],
+  "exit_codes": [
+    0,
+    2
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "method:Path.read_text",
+    "method:Path.write_atomic",
+    "method:Str.split",
+    "method:Regex.matches",
+    "method:Map.get",
+    "method:Map.set",
+    "method:List.is_empty",
+    "language:core.regex-literals",
+    "language:core.membership",
+    "language:core.list-splicing",
+    "language:core.list-element-assignment",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

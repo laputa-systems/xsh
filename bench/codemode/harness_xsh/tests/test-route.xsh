@@ -72,11 +72,36 @@ test a_backoff_past_its_budget_fails_and_releases_its_lock {
 }
 
 test the_muse_call_sets_the_system_prompt_and_no_tools {
-  let argv = model.muse_argv(p"/room", p"/capture/prompt.md")?
+  let argv = model.muse_argv("muse", p"/room", p"/capture/prompt.md")?
   assert argv[..3] == ["muse", "exec", "--json"]
   assert "empty" in argv and "--disable-shell" in argv and "--no-foreign-personal-context" in argv
+  assert "skills.activation.default=\"off\"" in argv
   assert f"run.system_prompt={json.encode(config.SYSTEM_PROMPT)?}" in argv
   assert argv[-2..] == ["--prompt-file", "/capture/prompt.md"]
+}
+
+test the_muse_call_sees_the_login_and_no_other_personal_configuration {
+  tempdir scratch {
+    let user = fp"{scratch}/user"
+    user.mkdir()
+    for name in ["auth.json", ".auth.json.lock", "AGENTS.md", "settings.json"] {
+      fp"{user}/{name}".write(name)
+    }
+    let muse = fp"{scratch}/muse"
+    muse.write(
+      "#!/bin/sh\ncd \"$XDG_CONFIG_HOME/muse\" || exit 1\nprintf '{\"payload_type\":\"run.terminal.completed\",\"payload\":{\"terminal\":\"completed\",\"text\":\"%s\"}}\\n' \"$(ls -A | tr '\\n' ' ')$(cat auth.json) $MUSE_NO_AUTO_UPDATE\"\n",
+      mode: 0o755,
+    )
+    let config_home = cd (scratch) { model.muse_config_home(user, p"run")? }?
+    assert model.muse_config_home(user, fp"{scratch}/run")? == config_home
+    let caller = model.MuseCaller(muse: muse.display(), config_home:)
+    let authored = model.ask_muse(caller, "prompt", fp"{scratch}/room", fp"{scratch}/events.jsonl")?
+    assert authored.reply.text == ".auth.json.lock auth.json auth.json 1"
+    assert model.muse_config_home(fp"{scratch}/absent", fp"{scratch}/other") is Err(_)
+    fp"{config_home}/muse/auth.json".remove()
+    fp"{config_home}/muse/auth.json".write("{}")
+    assert model.muse_config_home(user, config_home) is Err(_)
+  }?
 }
 
 pure route_text(found: Result[config.AuthorRoute, Error]) -> Str {

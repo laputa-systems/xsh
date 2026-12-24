@@ -27,6 +27,7 @@ export const HARNESS_FILES = [
   "harness_xsh/evaluate.xsh",
   "harness_xsh/feedback_replay.xsh",
   "harness_xsh/fixture_host.py",
+  "harness_xsh/guide_trials.xsh",
   "harness_xsh/luna.xsh",
   "harness_xsh/luna_report.xsh",
   "harness_xsh/manifest.xsh",

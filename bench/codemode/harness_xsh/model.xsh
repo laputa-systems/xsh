@@ -476,26 +476,51 @@ export pure muse_reply_from(stdout: Str, stderr: Str, exit: Int?, wall: Float) -
   )
 }
 
+## The muse command and the run's config directory, muse_config_home's.
+export type MuseCaller = {muse: Str, config_home: Path}
+
+## The run's own config directory for muse: links to the login in `user`, and none of the user's rules, skills or settings.
+## The result is absolute, because each call runs in its own room.
+export proc muse_config_home(user: Path, directory: Path) [fs, error] -> Result[Path, Error] {
+  guard fp"{user}/{config.MUSE_LOGIN_FILES[0]}".exists() else {
+    fail f"muse has no login in {user}; run muse login"
+  }
+  let own = fp"{directory}/muse"
+  own.mkdir()
+  for name in config.MUSE_LOGIN_FILES {
+    let link = fp"{own}/{name}"
+    if link.exists(follow_symlinks: false) {
+      guard link.is_symlink() else {
+        fail f"{link} is not a link to the login; start a fresh run"
+      }
+    } else {
+      link.symlink(to: fp"{user}/{name}")
+    }
+  }
+  Ok(path.absolute(directory)?)
+}
+
 ## The argv of one muse-ember call: the system prompt replaces muse's base instructions, the prompt is read from a file.
-export pure muse_argv(room: Path, prompt_file: Path) -> Result[List[Str], Error] {
+export pure muse_argv(muse: Str, room: Path, prompt_file: Path) -> Result[List[Str], Error] {
   Ok([
-    "muse", "exec", "--json", @config.MUSE_ISOLATION, "--model", config.MUSE_MODEL, "--reasoning-effort", config.MUSE_REASONING,
+    muse, "exec", "--json", @config.MUSE_ISOLATION, "--model", config.MUSE_MODEL, "--reasoning-effort", config.MUSE_REASONING,
     "--workspace", room.display(), "-c", f"{config.MUSE_SYSTEM_PROMPT_KEY}={json.encode(config.SYSTEM_PROMPT)?}",
     "--prompt-file", prompt_file.display(),
   ])
 }
 
 ## One stateless muse exec call in the given room, killed past the per-call budget like the Luna call.
-export proc ask_muse(prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[Authored, Error] {
+export proc ask_muse(caller: MuseCaller, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[Authored, Error] {
   room.mkdir()
   let ran = tempdir capture {
     let stdout = fp"{capture}/stdout"
     let stderr = fp"{capture}/stderr"
     let prompt_file = fp"{capture}/prompt.md"
     prompt_file.write(prompt)
-    let argv = muse_argv(room, prompt_file)?
+    let argv = muse_argv(caller.muse, room, prompt_file)?
+    let env = {XDG_CONFIG_HOME: caller.config_home.display(), MUSE_NO_AUTO_UPDATE: "1"}
     let clock = time.monotonic()?
-    let handle = spawn process.command_argv(argv[0], argv, cwd: room, stdin: b"", stdout:, stderr:)?
+    let handle = spawn process.command_argv(argv[0], argv, cwd: room, env:, stdin: b"", stdout:, stderr:)?
     let finished = process.wait_timeout([handle], time.seconds(config.LUNA_AUTHOR_TIMEOUT_S))?
     if finished == null {
       handle.cancel(signal: "KILL", kill_after: 0ms)
@@ -524,13 +549,13 @@ export proc ask_muse(prompt: Str, room: Path, events: Path) [fs, process, time, 
 export type PiCaller = {pi: Path, agent_dir: Path, key: Str}
 
 ## How a live run reaches its author.
-export enum Caller { Pi(PiCaller), Muse }
+export enum Caller { Pi(PiCaller), Muse(MuseCaller) }
 
 ## The route a caller requests.
 export pure route_of(caller: Caller) -> config.AuthorRoute {
   match caller {
     Pi(_) => .Luna
-    Muse => .MuseEmber
+    Muse(_) => .MuseEmber
   }
 }
 
@@ -538,7 +563,7 @@ export pure route_of(caller: Caller) -> config.AuthorRoute {
 export proc ask(caller: Caller, prompt: Str, room: Path, events: Path) [fs, process, time, error] -> Result[Authored, Error] {
   match caller {
     Pi(pi) => ask_luna(pi.pi, prompt, room, events, pi.agent_dir, pi.key)
-    Muse => ask_muse(prompt, room, events)
+    Muse(muse) => ask_muse(muse, prompt, room, events)
   }
 }
 

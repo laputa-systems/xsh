@@ -1,0 +1,42 @@
+{
+  "id": "pre4-service-tree-lint",
+  "split": "pre4",
+  "track": "native",
+  "families": [
+    "configuration-update",
+    "filesystem-audit",
+    "graph-validation"
+  ],
+  "origin": "new (pre4 split)",
+  "description": "Lint a directory of service definitions. The program takes exactly one argument, `ROOT`, the path of the directory of services. Any other number of arguments, or a `ROOT` that is not an existing directory, is a usage error: print a message to standard error, print nothing to standard output, change nothing, and exit with status 2.\n\nEach directory directly inside `ROOT` is one service, named by its directory name, including names starting with a dot. Ordinary files and symbolic links directly inside `ROOT` are ignored; do not follow symbolic links. A service directory may hold these entries directly inside it:\n\n- `run`: the service's run script. If `run` is absent or is not a regular file (a directory or a symbolic link does not count), the service has the finding `missing-run NAME`. If `run` is a regular file with none of the three execute bits set (owner, group and other), the service has the finding `not-executable NAME`. A service has at most one of these two findings.\n- `depends`: if present as a regular file, its text lists the names of the services this service depends on, one per line. Split the text at newline characters; a final newline does not make an extra line. Ignore blank lines and ignore spaces and tabs at both ends of a line. Every remaining line is a dependency name, exactly as written after trimming. If the same name appears on several lines, it is one dependency, kept at its first occurrence. If `depends` is present but is not a regular file, or cannot be read, the program reports a usage error as described above. When `depends` is absent, the service has no dependencies.\n\nA dependency is dangling when its name is not the name of a service directory directly inside `ROOT`; each dangling dependency produces the finding `dangling NAME DEP`, where `DEP` is the dependency name. A service is in a cycle when it can reach itself through one or more dependencies that name existing services; a dependency on itself counts as a cycle. A service that only depends on a service in a cycle is not itself in a cycle. For each service in a cycle, produce the finding `cycle NAME`.\n\nPrint one finding per line to standard output, in this order: services in ascending byte order of their directory name; for one service, first its `missing-run` or `not-executable` finding if any, then its `dangling` findings in dependency order, then its `cycle` finding if any. Print nothing else to standard output, print nothing to standard error, and change no files. Exit with status 4 when there is at least one finding, and with status 0 when there are none.",
+  "variants": [
+    "public",
+    "execbits",
+    "dangling",
+    "cycles",
+    "usage",
+    "not-dir",
+    "depends-link"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "method:Path.read_text",
+    "method:Str.split",
+    "method:Str.trim",
+    "method:Str.lines",
+    "language:core.membership",
+    "language:stream.sort-by",
+    "method:Map.get",
+    "method:Map.set",
+    "language:core.exit"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
