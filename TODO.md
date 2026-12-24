@@ -404,14 +404,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Recommendation:** Give the local the contract the checker already inferred for it, rather than adding a local to the list of accepted producers.
 - **Effort:** S
 
-### XSH-629 · P3 · Make the HTTP/2 peer tests wait for a full socket, not for 100 ms
-
-- **Area:** Tests, networking
-- **Where:** `ours` in `tests/xsh/stdlib/net_http2_peer.xsh`
-- **Problem:** `test_http2_peer_lowers_the_window_and_leaves` failed once in CI (2026-12-24, [#1566](https://github.com/laputa-systems/xsh/pull/1566), `assertion failed: ! seen.ended`) on a change that does not touch networking. The sender takes one `send_some` that stalls for 100 ms as proof that the socket is full. A stalled runner looks the same, and then the whole body and the trailers reach the peer before it lowers the window. `raised`, `reset held back`, `reset during` and `stop during` make the same assumption.
-- **Recommendation:** Let the peer say when it is holding back, or count the socket as full only after several stalls in a row without progress.
-- **Effort:** S
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules

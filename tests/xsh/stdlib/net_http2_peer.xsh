@@ -250,7 +250,16 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     if setup.part == "server" { conn.respond(1, 200) }
     if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during"] {
       let block = b"x".repeat(262144)?
-      while let Ok(count) = conn.send_some(1, block, timeout: 100ms) { body += count }
+      # One stall can be a slow machine. Several in a row mean that the socket is full.
+      var stalls = 0
+      while stalls < 4 {
+        if let Ok(count) = conn.send_some(1, block, timeout: 100ms) {
+          body += count
+          stalls = 0
+        } else {
+          stalls += 1
+        }
+      }
     } else {
       conn.send(1, b"x".repeat(1000)?, timeout: 10s)
       body = 1000
