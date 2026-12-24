@@ -867,21 +867,16 @@ impl<'a> Parser<'a> {
         } else {
             self.expect(TokenKindMatch::Equals, "expected `=` in error definition");
             self.skip_enum_trivia();
+            if self.consume(TokenKindMatch::Pipe).is_some() {
+                self.skip_enum_trivia();
+            }
             let mut variants = Vec::new();
             loop {
-                if self.consume(TokenKindMatch::Pipe).is_some() {
-                    self.skip_enum_trivia();
-                }
-                if self.at(TokenKindMatch::Eof) {
-                    break;
-                }
                 let Some(variant) = self.parse_error_variant_arena_only(arena)? else {
-                    if variants.is_empty() {
-                        self.diagnostic_here(
-                            "expected error variant",
-                            DiagnosticCode::ParseErrorVariant,
-                        );
-                    }
+                    self.diagnostic_here(
+                        "expected error variant",
+                        DiagnosticCode::ParseErrorVariant,
+                    );
                     break;
                 };
                 variants.push(variant);

@@ -1393,6 +1393,7 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
         "error E =\n    A |\n    B(code: Int) : NotFound, Timeout |\n    C : Timeout\n",
         "export error E =\n    A(file: Path,\n      message: Str) |\n    B\n",
         "error E = A\nlet x = 1\n",
+        "error E = | A | B\n",
     ] {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(
@@ -1411,6 +1412,10 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
         "error E {\n    A\n}\n",
         "export error E {\n    A\n    B\n}\n",
         "error E { }\n",
+        "error E = A |\n",
+        "error E = A | # note\n",
+        "error E = A | | B\n",
+        "error E = A |\n\nlet x = 1\n",
     ] {
         assert!(
             !Parser::parse_source_arena_only(SourceId::new(0), source)
@@ -1424,6 +1429,12 @@ fn error_family_forms_are_parsed_and_recognized_alike() {
             "the grammar accepts {source:?}"
         );
     }
+    assert!(
+        !Parser::parse_source_arena_only(SourceId::new(0), "error E =\n")
+            .diagnostics
+            .is_empty(),
+        "the parser accepts a family without a variant"
+    );
 }
 
 /// `else =>` is the catch-all arm of a `match` statement or expression: the
