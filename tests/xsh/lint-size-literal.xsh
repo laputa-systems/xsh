@@ -62,14 +62,14 @@ test test_size_literal_advice_keeps_inferred_types_and_layout { |ctx|
   let root = test.temp_dir(ctx, name: "size-literal")?
   let file = fp"{root}/size.xsh"
   for case in [
-    AdviceCase(source: "let chunk = 1024 * 1024\n", literals: ["1MiB"]),
-    AdviceCase(source: "var remaining = 8 * 1024\n", literals: ["8KiB"]),
-    AdviceCase(source: "let image = p\"image\"\nimage.truncate(128 * 1024 * 1024)?\n", literals: ["128MiB"]),
-    AdviceCase(source: "let sizes = [4 * 1024, 8 * 1024]\n", literals: ["4KiB","8KiB"]),
-    AdviceCase(source: "run head -c (64 * 1024) file\n", literals: ["64KiB"]),
-    AdviceCase(source: "proc reserve() { return 16 * 1024 * 1024 }\n", literals: ["16MiB"]),
-    AdviceCase(source: "let size: Int = 1\nlet ok = size == 64 *\n  1024 * 1024\n", literals: ["64MiB"]),
-    AdviceCase(source: "proc range(start: Int, count: Int) -> Int { return count }\nfp\"range-shadow-output\".truncate(range(0, 5 * 1024 * 1024))?\n", literals: ["5MiB"]),
+    AdviceCase("let chunk = 1024 * 1024\n", ["1MiB"]),
+    AdviceCase("var remaining = 8 * 1024\n", ["8KiB"]),
+    AdviceCase("let image = p\"image\"\nimage.truncate(128 * 1024 * 1024)?\n", ["128MiB"]),
+    AdviceCase("let sizes = [4 * 1024, 8 * 1024]\n", ["4KiB","8KiB"]),
+    AdviceCase("run head -c (64 * 1024) file\n", ["64KiB"]),
+    AdviceCase("proc reserve() { return 16 * 1024 * 1024 }\n", ["16MiB"]),
+    AdviceCase("let size: Int = 1\nlet ok = size == 64 *\n  1024 * 1024\n", ["64MiB"]),
+    AdviceCase("proc range(start: Int, count: Int) -> Int { return count }\nfp\"range-shadow-output\".truncate(range(0, 5 * 1024 * 1024))?\n", ["5MiB"]),
   ] {
     file.write(case.source)
     checked(file)
