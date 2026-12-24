@@ -50,9 +50,13 @@ pub(super) fn path_display_sinks(
         ("bytes", "from_text") => (RuntimeOp::BytesFromText, None, None, None),
         ("process", "command_argv") => (RuntimeOp::ProcessCommandArgv, Some("target"), Some("argv"), Some("env")),
         ("process", "which") => (RuntimeOp::ProcessWhich, Some("name"), None, None),
+        #[cfg(feature = "native-tests")]
         ("test", "run_script") => (RuntimeOp::TestRunScript, None, Some("args"), Some("env")),
+        #[cfg(feature = "native-tests")]
         ("test", "expect") => (RuntimeOp::TestExpect, None, Some("args"), Some("env")),
+        #[cfg(feature = "native-tests")]
         ("test", "run_xsh") => (RuntimeOp::TestRunXsh, None, None, Some("env")),
+        #[cfg(feature = "native-tests")]
         ("test", "run_xsht_trace") => (RuntimeOp::TestRunXshtTrace, None, None, Some("env")),
         _ => return Vec::new(),
     };
