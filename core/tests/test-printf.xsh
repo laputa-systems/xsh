@@ -82,6 +82,24 @@ test test_printf_string_fields_count_raw_bytes { |ctx|
   assert clipped == b"<\xff\xfe>"
 }
 
+test test_printf_lossless_argument_decode_keeps_unicode_and_raw_bytes { |ctx|
+  let text = "ASCIIé中🦀".repeat(128)?
+  let values = printf_bytes_run(ctx, ["%s", text])?
+  assert values.status == 0
+  assert values.stdout == bytes.from_text(text)
+  assert values.stderr == b""
+
+  # A genuine U+FFFD is data, not a decode error.
+  let numbers = printf_bytes_run(ctx, ["%d|%d|%d", "'é", "'🦀", "'\u{fffd}"])?
+  assert numbers.status == 0
+  assert numbers.stdout == b"233|129408|65533"
+  assert numbers.stderr == b""
+
+  let raw = b"a\xff\xc3\xa9b" as Path
+  let mixed = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/printf.xsh" -- "<%s>|<%q>" $raw $raw
+  assert mixed == b"<a\xff\xc3\xa9b>|<'a'$'\\377''\xc3\xa9b'>"
+}
+
 test test_printf_flushes_stdout_and_reports_write_errors { |ctx|
   guard p"/dev/full".exists() else { test.skip("requires /dev/full"); return }
   let root = test.temp_dir(ctx, name: "printf-write-error")?
