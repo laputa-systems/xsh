@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 640
+Next: 651
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -121,5 +121,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`
 - **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
 - **Recommendation:** Find what the lowering of a call on `EXPR?` asks of its receiver that a bound receiver satisfies, and give both one path.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-650 · P3 · A null list comprehension passed straight to a native call is refused at load
+
+- **Area:** Runtime, IR verifier
+- **Where:** the ground native argument proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `db.query("SELECT ?", [null for _ in range(1)])` passes the checker and is refused at load with `ground native operation arguments have no matching contract`. With the list first bound to a `let` of the declared parameter type it works, and `check` in `stdlib/sqlite.xsh` does that. XSH-635 was the same defect for `extend` and stream arguments.
+- **Recommendation:** Prove a comprehension's items against the parameter's item type, as the verifier does for a list literal and for a declared return. Then pass the list directly in `stdlib/sqlite.xsh`.
 - **Fix with:** root-cause
 - **Effort:** S
