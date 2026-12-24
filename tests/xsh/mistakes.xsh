@@ -1254,16 +1254,6 @@ print $count
       fix: "",
     },
     {
-      name: "builtin_record_type_redeclared",
-      source: r"""type User = {name: Str, shell: Str}
-pure describe(user: User) -> Str { user.name + user.shell }
-print ${describe({name: "a", shell: "b"})}
-""",
-      code: "check.duplicate-name",
-      cause: "XSH already defines a type `User` in every file; choose another name for this one",
-      fix: "",
-    },
-    {
       name: "builtin_type_redeclared",
       source: r"""type Command = {argv: List[Str]}
 let first: Command = {argv: ["ls"]}
