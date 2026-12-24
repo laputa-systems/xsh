@@ -40537,11 +40537,27 @@ if true {
   label({node: missing})
 }
 ";
+            let list_literal = "pure identity(v) { v }
+if true {
+  let number = [5]
+  let text = \"b\"
+  var s = \"a\"
+  s = text
+  let _ = number.len()
+  let _ = identity([s, \"x\"].join(s))
+}
+";
+            let map_literal = list_literal.replace("[s, \"x\"].join(s)", "{[s]: 1}.len()");
+            let map_literal = map_literal.as_str();
             for (label, source, nth, from, to, expected) in [
                 ("pushed item", built_list, 0, 0, 1, "ground producer value disagrees with its checked contract"),
                 ("refined read", refined, 1, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("type test", refined, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("optional field", optional_field, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
+                ("list element", list_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key", map_literal, 0, 2, 0, "generic call argument has no closed checked type"),
+                ("map key writer", map_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
+                ("list element writer", list_literal, 0, 1, 0, "ground producer value disagrees with its checked contract"),
             ] {
                 let message = block_local_forgery(source, FullTag::ExprParam, nth, from, to);
                 assert_eq!(message, expected, "{label}");

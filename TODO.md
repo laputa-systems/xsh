@@ -510,22 +510,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-596 · P3 · A generic call on a method of a list literal of reassigned top-level locals fails to load
-
-- **Area:** Lowering, IR verifier
-- **Where:** `derived_argument_type` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `pure identity(v) { v }` then `if true { var s = "a"; s = "b"; let _ = identity([s, "x"].join(s)) }` fails with `generic call argument has no closed checked type`. The derivation follows a method, index or slice down to a binding, but not into a collection literal. Binding the list to a name first works, and so does the same code in a proc.
-- **Recommendation:** Derive a list, map or record literal from its elements, raising an obligation for each one as the binding case does. Add an altered-IR test that swaps an element's source.
-- **Fix with:** root-cause
-- **Effort:** S
-
-```xsh
-const boundary = rx"\bfoo"
-const word = rx"^\w$"
-const space = rx"^\s$"
-print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches("\u{a0}")])?)
-```
-
 ### XSH-605 · P3 · `xsht lint --fix` cannot be asked for every exact repair the checker knows
 
 - **Area:** Tooling, agents

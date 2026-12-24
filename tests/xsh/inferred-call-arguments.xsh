@@ -36,6 +36,17 @@ print ${outer.nodes.len()} ${outer.inner.node == null}
 """,
       output: "none\nsome\n1 false\n",
     },
+    {
+      declarations: "pure identity(v) { v }",
+      body: r"""var s = "a"
+s = "b"
+var n = 1
+n = 2
+print ${identity([s, "x"].join(s))} ${identity([n, 3][0])} ${identity({k: s}.k)}
+print ${identity([@[s], "y"].len())} ${identity({[s]: n}.len())}
+""",
+      output: "bbx 2 b\n2 1\n",
+    },
   ] {
     let prefix = fixture.declarations + "\n"
     assert_output(ctx, prefix + fixture.body, fixture.output)?

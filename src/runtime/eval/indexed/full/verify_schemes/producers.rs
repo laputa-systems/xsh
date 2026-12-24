@@ -3894,6 +3894,37 @@ impl<'a> ProducerProof<'a> {
             self.expression(owner, instruction, Arc::new(item.clone()), false);
             return Ok(Some(item));
         }
+        if let schema::ExprView::MapLiteral(entries) = decoder.expression_view(instruction)? {
+            let mut key_type = None;
+            let mut values = Vec::new();
+            for entry in entries {
+                self.budget.charge(1)?;
+                let (key, value, _) = entry?;
+                let Some(value) = self.need_context(&decoder, value.raw() as usize)? else { return Ok(None) };
+                let (key, value) = match key {
+                    Some(key) => {
+                        let Some(key) = self.need_context(&decoder, key.raw() as usize)? else { return Ok(None) };
+                        ((*key).clone(), (*value).clone())
+                    }
+                    None => {
+                        let Type::Map(key, value) = value.unvalidated() else { return Ok(None) };
+                        ((**key).clone(), (**value).clone())
+                    }
+                };
+                self.budget.charge_clone(&key)?;
+                self.budget.charge_clone(&value)?;
+                if !key.is_map_key() || key_type.as_ref().is_some_and(|previous| *previous != key) { return Ok(None); }
+                key_type = Some(key);
+                values.push(value);
+            }
+            let Some(key) = key_type else { return Ok(None) };
+            let Some(Type::List(value)) = super::merge_list_item_types(&values, &mut self.budget)? else { return Ok(None) };
+            let map = Type::Map(Box::new(key), value);
+            ensure_closed_type(&map)?;
+            self.budget.charge_clone(&map)?;
+            self.expression(owner, instruction, Arc::new(map.clone()), false);
+            return Ok(Some(map));
+        }
         if let schema::ExprView::Method { receiver, name, args, .. } = decoder.expression_view(instruction)? {
             let arguments = args.map(|argument| argument.map(|argument| argument.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
             self.budget.charge(arguments.len())?;
@@ -3946,9 +3977,10 @@ impl<'a> ProducerProof<'a> {
             self.expression(owner, instruction, Arc::clone(&joined), false);
             return Ok(Some(Arc::unwrap_or_clone(joined)));
         }
-        if !matches!(decoder.expression_view(instruction)?, schema::ExprView::Binary {
+        let record_literal_field = matches!(decoder.expression_view(instruction)?, schema::ExprView::Field { base, .. } if self.store.tags[base.raw() as usize] == FullTag::ExprRecord);
+        if !record_literal_field && !matches!(decoder.expression_view(instruction)?, schema::ExprView::Binary {
             op: super::super::BinaryOp::Add | super::super::BinaryOp::Sub | super::super::BinaryOp::Mul | super::super::BinaryOp::Div | super::super::BinaryOp::Rem, ..
-        } | schema::ExprView::ListComp { .. } | schema::ExprView::Record(_) | schema::ExprView::StrByteLen { .. } | schema::ExprView::StrByteAt { .. } | schema::ExprView::StrPredicate { .. }) {
+        } | schema::ExprView::ListComp { .. } | schema::ExprView::Record(_) | schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::StrByteLen { .. } | schema::ExprView::StrByteAt { .. } | schema::ExprView::StrPredicate { .. }) {
             let Some((slot, _)) = decoder.checked_binding_path(instruction, &mut |amount| self.budget.charge(amount))? else { return Ok(None) };
             let binding = self.binding(owner, instruction, slot)?;
             self.budget.charge(1)?;
