@@ -116,8 +116,7 @@ test test_util_linux_context_second_uid_ipc_creator_and_observer { |ctx|
   ul.require_private_namespace()
   let s = uu.scene(ctx)?
   s.root.chmod(0o755)
-  let keeper = contexts.start_identity_keeper(s,
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_ipc.py", [])?
+  let keeper = ul.start_helper(s, "unprivileged-ipc-keeper", [], launcher: contexts.identity_launcher)?
   defer ul.stop_keeper(keeper)
   let owner = json.decode(keeper.ready)?.require(IpcIdentityReady)?
   assert owner.uid == 10002 and owner.capabilities.CapEff == "0000000000000000"
@@ -204,8 +203,7 @@ test test_util_linux_context_owned_cancellation_releases_lock_and_ipc { |ctx|
     fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_lock.xsh", [target.display()])?
   defer ul.stop_keeper(holder)
   let lock = json.decode(holder.ready)?.require(IdentityReady)?
-  let creator = contexts.start_identity_keeper(s,
-    fp"{ctx.core_dir}/tests/fixtures/util-linux/contexts/identity_ipc.py", [])?
+  let creator = ul.start_helper(s, "unprivileged-ipc-keeper", [], launcher: contexts.identity_launcher)?
   defer ul.stop_keeper(creator)
   let segment = json.decode(creator.ready)?.require(IpcIdentityReady)?
   assert fs.stat(target)?.ino == lock.inode
