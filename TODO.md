@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 623
+Next: 624
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -797,6 +797,15 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** architect
 - **Effort:** M
 
+### XSH-623 · P3 · A forged value loop with a bare `break` passes the ground verifier
+
+- **Area:** Runtime, verifier
+- **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** Both read only the values of `break value` and ignore `loop_unit_exits`. An indexed program whose loop has a reachable bare `break` beside `break value` is proven with the value type, although the bare exit yields Unit. The checker refuses such source, so only a forged or corrupt image reaches it. The generic proof in `verify_schemes/body.rs` already refuses the shape.
+- **Recommendation:** Refuse a ground loop whose bare exit is incompatible with its expected type, as `body.rs` does, and add a forged-image test. Found by review of the collected-list fix; read in the source, not run.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules
@@ -977,15 +986,6 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
-
-- **Area:** stdlib, Linux host boundary
-- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
-- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
-- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
-- **Fix with:** none
-- **Effort:** L
-
 ```
   let calls = args[0] as Int
   var seen = 0
@@ -997,6 +997,15 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
   }
   print f"seen={seen}"
   ```
+
+### XSH-404 · P4 · System V and POSIX IPC objects can be read but not created or used
+
+- **Area:** stdlib, Linux host boundary
+- **Where:** src/modules/linux/ipc.rs (`posix_semaphore_value`, `posix_message_queue_messages`, `system_v_semaphore_element` are read-only)
+- **Problem:** XSH can read a POSIX semaphore's value, a POSIX queue's message count and a System V semaphore element, but cannot create, change or remove any IPC object: no `msgget`/`msgsnd`/`msgrcv`/`msgctl`, `shmget`/`shmat`/`shmdt`/`shmctl`, `semget`/`semop`/`semctl` (including `IPC_STAT`/`IPC_SET`/`IPC_RMID`), `mq_open`/`mq_send`/`mq_receive`/`mq_unlink`, `shm_open`/`shm_unlink` or `sem_open`/`sem_post`/`sem_unlink`. `ipcmk` exits after it creates an object, so it cannot keep the creator PID alive or seed activity. The `lsipc` fixtures therefore stay Python after the Python-to-XSH slice P4: `core/tests/fixtures/util-linux/ipc/keeper.py` (six object classes, ownership changes and snapshots), `core/tests/fixtures/util-linux/waiters/keeper.py` (System V semaphore waiters blocked in `semop`) and `core/tests/fixtures/util-linux/contexts/identity_ipc.py` (one shared-memory segment created by UID 10002). The keepers also switch only the effective UID and GID around each call (`seteuid`/`setegid`).
+- **Recommendation:** Add owned IPC handles whose scope removes the object unless the script releases it, with create, send/receive, attach/detach, `semop` (including a blocking form a task can wait on) and `IPC_STAT`/`IPC_SET`. Check that `unix.set_resuid` and `unix.set_resgid` can change only the effective IDs and restore them. Then port the three keepers in the order identity_ipc, waiters, ipc.
+- **Fix with:** none
+- **Effort:** L
 
 ### XSH-406 · P4 · `linux.sendto` cannot send ancillary data such as SCM_RIGHTS
 
@@ -1069,3 +1078,4 @@ The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a
 - **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
 - **Fix with:** design
 - **Effort:** S
+
