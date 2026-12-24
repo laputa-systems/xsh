@@ -4,6 +4,7 @@ use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64_NOPAD};
 use smallvec::SmallVec;
+use std::borrow::Cow;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -834,18 +835,23 @@ pub(crate) fn base32_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn base32_decode(text: &str) -> Result<Vec<u8>, String> {
-    let data = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .map(|byte| byte.to_ascii_uppercase())
-        .collect::<Vec<_>>();
+    let data: Cow<'_, [u8]> = if text.bytes().any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_lowercase()) {
+        Cow::Owned(
+            text.bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .map(|byte| byte.to_ascii_uppercase())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text.as_bytes())
+    };
     if data.contains(&b'=') {
         BASE32
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base32: {error}"))
     } else {
         BASE32_NOPAD
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base32: {error}"))
     }
 }
@@ -865,17 +871,22 @@ pub(crate) fn base64_encode(bytes: &[u8]) -> String {
 }
 
 pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    let data = text
-        .bytes()
-        .filter(|byte| !byte.is_ascii_whitespace())
-        .collect::<Vec<_>>();
+    let data: Cow<'_, [u8]> = if text.bytes().any(|byte| byte.is_ascii_whitespace()) {
+        Cow::Owned(
+            text.bytes()
+                .filter(|byte| !byte.is_ascii_whitespace())
+                .collect(),
+        )
+    } else {
+        Cow::Borrowed(text.as_bytes())
+    };
     if data.contains(&b'=') {
         BASE64
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base64: {error}"))
     } else {
         BASE64_NOPAD
-            .decode(&data)
+            .decode(data.as_ref())
             .map_err(|error| format!("invalid base64: {error}"))
     }
 }
