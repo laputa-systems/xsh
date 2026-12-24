@@ -114,32 +114,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker
 - **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
-- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
-
-  ```xsh
-  export pure text(entry, key)  {
-    let value = entry.get(key)?.require(Str)?
-    guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
-    value
-  }
-  export pure optional_text(entry, key)  {
-    return Ok(text(entry, key)?) when key in entry
-    null
-  }
-  ```
-
+- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result. The module is below.
 - **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
-
-- **Area:** Runtime, liveness
-- **Where:** string, bytes and regex methods, `json.encode`, `List.join` and list spread; `begin_error_unwind_traced` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
-- **Problem:** Stages, their input copies and comprehensions now end at a deadline or signal while they run, on the default route and with forced frames (`tests/xsh/stage-deadlines.xsh`). One call into the runtime still runs to its end, as SPEC 10.4 allows: over 92 MB of text `Regex.find` took 3.8 s, `Regex.replace` 3.2 s, `Str.replace` 0.7 s and `Str.split` 0.45 s, and `List.join` of 4 million strings 0.1 s, each past a 5 ms deadline. A signal from another process that arrives within 1,024 items before a stage's own fault still loses to that fault, because only a deadline is rechecked when a failure starts to unwind. With no deadline, hook or stage owner open, a sort polls every 1,048,576 items instead of every 8,192.
-- **Recommendation:** Decide whether regular expression and text calls over large inputs should stop at a deadline. If so, give the matcher and the text builders the same bounded polling the stages use, and change SPEC 10.4 with them.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
+```xsh
+export pure text(entry, key)  {
+  let value = entry.get(key)?.require(Str)?
+  guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
+  value
+}
+export pure optional_text(entry, key)  {
+  return Ok(text(entry, key)?) when key in entry
+  null
+}
+```
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -203,6 +193,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add a proof demand at each ground call argument whose parameter is a validated type, or give positional arguments the checked-type fact named ones get; take it with XSH-313. Land the reduced test with the fix. Then `pass_bound_operands` in `src/runtime/eval/lower/arguments.rs` need not keep a slot for a named path literal.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
+
+- **Area:** Runtime, liveness
+- **Where:** string, bytes and regex methods, `json.encode`, `List.join` and list spread; `begin_error_unwind_traced` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** Stages, their input copies and comprehensions now end at a deadline or signal while they run, on the default route and with forced frames (`tests/xsh/stage-deadlines.xsh`). One call into the runtime still runs to its end, as SPEC 10.4 allows: over 92 MB of text `Regex.find` took 3.8 s, `Regex.replace` 3.2 s, `Str.replace` 0.7 s and `Str.split` 0.45 s, and `List.join` of 4 million strings 0.1 s, each past a 5 ms deadline. A signal from another process that arrives within 1,024 items before a stage's own fault still loses to that fault, because only a deadline is rechecked when a failure starts to unwind. With no deadline, hook or stage owner open, a sort polls every 1,048,576 items instead of every 8,192.
+- **Recommendation:** Decide whether regular expression and text calls over large inputs should stop at a deadline. If so, give the matcher and the text builders the same bounded polling the stages use, and change SPEC 10.4 with them.
+- **Fix with:** root-cause, lifecycle-concurrency
+- **Effort:** M
 
 ### XSH-301 · P3 · Lowering records no contextual type for a `Result` constructor that contains `Any`
 
@@ -534,76 +533,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
-
-- **Area:** Processes, stdlib
-- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
-- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
-- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
-- **Fix with:** direct
-- **Effort:** M
-
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
 
 - **Area:** Verifier, inference
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes.rs` and `verify_schemes/`
 - **Problem:** Each program below loads once its parameters, and in the last program also its return type, are annotated.
-
-  Refused with `guard local substitution has no independently checked input evidence`:
-
-  ```xsh
-  pure left(name, other) {
-    if let found = name { if let o = other { f"left {found} {o}" } else { f"left {found}" } } else { "left none" }
-  }
-  print left("a", "b")
-  print left("a", null)
-  ```
-
-  Refused with `wrapper handler error or fallback disagrees with its relationship`:
-
-  ```xsh
-  pure choose(outcome) {
-    let selected = outcome ?? { |_| return 7 }
-    selected
-  }
-  print "x"
-  ```
-
-  Refused with `generic comprehension value disagrees with its item domain`:
-
-  ```xsh
-  pure targets(users) {
-    let targets: List[Str?] = if users.is_empty() { [null] } else { [name for name in users] }
-    targets
-  }
-  print "x"
-  ```
-
-  Refused with `union member type cannot be a member of a union`:
-
-  ```xsh
-  proc count(location) {
-    var count = 0
-    for _ in archive.list(location, .Tar, compression: .Auto)? { count += 1 }
-    Ok(count)
-  }
-  print "x"
-  ```
-
-  Refused with `generic body reads an uninitialized slot`:
-
-  ```xsh
-  pure selected(outcome) { var value = 0; while let Ok(found) = outcome { value += found; break }; value }
-  print "x"
-  ```
-
-  Refused with `generic pattern fallback value disagrees with its result`:
-
-  ```xsh
-  pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
-  print "x"
-  ```
-
 - **Recommendation:** Fix one message at a time; they are separate causes. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** L
@@ -613,152 +547,173 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Area:** Verifier, inference
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, generic call arguments
 - **Problem:** The call is accepted and the loader refuses it. The annotated function loads.
-
-  Refused with `generic call argument has no closed checked type`:
-
-  ```xsh
-  pure count(items) { items.len() }
-  print ${count([].push(3))}
-  ```
-
-  Refused with `generic call argument does not match its checked parameter slot`:
-
-  ```xsh
-  type Port = Int range 1..=65535
-  pure widen(port) { port }
-  let number = 8080
-  if number is Port { print ${widen(number)} }
-  ```
-
-  Refused with `generic type binder disagrees with the checked argument`:
-
-  ```xsh
-  proc label(row) { if row.node == null { print "none" } else { print "some" } }
-  if true {
-    let missing: Str? = null
-    let present: Str? = "sda"
-    label({node: missing})
-    label({node: present})
-  }
-  ```
-
 - **Recommendation:** Give a built list, a narrowed refined value and an optional record field the contract the checker recorded for the argument. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
+
+Refused with `guard local substitution has no independently checked input evidence`:
+
+```xsh
+pure left(name, other) {
+  if let found = name { if let o = other { f"left {found} {o}" } else { f"left {found}" } } else { "left none" }
+}
+print left("a", "b")
+print left("a", null)
+```
+
+Refused with `wrapper handler error or fallback disagrees with its relationship`:
+
+```xsh
+pure choose(outcome) {
+  let selected = outcome ?? { |_| return 7 }
+  selected
+}
+print "x"
+```
+
+Refused with `generic comprehension value disagrees with its item domain`:
+
+```xsh
+pure targets(users) {
+  let targets: List[Str?] = if users.is_empty() { [null] } else { [name for name in users] }
+  targets
+}
+print "x"
+```
+
+Refused with `union member type cannot be a member of a union`:
+
+```xsh
+proc count(location) {
+  var count = 0
+  for _ in archive.list(location, .Tar, compression: .Auto)? { count += 1 }
+  Ok(count)
+}
+print "x"
+```
+
+Refused with `generic body reads an uninitialized slot`:
+
+```xsh
+pure selected(outcome) { var value = 0; while let Ok(found) = outcome { value += found; break }; value }
+print "x"
+```
+
+Refused with `generic pattern fallback value disagrees with its result`:
+
+```xsh
+pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
+print "x"
+```
 
 ### XSH-611 · P3 · Six programs load at the top level and not in a top-level `if`
 
 - **Area:** Verifier, lowering
 - **Where:** Driver-step bindings in `src/runtime/eval/lower.rs` and `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
 - **Problem:** A `let` inside a block of the entry file takes another path than a global or a proc local. The first four also load as the body of a proc. In a proc the fifth asks for an annotation and the sixth is refused the same way.
-
-  Refused with `temporary module slot has no unique local initializer`:
-
-  ```xsh
-  type C = module { export pure item() -> Int }
-  if true {
-    let modules: List[C] = []
-    for item in modules { print "unreachable" }
-  }
-  ```
-
-  Refused with `ground direct scheme argument has no instantiated producer obligation`:
-
-  ```xsh
-  stream values(value, count) { for _ in range(count) { yield value } }
-  if true {
-    let producer = values("row", 2)
-    for item in producer { print $item }
-  }
-  ```
-
-  Refused with `generic argument temporary is not bound on a unique path to its use`:
-
-  ```xsh
-  pure identity(value) { value }
-  if true {
-    let {text} = {text: "ready"}
-    print ${identity(text)}
-  }
-  ```
-
-  Refused with `checked optional field receiver has no non-null branch proof`:
-
-  ```xsh
-  pure accept(s: Str) -> Bool { s != "" }
-  if true {
-    let x: Str? = "ready"
-    let missing = x == null
-    print ${missing or accept(x)}
-  }
-  ```
-
-  Refused with `ground field producer has no receiver contract`:
-
-  ```xsh
-  if true {
-    let row = {inert: [], typed: [1]}
-    if true { let row = {inert: [], typed: ["a"]}; print ${row.typed.len()} }
-    var changed = {inert: [], typed: [1]}
-    changed = {inert: [], typed: [1, 2]}
-    print ${changed.typed.len()}
-  }
-  ```
-
-  Refused with `ground method has no receiver contract`:
-
-  ```xsh
-  if true {
-    let input: Any = 1
-    let opaque: List[Any] = [].push(input)
-    print ${opaque.len()}
-  }
-  ```
-
 - **Recommendation:** Resolve a block-local driver binding to its initializer as a proc local is resolved. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
+
+Refused with `generic call argument has no closed checked type`:
+
+```xsh
+pure count(items) { items.len() }
+print ${count([].push(3))}
+```
+
+Refused with `generic call argument does not match its checked parameter slot`:
+
+```xsh
+type Port = Int range 1..=65535
+pure widen(port) { port }
+let number = 8080
+if number is Port { print ${widen(number)} }
+```
+
+Refused with `generic type binder disagrees with the checked argument`:
+
+```xsh
+proc label(row) { if row.node == null { print "none" } else { print "some" } }
+if true {
+  let missing: Str? = null
+  let present: Str? = "sda"
+  label({node: missing})
+  label({node: present})
+}
+```
 
 ### XSH-612 · P3 · Three calls through a stored function are refused at load
 
 - **Area:** Verifier, checker
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
 - **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
-
-  Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
-
-  ```xsh
-  pure twice(value: Int) -> Int { value * 2 }
-  pure keep(f, value) { let _ = f(value); f }
-  let alias = keep
-  let doubled = alias(twice, 1)
-  print ${doubled(...{value: 7})}
-  ```
-
-  Refused with `materialized callable has no immutable function reference source`:
-
-  ```xsh
-  type Wide = proc(n: Int) [fs, error] -> Int
-  type Narrow = proc(n: Int) [error] -> Int
-  proc same(n: Int) [error] -> Int { n }
-  type Box = {step: Narrow}
-  let box: Box = {step: same}
-  let wide: Wide = box.step
-  print ${wide(1)}
-  ```
-
-  Refused with `typed call splice has no rest parameter`:
-
-  ```xsh
-  proc main(name: Str) { print $name }
-  let start = main
-  let names = ["a"]
-  start(@names)
-  ```
-
 - **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
+
+Refused with `temporary module slot has no unique local initializer`:
+
+```xsh
+type C = module { export pure item() -> Int }
+if true {
+  let modules: List[C] = []
+  for item in modules { print "unreachable" }
+}
+```
+
+Refused with `ground direct scheme argument has no instantiated producer obligation`:
+
+```xsh
+stream values(value, count) { for _ in range(count) { yield value } }
+if true {
+  let producer = values("row", 2)
+  for item in producer { print $item }
+}
+```
+
+Refused with `generic argument temporary is not bound on a unique path to its use`:
+
+```xsh
+pure identity(value) { value }
+if true {
+  let {text} = {text: "ready"}
+  print ${identity(text)}
+}
+```
+
+Refused with `checked optional field receiver has no non-null branch proof`:
+
+```xsh
+pure accept(s: Str) -> Bool { s != "" }
+if true {
+  let x: Str? = "ready"
+  let missing = x == null
+  print ${missing or accept(x)}
+}
+```
+
+Refused with `ground field producer has no receiver contract`:
+
+```xsh
+if true {
+  let row = {inert: [], typed: [1]}
+  if true { let row = {inert: [], typed: ["a"]}; print ${row.typed.len()} }
+  var changed = {inert: [], typed: [1]}
+  changed = {inert: [], typed: [1, 2]}
+  print ${changed.typed.len()}
+}
+```
+
+Refused with `ground method has no receiver contract`:
+
+```xsh
+if true {
+  let input: Any = 1
+  let opaque: List[Any] = [].push(input)
+  print ${opaque.len()}
+}
+```
 
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
 
@@ -769,29 +724,69 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
+Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
+
+```xsh
+pure twice(value: Int) -> Int { value * 2 }
+pure keep(f, value) { let _ = f(value); f }
+let alias = keep
+let doubled = alias(twice, 1)
+print ${doubled(...{value: 7})}
+```
+
+Refused with `materialized callable has no immutable function reference source`:
+
+```xsh
+type Wide = proc(n: Int) [fs, error] -> Int
+type Narrow = proc(n: Int) [error] -> Int
+proc same(n: Int) [error] -> Int { n }
+type Box = {step: Narrow}
+let box: Box = {step: same}
+let wide: Wide = box.step
+print ${wide(1)}
+```
+
+Refused with `typed call splice has no rest parameter`:
+
+```xsh
+proc main(name: Str) { print $name }
+let start = main
+let names = ["a"]
+start(@names)
+```
+
+### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
+
+- **Area:** Processes, stdlib
+- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
+- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
+- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
+- **Fix with:** direct
+- **Effort:** M
+
 ### XSH-621 · P3 · Six forms in an unannotated body are refused at load
 
 - **Area:** Lowering
 - **Where:** `lower_scheme_*` in `src/runtime/eval/lower.rs`
 - **Problem:** The checker accepts these bodies and the loader refuses them. The same bodies load when the parameters are annotated.
-
-  ```xsh
-  proc store(value) [env] { e"XSH_GAP" = "changed"; value }
-  ```
-
-  ```xsh
-  enum Choice { Text(Str), Count(Int) }
-  pure make(value) { let _ = value; Text("a") }
-  ```
-
-  ```xsh
-  proc inspect(tag, closed) -> Result[Unit] { closed }
-  ```
-
-  The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
 - **Recommendation:** Lower each form as the annotated body does. Refuse one in the checker, with the missing annotation named, only where that is not possible.
 - **Fix with:** root-cause
 - **Effort:** M
+
+```xsh
+proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+```
+
+```xsh
+enum Choice { Text(Str), Count(Int) }
+pure make(value) { let _ = value; Text("a") }
+```
+
+```xsh
+proc inspect(tag, closed) -> Result[Unit] { closed }
+```
+
+The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
 
 ### XSH-622 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
 
