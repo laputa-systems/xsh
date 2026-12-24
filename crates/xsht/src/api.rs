@@ -987,6 +987,7 @@ fn render_type(ty: &Type) -> String {
         Type::ProcessHandle => "ProcessHandle".to_string(),
         Type::NetJob => "NetJob".to_string(),
         Type::FsRoot => "FsRoot".to_string(),
+        Type::FsFile => "FsFile".to_string(),
         Type::FsLock => "FsLock".to_string(),
         Type::SshSession => "SshSession".to_string(),
         Type::SqliteDb => "SqliteDb".to_string(),

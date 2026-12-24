@@ -1,6 +1,6 @@
 use super::{
     Evaluator, ControlFlow, LoweredValue, NativeArgumentValues, RuntimeError, RuntimeOp, Span,
-    fs_module, lowered_bool_arg_or, lowered_bytes_arg, lowered_bytes_or_str_owned, lowered_fs_root_dir,
+    fs_module, lowered_bool_arg_or, lowered_bytes_arg, lowered_bytes_or_str_owned, lowered_durability_arg, lowered_fs_root_dir,
     lowered_fs_root_read_result, lowered_int_arg, lowered_int_arg_or, lowered_optional_int_arg,
     lowered_path_arg, lowered_path_list_arg, lowered_range_mode_arg, lowered_record_arg, lowered_result_err_value,
     lowered_result_ok, lowered_root_id, lowered_runtime_result, lowered_runtime_stream_result,
@@ -69,7 +69,7 @@ impl Evaluator {
                         None => lowered_result_err_value(
                             RuntimeError::new("fs-root", "root handle is not active").with_span(span),
                         ),
-                        Some(super::super::HostCapability::Lock { .. } | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
+                        Some(super::super::HostCapability::File(_) | super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsRoot identity names a root"),
                     }
                 }
                 None => lowered_result_err_value(
@@ -627,58 +627,14 @@ impl Evaluator {
                     RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
                 )));
             };
-            if op == RuntimeOp::FsSetRange || op == RuntimeOp::FsRangeBlocked {
-                let operation = if op == RuntimeOp::FsSetRange { "fs.set_range" } else { "fs.range_blocked" };
-                let offset = lowered_int_arg(values.get(1).cloned(), operation, span)?;
-                let length = lowered_int_arg(values.get(2).cloned(), operation, span)?;
-                let mode = lowered_range_mode_arg(values.get(3), operation, span)?;
-                return match self.host_capabilities.get(&index).map(|entry| &entry.value) {
-                    Some(super::super::HostCapability::Lock { file, ranges: true }) => {
-                        if op == RuntimeOp::FsSetRange {
-                            Ok(ControlFlow::Continue(lowered_unit_result(
-                                fs_module::set_range(file, offset, length, mode, span),
-                            )))
-                        } else {
-                            match fs_module::range_blocked(file, offset, length, mode, span) {
-                                Ok(blocked) => Ok(ControlFlow::Continue(lowered_result_ok(
-                                    LoweredValue::Bool(blocked),
-                                ))),
-                                Err(error) => {
-                                    Ok(ControlFlow::Continue(lowered_result_err_value(error)))
-                                }
-                            }
-                        }
-                    }
-                    Some(super::super::HostCapability::Lock { .. }) if !lock.ranges => {
-                        Ok(ControlFlow::Continue(lowered_result_err_value(
-                            RuntimeError::new(
-                                "fs-lock",
-                                format!("{operation} requires a handle from fs.open_ranges"),
-                            )
-                            .with_span(span),
-                        )))
-                    }
-                    _ => Ok(ControlFlow::Continue(lowered_result_err_value(
-                        RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
-                    ))),
-                };
-            }
             if op == RuntimeOp::FsRewriteLocked {
                 let Some(data) = values.get(1) else {
                     return Err(RuntimeError::new("type-error", "expected Bytes").with_span(span));
                 };
                 let data = lowered_bytes_arg(data, "fs.rewrite_locked", span)?;
                 let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
-                    Some(super::super::HostCapability::Lock { file, ranges }) => {
-                        if *ranges {
-                            Err(RuntimeError::new(
-                                "fs-lock",
-                                "rewrite_locked does not accept a range lock handle",
-                            )
-                            .with_span(span))
-                        } else {
-                            fs_module::rewrite_locked_file(file, lock.shared, data, span)
-                        }
+                    Some(super::super::HostCapability::Lock(file)) => {
+                        fs_module::rewrite_locked_file(file, lock.shared, data, span)
                     }
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
@@ -686,29 +642,143 @@ impl Evaluator {
             }
             if op == RuntimeOp::FsLockIdentity {
                 let result = match self.host_capabilities.get(&index).map(|entry| &entry.value) {
-                    Some(super::super::HostCapability::Lock { file, .. }) => fs_module::lock_identity(file, span),
+                    Some(super::super::HostCapability::Lock(file)) => fs_module::lock_identity(file, span),
                     _ => Err(RuntimeError::new("fs-lock", "lock handle is not active").with_span(span)),
                 };
                 return Ok(ControlFlow::Continue(lowered_runtime_result(result, span)?));
             }
-            let (file, ranges) = match self.take_host_capability(index) {
-                Some(super::super::HostCapability::Lock { file, ranges }) => (file, ranges),
-                Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
+            let file = match self.take_host_capability(index) {
+                Some(super::super::HostCapability::Lock(file)) => file,
+                Some(super::super::HostCapability::Root(_) | super::super::HostCapability::File(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsLock identity names a lock"),
                 None => {
-                if op == RuntimeOp::FsUnlockIfHeld {
-                    return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
-                }
-                return Ok(ControlFlow::Continue(lowered_result_err_value(
-                    RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
-                )));
+                    if op == RuntimeOp::FsUnlockIfHeld {
+                        return Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit)));
+                    }
+                    return Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-lock", "lock handle is not active").with_span(span),
+                    )));
                 }
             };
-            if ranges {
-                lowered_unit_result(fs_module::unlock_ranges_file(&file, span))
+            lowered_unit_result(fs_module::unlock_file(&file, span))
+        };
+        Ok(ControlFlow::Continue(value))
+    }
+
+    pub(super) fn eval_lowered_fs_file_values(
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
+    ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
+        let value = {
+            let Some(LoweredValue::FsFile(file_handle)) = values.first() else {
+                return Err(RuntimeError::new("type-error", "expected FsFile").with_span(span));
+            };
+            if !std::sync::Arc::ptr_eq(&file_handle.owner, &self.resource_owner) {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            }
+            let Some(index) = file_handle.id
+                .checked_sub(1)
+                .and_then(|index| usize::try_from(index).ok())
+            else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            };
+            if op == RuntimeOp::FsFileClose || op == RuntimeOp::FsFileCloseIfOpen {
+                let closed_ok = op == RuntimeOp::FsFileCloseIfOpen;
+                return match self.take_host_capability(index) {
+                    Some(super::super::HostCapability::File(file)) => {
+                        Ok(ControlFlow::Continue(lowered_unit_result(fs_module::close_file(file, span))))
+                    }
+                    None if closed_ok => Ok(ControlFlow::Continue(lowered_result_ok(LoweredValue::Unit))),
+                    None => Ok(ControlFlow::Continue(lowered_result_err_value(
+                        RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                    ))),
+                    Some(super::super::HostCapability::Root(_) | super::super::HostCapability::Lock(_) | super::super::HostCapability::Sqlite(_) | super::super::HostCapability::Socket(_)) => unreachable!("FsFile identity names an open file"),
+                };
+            }
+            let operation = match op {
+                RuntimeOp::FsSetRange => "fs.set_range",
+                RuntimeOp::FsRangeBlocked => "fs.range_blocked",
+                RuntimeOp::FsFileReadAt => "read_at",
+                RuntimeOp::FsFileWriteAt => "write_at",
+                RuntimeOp::FsFileSize => "size",
+                RuntimeOp::FsFileIdentity => "identity",
+                RuntimeOp::FsFileResize => "resize",
+                RuntimeOp::FsFileSync => "sync",
+                RuntimeOp::FsFileSyncData => "sync_data",
+                _ => unreachable!("unexpected fs-file operation"),
+            };
+            let Some(super::super::HostCapability::File(file)) = self.host_capabilities.get(&index).map(|entry| &entry.value) else {
+                return Ok(ControlFlow::Continue(lowered_result_err_value(
+                    RuntimeError::new("fs-file", "file handle is not active").with_span(span),
+                )));
+            };
+            if op == RuntimeOp::FsSetRange || op == RuntimeOp::FsRangeBlocked {
+                let offset = lowered_int_arg(values.get(1).cloned(), operation, span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), operation, span)?;
+                let mode = lowered_range_mode_arg(values.get(3), operation, span)?;
+                if op == RuntimeOp::FsSetRange {
+                    lowered_unit_result(fs_module::set_range(file, offset, length, mode, span))
+                } else {
+                    match fs_module::range_blocked(file, offset, length, mode, span) {
+                        Ok(blocked) => lowered_result_ok(LoweredValue::Bool(blocked)),
+                        Err(error) => lowered_result_err_value(error),
+                    }
+                }
+            } else if op == RuntimeOp::FsFileReadAt {
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, span)?;
+                let length = lowered_byte_count_arg(values.get(2).cloned(), "length", operation, span)?;
+                match fs_module::read_at(file, offset, length, span) {
+                    Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsFileWriteAt {
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, span)?;
+                let data: Vec<u8> = match values.get(2) {
+                    Some(LoweredValue::Bytes(bytes)) => bytes.to_vec(),
+                    Some(LoweredValue::BytesView(view)) => view.as_slice().to_vec(),
+                    Some(LoweredValue::Str(text)) => text.as_bytes().to_vec(),
+                    Some(LoweredValue::StrView(view)) => view.as_str().as_bytes().to_vec(),
+                    Some(other) => {
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            format!("write_at expected Bytes or Str, found {}", other.type_name()),
+                        )
+                        .with_span(span));
+                    }
+                    None => return Err(RuntimeError::new("arity", "write_at expected data").with_span(span)),
+                };
+                lowered_unit_result(fs_module::write_at(file, offset, &data, span))
+            } else if op == RuntimeOp::FsFileSize {
+                match fs_module::file_size(file, span) {
+                    Ok(size) => lowered_result_ok(LoweredValue::Int(size)),
+                    Err(error) => lowered_result_err_value(error),
+                }
+            } else if op == RuntimeOp::FsFileIdentity {
+                return Ok(ControlFlow::Continue(lowered_runtime_result(fs_module::fs_file_identity(file, span), span)?));
+            } else if op == RuntimeOp::FsFileResize {
+                let size = lowered_byte_count_arg(values.get(1).cloned(), "size", operation, span)?;
+                lowered_unit_result(fs_module::resize(file, size, span))
+            } else if op == RuntimeOp::FsFileSync {
+                let durability = lowered_durability_arg(values.get(1), operation, span)?;
+                lowered_unit_result(fs_module::sync_file(file, durability, span))
             } else {
-                lowered_unit_result(fs_module::unlock_file(&file, span))
+                lowered_unit_result(fs_module::sync_data(file, span))
             }
         };
         Ok(ControlFlow::Continue(value))
     }
+}
+
+fn lowered_byte_count_arg(
+    value: Option<LoweredValue>,
+    name: &str,
+    operation: &str,
+    span: Span,
+) -> Result<u64, RuntimeError> {
+    let value = lowered_int_arg(value, operation, span)?;
+    u64::try_from(value).map_err(|_| {
+        RuntimeError::new("fs-file", format!("{name} must not be negative")).with_span(span)
+    })
 }

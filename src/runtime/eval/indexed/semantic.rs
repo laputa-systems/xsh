@@ -150,6 +150,7 @@ pub(super) enum TypeTag {
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
     Unit,
     Tag,
     Optional,
@@ -213,6 +214,7 @@ impl TypeTag {
                 | Self::ProcessHandle
                 | Self::NetJob
                 | Self::FsRoot
+                | Self::FsFile
                 | Self::FsLock
                 | Self::SshSession
                 | Self::SqliteDb
@@ -958,6 +960,7 @@ impl SemanticPools {
             TypeTag::ProcessHandle => Type::ProcessHandle,
             TypeTag::NetJob => Type::NetJob,
             TypeTag::FsRoot => Type::FsRoot,
+            TypeTag::FsFile => Type::FsFile,
             TypeTag::FsLock => Type::FsLock,
             TypeTag::SshSession => Type::SshSession,
             TypeTag::SqliteDb => Type::SqliteDb,
@@ -1106,6 +1109,7 @@ impl SemanticPools {
             TypeTag::ProcessHandle => Some("ProcessHandle"),
             TypeTag::NetJob => Some("NetJob"),
             TypeTag::FsRoot => Some("FsRoot"),
+            TypeTag::FsFile => Some("FsFile"),
             TypeTag::FsLock => Some("FsLock"),
             TypeTag::SshSession => Some("SshSession"),
             TypeTag::SqliteDb => Some("SqliteDb"),
@@ -1752,6 +1756,7 @@ impl SemanticPoolBuilder {
             Type::ProcessHandle => scalar(TypeTag::ProcessHandle),
             Type::NetJob => scalar(TypeTag::NetJob),
             Type::FsRoot => scalar(TypeTag::FsRoot),
+            Type::FsFile => scalar(TypeTag::FsFile),
             Type::FsLock => scalar(TypeTag::FsLock),
             Type::SshSession => scalar(TypeTag::SshSession),
             Type::SqliteDb => scalar(TypeTag::SqliteDb),

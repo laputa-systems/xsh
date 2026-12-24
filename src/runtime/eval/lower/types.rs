@@ -357,8 +357,12 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             "read_stdout" | "read_stdout_line" | "read_stderr" | "write_stdin" => matches!(arg_count, 1 | 2),
             _ => false,
         },
-        Type::FsRoot | Type::SqliteDb => api_spec()
-            .method_overloads(if *ty == Type::FsRoot { crate::modules::MethodReceiver::FsRoot } else { crate::modules::MethodReceiver::SqliteDb }, &name.as_str())
+        Type::FsRoot | Type::FsFile | Type::SqliteDb => api_spec()
+            .method_overloads(match *ty {
+                Type::FsRoot => crate::modules::MethodReceiver::FsRoot,
+                Type::FsFile => crate::modules::MethodReceiver::FsFile,
+                _ => crate::modules::MethodReceiver::SqliteDb,
+            }, &name.as_str())
             .is_some_and(|methods| {
                 methods.iter().any(|method| {
                     arg_count <= method.sig.params.len()

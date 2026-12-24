@@ -6609,6 +6609,7 @@ fn runtime_complete_check_type(
         | Type::ProcessHandle
         | Type::NetJob
         | Type::FsRoot
+        | Type::FsFile
         | Type::FsLock
         | Type::SshSession
         | Type::SqliteDb

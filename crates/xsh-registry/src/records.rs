@@ -588,6 +588,17 @@ pub fn fs_lock_type() -> Type {
     Type::FsLock
 }
 
+pub fn fs_file_type() -> Type {
+    Type::FsFile
+}
+
+pub fn fs_file_identity_type() -> Type {
+    Type::Record(name_type_map(vec![
+        ("dev".to_string(), Type::Int),
+        ("ino".to_string(), Type::Int),
+    ]))
+}
+
 pub fn fs_lock_fields() -> BTreeMap<String, Type> {
     name_type_map(vec![
         ("path".to_string(), Type::Path),

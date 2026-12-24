@@ -576,6 +576,21 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        if base_ty == Type::FsFile {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::FsFile,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::Digest {
             return self.check_registered_method_arena(
                 arena,

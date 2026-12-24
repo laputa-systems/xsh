@@ -244,7 +244,7 @@ pub(super) const METHOD_ROWS: [MethodRow; 5] = [
         effects: &[Effect::Net],
     },
     MethodRow {
-        receivers: &[MethodReceiver::FsRoot, MethodReceiver::SqliteDb],
+        receivers: &[MethodReceiver::FsRoot, MethodReceiver::FsFile, MethodReceiver::SqliteDb],
         impure_only: false,
         effects: &[Effect::Fs],
     },

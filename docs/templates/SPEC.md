@@ -65,10 +65,10 @@ form reports `parse.repeat-statement`.
 Builtin type and constructor names:
 
 ```text
-Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsLock FsRoot
-FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path ProcessError
-ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb SshSession Status
-Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
+Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsFile FsLock
+FsRoot FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path
+ProcessError ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb
+SshSession Status Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -1360,21 +1360,31 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
 - `NetJob` is a live network transfer from `net.start` (see 11.8).
 - `FsRoot` is an open directory capability; `xsht api method:FsRoot` lists its
   methods.
-- `FsLock` is an opaque filesystem lock capability returned by `fs.lock` or
-  `fs.open_ranges` (see 10.4 and 11.8). `fs.lock` takes a pathname `flock`:
-  existing directories are locked directly, missing lock paths are created as
-  files, and final symlinks are refused. `fs.open_ranges` opens an existing
-  regular file for advisory byte-range locks. `fs.set_range(lock, offset,
-  length, mode)` sets, changes or clears one range with a `fs.RangeMode`
+- `FsLock` is an opaque filesystem lock capability returned by `fs.lock` (see
+  10.4 and 11.8). `fs.lock` takes a pathname `flock`: existing directories are
+  locked directly, missing lock paths are created as files, and final symlinks
+  are refused. Its `path` and `shared` fields are readable metadata.
+- `FsFile` is an opaque open regular-file handle returned by `fs.open_file(
+  path, writable: Bool = true, create: Bool = false, exclusive: Bool = false)`
+  (see 10.4 and 11.8). `writable` defaults to true; `create` creates a missing
+  file with mode 0666 under the process umask; `exclusive` requires `create`
+  and fails if the file exists. Final symlinks and non-regular files are
+  refused. The handle owns one descriptor for positioned `read_at`, `write_at`,
+  `size`, `identity`, `resize`, `sync`, `sync_data` and `close`, all on that
+  descriptor and never by path; a renamed or unlinked path keeps its inode.
+  Reads accept a length bound, return fewer bytes at end of file and an empty
+  value past it, and reject negative offsets and lengths; failures keep the
+  host errno and existing facets. `fs.set_range(file, offset, length, mode)`
+  sets, changes or clears one advisory byte-range lock with a `fs.RangeMode`
   (`Shared`, `Exclusive` or `Unlocked`), where length zero reaches the end of
   the file, and is nonblocking with the `WouldBlock` facet on conflict.
-  `fs.range_blocked(lock, offset, length, mode)` asks whether another lock
+  `fs.range_blocked(file, offset, length, mode)` asks whether another lock
   would block that range without changing any lock. Range locks belong to the
   open file description and conflict with POSIX `fcntl` record locks held by
   other processes; do not combine them with `fs.lock` on the same file, because
-  on macOS `flock` and `fcntl` locks conflict with each other. Range operations
-  on a handle from `fs.lock`, and `fs.rewrite_locked` on a range handle, fail
-  with `fs-lock`.
+  on macOS `flock` and `fcntl` locks conflict with each other. `close` releases
+  every range; range operations on a closed or foreign handle fail with
+  `fs-file`.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
 - `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
@@ -3074,7 +3084,7 @@ not itself start error cleanup.
 A `tempdir` scope (10.4) removes its directory with a deferred action of this
 kind, registered before the body runs. A `with` resource scope (10.4)
 releases each bound resource after the body's defers and returns a release
-failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsLock` and
+failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsFile`, `FsLock` and
 `SshSession` capabilities after their defers (11.8); use `with` when code must observe a
 release failure. The `with` form groups a resource binding and its body.
 
@@ -4352,18 +4362,19 @@ value however the body ends.
 | Type | From | Released as |
 |---|---|---|
 | `FsRoot` | `fs.open_root`, `fs.tempdir`, `FsRoot.open_root` | `root.close()` |
-| `FsLock` | `fs.lock`, `fs.open_ranges` | `fs.unlock(lock)` |
+| `FsFile` | `fs.open_file` | `file.close()` |
+| `FsLock` | `fs.lock` | `fs.unlock(lock)` |
 | `SshSession` | `ssh.connect`, `ssh.connect_all` | `ssh.close(session)` |
 
 `FsLock` is an opaque handle. Its `path` and `shared` fields are readable and
 immutable; it has no public identifier, cannot be constructed from a record,
-and is not JSON-compatible. A handle from `fs.open_ranges` keeps one descriptor
-open for its advisory byte-range locks; `shared` is false because each range
-carries its own mode. Those ranges belong to the open file description, so
-closing or unlocking the handle releases every range and closing another
-descriptor of the same file does not. Range locks conflict with POSIX `fcntl`
-record locks held by other processes; do not combine them with `fs.lock` on the
-same file, because on macOS `flock` and `fcntl` locks conflict with each other.
+and is not JSON-compatible. `FsFile` is opaque in the same way with no fields:
+it owns one descriptor for positioned I/O, resize, size, identity, sync and
+advisory byte-range locks; closing it releases every range and closing another
+descriptor of the same file does not. Those ranges belong to the open file
+description and conflict with POSIX `fcntl` record locks held by other
+processes; do not combine them with `fs.lock` on the same file, because on
+macOS `flock` and `fcntl` locks conflict with each other.
 `SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
@@ -4382,7 +4393,7 @@ propagated:
 There is no protocol a program can implement; the checker knows the resource
 types and how each is released. A `ProcessHandle`, a `NetJob`, and an open
 stream are released by the block that owns them (11.8). An ordinary block also
-releases its owned `FsRoot`, `FsLock` and `SshSession` after the block's defers. Use `with`
+releases its owned `FsRoot`, `FsFile`, `FsLock` and `SshSession` after the block's defers. Use `with`
 when a capability release must be reported as the scope's `Err`. The HTTP
 pools of `net.pool` are closed by name, not through a value; the staged socket
 functions of the `linux` and `unix` modules are sequences, not one value with
@@ -4432,7 +4443,7 @@ after the body failed or left early, the body's failure or exit stays
 primary and the release failure is reported as a cleanup failure, exactly
 as a failing `defer` is while another failure propagates.
 
-A body may release its resource early, by `root.close()` or
+A body may release its resource early, by `root.close()`, `file.close()` or
 `fs.unlock(lock)`. An explicit repeated release fails with "handle is not
 active". The scope's release skips a capability already released, and still
 fails for a value that never named a live resource.
@@ -4763,7 +4774,7 @@ strings.
 ### 11.8 Ownership of live resources
 
 The lexical scope that creates a live resource owns it. This applies to
-`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsLock`, and `SshSession`. When a value
+`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsFile`, `FsLock`, and `SshSession`. When a value
 containing a resource becomes part of a value in an enclosing scope, ownership
 moves to that receiving scope: this happens for a returned or block value, a
 `break` value, an assignment to an outer binding, or a yielded value. A
@@ -4779,14 +4790,14 @@ its owned activities: open streams are cancelled, non-detached process handles
 are cancelled and reaped, detached handles are released to a background
 reaper, and network jobs are cancelled and drained. Cancelling a suspended
 script producer runs that producer's own defers. Then the scope's `defer`
-actions run. After them, the scope closes its still-owned roots and unlocks its
+actions run. After them, the scope closes its still-owned roots and files and unlocks its
 still-owned locks, newest first; closing a temporary root also removes its
 directory. Removal works through the opened directory, never the saved path: if
 the directory was moved, or its path now names another entry, the directory is
 left in place and an explicit `root.close()` returns an `fs-root` error. A defer can use these capabilities and can release them early. An
-explicit `root.close()` or `fs.unlock(lock)` returns an error for an already
+explicit `root.close()`, `file.close()` or `fs.unlock(lock)` returns an error for an already
 released capability, while scope cleanup skips a capability released earlier.
-For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsLock`, or `SshSession`, a direct
+For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsFile`, `FsLock`, or `SshSession`, a direct
 unconditional consuming operation makes later uses of that binding a
 `check.use-after-release` error:
 

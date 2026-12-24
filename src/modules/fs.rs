@@ -2984,49 +2984,218 @@ impl RangeMode {
     }
 }
 
-pub(crate) fn open_ranges(
+fn file_error(error: &std::io::Error, span: Span) -> RuntimeError {
+    RuntimeError::host("fs-file", error).with_span(span)
+}
+
+fn byte_count(value: u64, name: &str, span: Span) -> Result<i64, RuntimeError> {
+    i64::try_from(value).map_err(|_| {
+        RuntimeError::new("fs-file", format!("{name} must fit in a signed 64-bit byte count"))
+            .with_span(span)
+    })
+}
+
+pub(crate) fn open_file(
     path: PathBuf,
     writable: bool,
+    create: bool,
+    exclusive: bool,
     span: Span,
 ) -> Result<std::fs::File, RuntimeError> {
+    if exclusive && !create {
+        return Err(RuntimeError::new("fs-file", "exclusive requires create").with_span(span));
+    }
     let access = if writable { rfs::OFlags::RDWR } else { rfs::OFlags::RDONLY };
-    let flags = access | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC | rfs::OFlags::NONBLOCK;
-    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::empty());
+    let mut flags = access | rfs::OFlags::NOFOLLOW | rfs::OFlags::CLOEXEC | rfs::OFlags::NONBLOCK;
+    if create {
+        flags |= rfs::OFlags::CREATE;
+    }
+    if exclusive {
+        flags |= rfs::OFlags::EXCL;
+    }
+    let opened = rfs::openat(CWD, &path, flags, rfs::Mode::from_raw_mode(0o666 as rfs::RawMode));
     let file = match opened {
         Ok(descriptor) => std::fs::File::from(descriptor),
         Err(rustix::io::Errno::ISDIR) => {
-            return Err(RuntimeError::new(
-                "fs-lock",
-                "range lock requires an existing regular file",
-            )
-            .with_span(span));
+            return Err(RuntimeError::new("fs-file", "open_file requires a regular file").with_span(span));
         }
         Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
             if std::fs::symlink_metadata(&path).is_ok_and(|entry| entry.file_type().is_symlink()) =>
         {
             let error = std::io::Error::from(rustix::io::Errno::LOOP);
-            return Err(RuntimeError::new("fs-lock", format!("range lock path is a symlink: {error}"))
+            return Err(RuntimeError::new("fs-file", format!("file path is a symlink: {error}"))
                 .with_host_facet(&error)
                 .with_span(span));
         }
-        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+        Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
     };
-    let metadata = file
-        .metadata()
-        .map_err(|error| RuntimeError::host("fs-lock", &error).with_span(span))?;
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
     if !metadata.is_file() {
-        return Err(RuntimeError::new(
-            "fs-lock",
-            "range lock requires an existing regular file",
-        )
-        .with_span(span));
+        return Err(RuntimeError::new("fs-file", "open_file requires a regular file").with_span(span));
     }
     Ok(file)
 }
 
+pub(crate) fn read_at(
+    file: &std::fs::File,
+    offset: u64,
+    length: u64,
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    let base = byte_count(offset, "offset", span)?;
+    let length = byte_count(length, "length", span)? as u64;
+    let mut output = Vec::new();
+    let mut total = 0u64;
+    while total < length {
+        let Some(position) = base.checked_add(total as i64) else {
+            return Err(RuntimeError::new("fs-file", "offset and length exceed the file offset range").with_span(span));
+        };
+        let request = (length - total).min(64 * 1024) as usize;
+        let start = output.len();
+        output.resize(start + request, 0);
+        // SAFETY: the descriptor is open for the call and each buffer range
+        // is valid for writes of its length at the given file offset.
+        let read = unsafe {
+            libc::pread(
+                file.as_raw_fd(),
+                output[start..].as_mut_ptr().cast(),
+                request,
+                position as libc::off_t,
+            )
+        };
+        if read < 0 {
+            let error = std::io::Error::last_os_error();
+            output.truncate(start);
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(file_error(&error, span));
+        }
+        output.truncate(start + read as usize);
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+    }
+    Ok(output)
+}
+
+pub(crate) fn write_at(
+    file: &std::fs::File,
+    offset: u64,
+    data: &[u8],
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let base = byte_count(offset, "offset", span)?;
+    if base.checked_add(i64::try_from(data.len()).map_err(|_| {
+        RuntimeError::new("fs-file", "write length must fit in a signed 64-bit byte count").with_span(span)
+    })?).is_none() {
+        return Err(RuntimeError::new("fs-file", "offset and length exceed the file offset range").with_span(span));
+    }
+    let mut written = 0usize;
+    while written < data.len() {
+        // SAFETY: the descriptor is open for the call and the unread slice is
+        // valid for reads of its length at the given file offset.
+        let count = unsafe {
+            libc::pwrite(
+                file.as_raw_fd(),
+                data[written..].as_ptr().cast(),
+                data.len() - written,
+                (base + written as i64) as libc::off_t,
+            )
+        };
+        if count < 0 {
+            let error = std::io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(file_error(&error, span));
+        }
+        if count == 0 {
+            return Err(file_error(&std::io::Error::from_raw_os_error(libc::EIO), span));
+        }
+        written += count as usize;
+    }
+    Ok(())
+}
+
+pub(crate) fn file_size(file: &std::fs::File, span: Span) -> Result<i64, RuntimeError> {
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
+    i64::try_from(metadata.len()).map_err(|_| {
+        RuntimeError::new("fs-file", "file size exceeds a signed 64-bit byte count").with_span(span)
+    })
+}
+
+pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {
+    let metadata = file.metadata().map_err(|error| file_error(&error, span))?;
+    Ok(Value::Record(RecordMap::from([
+        (K_DEV.clone(), Value::Int(metadata.dev() as i64)),
+        (K_INO.clone(), Value::Int(metadata.ino() as i64)),
+    ])))
+}
+
+pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
+    let size = byte_count(size, "size", span)?;
+    loop {
+        // SAFETY: the descriptor is open for the call and the length is a
+        // converted signed 64-bit byte count.
+        let result = unsafe { libc::ftruncate(file.as_raw_fd(), size as libc::off_t) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(file_error(&error, span));
+    }
+}
+
+pub(crate) fn sync_file(
+    file: &std::fs::File,
+    durability: Durability,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    durability.sync(file).map_err(|error| file_error(&error, span))
+}
+
+pub(crate) fn sync_data(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    loop {
+        #[cfg(not(target_os = "macos"))]
+        // SAFETY: the descriptor is open for the call and fdatasync takes no
+        // pointer arguments.
+        let result = unsafe { libc::fdatasync(file.as_raw_fd()) };
+        #[cfg(target_os = "macos")]
+        // SAFETY: the descriptor is open for the call and F_BARRIERFSYNC
+        // takes no third argument.
+        let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
+        if result == 0 {
+            return Ok(());
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::EINTR) {
+            continue;
+        }
+        return Err(file_error(&error, span));
+    }
+}
+
+pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    use std::os::fd::IntoRawFd;
+    let descriptor = file.into_raw_fd();
+    // SAFETY: `descriptor` was just taken from the owning File and is closed
+    // exactly once here; closing also releases every open file description lock.
+    let result = unsafe { libc::close(descriptor) };
+    if result == 0 {
+        Ok(())
+    } else {
+        Err(file_error(&std::io::Error::last_os_error(), span))
+    }
+}
+
 fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {
     if offset < 0 || length < 0 {
-        return Err(RuntimeError::new("fs-lock", "range offset and length must not be negative")
+        return Err(RuntimeError::new("fs-file", "range offset and length must not be negative")
             .with_span(span));
     }
     Ok((offset, length))
@@ -3059,7 +3228,7 @@ fn ofd_fcntl(
     let result = unsafe { libc::fcntl(file.as_raw_fd(), command, &mut request as *mut libc::flock) };
     if result < 0 {
         let error = std::io::Error::last_os_error();
-        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
+        let mut failure = RuntimeError::host("fs-file", &error).with_span(span);
         if command == F_OFD_SETLK {
             let errno = error.raw_os_error().unwrap_or(0);
             if errno == libc::EAGAIN || errno == libc::EACCES {
@@ -3081,7 +3250,7 @@ fn ofd_fcntl(
     _lock_type: libc::c_short,
     span: Span,
 ) -> Result<libc::flock, RuntimeError> {
-    Err(RuntimeError::new("fs-lock", "range locks are not supported on this platform").with_span(span))
+    Err(RuntimeError::new("fs-file", "range locks are not supported on this platform").with_span(span))
 }
 
 pub(crate) fn set_range(
@@ -3123,10 +3292,6 @@ pub(crate) fn range_blocked(
         span,
     )?;
     Ok(request.l_type != libc::F_UNLCK as libc::c_short)
-}
-
-pub(crate) fn unlock_ranges_file(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
-    ofd_fcntl(file, F_OFD_SETLK, 0, 0, libc::F_UNLCK as libc::c_short, span).map(|_| ())
 }
 
 /// The longest file name the staged names of the atomic writers may have: the

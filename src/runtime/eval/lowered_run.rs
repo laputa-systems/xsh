@@ -4171,7 +4171,7 @@ fn lowered_fs_root_dir<'a>(
     };
     match &slot.value {
         super::HostCapability::Root(root) => Ok(root.root()),
-        super::HostCapability::Lock { .. } | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+        super::HostCapability::File(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
             Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
         }
     }
@@ -6706,38 +6706,32 @@ impl Evaluator {
                 let path = lowered_path_arg(values.remove(0), "fs.lock", span)?;
                 match fs_module::lock_path(self.host_path(&path), shared, nonblocking, mode, span) {
                     Ok(file) => {
-                        let id = self.push_host_capability(super::HostCapability::Lock {
-                            file,
-                            ranges: false,
-                        });
+                        let id = self.push_host_capability(super::HostCapability::Lock(file));
                         lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {
                             id,
                             owner: self.resource_owner.clone(),
                             path,
                             shared,
-                            ranges: false,
                         })))
                     }
                     Err(error) => lowered_result_err_value(error),
                 }
             }
-            callable; RuntimeOp::FsOpenRanges if (1..=2).contains(&values.len()) => {
+            callable; RuntimeOp::FsOpenFile if (1..=4).contains(&values.len()) => {
+                let exclusive =
+                    lowered_bool_arg_or(values.get(3).cloned(), false, "fs.open_file", span)?;
+                let create =
+                    lowered_bool_arg_or(values.get(2).cloned(), false, "fs.open_file", span)?;
                 let writable =
-                    lowered_bool_arg_or(values.get(1).cloned(), true, "fs.open_ranges", span)?;
-                let path = lowered_path_arg(values.remove(0), "fs.open_ranges", span)?;
-                match fs_module::open_ranges(self.host_path(&path), writable, span) {
+                    lowered_bool_arg_or(values.get(1).cloned(), true, "fs.open_file", span)?;
+                let path = lowered_path_arg(values.remove(0), "fs.open_file", span)?;
+                match fs_module::open_file(self.host_path(&path), writable, create, exclusive, span) {
                     Ok(file) => {
-                        let id = self.push_host_capability(super::HostCapability::Lock {
-                            file,
-                            ranges: true,
-                        });
-                        lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {
+                        let id = self.push_host_capability(super::HostCapability::File(file));
+                        lowered_result_ok(LoweredValue::FsFile(super::FsFileValue {
                             id,
                             owner: self.resource_owner.clone(),
-                            path,
-                            shared: false,
-                            ranges: true,
-                        })))
+                        }))
                     }
                     Err(error) => lowered_result_err_value(error),
                 }
@@ -6745,8 +6739,13 @@ impl Evaluator {
             // As for a root: the scope's release accepts a lock the body
             // already released, and still rejects a foreign evaluator's lock.
             callable; RuntimeOp::FsRewriteLocked if values.len() == 2 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
-            callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
+            callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileClose | RuntimeOp::FsFileCloseIfOpen if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileReadAt | RuntimeOp::FsFileWriteAt if values.len() == 3 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileSize | RuntimeOp::FsFileIdentity | RuntimeOp::FsFileSyncData if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileResize if values.len() == 2 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsFileSync if (1..=2).contains(&values.len()) => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::GroupCurrent if values.is_empty() => {
                 lowered_runtime_result(group_module::current(span), span)?
             }

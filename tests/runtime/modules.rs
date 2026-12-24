@@ -2470,12 +2470,12 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
             label,
             &format!(
                 "let path = Path({path_literal})\n\
-                 let lock = fs.open_ranges(path)?\n\
-                 fs.set_range(lock, 10, 20, {mode})?\n\
+                 let file = fs.open_file(path)?\n\
+                 fs.set_range(file, 10, 20, {mode})?\n\
                  let _ = bytes.read_at(path, 0, 1)?\n\
                  Path({ready_literal}).write(\"ready\")\n\
                  let _ = io.stdin_line()?\n\
-                 fs.unlock(lock)\n\
+                 file.close()?\n\
                  Path({unlocked_literal}).write(\"unlocked\")\n\
                  let _ = io.stdin_line()?\n",
                 path_literal = path_literal,
@@ -2505,14 +2505,14 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     setlk(held.as_raw_fd(), libc::F_WRLCK as libc::c_short, 10, 20).unwrap();
     let source = format!(
         "let path = Path({})\n\
-         let lock = fs.open_ranges(path)?\n\
-         assert fs.range_blocked(lock, 10, 20, .Shared)?\n\
-         assert fs.range_blocked(lock, 10, 20, .Exclusive)?\n\
-         assert ! fs.range_blocked(lock, 40, 10, .Exclusive)?\n\
-         assert fs.set_range(lock, 10, 20, .Shared) is Err(is WouldBlock)\n\
-         assert fs.set_range(lock, 10, 20, .Exclusive) is Err(is WouldBlock)\n\
-         fs.set_range(lock, 40, 10, .Shared)?\n\
-         fs.unlock(lock)\n",
+         let file = fs.open_file(path)?\n\
+         assert fs.range_blocked(file, 10, 20, .Shared)?\n\
+         assert fs.range_blocked(file, 10, 20, .Exclusive)?\n\
+         assert ! fs.range_blocked(file, 40, 10, .Exclusive)?\n\
+         assert fs.set_range(file, 10, 20, .Shared) is Err(is WouldBlock)\n\
+         assert fs.set_range(file, 10, 20, .Exclusive) is Err(is WouldBlock)\n\
+         fs.set_range(file, 40, 10, .Shared)?\n\
+         file.close()?\n",
         path_literal,
     );
     let output = run_temp_script("fs-range-posix-held", &source);
@@ -2526,7 +2526,7 @@ fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     // An XSH child holds an exclusive range while opening and closing another
     // descriptor of the same file (bytes.read_at). The OFD lock survives that
     // close; a POSIX read or write conflicts with it, nonoverlapping ranges
-    // stay free, and fs.unlock frees the range while the child stays alive.
+    // stay free, and close frees the range while the child stays alive.
     let exclusive_ready = root.join("ready-exclusive");
     let exclusive_unlocked = root.join("unlocked-exclusive");
     let (mut child, mut stdin, exclusive_script) = spawn_holder(

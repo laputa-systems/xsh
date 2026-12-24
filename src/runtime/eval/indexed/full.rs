@@ -1363,7 +1363,7 @@ pub(in crate::runtime::eval) fn link_plain_types<'t>(mut types: impl Iterator<It
 fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
-        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
+        | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb
         | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
@@ -7770,6 +7770,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::ProcessHandle => Type::ProcessHandle,
         LoweredType::NetJob => Type::NetJob,
         LoweredType::FsRoot => Type::FsRoot,
+        LoweredType::FsFile => Type::FsFile,
         LoweredType::FsLock => Type::FsLock,
         LoweredType::SshSession => Type::SshSession,
         LoweredType::SqliteDb => Type::SqliteDb,
@@ -7911,6 +7912,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::ProcessHandle => LoweredType::ProcessHandle,
         Type::NetJob => LoweredType::NetJob,
         Type::FsRoot => LoweredType::FsRoot,
+        Type::FsFile => LoweredType::FsFile,
         Type::FsLock => LoweredType::FsLock,
         Type::SshSession => LoweredType::SshSession,
         Type::SqliteDb => LoweredType::SqliteDb,
@@ -10000,7 +10002,7 @@ impl<'a> FullDecoder<'a> {
     fn holds_scoped_value(ty: &Type) -> bool {
         match ty {
             Type::Stream(_) | Type::Module(_) | Type::DynamicModule | Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)
-            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
+            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
             | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Http2Connection => true,
             Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_scoped_value(item),
             Type::Map(key, value) | Type::Result(key, value) => Self::holds_scoped_value(key) || Self::holds_scoped_value(value),
@@ -25199,6 +25201,7 @@ lowered_value_schema! {
         | Self::ProcessHandle(_)
         | Self::NetJob(_)
         | Self::FsRoot(_)
+        | Self::FsFile(_)
         | Self::FsLock(_)
         | Self::SshSession(_)
         | Self::SqliteDb(_)
@@ -64126,6 +64129,7 @@ proc local() [env, error] -> Int {
             (LoweredType::ProcessHandle, Type::ProcessHandle),
             (LoweredType::NetJob, Type::NetJob),
             (LoweredType::FsRoot, Type::FsRoot),
+            (LoweredType::FsFile, Type::FsFile),
             (LoweredType::FsLock, Type::FsLock),
             (
                 LoweredType::Stream,

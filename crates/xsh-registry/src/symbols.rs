@@ -169,6 +169,7 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         | Type::NetJob
         | Type::FsRoot
         | Type::FsLock
+        | Type::FsFile
         | Type::SshSession
         | Type::RelPath
         | Type::Unit => {}
@@ -360,6 +361,7 @@ mod tests {
             | Type::NetJob
             | Type::FsRoot
             | Type::FsLock
+            | Type::FsFile
             | Type::SshSession
             | Type::SqliteDb
             | Type::TcpListener
