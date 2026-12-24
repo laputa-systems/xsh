@@ -1,18 +1,5 @@
 use tests.support.dhcp_scenario as scenario
-
-test test_namespace_setup_refusal_requires_exact_spawn_diagnostic {
-  for text in [
-    "write failed /proc/self/setgroups: Permission denied",
-    "unshare failed: Operation not permitted",
-    "unshare failed: Permission denied",
-  ] {
-    assert scenario.namespace_setup_refused(true, text)
-    assert ! scenario.namespace_setup_refused(false, text)
-    assert ! scenario.namespace_setup_refused(true, text + ": unrelated")
-  }
-  assert ! scenario.namespace_setup_refused(true, "cannot find scenario input")
-  assert ! scenario.namespace_setup_refused(true, "Operation not permitted")
-}
+use tests.support.requires
 
 test test_dhcp_scenario_driver_failure_is_not_a_namespace_skip { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("DHCP scenarios require Linux namespaces"); return }
@@ -21,7 +8,7 @@ test test_dhcp_scenario_driver_failure_is_not_a_namespace_skip { |ctx|
   let plan = process.command_argv("sh", ["sh", "-c", "printf 'cannot find scenario input\\n'; exit 3"], root, {LC_ALL: "C"}, b"", log, log, timeout: 5s)
   let outcome = linux.run_in_namespaces(plan, unshare: ["user", "mnt", "net"], map_root_user: true)
   if let Err(failure) = outcome {
-    assert scenario.namespace_setup_refused(failure is ProcessError.Spawn, failure.message), failure.message
+    assert requires.namespace_refused(failure), failure.message
     test.skip("the kernel refuses user, mount and network namespaces")
     return
   }
@@ -49,7 +36,7 @@ test test_dhcp_route_netlink_probe_reports_only_its_actual_socket_refusal { |ctx
   let reason = scenario.route_netlink_unavailable(ctx, true)?
   match outcome {
     Err(failure) => {
-      assert scenario.namespace_setup_refused(failure is ProcessError.Spawn, failure.message), failure.message
+      assert requires.namespace_refused(failure), failure.message
       assert reason == "the kernel refuses user, mount and network namespaces"
     }
     Ok(status) => {
@@ -91,7 +78,7 @@ test test_dhcp_scenario_namespace_launch_classifies_actual_setup_results { |ctx|
   let outcome = linux.run_in_namespaces(plan, unshare: ["mnt", "net"])
   match outcome {
     Err(failure) => {
-      assert scenario.namespace_setup_refused(failure is ProcessError.Spawn, failure.message), failure.message
+      assert requires.namespace_refused(failure), failure.message
       match scenario.classify_driver("refused", root, log, outcome)? {
         scenario.Unavailable(_) => {}
         scenario.Ran(_) => assert false, "a refused setup was accepted"

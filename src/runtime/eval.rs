@@ -9749,7 +9749,10 @@ fn runtime_error_from_value(value: Value, span: Span) -> RuntimeError {
             let symbols = crate::symbol::SymbolOwner::current().unwrap_or_default();
             let variant_name = symbols.intern(&variant);
             let facets = error.facets();
-            let payload = error.payload();
+            let mut payload = error.payload();
+            if let Some(errno) = error.errno {
+                payload.insert("errno".into(), Value::Int(errno.into()));
+            }
             RuntimeError::from_data(crate::runtime::value::RuntimeErrorData {
                 family: "ProcessError".to_string(),
                 variant,

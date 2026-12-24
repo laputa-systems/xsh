@@ -3,6 +3,7 @@ use core.lib.fdu_ui as ui
 use core.lib.tui_browser as browser
 use core.lib.tui_colors as colors
 use core.lib.tui_surface as surface
+use support.requires
 
 test test_fdu_indexed_scan_reports_tree_entries_and_root_listed { |ctx|
   let temp = test.temp_dir(ctx, name: "fdu-indexed")?
@@ -120,16 +121,8 @@ proc run_argv(
   Ok({status: status.shell_code()?, stdout: out.read_text()?, stderr: err.read_text()?})
 }
 
-# Namespace setup errors currently retain the failing step as a Spawn
-# message, not an errno. Never interpret a launched child's diagnostics as
-# a namespace setup refusal.
-pure fixture_namespace_refused(outcome: Result[Ran], mapped: Bool) -> Bool {
-  if let Err(failure) = outcome {
-    return failure is ProcessError.Spawn
-      and (failure.message in ["unshare failed: Operation not permitted", "unshare failed: Permission denied"]
-        or (mapped and failure.message == "write failed /proc/self/setgroups: Permission denied"))
-  }
-
+pure fixture_namespace_refused(outcome: Result[Ran]) -> Bool {
+  if let Err(failure) = outcome { return requires.namespace_refused(failure) }
   false
 }
 
@@ -255,7 +248,7 @@ print f"root {word(model.node(tree, model.ROOT).state)}"
   } else {
     run_argv(ctx, [probe.display()])
   }
-  if root_user and fixture_namespace_refused(launched, false) {
+  if root_user and fixture_namespace_refused(launched) {
     test.skip("the kernel refuses unprivileged user namespaces")
     return
   }
@@ -276,9 +269,10 @@ test test_fdu_namespace_skip_requires_typed_setup_refusal { |ctx|
   let child = program(ctx, "unrelated.xsh", "eprint args[0]\nexit 1\n", root)
   let invalid = run_argv(ctx, [child.display()], namespaces: ["bogus"])
   test.error_kind(invalid, "invalid-argument")
-  assert ! fixture_namespace_refused(invalid, true)
-  let unrelated: Result[Ran] = Err(error.failure("unshare failed: Operation not permitted"))
-  assert ! fixture_namespace_refused(unrelated, true)
+  assert ! fixture_namespace_refused(invalid)
+  for unrelated in [error.failure("unshare failed: Operation not permitted"), ProcessError.Spawn("unshare failed: Operation not permitted", null)] {
+    assert ! fixture_namespace_refused(Err(unrelated)), "diagnostic text alone is not a refusal"
+  }
 
   # The same text and status in a child failure formerly triggered the skip.
   # Exercise both actual namespace operations under two wrapper wordings.
@@ -291,14 +285,14 @@ test test_fdu_namespace_skip_requires_typed_setup_refusal { |ctx|
       let launched = run_argv(ctx, [child.display(), message], ...row)
       if let Err(failure) = launched {
         assert ! row.namespaces.is_empty()
-        assert fixture_namespace_refused(launched, row.mapped), failure.message
+        assert fixture_namespace_refused(launched), failure.message
         test.skip("the kernel refuses the namespace for the classifier fixture")
         return
       }
       let ran = launched?
       assert ran.status == 1 and ran.stdout == "", ran.stderr
       assert ran.stderr == message + "\n", ran.stderr
-      assert ! fixture_namespace_refused(launched, row.mapped)
+      assert ! fixture_namespace_refused(launched)
     }
   }
 }
@@ -350,7 +344,7 @@ for node in model.nodes(tree, tree.children(model.ROOT, by: "name")) {
 }
 """, root)
   let launched = run_argv(ctx, [probe.display()], namespaces: ["mnt", "user"], mapped: true)
-  if fixture_namespace_refused(launched, true) {
+  if fixture_namespace_refused(launched) {
     test.skip("the kernel refuses a private mount namespace")
     return
   }

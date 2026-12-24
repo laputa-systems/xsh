@@ -29,17 +29,8 @@ proc program(ctx: TestContext, name: Str, source: Str) [fs, error] -> Path {
 
 test test_unshare_user_namespace_skip_requires_setup_failure { |ctx|
   requires.linux_kernel("namespaces are Linux-only")
-  for text in [
-    "write failed /proc/self/setgroups: Permission denied",
-    "unshare failed: Operation not permitted",
-    "unshare failed: Permission denied",
-  ] {
-    let refusal: Result[Status, Error] = Err(ProcessError.Spawn(text, null))
-    let unrelated: Result[Status, Error] = Err(ProcessError.Spawn(text + ": unrelated", null))
-    let different_kind: Result[Status, Error] = Err(error.failure(text))
-    assert requires.mapped_user_namespace_refused(refusal)
-    assert ! requires.mapped_user_namespace_refused(unrelated)
-    assert ! requires.mapped_user_namespace_refused(different_kind)
+  for unrelated in [error.failure("unshare failed: Operation not permitted"), ProcessError.Spawn("unshare failed: Operation not permitted", null)] {
+    assert ! requires.namespace_refused(unrelated), "diagnostic text alone is not a refusal"
   }
 
   let root = test.temp_dir(ctx, name: "mapped-user-namespace-receipt")?
@@ -130,12 +121,11 @@ test test_unshare_creates_the_namespace_each_flag_names { |ctx|
 
 pure time_namespace_refused(outcome: Result[Status, Error]) -> Bool {
   if let Err(failure) = outcome {
-    return failure is ProcessError.Spawn and failure.message == "unshare failed: Invalid argument"
+    return failure is ProcessError.Spawn and failure.errno == 22
   }
   false
 }
 
-# The namespace API retains the failing step in its typed spawn diagnostic.
 # Use exactly the mapped user+time tuple before interpreting any child result.
 proc probe_time_namespace() [process, error] -> Result[Status, Error] {
   let plan = process.command_argv("true", ["true"])
@@ -186,7 +176,7 @@ test test_unshare_time_skip_requires_typed_setup_refusal { |ctx|
   let invalid = linux.run_in_namespaces(process.command_argv("true", ["true"]), unshare: ["bogus"])
   test.error_kind(invalid, "invalid-argument")
   assert ! time_namespace_refused(invalid)
-  let unrelated: Result[Status, Error] = Err(ProcessError.Spawn("unshare failed: Invalid argument: unrelated", null))
+  let unrelated: Result[Status, Error] = Err(ProcessError.Spawn("unshare failed: Invalid argument", null))
   assert ! time_namespace_refused(unrelated)
   let other_kind: Result[Status, Error] = Err(error.failure("unshare failed: Invalid argument"))
   assert ! time_namespace_refused(other_kind)
