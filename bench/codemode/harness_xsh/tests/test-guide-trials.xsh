@@ -24,12 +24,14 @@ pure ended(exit: Int?, stderr: Str) -> boundary.Execution {
   boundary.Execution(command: ["xsht"], exit:, stdout: "", stderr:, seconds: 0.1, timed_out: exit == null)
 }
 
-proc accepts(program: Path, _toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+proc accepts(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let _ = toolchain
   assert fp"{program}/main.xsh".exists()?
   Ok(ended(0, ""))
 }
 
-proc lacks_profile(_program: Path, _toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+proc lacks_profile(program: Path, toolchain: boundary.Toolchain) [fs, process, time, error] -> Result[boundary.Execution, Error] {
+  let _ = [program, toolchain.xsht]
   Ok(ended(2, "xsht: unknown lint rule 'exact'\n"))
 }
 
