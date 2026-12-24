@@ -290,23 +290,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-557 · P3 · Qualify remaining nested script empty-list inference holes
+### XSH-557 · P3 · An unannotated empty list in a script block reaches lowering without an element type
 
 - **Area:** Checker · lowering
-- **Where:** a `var x = []` inside an `if` or `for` block at script level (not in a function), followed by a method call on it
-- **Problem:** On 6c3cd5e9 this fails with `err[compact.indexed-build]: indexed IR could not encode 'full_ir_verification': condition producer has no checked contract ... ExprMethod` instead of the `err[check.local-inference]: local type needs an annotation` the same code gives inside a `pure` function. Top level and `var levels: List[Int] = []` are fine. Repro:
-- **Recommendation:** #994 merged the actionable annotation diagnostic for the exact ordinary nested script direct `[]` followed by a zero-argument `.len()` on the same lexical binding, including if/for/expression-block witnesses. The integrated #999 hosted tests passed all three regression and compatibility cases. Keep broader material uses open only with a current reproducible witness; preserve valid typed, inert, shadowed and inferred-global cases rather than imposing a blanket local inference rule.
+- **Where:** `src/sema/check/local_inference.rs` (empty-list origins, use tracing), the `.len()` case in `src/sema/check/method.rs`, tests in `tests/xsh/local-inference.xsh`
+- **Problem:** A function body reports `check.local-inference` when no use fixes the element type of `var x = []`, or accepts the use. A script-level binding follows one use at a time instead, so a use the tracing does not know passes the checker and fails in lowering with `compact.indexed-build`. Witnesses on e693503b0, each with `var x = []` inside a script-level `if`, `for`, `while` or `match`: `[v for v in x].len()`, `(x |> collect()).len()`, `(x |> where true |> collect()).len()`, `x[0..0].len()`, `(x + x).len()`, `[@x].len()`, `[x].len()`, `{a: x}` as a map, `(if true { x } else { [] }).len()` and `(collect { yield x }).len()` report that a ground method has no receiver contract; `[@x, 1]` reports that a list splice disagrees with its element contract; `let z: List[Int] = x` reports that a checked value input has no producer contract. At the top level of a script, also after `x += [1]`: `x + [1]`, `[1] + x`, `[x] + [[1]]`, `if true { x } else { [1] }`, a `match` with such arms, `[1].extend(x)`, `z += x` and `collect { yield x }`. The same uses inside a function pass or get the proper diagnostic. An annotation, `var x: List[Int] = []`, avoids all of them.
+- **Recommendation:** Do not add another traced use: the list above has no end. Give a script binding the local inference a function binding has, and delete the origin tracing. That changes which programs check: some nested uses pinned as "needs an annotation" could be accepted with an element type nothing constrains (an always-empty list), and the tests that pin inert, shadowed and inferred-global cases must keep their results. Decide that contract first. Publishing `List[Unknown]` for the nested binding instead would break the nested uses that work now.
 - **Fix with:** root-cause
-- **Effort:** S
-
-```xsh
-if true {
-  var levels = []
-  print f"{levels.len()}"
-}
-```
-
-The same happens with `for item in [1, 2] { var levels = []; ... }`.
+- **Effort:** L
 
 ### XSH-566 · P3 · Byte conversions and one-byte Bytes values cost five times a `byte_at`
 
