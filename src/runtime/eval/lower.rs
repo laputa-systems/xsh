@@ -4289,6 +4289,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     body.push(self.lower_generalized_command(command, slots, current_function, &mut domain)?);
                     return Some(());
                 }
+                ArenaStmtKind::Assign { target, value, .. } if let ArenaAssignTargetKind::Env(name) = self.program.arena.assign_target(target).kind => {
+                    let value = match value {
+                        ArenaExprOrRun::Expr(expression) => self.lower_scheme_expression(expression, slots, current_function, facts, visited, lowered_types, body)?,
+                        ArenaExprOrRun::Run(run) => {
+                            let mut domain = commands::CommandLoweringDomain::Generalized { facts, visited, types: lowered_types };
+                            self.lower_run_binding_value_in_domain(run, slots, Some(current_function), None, &mut domain)?
+                        }
+                    };
+                    let (name, value) = self.environment_assignment_call(name, value, node.span);
+                    lowered_types.insert(name, SchemeType::Ground(Type::Str));
+                    lowered_types.insert(value, SchemeType::Ground(Type::Unit));
+                    BuildStmtRow::Expr { value, span: node.span }
+                }
                 ArenaStmtKind::Assign { target, op, value: ArenaExprOrRun::Expr(expression) } => {
                     let name = self.assign_target_root_name(target)?;
                     let binding = self.bodies.resolved_bindings.value_sites.get(&(node.span, name))?;
@@ -4545,7 +4558,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             let lowered = push_build_row!(self, stmt, row);
             if let Some(ty) = assignment_type { slots.scheme_assignment_types.insert(lowered, ty); }
             let site = match node.kind {
-                ArenaStmtKind::Assign { .. } => Some(ResourceTransferSite::Assignment(statement)),
+                ArenaStmtKind::Assign { target, .. } if self.assign_target_root_name(target).is_some() => Some(ResourceTransferSite::Assignment(statement)),
                 ArenaStmtKind::Return(_) => Some(ResourceTransferSite::Return(statement)),
                 ArenaStmtKind::Yield(_) | ArenaStmtKind::YieldDelegate(_) => Some(ResourceTransferSite::Yield(statement)),
                 ArenaStmtKind::Break { .. } => Some(ResourceTransferSite::Break(statement)),
@@ -4999,6 +5012,37 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
         }
         let value = self.push_checked_structured_error(expression, error, span)?;
+        Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body))
+    }
+
+    fn lower_scheme_tag_constructor(
+        &mut self, expression: ExprId, callee: ExprId, args: crate::syntax::arena::ArenaRange,
+        variant: Name, ty: SchemeType,
+        slots: &mut SlotScope, current_function: Name, facts: &SchemeBodyFacts,
+        visited: &mut FxHashSet<ExprId>, lowered_types: &mut BTreeMap<BuildExprId, SchemeType>,
+        body: &mut Vec<BuildStmtId>,
+    ) -> Option<BuildExprId> {
+        if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
+        let field_types = self.compact_tag_variant_field_types(variant)?;
+        self.record_tag_pattern_schema(variant)?;
+        let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?;
+        if arguments.len() != field_types.len() { return self.block_scheme_lowering_expr(expression); }
+        let mut fields = Vec::with_capacity(arguments.len());
+        for (argument, field_type) in arguments.into_iter().zip(field_types) {
+            if argument.splice || argument.name.is_some() { return self.block_scheme_lowering_expr(expression); }
+            let mut value = argument.lowered?;
+            if field_type.has_unsigned_constraint() {
+                value = self.checked_unsigned_value(value, &field_type, argument.span);
+                self.record_scheme_storage_elaboration(value, &SchemeType::Ground(field_type), lowered_types);
+            }
+            fields.push(value);
+        }
+        let value = push_build_row!(self, expr, BuildExprRow::Tag {
+            type_name: self.compact_tag_type_name(variant)?,
+            wire: self.compact_tag_wire(variant),
+            name: Arc::<str>::from(variant.as_str().as_str()),
+            fields,
+        });
         Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body))
     }
 
@@ -6412,7 +6456,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     return Some(self.publish_scheme_expression(lowered, ty, slots, lowered_types, body));
                 }
                 if let Some(callable) = self.bodies.typed_callable_calls.get(&expression).cloned() {
-                    if !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Field { .. }) { return self.block_scheme_lowering_expr(expression); }
+                    if !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Field { .. } | ArenaExprKind::Ident(_)) { return self.block_scheme_lowering_expr(expression); }
                     let expected = Type::Callable(Composite::clone(&callable));
                     if facts.expression_types().get(&callee)?.closed_ground_type().as_ref() != Some(&expected) {
                         return self.block_scheme_lowering_expr(expression);
@@ -6529,6 +6573,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     return Some(self.publish_scheme_expression(value, ty, slots, lowered_types, body));
                 }
+                if let ArenaExprKind::Ident(variant) = self.program.arena.expr_kind(callee) && self.compact_tag_variant_arity(variant).is_some() {
+                    return self.lower_scheme_tag_constructor(expression, callee, args, variant, ty, slots, current_function, facts, visited, lowered_types, body);
+                }
+                if self.module_call_plan(expression).is_some_and(|plan| plan.sig.script_impl().is_some()) {
+                    if facts.expression_types().contains_key(&callee) { visited.insert(callee); }
+                    let arguments = self.lower_scheme_call_arguments(expression, args, None, slots, current_function, facts, visited, lowered_types, body)?;
+                    let lowered = self.lower_script_module_call(expression, &arguments, span, slots, Some(current_function), None)?;
+                    let arguments = match &self.scratch.borrow().expressions[lowered.index()] {
+                        BuildExprRow::Call { args, .. } | BuildExprRow::ExternalCall { args, .. } => args.clone(),
+                        _ => return None,
+                    };
+                    self.record_scheme_call_argument_checks(&arguments, lowered_types);
+                    return Some(self.publish_scheme_expression(lowered, ty, slots, lowered_types, body));
+                }
                 let plan = facts.registered_calls().get(&expression).cloned();
                 let receiver = if plan.as_ref().is_some_and(|plan| plan.receiver.is_some()) {
                     let (ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. }) = self.program.arena.expr_kind(callee) else { return self.block_scheme_lowering_expr(expression) };
@@ -6623,6 +6681,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         push_build_row!(self, expr, BuildExprRow::ModuleCall { call_plan: None, op: plan.signature.op, args: ordered, span })
                     } else {
                         let lowered = if let Some(receiver) = receiver {
+                            if crate::sema::builtin_templates::compacts_omitted_arguments(&plan) { ordered.retain(Option::is_some); }
                             let args = ordered.into_iter().collect::<Option<Vec<_>>>()?;
                             push_build_row!(self, expr, BuildExprRow::Method { receiver, name: crate::symbol::NameText::Dynamic(Arc::clone(&plan.name)), args, span })
                         } else {

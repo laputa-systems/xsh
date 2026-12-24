@@ -1776,6 +1776,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
             | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::SqliteDb
             | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
+            | Domain::ProcessHandle
     )
 }
 

@@ -705,30 +705,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-621 · P3 · Six forms in an unannotated body are refused at load
-
-- **Area:** Lowering
-- **Where:** `lower_scheme_*` in `src/runtime/eval/lower.rs`
-- **Problem:** The checker accepts these bodies and the loader refuses them. The same bodies load when the parameters are annotated.
-
-  ```xsh
-  proc store(value) [env] { e"XSH_GAP" = "changed"; value }
-  ```
-
-  ```xsh
-  enum Choice { Text(Str), Count(Int) }
-  pure make(value) { let _ = value; Text("a") }
-  ```
-
-  ```xsh
-  proc inspect(tag, closed) -> Result[Unit] { closed }
-  ```
-
-  The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
-- **Recommendation:** Lower each form as the annotated body does. Refuse one in the checker, with the missing annotation named, only where that is not possible.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-622 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
 
 - **Area:** Checker, verifier

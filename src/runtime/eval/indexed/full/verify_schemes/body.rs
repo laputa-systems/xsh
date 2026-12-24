@@ -4377,6 +4377,121 @@ pure ordered(files: List[File], other: File) -> List[File] {
         assert_eq!(refusal(&mut input), "generic body expression disagrees with its checked type");
     }
 
+    /// The program with two types in each other's place in every contract and fact.
+    fn exchange_types(program: &FullProgram, left: SchemeTypeId, right: SchemeTypeId) -> FullProgram {
+        let (left, right) = (program.store.scheme_types[left.index()], program.store.scheme_types[right.index()]);
+        let mut forged = program.clone();
+        for row in &mut forged.store.scheme_types {
+            if (row.tag, row.first) == (left.tag, left.first) { *row = right; }
+            else if (row.tag, row.first) == (right.tag, right.first) { *row = left; }
+        }
+        forged
+    }
+
+    /// The program with the two operands selected by `read` in each other's place.
+    fn exchange_operands(
+        program: &FullProgram,
+        owner: usize,
+        read: impl Fn(&super::super::super::FullDecoder<'_>) -> Option<[u32; 2]>,
+    ) -> FullProgram {
+        let [left, right] = read(&decoder_for_function(&program.store, owner).unwrap()).unwrap();
+        let words = |value| (0..program.store.extra.len()).filter(move |&word| program.store.extra[word] == value);
+        words(left).flat_map(|left| words(right).map(move |right| (left, right))).find_map(|(first, second)| {
+            let mut forged = program.clone();
+            forged.store.extra.swap(first, second);
+            let exchanged = read(&decoder_for_function(&forged.store, owner).unwrap()) == Some([right, left]);
+            exchanged.then_some(forged)
+        }).expect("each operand is stored in one word")
+    }
+
+    #[test]
+    fn an_environment_assignment_needs_a_value_with_an_env_conversion() {
+        let program = prepare("proc store(value, n: Int) [env] { let _ = value; e\"XSH_GAP\" = n }");
+        let (_, scheme) = generic_owner(&program);
+        let mut forged = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut forged), "generic environment assignment value has no Env conversion");
+    }
+
+    #[test]
+    fn a_declared_variant_payload_authenticates_its_field_type() {
+        let program = prepare("enum Choice { Text(Str) }\npure make(value, text: Str) { let _ = value; Text(text) }");
+        let (_, scheme) = generic_owner(&program);
+        let mut payload = exchange_types(&program, param_type_node(&program, scheme, 0), param_type_node(&program, scheme, 1));
+        assert_eq!(refusal(&mut payload), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Note(Str?) }\npure make(value, wrong: Int) { let _ = wrong; Note(value) }");
+        let (_, scheme) = generic_owner(&program);
+        let wrong = program.store.scheme_types[param_type_node(&program, scheme, 1).index()];
+        let argument = program.store.scheme_applications.iter().find_map(|application| match application {
+            super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+            _ => None,
+        }).unwrap();
+        let mut optional = program.clone();
+        optional.store.scheme_types[program.store.scheme_application_arguments[argument].ty.index()] = wrong;
+        assert_eq!(refusal(&mut optional), "generic tag payload disagrees with its declared field type");
+
+        let program = prepare("enum Choice { Count(UInt, Int) }\npure make(value, n: Int) { let _ = value; Count(n, n) }");
+        let (owner, _) = generic_owner(&program);
+        let mut unchecked = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::Tag { mut fields, .. }) => Some([fields.next()?.ok()?.raw(), fields.next()?.ok()?.raw()]),
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut unchecked), "generic tag payload disagrees with its declared field type");
+    }
+
+    #[test]
+    fn a_returned_unit_result_parameter_keeps_its_declared_type() {
+        let program = prepare("proc inspect(tag, closed) -> Result[Unit] { closed }");
+        let (_, scheme) = generic_owner(&program);
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        let mut forged = program.clone();
+        forged.store.scheme_params[params.start].ty = param_type_node(&program, scheme, 1);
+        forged.store.scheme_params[params.start + 1].ty = param_type_node(&program, scheme, 0);
+        assert_eq!(refusal(&mut forged), "generic body expression disagrees with its checked type");
+    }
+
+    #[test]
+    fn a_compacted_cancel_argument_belongs_to_the_slot_of_its_plan() {
+        let program = prepare("proc stop(child, tag) { let _ = tag; child.cancel(kill_after: 0ms) }");
+        let (&call, plan) = program.store.registered_calls.iter().next().unwrap();
+        assert_eq!(*plan.argument_slots, [1]);
+        for (slots, message) in [
+            (&[0][..], "generic host method disagrees with its selected registry signature"),
+            (&[0, 1], "generic host method arguments disagree with its plan"),
+            (&[], "generic host method arguments disagree with its plan"),
+            (&[2], "generic host method arguments disagree with its plan"),
+        ] {
+            let mut forged = program.clone();
+            Arc::make_mut(forged.store.registered_calls.get_mut(&call).unwrap()).argument_slots = Arc::from(slots);
+            assert_eq!(refusal(&mut forged), message, "{slots:?}");
+        }
+        let method = crate::modules::api_spec().method_overloads(crate::modules::MethodReceiver::ProcessHandle, "read_stdout").unwrap();
+        let mut other = program.clone();
+        Arc::make_mut(other.store.registered_calls.get_mut(&call).unwrap()).signature = &method[0].sig;
+        assert_eq!(refusal(&mut other), "generic host method disagrees with its selected registry signature");
+    }
+
+    #[test]
+    fn a_local_callable_argument_authenticates_its_parameter() {
+        let program = prepare("pure pad(v: Int, text: Str) -> Str { f\"{v}{text}\" }\npure go(tag, v: Int, text: Str) { let show: pure(v: Int, text: Str) -> Str = pad; let _ = tag; show(v, text) }");
+        let (owner, _) = generic_owner(&program);
+        let mut forged = exchange_operands(&program, owner, |decoder| {
+            program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+                Ok(schema::ExprView::TypedCall { args, .. }) => {
+                    let mut values = args.map(|argument| match argument {
+                        Ok(super::super::super::decode::CallArgView::Single(value)) => Some(value.raw()),
+                        _ => None,
+                    });
+                    Some([values.next()??, values.next()??])
+                }
+                _ => None,
+            })
+        });
+        assert_eq!(refusal(&mut forged), "generic typed argument disagrees with its actual parameter");
+    }
+
     #[test]
     fn generic_pattern_fallback_authenticates_its_assignment_relationship() {
         prepare("type Row = {current: Str?, label: Str?}\npure update(row: Row, marker) -> Row { let _ = marker; if let current = row.current { {...row, label: current} } else { {...row, label: null} } }");

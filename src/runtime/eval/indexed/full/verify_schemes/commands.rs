@@ -147,6 +147,18 @@ pub(super) fn nullary_method(
     result.ok_or_else(|| IrVerifyError::new("generic intrinsic method disagrees with its canonical arity"))
 }
 
+pub(super) fn environment_assignment(
+    arguments: &[Option<SchemeType>], scope: &super::SchemeScope, budget: &mut SchemeInstantiationBudget,
+) -> Result<(), IrVerifyError> {
+    let [Some(name), Some(value)] = arguments else { return Err(IrVerifyError::new("generic environment assignment has no name and value")); };
+    budget.charge(1)?;
+    if name.closed_ground_type() != Some(Type::Str) { return Err(IrVerifyError::new("generic environment assignment name is not Str")); }
+    if !super::scheme_conversion(value, super::ValueConversion::Env, scope, budget)? {
+        return Err(IrVerifyError::new("generic environment assignment value has no Env conversion"));
+    }
+    Ok(())
+}
+
 pub(super) fn environment_overlay(ty: &SchemeType, scope: &super::SchemeScope, budget: &mut SchemeInstantiationBudget) -> Result<(), IrVerifyError> {
     budget.charge(1)?;
     match ty {

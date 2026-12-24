@@ -3461,3 +3461,141 @@ let got = same(true, 5)
   assert refused.success == false
   assert "err[check." in refused.stderr, refused.stderr
 }
+
+test test_full_inference_body_assigns_an_environment_variable { |ctx|
+  let output = test.run_xsh(ctx, r"""proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+proc number(tag, n: Int) [env] { let _ = tag; e"XSH_GAP" = n }
+proc captured(tag) {
+  let _ = tag
+  e"XSH_GAP" = run.text printf hi ?
+  f"<{e"XSH_GAP"?}>"
+}
+let kept = store(3)?
+let first = e"XSH_GAP"?
+number("a", 4)?
+let second = e"XSH_GAP"?
+print $kept $first $second ${captured(1)?}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "3 changed 4 <hi>\n", output.stdout
+}
+
+test test_full_inference_body_constructs_a_declared_variant { |ctx|
+  let output = test.run_xsh(ctx, r"""enum Choice { Text(Str), Count(UInt), Pair(Int, Str?), Limit(UInt?), Empty }
+pure make(value) { let _ = value; Text("a") }
+pure limit(tag, value) { if tag { Limit(value) } else { Limit(7) } }
+pure text(value) { Text(value) }
+pure count(tag, value: Int) { let _ = tag; if value > 5 { Empty } else { Count(value) } }
+pure pair(tag, other) { let _ = tag; Pair(1, other) }
+pure show(choice: Choice) -> Str {
+  match choice { Text(t) => t; Count(n) => f"n{n}"; Pair(n, other) => f"{n}{other ?? "-"}"; Limit(n) => f"l{n ?? 0}"; Empty => "empty" }
+}
+print ${show(make(3))} ${show(text("q"))} ${show(count("a", 3))} ${show(count("a", 9))} ${show(pair(true, null))} ${show(pair(true, "z"))} ${show(limit(true, null))} ${show(limit(true, 4))} ${show(limit(false, 4))}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "a q n3 empty 1- 1z l0 l4 l7\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""enum Choice { Count(UInt), Empty }
+pure count(tag, value: Int) { let _ = tag; Count(value) }
+let _ = count("a", -3)
+print "unreachable"
+""")?
+  assert refused.success == false
+  assert refused.stdout == "", refused.stdout
+  assert "value violates UInt constraint" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_unit_result_parameter_is_returned { |ctx|
+  let output = test.run_xsh(ctx, r"""proc inspect(tag, closed) -> Result[Unit] { closed }
+proc done() -> Result[Unit] { Ok() }
+proc stops() -> Result[Unit, ProcessError] { run false }
+match inspect(1, done()) { Ok(_) => { print "ok" }; Err(_) => { print "err" } }
+match inspect("a", stops()) { Ok(_) => { print "ok" }; Err(_) => { print "err" } }
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "ok\nerr\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""proc inspect(tag, closed) -> Result[Unit] { closed }
+inspect(1, 3)?
+""")?
+  assert refused.success == false
+  assert "err[check.type-mismatch]" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_body_uses_a_process_handle { |ctx|
+  let output = test.run_xsh(ctx, r"""proc stop(child, tag) { let _ = tag; child.cancel(kill_after: 0ms) }
+proc spawned(tag) {
+  let child = spawn run sleep 5 ?
+  let _ = tag
+  child.cancel(kill_after: 0ms, signal: "KILL")?
+  child.cancel("TERM")
+}
+proc talk(tag) {
+  let child = process.spawn_duplex(process.command_argv("cat", ["cat"]), 5s)?
+  let _ = tag
+  let sent = child.write_stdin(b"hi\n")?
+  child.close_stdin()
+  let line = child.read_stdout_line(100, timeout: 2s)?
+  child.cancel()?
+  {sent: sent, line: line}
+}
+let child = spawn run sleep 5 ?
+stop(child, 1)?
+spawned(1)?
+let reply = talk(1)?
+print ${reply.sent} ${reply.line == b"hi"}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "3 true\n", output.stdout
+}
+
+test test_full_inference_body_calls_a_local_annotated_callable { |ctx|
+  let output = test.run_xsh(ctx, r"""pure double(v: Int) -> Int { v * 2 }
+pure scale(v: Int, by: Int) -> Int { v * by }
+pure go(tag) {
+  let bump: pure(v: Int) -> Int = double
+  let scaled: pure(v: Int, by: Int) -> Int = scale
+  f"{tag}{bump(1)}{scaled(by: 5, v: 3)}"
+}
+pure half(v: UInt) -> Int { v / 2 }
+pure halved(tag, v: Int) {
+  let part: pure(v: UInt) -> Int = half
+  let _ = tag
+  part(v) + part(4)
+}
+print ${go("a")} ${halved(1, 6)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "a215 5\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure half(v: UInt) -> Int { v / 2 }
+pure halved(tag, v: Int) { let part: pure(v: UInt) -> Int = half; let _ = tag; part(v) }
+let _ = halved(1, -6)
+print "unreachable"
+""")?
+  assert refused.success == false
+  assert refused.stdout == "", refused.stdout
+  assert "expected UInt" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_body_calls_an_embedded_library_function { |ctx|
+  let output = test.run_xsh(ctx, r"""pure show(tag) { f"{tag}{tui.reset()}" }
+proc words(tag, text) [error] { let _ = tag; process.argv_words(text)?.len() }
+proc page(tag, text: Str) [error] { template.render(text, {name: tag})? }
+print ${show("a") == f"a{tui.reset()}"} ${words(1, "a 'b c'")?} ${page("z", "hi {{ .name }}")?}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "true 2 hi z\n", output.stdout
+  let root = test.temp_dir(ctx, "embedded-library-body")?
+  fp"{root}/shown.xsh".write(r"""##! Shown.
+## Doc.
+export pure show(tag) { f"{tag}{tui.reset()}" }
+## Doc.
+export proc words(tag, text: Str) -> Result[Int, Error] { let _ = tag; Ok(process.argv_words(text)?.len()) }
+""")
+  let loaded = test.expect(ctx, r"""type Shown = module {
+  export pure show(tag: Str) -> Str
+  export proc words(tag: Int, text: Str) -> Result[Int, Error]
+}
+let shown = module.load(Path(args[0]))?.require(Shown)?
+print ${shown.show("a") == f"a{tui.reset()}"} ${shown.words(1, "a b")?}
+""", status: 0, args: [f"{root}/shown.xsh"])?
+  assert loaded.stdout == "true 2\n", loaded.stdout
+}

@@ -7570,7 +7570,14 @@ impl Checker {
             if let ArenaStmtKind::TailBareIdent(name) = stmt.kind
                 && let super::ValueBindingLookup::Found(binding) = self.lookup_value_binding_for_tail(name, id)
             {
-                self.record_expr_type(stmt.span, binding.ty.clone());
+                let returned = binding.ty.clone();
+                self.record_expr_type(stmt.span, returned.clone());
+                if let Some(expected) = expected.filter(|ty| ty.is_result_unit())
+                    && let Ok(actual @ Type::Result(..)) = self.type_constraints.resolve(&returned)
+                    && actual.contains_inference()
+                {
+                    self.expect_type(expected, &actual, stmt.span);
+                }
             }
             return Type::Unit;
         }
