@@ -63,7 +63,9 @@ test test_cut_whitespace_and_merged_fields { |ctx|
   let trimmed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- --whitespace-delimited=trimmed -f 1,3 $input
   assert trimmed == "one\tthree\n"
   let merged = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F 1,3 -O : $input
-  assert merged == "one:three\n"
+  assert merged == ":two\n"
+  let merged_trimmed = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F 1,3 --whitespace-delimited=trimmed -O : $input
+  assert merged_trimmed == "one:three\n"
 }
 
 test test_cut_unicode_field_delimiter { |ctx|
@@ -217,4 +219,18 @@ test test_cut_delimited_fields_keep_undecodable_bytes { |ctx|
       assert stdout.read_bytes()? == case.expected, f"{locale} {case.args.join(" ")}"
     }
   }
+}
+
+test test_cut_merged_fields_keep_outer_empty_fields { |ctx|
+  let input = test.temp_file(ctx, name: "outer-fields", contents: b"  word  \nword \n word\nplain\n   \n\nx y\n")?
+  let selected = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 -s $input
+  assert selected == b"word\n\nword\n\ny\n"
+  let plain = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 $input
+  assert plain == b"word\n\nword\nplain\n\n\ny\n"
+  let trimmed = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 --whitespace-delimited=trimmed -s $input
+  assert trimmed == b"y\n"
+
+  let unicode = test.temp_file(ctx, name: "unicode-outer-fields", contents: bytes.from_text("\u{2003}one\u{2003}two\u{3000}three\u{2003}\n"))?
+  let utf8 = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F1,3 -O : $unicode
+  assert utf8 == b":two\n"
 }
