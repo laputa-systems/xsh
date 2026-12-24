@@ -11,10 +11,16 @@ use std::os::unix::process::CommandExt;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
 
+/// A HOME outside the checkout. A temporary directory may lie inside it, where
+/// denv finds the repository's `.envrc` and reports it as blocked.
+fn private_home() -> tempfile::TempDir {
+    tempfile::tempdir_in("/tmp").expect("temporary HOME")
+}
+
 /// Runs `xshi` against a private HOME so no test reads or writes the
 /// developer's history, trust, or configuration.
 fn xshi(args: &[&str]) -> (Output, tempfile::TempDir) {
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     let output = Command::new(test_bin!("xshi"))
         .args(args)
         .env("HOME", home.path())
@@ -27,7 +33,7 @@ fn xshi(args: &[&str]) -> (Output, tempfile::TempDir) {
 
 #[test]
 fn xshi_reports_non_utf8_command_without_panicking() {
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     let raw_command = std::ffi::OsString::from_vec(b"print \"\xff\"".to_vec());
     let output = Command::new(test_bin!("xshi"))
         .arg("-c")
@@ -60,7 +66,7 @@ fn version_and_help_need_no_terminal() {
     assert!(output.status.success());
     assert_eq!(
         String::from_utf8(output.stdout).unwrap(),
-        format!("xshi {}\n", env!("CARGO_PKG_VERSION"))
+        format!("{}\n", xsh::version::version_line("xshi", env!("CARGO_PKG_VERSION")))
     );
     let (output, _home) = xshi(&["--version"]);
     assert!(output.status.success());
@@ -94,7 +100,7 @@ fn command_mode_exit_builtin_sets_process_status() {
 #[cfg(target_os = "linux")]
 #[test]
 fn deep_type_diagnostic_survives_a_small_process_main_stack() {
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     let source = format!(
         "let value = {}1{}; print $value",
         "[".repeat(120),
@@ -137,7 +143,7 @@ fn deep_type_diagnostic_survives_a_small_process_main_stack() {
 
 #[test]
 fn interactive_session_preserves_its_exit_status_on_the_worker() {
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     let mut child = Command::new(test_bin!("xshi"))
         .args(["--no-config"])
         .env("HOME", home.path())
@@ -162,7 +168,7 @@ fn interactive_session_preserves_its_exit_status_on_the_worker() {
 
 #[test]
 fn explicit_config_replaces_the_default_and_warns_when_missing() {
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     std::fs::create_dir_all(home.path().join(".config/xshi")).unwrap();
     std::fs::write(
         home.path().join(".config/xshi/config.ish"),
@@ -215,7 +221,7 @@ fn fdu_runs_from_an_unpacked_core_archive() {
     let installed = prefix.path().join("bin/xshi");
     std::fs::copy(test_bin!("xshi"), &installed).unwrap();
 
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     std::fs::create_dir(home.path().join("folder")).unwrap();
     let output = Command::new(&installed)
         .args(["--no-config", "-c", "fdu --summary ."])
@@ -279,7 +285,7 @@ impl Drop for ExfatVolume {
 #[test]
 fn copies_and_moves_reach_a_volume_that_cannot_hold_the_journal() {
     let volume = ExfatVolume::attach();
-    let home = tempfile::tempdir().expect("temporary HOME");
+    let home = private_home();
     let here = |name: &str| home.path().join(name);
     let there = |name: &str| volume.path().join(name);
     let run = |answer: &str, command: String| {
