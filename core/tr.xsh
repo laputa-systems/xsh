@@ -268,6 +268,18 @@ proc main(...argv: List[Bytes]) {
     for item in squeeze_set { if item.byte != candidate { one_byte = false } }
     if one_byte { squeeze_byte = candidate }
   }
+  # Native text translation is equivalent for ASCII-only input/output,
+  # but tr's raw-byte semantics require the existing fallback otherwise.
+  var ascii_from = ""
+  var ascii_to = ""
+  if translate and ! opts.squeeze {
+    let changed = [byte for byte in range(128) if translation[byte] != byte]
+    let mapped = [translation[byte] for byte in changed]
+    if [byte for byte in mapped if byte > 127].is_empty() {
+      ascii_from = bytes.from_ints(changed)?.utf8()?
+      ascii_to = bytes.from_ints(mapped)?.utf8()?
+    }
+  }
   var previous = -1
   loop {
     guard let source = io.stdin_read(65536) else { |failure|
@@ -281,6 +293,14 @@ proc main(...argv: List[Bytes]) {
       gnu.write_bytes(output)
       previous = if (source.byte_at(source.len() - 1) ?? -1) == byte { byte } else { -1 }
       continue
+    }
+    if ascii_from != "" {
+      if let Ok(decoded) = source.utf8() {
+        if rx"\A[\x00-\x7f]*\z".matches(decoded) {
+          gnu.write_bytes(bytes.from_text(decoded.translate(ascii_from, ascii_to)))
+          continue
+        }
+      }
     }
     let output: List[Int] = collect {
       for at in range(source.len()) {
