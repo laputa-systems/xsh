@@ -40,7 +40,7 @@ use xsh::process::{
     ProcessInvocation, ProcessRedirection, ProcessSegmentStatus, ProcessSegmentStatusKind,
     ProcessStatus, ProcessStatusKind, RedirectionStream, SpawnManagedOptions, WaitMode,
     initialize_interactive_process_group, poll_managed, run_capture_with_policy,
-    run_pipeline_inherit_with_policy, spawn_managed, wait_managed,
+    open_redirection, run_pipeline_inherit_with_policy, spawn_managed_with_policy, wait_managed,
 };
 
 fn text_bytes(text: impl Into<String>) -> Vec<u8> {
@@ -1548,7 +1548,7 @@ fn run_captured_pipeline(
         }
     };
 
-    let mut policy = InteractiveNoCancellation;
+    let mut policy = super::foreground::LaunchPolicy::install();
     let end = run_pipeline_inherit_with_policy(&invocations, &mut policy);
     let stdout = capture.finish();
     match end {
@@ -1564,6 +1564,7 @@ fn run_captured_pipeline(
                 policy_refused: false,
             })
         }
+        Err(error) if error.kind == "canceled" => interrupted_output(),
         Err(error) => CommandOutput {
             status: 1,
             stdout,
@@ -1583,7 +1584,11 @@ fn run_foreground_pipeline(
     let target = invocations
         .last()
         .map_or(&[][..], |invocation| invocation.target.as_slice());
-    let mut job = match ProcessGroup::spawn_pipeline_job(&invocations) {
+    let started = {
+        let mut policy = super::foreground::LaunchPolicy::install();
+        ProcessGroup::spawn_pipeline_job_with_policy(&invocations, &mut policy)
+    };
+    let mut job = match started {
         Ok(job) => job,
         Err(mut error) => return pipeline_start_error(session, &mut error),
     };
@@ -1672,6 +1677,9 @@ fn pipeline_stopped(outcomes: &[ChildWaitOutcome]) -> bool {
 
 fn pipeline_start_error(session: &Session, error: &mut RunError) -> CommandOutput {
     let Some(status) = error.status.take() else {
+        if error.kind == "canceled" {
+            return interrupted_output();
+        }
         return CommandOutput {
             status: 1,
             stdout: Vec::new(),
@@ -2484,6 +2492,19 @@ fn status_from_process_output(mut output: CommandOutput) -> CommandOutput {
     output
 }
 
+/// The outcome of a command that Ctrl+C ended before it ran.
+fn interrupted_output() -> CommandOutput {
+    let status = 128 + libc::SIGINT;
+    CommandOutput {
+        status,
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+        process_status: Some(ProcessStatus::exited(status)),
+        history_source: None,
+        policy_refused: false,
+    }
+}
+
 fn expansion_error_output(error: ExpansionError) -> CommandOutput {
     CommandOutput {
         status: error.status,
@@ -2512,7 +2533,11 @@ fn run_external_foreground(
         return run_external_captured(session, source, invocation);
     }
     let mut spawn_error_message: Option<String> = None;
-    let status = match spawn_managed(&invocation, options) {
+    let started = {
+        let mut policy = super::foreground::LaunchPolicy::install();
+        spawn_managed_with_policy(&invocation, options, &mut policy)
+    };
+    let status = match started {
         Ok(mut child) => {
             let foreground = signal::ForegroundJob::take(child.process_group());
             let mut policy = InteractiveNoCancellation;
@@ -2608,7 +2633,7 @@ fn run_external_captured(
     source: String,
     invocation: ProcessInvocation,
 ) -> CommandOutput {
-    let mut policy = InteractiveNoCancellation;
+    let mut policy = super::foreground::LaunchPolicy::install();
     match run_capture_with_policy(&invocation, &mut policy) {
         Ok(output) => {
             let status = output
@@ -2646,6 +2671,7 @@ fn exec_failure_message(session: &Session, target: &[u8], error: &mut RunError) 
     let name = String::from_utf8_lossy(target);
     let (code_text, fallback) = match error.kind.as_str() {
         "not-found" => ("No such file or directory", format!("{name}: not found\n")),
+        "canceled" => return None,
         "permission-denied" | "not-executable" | "exec-format" => {
             ("Permission denied", format!("{name}: permission denied\n"))
         }
@@ -2733,6 +2759,7 @@ fn shell_status(status: &ProcessStatus) -> i32 {
             ProcessSegmentStatusKind::Signal => 128 + segment.code.unwrap_or(0),
             ProcessSegmentStatusKind::Exec => match segment.error_kind.as_deref() {
                 Some("not-found") => 127,
+                Some("canceled") => 128 + libc::SIGINT,
                 _ => 126,
             },
         };
@@ -3992,20 +4019,19 @@ fn open_builtin_redirections(
         } else {
             session.cwd.join(&target)
         };
+        let open_target = |mode| {
+            let mut policy = super::foreground::LaunchPolicy::install();
+            open_redirection(&path, mode, &mut policy)
+        };
         let open = |append: bool, files: &mut Vec<fs::File>| -> Result<Sink, CommandOutput> {
-            let mut options = fs::OpenOptions::new();
-            options.create(true).write(true);
-            if append {
-                options.append(true);
-            } else {
-                options.truncate(true);
-            }
-            match options.open(&path) {
+            let mode = if append { FileRedirectionMode::Append } else { FileRedirectionMode::Write };
+            match open_target(mode) {
                 Ok(file) => {
                     files.push(file);
                     Ok(Sink::File(files.len() - 1))
                 }
-                Err(error) => Err(BuiltinRun {
+                Err(error) if error.kind == "canceled" => Err(interrupted_output()),
+                Err(RunError { message: error, .. }) => Err(BuiltinRun {
                     status: 2,
                     stdout: Vec::new(),
                     stderr: text_bytes(format!("{target}: {error}\nxshi: {error}\n")),
@@ -4016,7 +4042,11 @@ fn open_builtin_redirections(
         match redirection.kind {
             ShellRedirectionKind::StdinClose => {}
             ShellRedirectionKind::Stdin => {
-                if let Err(error) = fs::File::open(&path) {
+                if let Err(error) = open_target(FileRedirectionMode::Read) {
+                    if error.kind == "canceled" {
+                        return Err(interrupted_output());
+                    }
+                    let error = error.message;
                     return Err(BuiltinRun {
                         status: 1,
                         stdout: Vec::new(),

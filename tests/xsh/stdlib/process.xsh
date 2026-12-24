@@ -975,9 +975,6 @@ print "top"
 }
 
 test test_spawn_output_fifo_wait_exits_on_term_and_int { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   for signal in ["TERM", "INT"] {
     let root = test.temp_dir(ctx, name: f"spawn-output-fifo-{signal}")?
     let fifo = fp"{root}/pipe"
@@ -1018,9 +1015,6 @@ let _ = wait child?
 }
 
 test test_spawn_output_fifo_uses_blocking_writes_after_reader_opens { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "spawn-output-fifo-transfer")?
   let fifo = fp"{root}/pipe"
   let source = fp"{root}/source"
@@ -1075,9 +1069,6 @@ proc launch_on_idle_fifo(xsh_bin: Path, root: Path, source: Str, signal: Str) [f
 }
 
 test test_fifo_redirect_waits_end_at_a_deadline { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "fifo-deadline")?
   let results = FIFO_ROUTES |> enumerate() |> par-map(jobs: 4) { |item|
     let source = f"""
@@ -1095,9 +1086,6 @@ print (if result is Err(is Timeout) {{ "timeout" }} else {{ "other" }})
 }
 
 test test_fifo_redirect_waits_end_on_signals_and_run_the_hook { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "fifo-signal")?
   let hooked = FIFO_ROUTES |> enumerate() |> par-map(jobs: 4) { |item|
     let source = f"""
@@ -1169,9 +1157,6 @@ print (if result is Err(is Timeout) {{ "timeout" }} else {{ "other" }})
 }
 
 test test_fifo_redirect_wait_ends_when_a_sibling_fails { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "fifo-sibling")?
   for body in ["run cat < $fifo", "run echo hi | run cat > $fifo"] {
     let source = f"""
@@ -1192,9 +1177,6 @@ print "after"
 }
 
 test test_canceling_a_process_that_waits_on_a_fifo_runs_its_cleanup { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "fifo-cancel")?
   let fifo = fp"{root}/pipe"
   let ready = fp"{root}/ready"
@@ -1219,9 +1201,6 @@ run cat < $fifo
 }
 
 test test_pipeline_deadline_on_a_fifo_stops_the_started_stages { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
-  }
   let root = test.temp_dir(ctx, name: "fifo-pipeline-stages")?
   let source = r"""
 let stage = Path(args[1])
@@ -1240,10 +1219,20 @@ print f"{result is Err(is Timeout)} {gone is Ok(_)}"
   assert result == {code: 0, stdout: "true true\n", stderr: ""}, f"{result.stdout}{result.stderr}"
 }
 
-test test_fifo_redirects_keep_blocking_transfer_and_append { |ctx|
-  if system.uname()?.sysname != "Linux" {
-    test.skip("requires Linux FIFO rendezvous")
+test test_inherited_pipes_open_through_descriptor_paths { |ctx|
+  let root = test.temp_dir(ctx, name: "descriptor-paths")?
+  let redirected = fp"{root}/redirect.xsh"
+  redirected.write("run cat < p\"/dev/stdin\" > p\"/dev/stdout\"\n")
+  let copied = fp"{root}/copy.xsh"
+  copied.write("let _ = fs.copy_file(p\"/dev/stdin\", p\"/dev/stdout\")?\n")
+  for script in [redirected, copied] {
+    let probe = "printf hi | { \"$1\" \"$2\"; perl -MFcntl -e 'print STDOUT fcntl(STDOUT, F_GETFL, 0) & O_NONBLOCK ? \":nonblocking\" : \":blocking\"'; } | cat"
+    let output = run.text sh -c $probe sh $ctx.xsh_bin $script
+    assert output == "hi:blocking", f"{script}"
   }
+}
+
+test test_fifo_redirects_keep_blocking_transfer_and_append { |ctx|
   let root = test.temp_dir(ctx, name: "fifo-transfer")?
   let fifo = fp"{root}/pipe"
   let source = fp"{root}/source"

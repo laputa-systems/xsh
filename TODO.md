@@ -65,15 +65,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-461 · P2 · A redirect to an idle FIFO cannot be interrupted on macOS or in `xshi`
-
-- **Area:** Runtime, process launch and signals
-- **Where:** `open_redirection` in `src/runtime/process.rs` (the `not(target_os = "linux")` one); `InteractiveNoCancellation` in `crates/xshi/src/interactive/app.rs`
-- **Problem:** The parent opens redirect targets before it starts the child. On Linux every launch (`run`, captures, streams, pipelines, `spawn`, `process.run`, `process.spawn`, `time.measure`, `unix.exec`) now waits for the other end of a FIFO in a way that a `within` deadline, a signal, `cancel` or a failed sibling ends. Two cases remain, both known from the source and not reproduced. On macOS the open is still a plain blocking one, so `run cat < $fifo` with no writer stays until it is killed. In `xshi`, on every platform, the launch policy never cancels and `xshi` records `SIGINT` itself, so Ctrl-C does not end the wait.
-- **Recommendation:** On macOS, wait for a reader with the same `O_NONBLOCK` retry, which is portable. The wait for a writer needs its own probe, because `tee` is Linux only; it must not consume input and must tell a writer that came and left from none yet. Remove the platform skip from the `test_fifo_redirect_*` tests in `tests/xsh/stdlib/process.xsh` and qualify natively. In `xshi`, implement `launch_canceled` from its own signal record. Preserve blocking, append and cancellation semantics.
-- **Fix with:** root-cause, lifecycle-concurrency
-- **Effort:** M
-
 ### XSH-483 · P2 · Prepared-cache hits re-derive semantic proofs that are deterministic in the image bytes
 
 - **Area:** Prepared cache, IR verifier, performance
