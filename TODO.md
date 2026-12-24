@@ -794,12 +794,12 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-310 · P4 · A refused module hit is profiled as an accepted lower phase, and an entry hit parses the entry
+### XSH-310 · P4 · An entry hit parses the entry source
 
-- **Area:** Prepared cache, profile
-- **Where:** `profile_accepted_prepare_phase` and `prepare_dynamic_module` in `src/runtime/eval/lowered_run.rs`; `ProfileState::record_completed` in `src/runtime/profile.rs`; the entry hit in `src/runtime/eval/prepared_image.rs`
-- **Problem:** (1) When a module image decodes and verifies but its exports do not agree with the checked signatures, the load falls back to a fresh preparation, yet the profile has already recorded the decode as a completed `PrepareLower` phase, so `xsht profile` shows two lower phases for one module load. A phase is recorded when its operation returns, and the export comparison needs the check that runs after it. (2) An entry hit parses the entry source to derive the script driver and compare each step with its statement. That parse is the largest remaining cost of an entry hit and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest.
-- **Recommendation:** Give the profile phase an explicit end that names its outcome, and record a refused hit as such. Measure the entry parse on the warm Laputa rows before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
+- **Area:** Prepared cache
+- **Where:** `verified_script_dispatch` in `src/runtime/eval/indexed/full.rs`, called by `install_prepared_image` in `src/runtime/eval/prepared_image.rs`
+- **Problem:** An entry hit parses the entry source to derive the script driver and compare each step with its statement, also when a persisted proof is trusted. That parse was the largest remaining cost of an entry hit when the closure manifest landed and has not been measured on its own. Measured on the worker DAG application-hit row (a warm driver that launches no worker): 11.34M to 11.69M user instructions (+3.1%) against the master before the closure manifest. No measurement exists since entry proofs are persisted (XSH-483).
+- **Recommendation:** Measure the entry parse on the warm Laputa rows in a release build before deciding whether a cheaper binding (a hash of the driver-relevant source ranges) is worth its trust argument.
 - **Fix with:** none
 - **Effort:** S
 

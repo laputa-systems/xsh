@@ -10901,8 +10901,10 @@ export let tuned = tune
             });
             assert_eq!(receipts, [(Lookup::Rejected, Store::Stored)], "a refused image is not a checked hit");
             forget_prepared(&directory, &roots);
-            let checks = profile.expect("the profile").sites.iter().filter(|site| site.key.kind == SiteKind::PrepareCheck).map(|site| site.calls).sum::<u64>();
-            assert_eq!(checks, 1, "the refused hit checked the module again");
+            let profile = profile.expect("the profile");
+            let phases = |kind| profile.sites.iter().filter(|site| site.key.kind == kind).map(|site| site.calls).sum::<u64>();
+            assert_eq!(phases(SiteKind::PrepareCheck), 1, "the refused hit checked the module again");
+            assert_eq!(phases(SiteKind::PrepareLower), 1, "the refused hit was profiled as a completed lower phase");
             let installed = prepared.module_program.symbol_owner().with_current(|| prepared.module_program.verified_callable_type(LoweredFunctionKey::Name(Name::intern("work")), CallableKind::Proc)).expect("work is lowered");
             assert_eq!(*installed.return_ty, crate::sema::types::Type::Int, "the resealed program was installed under the source's interface");
             let warm = run_host(&plugin, &roots, TOOL_HOST, &cache);
