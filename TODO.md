@@ -371,15 +371,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-626 · P3 · A forged value loop with a bare `break` passes the ground verifier
-
-- **Area:** Runtime, verifier
-- **Where:** `visit_checked_loop_values` in `src/runtime/eval/indexed/full.rs` and the `Loop` arm of the expected-type proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both read only the values of `break value` and ignore `loop_unit_exits`. An indexed program whose loop has a reachable bare `break` beside `break value` is proven with the value type, although the bare exit yields Unit. The checker refuses such source, so only a forged or corrupt image reaches it. The generic proof in `verify_schemes/body.rs` already refuses the shape.
-- **Recommendation:** Refuse a ground loop whose bare exit is incompatible with its expected type, as `body.rs` does, and add a forged-image test. Found by review of the collected-list fix; read in the source, not run.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
 - **Area:** Modules

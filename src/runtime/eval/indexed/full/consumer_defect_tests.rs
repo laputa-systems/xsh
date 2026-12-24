@@ -993,3 +993,17 @@ fn null_fallback_is_optional_in_the_verified_contract() {
     let forged = reissued(&program, owner, |callable| *callable.return_ty = Type::Int);
     assert!(FullVerifier::verify(&forged).is_err());
 }
+
+#[test]
+fn a_value_loop_has_no_bare_exit() {
+    let program = checked_program(
+        "value-loop-exit.xsh",
+        "pure search(limit: Int) -> Int { let found: Int = loop { if limit > 3 { continue }; break 7 }; found }\n\
+         assert search(1) == 7\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let owner = function_index(&program, "search");
+    let mut forged = program.clone();
+    forged.store.tags[instruction_with_tag(&program, owner, FullTag::StmtContinue, 0)] = FullTag::StmtBreak;
+    assert_eq!(refusal(&forged), "ground value loop has a bare exit incompatible with its result");
+}

@@ -2381,7 +2381,7 @@ impl GroundProducerIndex {
             let analysis = decoder.share_return_analysis()?;
             if self.demand == crate::runtime::eval::ProducerDemand::Absent {
                 let work = self.work.get_or_insert_with(|| Rc::new(RefCell::new(SchemeInstantiationBudget::new(decoder.store))));
-                work.borrow_mut().charge(decoder.instruction_range.len() + analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
+                work.borrow_mut().charge(decoder.instruction_range.len() + analysis.loop_exit_count())?;
             }
             if self.scheme_owners.insert(decoder.owner, VerifiedSchemeOwner { return_analysis: analysis, prepared_constant_work: decoder.prepared_constant_work.get() })?.is_some() { return Err(IrVerifyError::new("generic return analysis has multiple owners")); }
         }
@@ -2394,7 +2394,7 @@ impl GroundProducerIndex {
         work.borrow_mut().charge(std::mem::take(&mut self.effect_demand_work))?;
         let range = decoder.instruction_range.clone();
         let return_analysis = decoder.share_return_analysis()?;
-        work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_values.as_ref().map_or(0, |values| values.len() + values.values().map(Vec::len).sum::<usize>()) + return_analysis.loop_unit_exits.as_ref().map_or(0, |exits| exits.len()))?;
+        work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_exit_count())?;
         let proof = decoder.instruction_proof.as_ref()
             .filter(|_| decoder.borrowed_instruction_parents.is_none()).map(RefCell::borrow);
         let ancestry = proof.as_deref().and_then(|proof| proof.ancestry(&range));
@@ -5110,8 +5110,8 @@ impl<'a> ProducerProof<'a> {
             }
             schema::ExprView::Loop { .. } => {
                 let analysis = &self.index.owners[&decoder.owner].return_analysis;
-                if analysis.loop_unit_exits.as_ref().is_some_and(|exits| exits.contains(&instruction)) { return Ok(None); }
-                let values = analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).cloned().unwrap_or_default();
+                if analysis.loop_unit_exits.contains(&instruction) { return Ok(None); }
+                let values = analysis.loop_values.get(&instruction).cloned().unwrap_or_default();
                 return self.conditional_producer_type(decoder, instruction, values.into_iter().map(Ok));
             }
             schema::ExprView::StrByteLen { .. } => Some(Type::Int),
@@ -6312,7 +6312,7 @@ impl<'a> ProducerProof<'a> {
                     }
                 }
                 schema::ExprView::Loop { .. } => {
-                    for value in self.index.owners[&owner].return_analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).into_iter().flatten() {
+                    for value in self.index.owners[&owner].return_analysis.loop_values.get(&instruction).into_iter().flatten() {
                         pending.push((owner, CallableProducer::Expression(*value), path.clone()));
                     }
                 }
@@ -7512,7 +7512,9 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::Loop { .. } => {
-                for value in self.index.owners[&owner].return_analysis.loop_values.as_ref().and_then(|values| values.get(&instruction)).into_iter().flatten().copied().collect::<Vec<_>>() { self.expression(owner, value, Arc::clone(&expected), returned); }
+                let analysis = &self.index.owners[&owner].return_analysis;
+                analysis.verify_loop_unit_exit(instruction, &expected)?;
+                for value in analysis.loop_values.get(&instruction).into_iter().flatten().copied().collect::<Vec<_>>() { self.expression(owner, value, Arc::clone(&expected), returned); }
                 Ok(())
             }
             schema::ExprView::ListPipeline { .. } => self.verify_pipeline_result(owner, instruction, expected),
