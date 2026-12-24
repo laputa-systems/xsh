@@ -7908,9 +7908,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 }
                 let annotation = match ty {
                     Some(ty) => Some(self.canonical_checked_type_annotation(ty)?),
-                    None if matches!(self.program.arena.stmt_kind(id), ArenaStmtKind::Var { .. }) => {
-                        // An empty initializer cannot establish the element type of
-                        // inferred List[Any] for later reads in a record constructor.
+                    None if matches!(self.program.arena.stmt_kind(id), ArenaStmtKind::Let { .. } | ArenaStmtKind::Var { .. }) => {
+                        // An empty initializer or a call cannot establish an element type
+                        // that contains Any for later reads in a record constructor.
                         // Publish the same storage contract as an annotated local.
                         let empty_list = matches!(self.program.arena.expr_kind(value), ArenaExprKind::List(items) if items.is_empty());
                         binding_ty.as_ref()
