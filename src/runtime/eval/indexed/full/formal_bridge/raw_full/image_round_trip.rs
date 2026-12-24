@@ -88,7 +88,7 @@ fn prepare_from_image(
     if through == ImageStage::Decode {
         return Ok(None);
     }
-    let program = FullVerifier::verify_entry_image(program).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
+    let program = FullVerifier::verify_image(program, ImageKind::Entry).or_else(|error| malformed(format!("decoded program failed verification: {}", error.message)))?;
     if through == ImageStage::Verify {
         return Ok(None);
     }
@@ -244,7 +244,7 @@ impl ProofFixture {
 
     fn tables(&self) -> (FullProgram, Vec<bool>, ImmediateRows) {
         let (program, _) = decode_image(&self.image, Arc::clone(&self.sources), &self.digests).unwrap();
-        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image }).unwrap();
+        let (in_place, immediate) = decode_proof(&self.proof, &program, &ProofBinding { executable: &PROOF_EXECUTABLE, image: &self.image, kind: ImageKind::Entry }).unwrap();
         (program, in_place, immediate)
     }
 }
@@ -361,7 +361,7 @@ fn a_proof_naming_anything_outside_the_program_is_refused() {
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture_of(PROOF_TABLES_SCRIPT, &[]);
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
         assert!(encode_tables(&in_place, &immediate, &program, &binding).unwrap() == fixture.proof, "decoded tables encode the proof again");
         let (tags, pool) = (program.store.tags.len() as u32, program.store.string_bytes.len() as u32);
         for (label, forge) in PROOF_FORGERIES {
@@ -381,7 +381,7 @@ fn an_in_bounds_forged_proof_is_caught_by_the_oracle_and_can_only_misroute_or_pa
     super::super::super::tests::run_with_large_stack(|| {
         let fixture = proof_fixture();
         let (program, in_place, immediate) = fixture.tables();
-        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image };
+        let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
         for marks in [vec![false; in_place.len()], vec![true; in_place.len()]] {
             let mut table = immediate.clone();
             let named = table.statements.iter().enumerate().filter(|(_, statement)| **statement != IR_NONE).map(|(row, _)| row).collect::<Vec<_>>();

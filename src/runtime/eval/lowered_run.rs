@@ -1700,16 +1700,18 @@ fn prepare_dynamic_module(
         };
         let units = units::Units::new(program, &shared_sources, module_roots, &owner, byte_script_arguments, cache);
         let mut hit_lower_samples = None;
-        let hit = image.and_then(|bytes| {
+        let mut kept_proof = None;
+        let hit = image.and_then(|stored| {
             let started = profile.is_some().then(super::profile::SiteStart::now);
             let (store, layout) = publication.as_ref()?;
-            let decoded = super::indexed::full::program_image::decode_verified_module_image(
-                &bytes, Arc::clone(&shared_sources), store.image.digests(), owner.clone(), layout,
-            ).ok()?;
+            let (decoded, proof) = super::indexed::full::program_image::load_module_image(
+                stored.image(), stored.proof(), &shared_sources, store.image.digests(), &owner, layout, store.image.proof_policy(),
+            )?;
             if !units.link_root(&decoded) { return None; }
             let identities = decoded.function_identities().ok()?;
             let derived = derived_module_interface(&identities, &decoded, program, &exported_functions);
             hit_lower_samples = started.map(|started| (started, super::profile::SiteStart::now()));
+            kept_proof = Some((stored, proof));
             Some((decoded, derived))
         });
         let implicit_pure_effects = implicit_pure_effects(program);
@@ -1778,6 +1780,9 @@ fn prepare_dynamic_module(
             }
             if let Some((store, _)) = publication.as_ref() {
                 store.restore_manifest();
+                if let Some((stored, proof)) = kept_proof.take() {
+                    store.image.keep_proof(&stored, proof);
+                }
             }
         }
         let (mut module_program, interface) = match hit {
@@ -10179,7 +10184,7 @@ mod module_image_cache_tests {
                 let manifest = locator.read_manifest().ok()?;
                 let reads = crate::loader::ModuleSourceReads::default();
                 let sources = crate::prepared_cache::replay_module_manifest(source.sources, &manifest, &reads)?;
-                locator.closure_entry(&sources, &manifest).read_module_image().ok()
+                locator.closure_entry(&sources, &manifest).read_module_image().ok().map(|stored| stored.image().to_vec())
             };
             let image = lookup().expect("replay the cold manifest without a workspace or checker");
             let modified = helper.metadata().unwrap().modified().unwrap();
@@ -11292,6 +11297,121 @@ export let tuned = tune
             assert!(warm.module_program.has_links());
             assert_same_interface("rebuilt", &warm, &cold);
             assert_eq!(std::fs::read(unit).unwrap(), original, "the damaged unit image was not replaced");
+        });
+    }
+
+    const PROOF_HELPER: &str = "##! Counting helper.\n\n## Sums below a bound.\nexport pure below(n: Int) -> Int {\n  var total = 0\n  var i = 0\n  while i < n {\n    if i > 1 { total += i }\n    i += 1\n  }\n  total\n}\n";
+    const PROOF_PLUGIN: &str = "##! Plugin.\nuse counting\n\n## Value.\nexport pure value(x: Int) -> Int {\n  var count = 0\n  while count < x { count += 1 }\n  counting.below(count) + count\n}\n";
+
+    /// Every sealed module and unit file of a cache directory.
+    fn proven_files(cache: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+        std::fs::read_dir(cache).expect("read the module cache").map(|entry| entry.expect("read a cache entry").path())
+            .filter(|path| [b".module.xshprep".as_slice(), b".unit.xshprep"].iter().any(|suffix| path.as_os_str().as_bytes().ends_with(suffix)))
+            .map(|path| { let bytes = std::fs::read(&path).unwrap(); (path, bytes) }).collect()
+    }
+
+    fn with_proof(promoted: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let payload = sealed_payload(promoted);
+        let image = usize::try_from(u64::from_le_bytes(promoted[payload.start..payload.start + 8].try_into().unwrap())).unwrap();
+        let mut proof = promoted[payload.start + 8 + image..payload.end].to_vec();
+        edit(&mut proof);
+        let mut sealed = promoted[..payload.start - 8].to_vec();
+        sealed.extend_from_slice(&((8 + image + proof.len()) as u64).to_le_bytes());
+        sealed.extend_from_slice(&promoted[payload.start..payload.start + 8 + image]);
+        sealed.extend_from_slice(&proof);
+        let checksum = *blake3::hash(&sealed).as_bytes();
+        sealed.extend_from_slice(&checksum);
+        sealed
+    }
+
+    #[test]
+    fn module_and_unit_hits_trust_the_proof_the_first_hit_derived() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let modules = root.path().join("modules");
+            std::fs::create_dir(&modules).unwrap();
+            std::fs::write(modules.join("counting.xsh"), PROOF_HELPER).unwrap();
+            let plugin = modules.join("plugin.xsh");
+            std::fs::write(&plugin, PROOF_PLUGIN).unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![modules.clone()]);
+            let directory = root.path().join("cache");
+            let cache = Arc::new(crate::prepared_cache::PreparedCache::proving_in_directory(directory.clone()));
+            let run = |label: &str| {
+                let text = LINK_HOST.replace("PLUGIN", plugin.to_str().unwrap());
+                let entry = crate::loader::entry_source_from_bytes("host.xsh", text.into_bytes());
+                let entry_id = entry.source_id;
+                let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("host.xsh", entry, roots.to_vec());
+                let output = Evaluator::new_with_sources(Vec::new(), sources).with_module_roots(roots.to_vec())
+                    .with_module_cache(Some(Arc::clone(&cache))).eval(&parsed.arena, entry_id);
+                forget_prepared(&modules, &roots);
+                assert_eq!((output.status, output.stdout.as_slice()), (0, b"14\n".as_slice()), "{label}: {}", String::from_utf8_lossy(&output.stderr));
+            };
+            let restore = |files: &BTreeMap<PathBuf, Vec<u8>>| for (path, bytes) in files { std::fs::write(path, bytes).unwrap() };
+            let magics = || proven_files(&directory).values().map(|bytes| bytes[..8].to_vec()).collect::<Vec<_>>();
+            run("cold");
+            assert_eq!(magics(), [b"XSHPREP1".to_vec(), b"XSHPREP1".to_vec()], "a cold run stores a module and a unit image without a proof");
+            run("first hit");
+            let promoted = proven_files(&directory);
+            assert_eq!(magics(), [b"XSHPREP2".to_vec(), b"XSHPREP2".to_vec()], "the first hit stores both proofs");
+            let inodes = || promoted.keys().map(|path| path.metadata().unwrap().ino()).collect::<Vec<_>>();
+            let kept = inodes();
+            run("trusted hit");
+            assert!(proven_files(&directory) == promoted && inodes() == kept, "a trusted hit rewrote a stored image");
+
+            let [first, second] = promoted.values().collect::<Vec<_>>()[..] else { unreachable!("two stored images") };
+            let proof_of = |sealed: &[u8]| {
+                let mut found = Vec::new();
+                with_proof(sealed, |proof| found = proof.clone());
+                found
+            };
+            let proofs = [proof_of(second), proof_of(first)];
+            for ((path, honest), foreign) in promoted.iter().zip(proofs) {
+                let damaged: [(&str, Vec<u8>); 6] = [
+                    ("the proof of another image", with_proof(honest, |proof| *proof = foreign)),
+                    ("a truncated proof", with_proof(honest, |proof| { proof.pop(); })),
+                    ("an extended proof", with_proof(honest, |proof| proof.push(0))),
+                    ("an empty proof", with_proof(honest, Vec::clear)),
+                    ("a proof of a changed image", with_proof(honest, |proof| proof[8 + 4 + 4 + 32] ^= 1)),
+                    ("another proof magic", with_proof(honest, |proof| proof[0] ^= 1)),
+                ];
+                for (label, bytes) in damaged {
+                    std::fs::write(path, &bytes).unwrap();
+                    run(label);
+                    assert!(proven_files(&directory) == promoted, "{label}: the hit did not store the proof it derived");
+                }
+                let foreign_executable = with_proof(honest, |proof| proof[8 + 4 + 4] ^= 1);
+                std::fs::write(path, &foreign_executable).unwrap();
+                run("a proof of another executable");
+                assert!(std::fs::read(path).unwrap() == foreign_executable, "the hit replaced another executable's proof");
+                restore(&promoted);
+                for at in (0..honest.len()).step_by(honest.len() / 24) {
+                    let mut flipped = honest.clone();
+                    flipped[at] ^= 0x10;
+                    std::fs::write(path, &flipped).unwrap();
+                    run("a flipped bit");
+                    assert_ne!(std::fs::read(path).unwrap(), flipped, "a damaged image at byte {at} was kept");
+                    restore(&promoted);
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn a_trusted_module_offers_the_interface_a_fresh_one_does() {
+        on_large_stack(|| {
+            for source in [GROUND_PLUGIN, IDENT_PLUGIN, SCHEMA_PLUGIN, SCHEMA_EXPORT_PLUGIN] {
+                let (root, plugin, roots, _) = interface_fixture_with(source);
+                let cache = crate::prepared_cache::PreparedCache::proving_in_directory(root.path().join("proven"));
+                let cold = prepare(&plugin, &roots, &cache);
+                for label in ["first hit", "trusted hit"] {
+                    forget_workspace(&roots);
+                    let hits = checkless_hits();
+                    let warm = prepare(&plugin, &roots, &cache);
+                    assert_eq!(checkless_hits(), hits + 1, "{label}: {source}");
+                    assert_same_interface(label, &warm, &cold);
+                }
+                forget_workspace(&roots);
+            }
         });
     }
 

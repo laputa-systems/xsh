@@ -144,7 +144,7 @@ environment, so pass the forced-frames marker only to the explicit forced-frames
 - **usr sync portfolio.** Compare XSH with its Python predecessor on short commands, warm reuse,
   filesystem work and large syncs, separating computation, preparation and host operations. Python's
   `os.fsync` on macOS is weaker than both `.Barrier` and `.Full`.
-- **Tickets.** XSH-483 (proof reuse for module and unit images), XSH-234 (coverage routes), XSH-235,
+- **Tickets.** XSH-483 (the full verifier's cost on cold runs and first hits), XSH-234 (coverage routes), XSH-235,
   XSH-558 (calls and records; the scalar helper target of XSH-191 is met). The one planned evaluator
   slice without a ticket is verified field projection.
 - **Owner steering, 2026-12-05.** Prefer structural improvements that remove machinery over narrow

@@ -2549,7 +2549,24 @@ fn decode_program<T>(
     Ok((program, tail, identities))
 }
 
-pub(in crate::runtime::eval) fn decode_verified_module_image(
+/// What a stored image holds: an entry program, or the program of a loaded
+/// module or a unit, which shares its workspace's sources and may carry links.
+#[derive(Clone, Copy)]
+pub(in crate::runtime::eval) enum ImageKind<'a> {
+    Entry,
+    Module(&'a Arc<ModuleImageLayout>),
+}
+
+impl<'a> ImageKind<'a> {
+    fn layout(self) -> Option<&'a Arc<ModuleImageLayout>> {
+        match self {
+            Self::Entry => None,
+            Self::Module(layout) => Some(layout),
+        }
+    }
+}
+
+fn decode_module_image(
     bytes: &[u8],
     sources: Arc<SourceMap>,
     digests: &SourceDigests,
@@ -2562,6 +2579,18 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
     if !identities.program_owned() {
         return malformed("the module image shares identities with a checker");
     }
+    Ok(program)
+}
+
+#[cfg(test)]
+pub(in crate::runtime::eval) fn decode_verified_module_image(
+    bytes: &[u8],
+    sources: Arc<SourceMap>,
+    digests: &SourceDigests,
+    symbols: SymbolOwner,
+    module_layout: &ModuleImageLayout,
+) -> ImageResult<FullProgram> {
+    let program = decode_module_image(bytes, sources, digests, symbols, module_layout)?;
     image_phase(ImagePhase::Structure, || FullVerifier::verify_structure(&program))
         .or_else(|error| malformed(format!("decoded module program failed structural verification: {}", error.message)))?;
     image_phase(ImagePhase::Full, || FullVerifier::verify(&program))
@@ -2571,7 +2600,7 @@ pub(in crate::runtime::eval) fn decode_verified_module_image(
 
 mod proof;
 
-pub(in crate::runtime::eval) use proof::load_entry_image;
+pub(in crate::runtime::eval) use proof::{load_entry_image, load_module_image};
 #[cfg(test)]
 pub(in crate::runtime::eval::indexed::full) use proof::{PROOF_FORMAT_VERSION, ProofBinding, decode_proof, encode_tables};
 

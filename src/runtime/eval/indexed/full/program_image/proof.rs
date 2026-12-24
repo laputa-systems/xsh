@@ -6,7 +6,7 @@ use crate::runtime::eval::indexed::full::in_place::{
     CallStore, ImmediateArm, ImmediateBranch, ImmediateLazy, ImmediateNode, ImmediateOperand, ImmediateRange, ImmediateRow, OperandMode,
 };
 
-/// The format of the proof section beside a stored entry image. A proof of
+/// The format of the proof section beside a stored image. A proof of
 /// another format is ignored and the hit runs the full verifier.
 pub(in crate::runtime::eval::indexed::full) const PROOF_FORMAT_VERSION: u32 = 1;
 
@@ -65,10 +65,12 @@ image_enums! {
 }
 
 /// What a proof section binds besides its tables: the executable that
-/// derived it and the exact image bytes it proves.
+/// derived it and the exact image bytes it proves. The image's kind says how
+/// both name their sources.
 pub(in crate::runtime::eval::indexed::full) struct ProofBinding<'a> {
     pub(in crate::runtime::eval::indexed::full) executable: &'a [u8],
     pub(in crate::runtime::eval::indexed::full) image: &'a [u8],
+    pub(in crate::runtime::eval::indexed::full) kind: ImageKind<'a>,
 }
 
 fn put_binding(binding: &ProofBinding<'_>, output: &mut ImageWriter) -> ImageResult<()> {
@@ -88,7 +90,10 @@ pub(in crate::runtime::eval::indexed::full) fn encode_tables(
     in_place: &[bool], immediate: &ImmediateRows, program: &FullProgram, binding: &ProofBinding<'_>,
 ) -> ImageResult<Vec<u8>> {
     let _symbols = program.symbol_owner().enter();
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), sources: Some(Arc::clone(&program.sources)), ..ImageWriter::default() };
+    let writer = |symbols| ImageWriter {
+        symbols, sources: Some(Arc::clone(&program.sources)), module_layout: binding.kind.layout().cloned(), ..ImageWriter::default()
+    };
+    let mut collector = writer(SymbolCanon::Collect(rustc_hash::FxHashSet::default()));
     immediate.put(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
     let table = spelling_ordered(names);
@@ -97,7 +102,7 @@ pub(in crate::runtime::eval::indexed::full) fn encode_tables(
         u32::try_from(index).ok().and_then(|index| first.checked_add(index)).map(|word| (name.symbol().raw(), word))
             .map_or_else(|| unsupported("the symbol table exceeds the symbol word space"), Ok)
     }).collect::<ImageResult<FxHashMap<u32, u32>>>()?;
-    let mut output = ImageWriter { symbols: SymbolCanon::Canonical(canonical), sources: Some(Arc::clone(&program.sources)), ..ImageWriter::default() };
+    let mut output = writer(SymbolCanon::Canonical(canonical));
     output.bytes.extend_from_slice(PROOF_MAGIC);
     output.u32(PROOF_FORMAT_VERSION);
     put_binding(binding, &mut output)?;
@@ -112,6 +117,7 @@ pub(in crate::runtime::eval::indexed::full) fn encode_tables(
 /// program's sources. The tables are not yet checked against the store.
 pub(in crate::runtime::eval::indexed::full) fn decode_proof(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) -> ImageResult<(Vec<bool>, ImmediateRows)> {
     let mut input = ImageReader::with_sources(bytes, &program.sources);
+    input.module_layout = binding.kind.layout().map(|layout| &**layout);
     if &input.array::<8>()? != PROOF_MAGIC {
         return malformed("proof magic differs");
     }
@@ -153,38 +159,60 @@ fn round_trips(bytes: &[u8], program: &FullProgram, binding: &ProofBinding<'_>) 
     decode_proof(bytes, program, binding).is_ok_and(|(in_place, immediate)| in_place == marks.in_place && immediate == marks.immediate)
 }
 
-/// Decodes a stored entry image and verifies it as `policy` allows: with the
-/// structural verifier and `proof`, the proof section stored beside it, or
-/// with the full verifier, deriving a proof section to store.
+/// Decodes a stored entry image and verifies it as `policy` allows.
 pub(in crate::runtime::eval) fn load_entry_image(
     image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, policy: ProofPolicy<'_>,
 ) -> Option<(VerifiedProgram, ImageRunState, ImageProof)> {
-    let (program, state) = image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests)).ok()?;
+    let decode = || image_phase(ImagePhase::Decode, || decode_image(image, Arc::clone(sources), digests));
+    let (program, state) = decode().ok()?;
+    let (program, outcome) = verify_decoded(program, ImageKind::Entry, image, proof, policy, || decode().map(|(program, _)| program))?;
+    Some((program, state, outcome))
+}
+
+/// Decodes a stored module or unit image into the workspace that owns
+/// `symbols` and verifies it as `policy` allows. Its links are not installed:
+/// each must still be held to the contract of the function it reaches.
+pub(in crate::runtime::eval) fn load_module_image(
+    image: &[u8], proof: Option<&[u8]>, sources: &Arc<SourceMap>, digests: &SourceDigests, symbols: &SymbolOwner,
+    layout: &Arc<ModuleImageLayout>, policy: ProofPolicy<'_>,
+) -> Option<(FullProgram, ImageProof)> {
+    let decode = || decode_module_image(image, Arc::clone(sources), digests, symbols.clone(), layout);
+    let (program, outcome) = verify_decoded(decode().ok()?, ImageKind::Module(layout), image, proof, policy, decode)?;
+    Some((program.into_program(), outcome))
+}
+
+/// Verifies the decoded `program` of `image` as `policy` allows: with the
+/// structural verifier and `proof`, the proof section stored beside it, or
+/// with the full verifier, deriving a proof section to store.
+fn verify_decoded(
+    program: FullProgram, kind: ImageKind<'_>, image: &[u8], proof: Option<&[u8]>, policy: ProofPolicy<'_>,
+    decode_again: impl FnOnce() -> ImageResult<FullProgram>,
+) -> Option<(VerifiedProgram, ImageProof)> {
     let ProofPolicy::Trust { executable, oracle } = policy else {
-        return Some((FullVerifier::verify_entry_image(program).ok()?, state, ImageProof::Absent));
+        return Some((FullVerifier::verify_image(program, kind).ok()?, ImageProof::Absent));
     };
-    let binding = ProofBinding { executable, image };
+    let binding = ProofBinding { executable, image, kind };
     let (program, refused) = match proof {
         None => (program, false),
         Some(persisted) => {
-            let trusted = FullVerifier::trust_entry_image(program, |program| {
+            let trusted = FullVerifier::trust_image(program, kind, |program| {
                 decode_proof(persisted, program, &binding).map_err(|error| IrVerifyError::new(format!("{error:?}")))
             });
             match trusted {
                 Ok(program) => {
                     if oracle {
-                        assert_derived(image, persisted, sources, digests, &binding);
+                        assert_derived(persisted, &binding, decode_again());
                     }
-                    return Some((program, state, ImageProof::Trusted));
+                    return Some((program, ImageProof::Trusted));
                 }
                 Err((program, _)) if derived_by_another_executable(persisted, executable) => {
-                    return Some((FullVerifier::verify_entry_image(program).ok()?, state, ImageProof::Foreign));
+                    return Some((FullVerifier::verify_image(program, kind).ok()?, ImageProof::Foreign));
                 }
                 Err((program, _)) => (program, true),
             }
         }
     };
-    let program = FullVerifier::verify_entry_image(program).ok()?;
+    let program = FullVerifier::verify_image(program, kind).ok()?;
     let derived = encode_proof(program.program(), &binding).ok();
     if oracle && let Some(derived) = &derived {
         assert!(round_trips(derived, program.program(), &binding), "XSH_PREPARED_CACHE_ORACLE: a derived proof does not decode to the installed proof");
@@ -194,14 +222,14 @@ pub(in crate::runtime::eval) fn load_entry_image(
         (false, Some(derived)) => ImageProof::Derived(derived),
         (false, None) => ImageProof::Absent,
     };
-    Some((program, state, outcome))
+    Some((program, outcome))
 }
 
 /// The oracle of a trusted hit: the full verifier, run in this process on
 /// the same image bytes, derives the proof that was persisted.
-fn assert_derived(image: &[u8], persisted: &[u8], sources: &Arc<SourceMap>, digests: &SourceDigests, binding: &ProofBinding<'_>) {
-    let (program, _) = decode_image(image, Arc::clone(sources), digests).expect("XSH_PREPARED_CACHE_ORACLE: a trusted image decodes again");
-    let program = FullVerifier::verify_entry_image(program).expect("XSH_PREPARED_CACHE_ORACLE: a trusted image passes the full verifier");
+fn assert_derived(persisted: &[u8], binding: &ProofBinding<'_>, decoded: ImageResult<FullProgram>) {
+    let program = decoded.expect("XSH_PREPARED_CACHE_ORACLE: a trusted image decodes again");
+    let program = FullVerifier::verify_image(program, binding.kind).expect("XSH_PREPARED_CACHE_ORACLE: a trusted image passes the full verifier");
     let derived = encode_proof(program.program(), binding).expect("XSH_PREPARED_CACHE_ORACLE: the full verifier's proof encodes");
     assert!(derived == persisted, "XSH_PREPARED_CACHE_ORACLE: the persisted proof differs from the proof the full verifier derives");
 }

@@ -34,9 +34,10 @@
 //! comparison is not linked again by this process.
 
 use super::super::indexed::full::{FullBuilder, FullProgram, LinkContract, LinkRequirement, LinkedFunction, link_plain_contract, link_plain_types};
-use super::super::indexed::full::program_image::{ImageExtent, ModuleImageLayout, SourceDigests, decode_verified_module_image, encode_unit_image, unit_image_modules};
+use super::super::indexed::full::program_image::{ImageExtent, ModuleImageLayout, SourceDigests, encode_unit_image, load_module_image, unit_image_modules};
 use super::super::lower::{CompactRootScope, DeclarationIndex, StdlibLowerLinkage};
-use super::super::LoweredFunctionKey;
+use super::super::{ImageProof, LoweredFunctionKey, ProofPolicy};
+use crate::prepared_cache::StoredImage;
 use crate::prepared_cache::receipt::{self, Store, UnitLookup};
 use crate::sema::check::{CheckedCallableContract, CompactDeclOutput};
 use crate::sema::types::CallableKind;
@@ -244,11 +245,11 @@ impl<'a> Units<'a> {
     }
 
     /// The stored program of `module`'s unit, over the modules its image names.
-    fn decode(&self, module: &'a ArenaUserModule, bytes: &[u8]) -> Option<FullProgram> {
-        let modules = unit_image_modules(bytes).ok()?.into_iter().map(|key| self.modules.get(key).copied()).collect::<Option<Vec<_>>>()?;
+    fn decode(&self, module: &'a ArenaUserModule, stored: &StoredImage, policy: ProofPolicy<'_>) -> Option<(FullProgram, ImageProof)> {
+        let modules = unit_image_modules(stored.image()).ok()?.into_iter().map(|key| self.modules.get(key).copied()).collect::<Option<Vec<_>>>()?;
         if !modules.first().is_some_and(|root| std::ptr::eq(*root, module)) { return None; }
         let (digests, layout) = self.image_closure(&modules)?;
-        decode_verified_module_image(bytes, Arc::clone(self.sources), &digests, self.owner.clone(), &layout).ok()
+        load_module_image(stored.image(), stored.proof(), self.sources, &digests, self.owner, &Arc::new(layout), policy)
     }
 
     /// The schemas the checked contracts of `module`'s functions name.
@@ -371,10 +372,12 @@ impl<'a> Units<'a> {
             return shared;
         }
         let entry = self.cache.map(|cache| cache.unit_entry(&key));
-        if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_unit_image().ok())
-            && let Some(program) = self.decode(module, &bytes)
+        if let Some(entry) = &entry
+            && let Ok(stored) = entry.read_unit_image()
+            && let Some((program, proof)) = self.decode(module, &stored, entry.proof_policy())
             && let Some((unit, true)) = self.finish(key, module, program, Origin::Image, self.resolver(self.module_imports(module), checked))
         {
+            entry.keep_proof(&stored, proof);
             self.lookups.borrow_mut().push(UnitLookup::Hit);
             self.publish(key, Some(Arc::clone(&unit)));
             return Some(unit);
