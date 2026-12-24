@@ -1566,7 +1566,7 @@ pub(super) fn verify_body(
                         if let Some(validation) = BodyTypeRef::Scheme(&claimed).validation()
                             && Some(validation) != mapped_validation
                         { return Err(IrVerifyError::new("generic comprehension cannot establish its claimed validation")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                     }
                     schema::ExprView::MapComp { key, value, qualifiers, .. } => {
@@ -1580,7 +1580,7 @@ pub(super) fn verify_body(
                         let item = item.materialize(budget)?;
                         let (inner, _) = comprehension_scope(store, types, scheme_scope, qualifiers, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut stream_iterations, completion_group, &mut completion_contributions, budget)?;
                         if !body_type_matches(&expression_type(types, key.raw() as usize, budget)?, &expected_key, budget)? { return Err(IrVerifyError::new("generic comprehension key disagrees with its map domain")); }
-                        if !body_type_matches(&expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
+                        if !body_assignment_matches(store, decoder.owner, scheme_scope, &expression_type(types, value.raw() as usize, budget)?, &item, budget)? { return Err(IrVerifyError::new("generic comprehension value disagrees with its item domain")); }
                         pending.push(Obligation::Expression(value.raw() as usize, inner));
                         pending.push(Obligation::Expression(key.raw() as usize, inner));
                     }
@@ -2101,6 +2101,13 @@ pub(super) fn verify_body(
                         budget.charge(statements.len())?;
                         let mut inner = branch_scope(&scope, &mut scopes, budget)?;
                         inner.loop_depth += 1;
+                        nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
+                    }
+                    schema::StmtView::PatternWhile { condition, body, captures, .. } => {
+                        let mut inner = pattern_condition_scope(store, scheme_scope, decoder, condition.raw() as usize, captures, types, &scope, &mut scopes, slot_count, &mut writers, &mut pending, &mut visited, &mut expression_scopes, budget)?;
+                        inner.loop_depth += 1;
+                        let statements = body.map(|statement| statement.map(|statement| statement.raw() as usize)).collect::<Result<Vec<_>, _>>()?;
+                        budget.charge(statements.len())?;
                         nested.push(Obligation::Block { statements: statements.into(), position: 0, scope: inner, value: None });
                     }
                     schema::StmtView::Loop { body } => {
@@ -4238,6 +4245,136 @@ pure ordered(files: List[File], other: File) -> List[File] {
             wrong_argument.store.scheme_types[argument.index()].first = ground.first;
         }
         reject(wrong_argument, "returned operand");
+    }
+
+    fn refusal(forged: &mut FullProgram) -> String {
+        forged.store.in_place.take();
+        FullVerifier::verify(forged).unwrap_err().message.to_string()
+    }
+
+    fn param_type_node(program: &FullProgram, scheme: FullSchemeId, position: usize) -> SchemeTypeId {
+        let params = program.store.scheme(scheme).unwrap().params.bounds(program.store.scheme_params.len()).unwrap();
+        program.store.scheme_params[params.start + position].ty
+    }
+
+    #[test]
+    fn nested_guard_outputs_bind_only_their_checked_branch_types() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let owner = program.store.functions.iter().position(|function| program.store.string(function.name).unwrap() == "left").unwrap();
+        let FullCallableContract::Scheme(id) = program.store.functions[owner].contract else { panic!("left has a scheme") };
+        let guards = program.store.scheme(id).unwrap().guards.bounds(program.store.scheme_guards.len()).unwrap();
+        let (outer, inner) = (guards.start, guards.start + 1);
+        assert_eq!(program.store.scheme_guards[inner].parent, program.store.scheme_guards[outer].id);
+        let output = program.store.scheme_guards[inner].output.unwrap();
+        let outward = program.store.scheme_types[output.outward.index()];
+        let view = program.store.scheme_types[program.store.scheme_guards[inner].view.index()];
+        assert_eq!((outward.tag, view.tag), (FullSchemeTypeTag::Parameter, FullSchemeTypeTag::Parameter));
+        let argument = |binder| program.store.call_type_arguments.iter().position(|argument| argument.binder == binder).unwrap();
+        let mut result = program.clone();
+        let (joined, selected) = (argument(outward.first), argument(view.first));
+        result.store.call_type_arguments[joined].ty = program.store.call_type_arguments[selected].ty;
+        result.store.call_type_arguments[selected].ty = program.store.call_type_arguments[joined].ty;
+        assert_eq!(refusal(&mut result), "guard output disagrees with its actual selected branch types");
+        let mut circular = program.clone();
+        let changed = circular.store.scheme_guards[inner].output.as_mut().unwrap();
+        (changed.present, changed.outward) = (output.outward, output.present);
+        assert_eq!(refusal(&mut circular), "guarded output has no matching parent body type");
+    }
+
+    #[test]
+    fn a_nested_guard_output_is_no_evidence_for_a_binder_of_its_branches() {
+        let program = prepare("pure left(name, other) { if let found = name { if let o = other { f\"left {found} {o}\" } else { f\"left {found}\" } } else { \"none\" } }\nassert left(\"a\", 5) == \"left a 5\"");
+        let output = program.store.scheme_guards.iter().filter(|guard| guard.parent != super::super::super::IR_NONE).find_map(|guard| guard.output).unwrap();
+        let binder = program.store.scheme_types[output.outward.index()].first as usize;
+        let determined = |output| {
+            let mut evidence = super::super::SchemeBinderEvidence::default();
+            super::super::guards::extend_nested_output_evidence(&program.store, output, &mut evidence, &mut SchemeInstantiationBudget::new(&program.store)).unwrap();
+            evidence.types.contains(&binder)
+        };
+        assert!(determined(output));
+        for circular in [super::super::super::guard_schemes::FullGuardOutput { present: output.outward, ..output }, super::super::super::guard_schemes::FullGuardOutput { absent: output.outward, ..output }] {
+            assert!(!determined(circular));
+        }
+    }
+
+    #[test]
+    fn an_exiting_error_handler_keeps_its_result_relationship() {
+        let program = prepare("pure choose(outcome, other) { let selected = outcome ?? { |_| return other }; let _ = selected; other }");
+        let (owner, _) = generic_owner(&program);
+        let mut relationship = program.clone();
+        let handler = &mut relationship.store.wrapper_handlers[0];
+        (handler.handler, handler.error) = (handler.error, handler.handler);
+        assert_eq!(refusal(&mut relationship), "wrapper handler error or fallback disagrees with its relationship");
+        let returned = program.store.function_instruction_range(owner).unwrap().find(|&instruction| program.store.tags[instruction] == FullTag::StmtReturn).unwrap();
+        let mut completes = program.clone();
+        completes.store.tags[returned] = FullTag::StmtValue;
+        assert_eq!(refusal(&mut completes), "generic block value disagrees with its contract");
+    }
+
+    #[test]
+    fn an_optional_comprehension_item_needs_its_assignment_relationship() {
+        for source in [
+            "pure targets(users, wrong: Int) { let targets: List[Str?] = [name for name in users]; targets }",
+            "pure targets(users, wrong: Int) { let targets: Map[Int, Str?] = {[1]: name for name in users}; targets }",
+        ] {
+            let program = prepare(source);
+            let (_, scheme_id) = generic_owner(&program);
+            let wrong = program.store.scheme_types[param_type_node(&program, scheme_id, 1).index()];
+            assert_eq!(wrong.tag, FullSchemeTypeTag::Ground);
+            let arguments = program.store.scheme_applications.iter().filter_map(|application| match application {
+                super::super::super::schemes::FullSchemeApplication::KnownArguments { arguments, .. } => Some(arguments.start as usize),
+                _ => None,
+            }).collect::<Vec<_>>();
+            assert!(!arguments.is_empty());
+            let mut forged = program.clone();
+            for argument in arguments {
+                let node = program.store.scheme_application_arguments[argument].ty;
+                forged.store.scheme_types[node.index()] = wrong;
+            }
+            assert_eq!(refusal(&mut forged), "generic comprehension value disagrees with its item domain");
+        }
+    }
+
+    #[test]
+    fn pattern_loop_captures_stay_in_the_body_of_a_matching_condition() {
+        let program = prepare("proc latest(outcome, first) [] { var value = first; while let Ok(found) = outcome { value = found; break }; value }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let captured = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.statement_view(instruction) {
+            Ok(schema::StmtView::PatternWhile { mut captures, .. }) => Some(captures.next().unwrap().unwrap()),
+            _ => None,
+        }).unwrap();
+        let tail = program.store.function_instruction_range(owner).unwrap().filter(|&instruction| matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(slot)) if slot != captured)).last().unwrap();
+        let mut escaped = program.clone();
+        let words = escaped.store.data[tail].range().bounds(escaped.store.extra.len()).unwrap();
+        escaped.store.extra[words.start] = captured as u32;
+        assert_eq!(refusal(&mut escaped), "generic body reads an uninitialized slot");
+
+        let program = prepare("pure held(item, other) { while let some = item { return some }; other }");
+        let (owner, _) = generic_owner(&program);
+        let decoder = decoder_for_function(&program.store, owner).unwrap();
+        let arms = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| match decoder.expression_view(instruction) {
+            Ok(schema::ExprView::MatchExpr { arms, .. }) => Some(arms.map(|arm| arm.unwrap().2.raw() as usize).collect::<Vec<_>>()),
+            _ => None,
+        }).unwrap();
+        assert_eq!(arms.len(), 3);
+        let mut accepts_null = program.clone();
+        accepts_null.store.data.swap(arms[0], arms[1]);
+        accepts_null.store.tags.swap(arms[0], arms[1]);
+        assert_eq!(refusal(&mut accepts_null), "pattern condition holds on an arm that does not capture its slots");
+    }
+
+    #[test]
+    fn an_empty_record_branch_authenticates_the_joined_type() {
+        let program = prepare("pure same(flag: Bool, value, marker) { let _ = marker; if flag { value } else { {} } }");
+        let (_, scheme_id) = generic_owner(&program);
+        let marker = param_type_node(&program, scheme_id, 2);
+        let scheme = program.store.scheme(scheme_id).unwrap();
+        let params = scheme.params.bounds(program.store.scheme_params.len()).unwrap().start;
+        let mut input = program.clone();
+        input.store.scheme_params[params + 1].ty = marker;
+        input.store.scheme_params[params + 2].ty = program.store.scheme_params[params + 1].ty;
+        assert_eq!(refusal(&mut input), "generic body expression disagrees with its checked type");
     }
 
     #[test]

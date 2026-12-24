@@ -4529,6 +4529,13 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     BuildStmtRow::ForRecord { target, iter, body: statements, span: node.span }
                 }
                 ArenaStmtKind::Loop { block } => BuildStmtRow::Loop { body: self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)? },
+                ArenaStmtKind::While { condition, block } if matches!(self.program.arena.expr_kind(condition), ArenaExprKind::PatternCondition { .. }) => {
+                    let saved = slots.enter();
+                    let (condition, captures) = self.lower_scheme_branch_condition(condition, slots, current_function, facts, visited, lowered_types)?;
+                    let body = self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)?;
+                    slots.exit(saved);
+                    BuildStmtRow::PatternWhile { condition, body, captures, span: node.span }
+                }
                 ArenaStmtKind::While { condition, block } => BuildStmtRow::While {
                     condition: self.lower_scheme_lazy_expression(condition, slots, current_function, facts, visited, lowered_types)?,
                     body: self.lower_scheme_statement_block(block, slots, current_function, facts, visited, lowered_types)?,

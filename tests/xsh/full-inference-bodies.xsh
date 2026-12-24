@@ -3375,3 +3375,89 @@ print ${forward(1)}
     assert expect in output.stderr, output.stderr
   }
 }
+
+test test_full_inference_nested_guard_branches_share_a_result { |ctx|
+  let output = test.run_xsh(ctx, r"""pure left(name, other) {
+  if let found = name { if let o = other { f"left {found} {o}" } else { f"left {found}" } } else { "left none" }
+}
+pure pick(a, b) { if let x = a { if let y = b { y } else { x } } else { 0 } }
+pure deep(a, b, c) { if let x = a { if let y = b { if let z = c { x + y + z } else { x + y } } else { x } } else { 0 } }
+let some: Int? = 5
+let none: Int? = null
+print ${left("a", "b")} / ${left("a", null)} / ${left(null, "b")} / ${left(some, none)}
+print ${pick(1, 2)} ${pick(1, null)} ${pick(some, none)} ${pick(null, 2)}
+print ${deep(1, 2, 3)} ${deep(1, some, none)} ${deep(1, null, 3)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "left a b / left a / left none / left 5\n2 1 5 0\n6 6 1\n", output.stdout
+}
+
+test test_full_inference_error_handler_returns_from_the_body { |ctx|
+  let output = test.run_xsh(ctx, r"""pure choose(outcome) {
+  let selected = outcome ?? { |_| return 7 }
+  selected
+}
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+print ${choose(good)} ${choose(bad)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "4 7\n", output.stdout
+}
+
+test test_full_inference_comprehension_items_fill_optional_storage { |ctx|
+  let output = test.run_xsh(ctx, r"""pure targets(users) {
+  let targets: List[Str?] = if users.is_empty() { [null] } else { [name for name in users] }
+  targets
+}
+pure keyed(users) { let names: Map[Int, Str?] = {[1]: name for name in users}; names }
+let none: List[Str] = []
+print ${targets(["a", "b"]).len()} ${targets(none).len()} ${targets(["a"])[0] ?? "null"} ${keyed(["a"]).len()}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "2 1 a 1\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure targets(users) { let targets: List[Str?] = [name for name in users]; targets }
+print ${targets([1]).len()}
+""")?
+  assert refused.success == false
+  assert "expected `Str`, found `Int`" in refused.stderr, refused.stderr
+}
+
+test test_full_inference_parameter_is_an_archive_source { |ctx|
+  let output = test.run_xsh(ctx, r"""proc count(location) {
+  var count = 0
+  for _ in archive.list(location, .Tar, compression: .Auto)? { count += 1 }
+  Ok(count)
+}
+print ${count(p"/nonexistent-archive") ?? 9} ${count(b"") ?? 8}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "9 8\n", output.stdout
+}
+
+test test_full_inference_pattern_loops_bind_their_captures { |ctx|
+  let output = test.run_xsh(ctx, r"""pure selected(outcome) { var value = 0; while let Ok(found) = outcome { value += found; break }; value }
+pure drain(first) { var item = first; var n = 0; while let some = item { n += 1; if n > 3 { item = null } else { let _ = some } }; n }
+let good: Result[Int] = Ok(4)
+let bad: Result[Int] = Err(error.failure("x"))
+let present: Int? = 2
+print ${selected(good)} ${selected(bad)} ${drain(present)}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "4 0 4\n", output.stdout
+}
+
+test test_full_inference_empty_record_branch_settles_the_result { |ctx|
+  let output = test.run_xsh(ctx, r"""pure parsed(result) { if let Ok(value) = result { value.params } else { {} } }
+pure same(flag, value) { if flag { value } else { {} } }
+let got = same(true, {})
+print ${got == {}}
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "true\n", output.stdout
+  let refused = test.run_xsh(ctx, r"""pure same(flag, value) { if flag { value } else { {} } }
+let got = same(true, 5)
+""")?
+  assert refused.success == false
+  assert "err[check." in refused.stderr, refused.stderr
+}
