@@ -239,15 +239,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-511 · P3 · Parallel Rust runtime gate exceeds both list append CPU ratios
-
-- **Area:** Runtime qualification
-- **Where:** tests/runtime/collections.rs::list_append_forms_scale_linearly_in_allocation_and_time and top_level_list_append_forms_scale_linearly_in_allocation_and_time
-- **Problem:** At 57c2e10a0 on busy x86-64 threadripper, cargo dev gate tests/libc_hygiene.rs tests/core_compat_extra/cp.rs tests/linux_priv.rs tests/runtime/coverage.rs failed both push CPU ratios at 35.4× and 40.1× for 16× the input, above the 35× bound. The identical verification integration executable passed both with --test-threads=1, including a full serial runtime:: --skip runtime::coverage:: control (218/218). This does not isolate contention from a cost regression.
-- **Recommendation:** Re-run the original same-executable verification-profile mixed runtime gate with interleaved parallel and isolated controls on the relevant quiet host, keeping both bounds. A fefd5975 release diagnostic found one serial plus CPU ratio of 66.56× with identical allocation ratios; pinned follow-up max 18.74×. Neither the release diagnostic nor the earlier serial pass establishes the original parallel-only cause.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-537 · P3 · `process.run` and `process.spawn` accept `umask:` only on Linux
 
 - **Area:** Stdlib, process

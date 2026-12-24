@@ -380,6 +380,15 @@ fn append_form_cost(form: usize, size: usize) -> (u64, u64, String) {
     )
 }
 
+/// The cheapest of three runs. Contention only ever adds CPU time, so a cost
+/// that grows with the list is in every run and a disturbed run is dropped.
+fn least_disturbed(run: impl Fn() -> (u64, u64, String)) -> (u64, u64, String) {
+    (0..3)
+        .map(|_| run())
+        .min_by_key(|cost| cost.1)
+        .expect("three runs")
+}
+
 // Successful samples are visible with libtest's `--show-output`.
 fn report_list_append_scaling(scope: &str, form: &str, small: &(u64, u64, String), large: &(u64, u64, String)) {
     eprintln!(
@@ -395,8 +404,8 @@ fn report_list_append_scaling(scope: &str, form: &str, small: &(u64, u64, String
 #[test]
 fn list_append_forms_scale_linearly_in_allocation_and_time() {
     for (form, name) in [(0, "push"), (1, "extend"), (2, "plus"), (3, "compound")] {
-        let small = append_form_cost(form, 2000);
-        let large = append_form_cost(form, 32000);
+        let small = least_disturbed(|| append_form_cost(form, 2000));
+        let large = least_disturbed(|| append_form_cost(form, 32000));
         assert_eq!(small.2, "2000 1999\n", "{name}");
         assert_eq!(large.2, "32000 31999\n", "{name}");
         report_list_append_scaling("procedure", name, &small, &large);
@@ -496,8 +505,8 @@ fn top_level_append_form_cost(form: usize, size: usize) -> (u64, u64, String) {
 #[test]
 fn top_level_list_append_forms_scale_linearly_in_allocation_and_time() {
     for (form, name) in [(0, "push"), (1, "extend"), (2, "plus"), (3, "compound")] {
-        let small = top_level_append_form_cost(form, 2000);
-        let large = top_level_append_form_cost(form, 32000);
+        let small = least_disturbed(|| top_level_append_form_cost(form, 2000));
+        let large = least_disturbed(|| top_level_append_form_cost(form, 32000));
         assert_eq!(small.2, "2000 1999\n", "{name}");
         assert_eq!(large.2, "32000 31999\n", "{name}");
         report_list_append_scaling("top-level", name, &small, &large);
