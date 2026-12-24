@@ -58,6 +58,7 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "UdpSocket",
     "FsTree",
     "HttpStream",
+    "Http2Connection",
 ];
 
 pub const FIXED_SEMANTIC_SYMBOLS: &[&str] =

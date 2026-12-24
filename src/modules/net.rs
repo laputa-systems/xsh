@@ -439,6 +439,12 @@ pub(crate) fn socket_error(failure: SocketFailure, message: String, span: Span) 
     net_error(failure.kind(), message, None, span)
 }
 
+/// A head HTTP/2 does not allow.
+#[cfg(feature = "net")]
+pub(crate) fn header_error(message: String, span: Span) -> RuntimeError {
+    net_error("net-header", message, None, span)
+}
+
 /// The `NetError` variant a transport failure kind belongs to. The engine's
 /// kind string stays on the error as its payload `kind`, which traces and
 /// `test.error_kind` report.

@@ -48,6 +48,8 @@ pub struct ApiError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct ApiVariant {
     name: String,
+    /// The record an enum variant carries, or empty.
+    payload: String,
     summary: String,
 }
 
@@ -742,6 +744,7 @@ fn enum_items() -> Vec<ApiItem> {
                 .iter()
                 .map(|variant| ApiVariant {
                     name: variant.name.to_string(),
+                    payload: xsh::api::enum_payload_type(variant).as_ref().map(render_type).unwrap_or_default(),
                     summary: variant.summary.to_string(),
                 })
                 .collect(),
@@ -776,6 +779,7 @@ fn error_items() -> Vec<ApiItem> {
                 .iter()
                 .map(|variant| ApiVariant {
                     name: variant.name.to_string(),
+                    payload: String::new(),
                     summary: error_variant_summary(family.name, variant.name)
                         .unwrap_or_default()
                         .to_string(),
@@ -991,6 +995,7 @@ fn render_type(ty: &Type) -> String {
         Type::TcpConnection => "TcpConnection".to_string(),
         Type::UdpSocket => "UdpSocket".to_string(),
         Type::HttpStream => "HttpStream".to_string(),
+        Type::Http2Connection => "Http2Connection".to_string(),
         Type::Unit => "Unit".to_string(),
         Type::Tag(name) => name.to_string(),
         Type::Optional(inner) => format!("{}?", render_type(inner)),
@@ -1228,6 +1233,11 @@ fn write_full_text_item(output: &mut String, item: &ApiItem) {
             output.push_str("variant: ");
             output.push_str(&variant.name);
             output.push('\n');
+            if !variant.payload.is_empty() {
+                output.push_str("variant-payload: ");
+                output.push_str(&variant.payload);
+                output.push('\n');
+            }
             if !variant.summary.is_empty() {
                 output.push_str("variant-purpose: ");
                 output.push_str(&variant.summary);
@@ -1292,6 +1302,10 @@ fn push_json_item(output: &mut String, item: &ApiItem) {
             }
             output.push_str("{\"name\":");
             push_json_string(output, &variant.name);
+            if !variant.payload.is_empty() {
+                output.push_str(",\"payload\":");
+                push_json_string(output, &variant.payload);
+            }
             output.push_str(",\"summary\":");
             push_json_string(output, &variant.summary);
             output.push('}');
