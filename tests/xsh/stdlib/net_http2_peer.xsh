@@ -112,7 +112,8 @@ proc read_until(conn: TcpConnection, goal: Str, before: Account) [net, error] ->
         if next.flags == 0 {
           answer(conn, goal, frame(6, 1, 0, next.payload)?)
         } else {
-          break when goal == "ping"
+          # Answers to other pings of the scenario can come first.
+          break when goal == "ping" and next.payload == b"barrier!"
         }
       }
       7 => events += [f"goaway {bytes.unpack_be(next.payload, 4, 4)?}"]
