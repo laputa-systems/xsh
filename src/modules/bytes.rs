@@ -3,6 +3,7 @@
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64_NOPAD};
+use smallvec::SmallVec;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::PathBuf;
@@ -128,8 +129,11 @@ pub(crate) fn zero(length: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
     Ok(bytes)
 }
 
-pub(crate) fn from_ints(values: Vec<i64>, span: Span) -> Result<Vec<u8>, RuntimeError> {
-    let mut bytes = Vec::with_capacity(values.len());
+pub(crate) fn from_ints(
+    values: impl ExactSizeIterator<Item = i64>,
+    span: Span,
+) -> Result<Arc<[u8]>, RuntimeError> {
+    let mut bytes = SmallVec::<[u8; 16]>::with_capacity(values.len());
     for value in values {
         if !(0..=255).contains(&value) {
             return Err(RuntimeError::new(
@@ -140,7 +144,7 @@ pub(crate) fn from_ints(values: Vec<i64>, span: Span) -> Result<Vec<u8>, Runtime
         }
         bytes.push(value as u8);
     }
-    Ok(bytes)
+    Ok(Arc::from(bytes.as_slice()))
 }
 
 pub(crate) fn squeeze(bytes: &[u8], byte: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {

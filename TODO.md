@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 620
+Next: 623
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -110,6 +110,28 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** design
 - **Effort:** S
 
+### XSH-620 · P2 · `xsht check` panics on an unannotated function that returns the unwrapped result of another
+
+- **Area:** Checker
+- **Where:** `src/sema/check/module_driver.rs:639`, "a closed stream origin transfer fixpoint is the checked pass output"
+- **Problem:** This module makes `xsht check` panic, so the other files of the same command get no result:
+
+  ```xsh
+  export pure text(entry, key)  {
+    let value = entry.get(key)?.require(Str)?
+    guard value != "" else { return Err(error.failure(f"{key} must be a nonempty string")) }
+    value
+  }
+  export pure optional_text(entry, key)  {
+    return Ok(text(entry, key)?) when key in entry
+    null
+  }
+  ```
+
+- **Recommendation:** Find why the published origin transfer differs from the checked pass, and fix it there. Do not replace the assertion with a retry.
+- **Fix with:** root-cause
+- **Effort:** M
+
 ### XSH-274 · P3 · One long runtime call holds a deadline or signal until it returns
 
 - **Area:** Runtime, liveness
@@ -137,12 +159,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
-### XSH-234 · P3 · Coverage still sends four route families to frames
+### XSH-234 · P3 · Coverage still refuses some higher-order and prepared scalar routes
 
 - **Area:** Profiler, runtime
-- **Where:** `needs_frame_for_observation`, the `PatternIf` fast path and the stream fast-pattern loop in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`; scalar plan eligibility under coverage in `src/runtime/eval/indexed/full/scalar_calls.rs`; pipeline scalar decode in `pipeline.rs` and `serial_pipeline.rs`
-- **Problem:** The charter requires observation not to change execution routes. Profile (`721048842`) and trace (lane 74, `cb09e12f6`, `344c09682`) keep the unobserved routes. Since lane 79 (`8041e2f60`) coverage keeps the immediate statement driver, inline `if`, value-block and `try` expressions, straight-line scalar call plans and pipeline scalars, and reports what forced frames report (the lane's sweep: 434 of 434 files; the parent's independent check: 53 of 53). A covered run of `crates/xsht/tests/fixtures/profile/compute.xsh` costs 1.21x a plain run, down from 3.06x; the Laputa catalog 1.26x, down from 1.275x. Still sent to frames under coverage, because the route does not produce the decision events: (a) the single-arm regex pattern `if`, (b) the stream fast-pattern loop (a `for` whose body is only such an `if`), (c) scalar plans that branch, short-circuit or call another plan, and the prepared scalar route, which cannot say which statement failed, (d) pipeline value-block bodies.
-- **Recommendation:** Give each of the four its decision events (arm outcomes, loop decisions, the failing statement) so it can stay on its route, in the order of what a covered Laputa run spends on frames; measure that first with `xsht profile` under coverage. Parity is checked with `.work/evidence/lane79/parity.py` (default route against forced frames).
+- **Where:** scalar plan coverage eligibility in `src/runtime/eval/indexed/full/scalar_calls.rs`; prepared-input fallback in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** The originally listed regex pattern-if, stream fast-pattern and pipeline value-block routes now have named admitted-route tests. Mixed ordinary ground Int/Bool scalar decisions, static inline calls and bit methods preserve the covered route ([#1431](https://github.com/laputa-systems/xsh/pull/1431)); exact Test 51478367368 passed the named Rust controls and the native CLI profile/fault/count parity plus all 11 forced-frame coverage file cases. Higher-order forwarding still conditionally falls back: `covered_simple_forwarding_checks_the_actual_target_plan` confirms ordinary apply_line 3/3 scalar calls plain versus 2/3 covered, and prefixed forwarding 1/1 plain versus 0/1 covered; forced-frame reports match. The prepared-input scalar fallback still declines when coverage is enabled. Unsupported value-block and nonordinary shape guards intentionally stay in place until their observations are complete.
+- **Recommendation:** Replay the named forwarding source with plain/covered/forced profiles on the first published descendant of #1431, then measure real covered workload cost before changing eligibility. For prepared or decisionful forwarding, establish complete statement/arm/fault attribution before admitting the route; preserve exact trace/count parity, call/error semantics, cleanup and failed-speculation rollback. The accepted ordinary routes need no second implementation.
 - **Fix with:** make-it-fast
 - **Effort:** M
 
@@ -478,24 +500,6 @@ The same happens with `for item in [1, 2] { var levels = []; ... }`.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-587 · P3 · Port xsht lint and fmt interruption atomicity tests to native XSH
-
-- **Area:** Test migration · tooling cancellation
-- **Where:** `crates/xsht/tests/cli.rs` (`lint_fix_cancellation_writes_no_file`, `fmt_cancellation_during_one_large_file_is_prompt_and_writes_no_file`)
-- **Problem:** These two Rust CLI tests exercise real signal delivery and atomic edit behavior that native tooling tests do not yet cover. Coordination in [#1178](https://github.com/laputa-systems/xsh/issues/1178).
-- **Recommendation:** Preserve the original 96 × 1,000 lint and 100,000-function fmt workloads, real TERM and INT, exact normal status 128+signal, stdout/stderr, original timing bounds, and unchanged input bytes. Use existing owned process and bounded test primitives. Keep Rust originals until same verification products pass on Linux and Darwin.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-589 · P3 · Port initially closed descriptor startup tests to native XSH
-
-- **Area:** Test migration · process descriptor startup
-- **Where:** `tests/core_compat_extra/startup.rs` (five portable GNU and descriptor reopen/exec tests)
-- **Problem:** The existing Rust tests cover real initially absent stdio, including reopening and exec inheritance, not yet fully covered by native suites. Coordination in [#1184](https://github.com/laputa-systems/xsh/issues/1184).
-- **Recommendation:** Use existing fixed test-only POSIX exec redirections to establish actual kernel descriptor absence; keep assertions, cases and byte oracles native XSH. Preserve exact status, GNU vectors, reopening and exec behavior. Keep Linux RLIMIT_NPROC/drop-root in Rust; retire other originals only with matched Linux and Darwin receipts.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-595 · P3 · A static contract over a generic export works only in a top-level `let`
 
 - **Area:** Modules, lowering
@@ -530,22 +534,13 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** design
 - **Effort:** M
 
-### XSH-607 · P3 · `check.bool-statement` offers `assert` for calls that run effects
-
-- **Area:** Checker, diagnostics
-- **Where:** `bool_statement_assert_fix` in `src/sema/check/stmt.rs`
-- **Problem:** A statement such as `visit(root, dry_run)?`, whose proc returns `Bool`, gets the exact repair `assert visit(root, dry_run)?`. `xsht lint --fix` applies it, and the program then fails whenever the call returns `false`. Agents meet this when they ignore a returned flag: three programs in the lab's mistake corpus do.
-- **Recommendation:** Keep the `assert` edit for comparisons and pure predicates. For a call to a `proc`, offer no automatic edit and show both `let _ = CALL` and `assert CALL` as help.
-- **Fix with:** direct
-- **Effort:** S
-
-### XSH-619 · P3 · A command plan cannot be captured or bounded
+### XSH-619 · P3 · `stdlib.git` has no call for untrusted repositories
 
 - **Area:** Processes, stdlib
-- **Where:** `run.capture` and `process.command_argv`, `process.run` in `src/runtime/process.rs` and `src/runtime/stdlib/module_process.rs`
-- **Problem:** `run.capture` returns a child's output but fixes the limit at 16 MiB per stream and cannot start the child from an empty environment. A plan can (`env_clear: true`), but `process.run` only sends its output to a file. The caller who needs both, `tools/swarm/src/host_git.xsh` in usr, runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. That glue is why its Git calls stay out of `stdlib.git`.
-- **Recommendation:** Add `process.capture(plan: Command, max_output: Int = 16 MiB, address_space: Int? = null)`, which returns `Result[{status: Status, stdout: Bytes, stderr: Bytes}, ProcessError]`. The limit is per stream. A stream over it kills the child's process group, reaps the child and fails with `CaptureLimit`. `address_space` sets `RLIMIT_AS` in the child before it starts the program; macOS does not enforce that limit, so a value there is refused rather than ignored. State the remaining hole in the documentation: a descendant that leaves the process group is not killed. Then give `stdlib.git` a call for untrusted repositories and move `host_git.xsh` to it. Starts after the `fix/fifo-waits` branch (XSH-461) merges, because that branch rewrites the same files.
-- **Fix with:** lifecycle-concurrency
+- **Where:** `stdlib/git.xsh`; `tools/swarm/src/host_git.xsh` in usr
+- **Problem:** `host_git.xsh` runs Git in an untrusted repository through `/bin/sh`, `ulimit`, `head` and `cat` to bound memory and up to 64 MiB of output. `process.capture` replaces that glue, but no `stdlib.git` call uses it.
+- **Recommendation:** Give `stdlib.git` a call for untrusted repositories on `process.capture` with `env_clear`, `max_output` and, on Linux, `address_space`. Then move `host_git.xsh` to it.
+- **Fix with:** direct
 - **Effort:** M
 
 ### XSH-609 · P3 · The verifier refuses six unannotated function bodies the checker accepts
@@ -724,20 +719,11 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-612 · P3 · Four calls through a stored function or a module contract are refused at load
+### XSH-612 · P3 · Three calls through a stored function are refused at load
 
 - **Area:** Verifier, checker
 - **Where:** `src/runtime/eval/indexed/full/verify_schemes/producers.rs`, typed calls
-- **Problem:** In the first program, `wg.xsh` holds `export pure wrap(x) { x }`. The last form is limited to `main`, whose arguments a splice may supply.
-
-  Refused with `ground producer value disagrees with its checked contract`:
-
-  ```xsh
-  use wg
-  type C = module { export pure wrap(x: Int) -> Int }
-  pure need(m: C) -> Int { m.wrap(1) }
-  print ${need(wg)}
-  ```
+- **Problem:** The last form is limited to `main`, whose arguments a splice may supply.
 
   Refused with `ground callable has no resolved lexical function identity for ExprDynamicCall`:
 
@@ -770,30 +756,9 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
   start(@names)
   ```
 
-- **Recommendation:** Materialize a generic export for a module contract passed as an argument, as an annotated `let` does. Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
+- **Recommendation:** Give an alias of `main` the splice rule of a direct call, or refuse it in the checker. Keep a forged-IR test beside each fix so the verifier does not get weaker.
 - **Fix with:** root-cause
 - **Effort:** M
-
-### XSH-615 · P3 · `json.write_lines` of a typed list as the last line of a `tempdir` block is refused at load
-
-- **Area:** Verifier
-- **Where:** native calls in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** The loader reports `ground native operation arguments have no matching contract`. `core/tests/data/findutils/regen.xsh` does not load for this reason. The call loads outside the block.
-
-  ```xsh
-  type Row = {name: Str}
-  proc go() {
-    tempdir work {
-      let records: List[Row] = []
-      json.write_lines(p"/dev/null", records)?
-    }
-  }
-  go()
-  ```
-
-- **Recommendation:** Check the arguments of a block's tail call as those of a call statement. Keep a forged-IR test beside each fix so the verifier does not get weaker.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-618 · P3 · `test_set_times_now_uses_the_kernel_clock` fails about one run in ten on macOS
 
@@ -803,6 +768,39 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Record which assertion fails and both timestamps, then decide whether the `now` path on macOS changes the timestamp it should omit or the file system updates it. Do not retry or loosen the assertion.
 - **Fix with:** root-cause
 - **Effort:** S
+
+### XSH-621 · P3 · Six forms in an unannotated body are refused at load
+
+- **Area:** Lowering
+- **Where:** `lower_scheme_*` in `src/runtime/eval/lower.rs`
+- **Problem:** The checker accepts these bodies and the loader refuses them. The same bodies load when the parameters are annotated.
+
+  ```xsh
+  proc store(value) [env] { e"XSH_GAP" = "changed"; value }
+  ```
+
+  ```xsh
+  enum Choice { Text(Str), Count(Int) }
+  pure make(value) { let _ = value; Text("a") }
+  ```
+
+  ```xsh
+  proc inspect(tag, closed) -> Result[Unit] { closed }
+  ```
+
+  The others are `child.cancel(kill_after: 0ms)` on a spawned process, a call of a local annotated callable (`let bump: pure(v: Int) -> Int = double`, then `bump(1)`), and `f"{tag}{tui.reset()}"`.
+- **Recommendation:** Lower each form as the annotated body does. Refuse one in the checker, with the missing annotation named, only where that is not possible.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-622 · P3 · A module with a generic export satisfies a module contract only in an annotated `let` or an argument
+
+- **Area:** Checker, verifier
+- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`, `materializations.rs` in `src/runtime/eval/indexed/full/verify_schemes`
+- **Problem:** With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts each of these and the loader refuses it with `ground producer value disagrees with its checked contract` or `value materialization has incomplete or inconsistent owned evidence`: `let r: List[C] = [wg]`, `var m: C = wg`, `pure get() -> C { wg }`, a default `m: C = wg`, a branch of `let m: C = if ready { wg } else { wg }`, a `C?` parameter, named arguments out of order (`need(k: 5, m: wg)`), and an argument inside an unannotated function. A contract whose entry names a type with a default or a refinement, such as `kinds.Port` with `port: Int = 80`, is refused in every position.
+- **Recommendation:** Decide which positions convert a module for its contract, and refuse the rest in the checker with a message that names the generic export. Take the expected contract in the verifier from the declaration that receives the value, as for an argument.
+- **Fix with:** architect
+- **Effort:** M
 
 ### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
 
@@ -910,15 +908,6 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Problem:** Only the no-argument call lowers to the checked PathExists row; exists(follow_symlinks: false) takes the generic host-method route. Unmeasured, and a rare spelling.
 - **Recommendation:** Measure; if it matters, carry follow_symlinks in the row.
 - **Fix with:** make-it-fast
-- **Effort:** S
-
-### XSH-353 · P4 · net.download and net.upload cannot truncate an oversize body
-
-- **Area:** Standard library, net
-- **Where:** truncate_body in crates/xsh-net/src/lib.rs (h12_collect_response, h12_write_download_response) and net_download_from_record, net_upload_from_record in src/runtime/eval/modules/net.rs
-- **Problem:** XSH-237 gave net.request, net.request_many and net.start truncate_body, as the owner ruled for the request calls. net.download still fails an over-limit body as net-body-limit and keeps neither status nor headers, and net.upload fails the same way though it returns no body. The download response has no body field to hold a cut body and no truncated field.
-- **Recommendation:** Decide whether net.download should write the first max_body_bytes to the destination and report truncated: true (a partial file under an atomic rename needs a ruling), and whether net.upload needs it at all; add the field to those responses only with the option.
-- **Fix with:** api-surface-and-module-boundaries
 - **Effort:** S
 
 ### XSH-359 · P4 · PREPARING is process-global, so one embedded preparation can end another thread's run
@@ -1085,4 +1074,3 @@ print (json.encode([boundary.matches("éfoo"), word.matches("é"), space.matches
 - **Recommendation:** Choose one rule for failures that happen before the program runs. If the behaviour stays, make the checker or the guide point at `kind`.
 - **Fix with:** design
 - **Effort:** S
-

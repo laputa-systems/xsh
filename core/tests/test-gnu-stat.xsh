@@ -102,10 +102,17 @@ test test_gnu_stat_stat_mount_log { |ctx|
 test test_gnu_stat_stat_nanoseconds_log { |ctx|
   let s = uu.scene(ctx)?
   let vars = {TZ: "UTC0"}
+  uu.touch(s, "mtime-probe")
+  let probe = uu.at(s, "mtime-probe")
+  let expected_mtime = 67413023456789
+  fs.set_times(probe, mtime_ns: expected_mtime)
+  let stored_mtime = fs.stat(probe)?.mtime_ns
+  uu.remove(s, "mtime-probe")
+  if stored_mtime != expected_mtime { test.skip("filesystem does not retain subsecond timestamps") }
   uu.succeeds(uu.invoke(s, "touch", ["-d", "1970-01-01 18:43:33.023456789", "k"], vars:)?)
   let listing = uu.invoke(s, "ls", ["--full-time"], vars:)?
   uu.succeeds(listing)
-  if "18:43:33.023456789" not in listing.stdout as Str { test.skip("filesystem does not retain subsecond timestamps") }
+  assert "18:43:33.023456789" in listing.stdout as Str, listing.stdout as Str
   for item in [
     {format: "%Y", output: "67413"},
     {format: "%.Y", output: "67413.023456789"},
@@ -126,10 +133,14 @@ test test_gnu_stat_stat_nanoseconds_log { |ctx|
     assert stat_text(s, ["-c", item.format, "recent"], vars)? == item.output + "\n"
   }
   uu.succeeds(uu.invoke(s, "touch", ["-d", "@-0.876543211", "old"], vars:)?)
-  let seconds = stat_text(s, ["-c", "%Y", "old"], vars)?.trim() as Int
-  let tenth = stat_text(s, ["-c", "%.1Y", "old"], vars)?.trim()
-  if seconds < 1 and tenth != "0.0" {
-    for item in [{format: "%Y", output: "-1"}, {format: "%.Y", output: "-0.876543211"}, {format: "%.3Y", output: "-0.876"}, {format: "%.9Y", output: "-0.876543211"}] {
+  uu.touch(s, "negative-mtime-probe")
+  let negative_probe = uu.at(s, "negative-mtime-probe")
+  let expected_negative_mtime = -876543211
+  fs.set_times(negative_probe, mtime_ns: expected_negative_mtime)
+  let stored_negative_mtime = fs.stat(negative_probe)?.mtime_ns
+  uu.remove(s, "negative-mtime-probe")
+  if stored_negative_mtime == expected_negative_mtime {
+    for item in [{format: "%Y", output: "-1"}, {format: "%.Y", output: "-0.876543211"}, {format: "%.1Y", output: "-0.8"}, {format: "%.3Y", output: "-0.876"}, {format: "%.9Y", output: "-0.876543211"}] {
       assert stat_text(s, ["-c", item.format, "old"], vars)? == item.output + "\n"
     }
   }

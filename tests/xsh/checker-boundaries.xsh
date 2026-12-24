@@ -7,16 +7,59 @@ test test_checker_accepts_top_level_producers_beside_tests {
   assert later_rows().collect() == [2]
 }
 
-test test_checker_reports_the_conflicting_standard_record_name_once { |ctx|
+test test_a_file_may_declare_a_type_named_like_a_standard_record { |ctx|
+  test.expect(
+    ctx,
+    r"""type Group = {name: Str, size: Int = 3}
+type Team = {lead: Group, members: List[Group]}
+pure label(member: Group) -> Str { f"{member.name}/{member.size}" }
+let team = Team(lead: Group(name: "a"), members: [Group(name: "b", size: 1)])
+print (label(team.lead)) ([label(member) for member in team.members].join(","))
+let decoded = json.decode("{\"name\": \"c\", \"size\": 9}")?.require(Group)?
+print (label(decoded))
+let entry: FsStat = fs.stat(p".")?
+print (entry.kind)
+""",
+    status: 0,
+    stdout: ["a/3 b/1", "c/9", "dir"],
+  )?
+}
+
+test test_a_module_may_export_a_type_named_like_a_standard_record { |ctx|
+  let root = test.temp_dir(ctx, name: "exported-user")?
+  fp"{root}/people.xsh".write(
+    r"""##! People.
+## One person.
+export type User = {login: Str, admin: Bool = false}
+## Names a person.
+export pure title(user: User) -> Str { if user.admin { f"{user.login}*" } else { user.login } }
+""",
+  )
+  fp"{root}/entry.xsh".write(
+    r"""use people
+type User = {name: Str, uid: Int}
+pure own(user: User) -> Str { f"{user.name}:{user.uid}" }
+let kim: people.User = people.User(login: "kim", admin: true)
+print (people.title(kim)) (own(User(name: "lee", uid: 7)))
+""",
+  )
+  cd (root) {
+    let result = run.capture --text "xsh" entry.xsh
+    assert result.status.exited_with(0), result.stderr
+    assert result.stdout == "kim* lee:7\n", result.stdout
+  }
+}
+
+test test_checker_reports_the_conflicting_builtin_type_name_once { |ctx|
   let rejected = test.expect(
     ctx,
-    r"""type Group = {name: Str, size: Int}
-pure label(member: Group) -> Str { member.name }
-let member = Group(name: "a", size: 1)
+    r"""type Command = {name: Str, size: Int}
+pure label(member: Command) -> Str { member.name }
+let member = Command(name: "a", size: 1)
 print (label(member))
 """,
     status: 2,
-    stderr: ["err[check.duplicate-name]", "type name `Group` conflicts with a built-in type"],
+    stderr: ["err[check.duplicate-name]", "type name `Command` conflicts with a built-in type"],
   )?
   assert rejected.stderr.split("err[").len() == 2, rejected.stderr
 }

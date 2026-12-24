@@ -441,7 +441,6 @@ diagnostic_codes! {
         CheckRecordUpdateShape = "check.record-update-shape", error, "Reject a nested record update on a record without a statically known shape";
         CheckRecordUpdateValue = "check.record-update-value", error, "Reject a record update replacement whose field type is not checked";
         CheckRecursiveType = "check.recursive-type", error, "Reject a recursive type alias or recursive generic schema application";
-        CheckRedundantParens = "check.redundant-parens", error, exact, "Remove parentheses that do not change the parse";
         CheckRegexLiteral = "check.regex-literal", error, "Reject a regex literal that does not compile";
         CheckRemovedAbort = "check.removed-abort", error, exact, "Rewrite a call of the removed `abort(STATUS)` as the statement `exit STATUS`";
         CheckRemovedFsFunction = "check.removed-fs-function", error, exact, "Rewrite a call of a removed `fs` function as the `Path` method of the same name";
@@ -659,6 +658,7 @@ diagnostic_codes! {
         LintRedundantOkReturn = "lint.redundant-ok-return", warning, "Remove `return Ok()` in a `Result[Unit]` function, using bare `return` or none";
         LintRedundantOkTail = "lint.redundant-ok-tail", warning, "Remove `return Ok(...)` at a function tail since plain values are wrapped";
         LintRedundantOptionalFallback = "lint.redundant-optional-fallback", warning, "Drop a `??` fallback on an Optional receiver proved present";
+        LintRedundantParens = "lint.redundant-parens", warning, "Remove parentheses that do not change the parse";
         LintRedundantPathDisplay = "lint.redundant-path-display", warning, "Drop `.display()` from an interpolated Path; interpolation already renders it";
         LintRedundantPathInterpolation = "lint.redundant-path-interpolation", warning, "Remove a single-value path interpolation that wraps one value";
         LintRedundantPathParse = "lint.redundant-path-parse", warning, "Remove a Path display then parse round trip on a value already a Path";

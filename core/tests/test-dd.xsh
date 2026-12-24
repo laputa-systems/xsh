@@ -150,16 +150,75 @@ test test_dd_unsupported_flags_fail_explicitly { |ctx|
   assert "unsupported" in result.stderr
 }
 
+proc probe_dd_write(fd: Int, data: Bytes, direct: Bool) [net, process, error] {
+  var offset = 0
+  while offset < data.len() {
+    let written = unix.write_fd(fd, data[offset..]) ?? { |failure|
+      if direct and failure.errno == 22 {
+        test.skip("the filesystem does not support O_DIRECT")
+        return
+      }
+      return Err(failure)
+    }
+    assert written > 0
+    offset += written
+  }
+}
+
+# Reproduce the plain copy's native direct reads and whole-block writes on
+# separate files, including the short EOF read and buffered final tail.
+proc require_direct_tail_transfer(ctx: TestContext, data: Bytes) [fs, net, process, error] {
+  let source = test.temp_file(ctx, name: "dd-direct-probe-in", contents: data)?
+  let out = test.temp_file(ctx, name: "dd-direct-probe-out", contents: b"")?
+  let output = unix.open_fd(out, write: true, nonblock: false, flags: ["direct"]) ?? { |failure|
+    if failure.errno == 22 { test.skip("the filesystem does not support O_DIRECT"); return }
+    return Err(failure)
+  }
+  var output_open = true
+  defer { if output_open { unix.close_fd(output) } }
+  assert "direct" in unix.fd_info(output)?.flags
+  out.truncate(0)
+  assert unix.seek_fd(output, 0)? == 0
+  let input = unix.open_fd(source, nonblock: false, flags: ["direct"]) ?? { |failure|
+    if failure.errno == 22 { test.skip("the filesystem does not support O_DIRECT"); return }
+    return Err(failure)
+  }
+  defer unix.close_fd(input)
+  assert "direct" in unix.fd_info(input)?.flags
+  var pending = b""
+  var offset = 0
+  loop {
+    let block = unix.read_fd(input, 8192) ?? { |failure|
+      if failure.errno == 22 { test.skip("the filesystem does not support O_DIRECT"); return }
+      return Err(failure)
+    }
+    break when block.is_empty()
+    pending = bytes.concat([pending, block])
+    while pending.len() >= 8192 {
+      probe_dd_write(output, pending[0..8192], true)
+      pending = pending[8192..]
+      offset += 8192
+    }
+  }
+  assert offset == 8192 * 3 and pending.len() == 511
+  unix.close_fd(output)
+  output_open = false
+  let tail = unix.open_fd(out, write: true, nonblock: false)?
+  defer unix.close_fd(tail)
+  assert "direct" not in unix.fd_info(tail)?.flags
+  assert unix.seek_fd(tail, offset)? == offset
+  probe_dd_write(tail, pending, false)
+  assert out.read_bytes()? == data
+}
+
 test test_dd_direct_flags_transfer_whole_and_partial_blocks { |ctx|
   guard system.uname()?.sysname == "Linux" else { test.skip("macOS lacks the Linux O_DIRECT open flag"); return }
   let data = bytes.from_ints([97 + index % 26 for index in range(8192 * 3 + 511)])?
   let upper = bytes.from_ints([65 + index % 26 for index in range(8192 * 3 + 511)])?
   let source = test.temp_file(ctx, name: "dd-direct-in", contents: data)?
   let out = test.temp_file(ctx, name: "dd-direct-out", contents: b"")?
+  require_direct_tail_transfer(ctx, data)
   let plain = invoke(ctx, ["status=none", f"if={source}", f"of={out}", "iflag=direct", "oflag=direct", "bs=8192"])?
-  if plain.status != 0 and "Invalid argument" in plain.stderr {
-    test.skip("the filesystem does not support O_DIRECT")
-  }
   assert plain.status == 0, plain.stderr
   assert out.read_bytes()? == data
 

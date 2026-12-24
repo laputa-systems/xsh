@@ -261,6 +261,108 @@ test test_bool_statement_fix_covers_unit_tails_and_test_declarations { |ctx|
   assert_checked(file)
 }
 
+test test_proc_bool_statements_require_a_choice_between_discard_and_assert { |ctx|
+  let source = r"""proc visit(dry_run: Bool) [io] -> Result[Bool] {
+  print "visited"
+  Ok(! dry_run)
+}
+proc flag() [io] -> Bool { print "flag"; false }
+proc outer() [io, error] -> Result[Unit] {
+  if true {
+    visit(true)?
+  }
+  match 1 {
+    1 => visit(true)?,
+    else => {},
+  }
+  flag()
+}
+visit(true)?
+flag()
+let alias = visit
+alias(true)?
+let typed: proc(dry_run: Bool) [io] -> Result[Bool] = visit
+typed(true)?
+true |> visit(_)?
+p"/tmp".exists()?
+outer()?
+"""
+  let file = script(ctx, source)?
+  let checked = run.capture --text "xsht" check $file
+  assert checked.status.exited_with(2), checked.stderr
+  assert checked.stderr.split("err[check.bool-statement]").len() - 1 == 9, checked.stderr
+  assert checked.stderr.split("err[").len() - 1 == 9, checked.stderr
+  assert checked.stderr.split("use `assert <expr>` to assert it, or `let _ = <expr>` to discard it").len() - 1 == 9, checked.stderr
+  assert "help: insert `assert`" not in checked.stderr, checked.stderr
+  let attempted = run.capture --text "xsht" lint --only check.bool-statement --fix $file
+  assert attempted.status.exited_with(2), attempted.stderr
+  assert file.read_text()? == source
+
+  let output = test.run_xsh(ctx, r"""proc visit(dry_run: Bool) [io] -> Result[Bool] {
+  print "visited"
+  Ok(! dry_run)
+}
+let _ = visit(true)?
+print "kept going"
+""")?
+  assert output.success, output.stderr
+  assert output.stdout == "visited\nkept going\n", output.stdout
+
+  let pure_file = bool_statement_fixed(
+    ctx,
+    r"""pure positive(n: Int) -> Bool { n > 0 }
+let predicate = positive
+let typed: pure(n: Int) -> Bool = positive
+predicate(1)
+typed(1)
+"a".starts_with("a")
+1 < 2
+""",
+    4,
+  )?
+  assert pure_file.read_text()? == r"""pure positive(n: Int) -> Bool { n > 0 }
+let predicate = positive
+let typed: pure(n: Int) -> Bool = positive
+assert predicate(1)
+assert typed(1)
+assert "a".starts_with("a")
+assert 1 < 2
+"""
+  assert_checked(pure_file)
+}
+
+test test_proc_bool_statements_keep_qualified_and_generic_calls_unedited { |ctx|
+  let root = test.temp_dir(ctx, name: "qualified-bool")?
+  fp"{root}/helper.xsh".write(r"""##! Private predicates.
+## Call with side effects.
+export proc visit(dry_run: Bool) [io] -> Bool { print "visited"; ! dry_run }
+## Pure predicate.
+export pure positive(n: Int) -> Bool { n > 0 }
+""")
+  let source = r"""use helper
+helper.visit(true)
+proc generic(value) [io] -> Bool { print "visited"; false }
+let alias = generic
+alias(1)
+"""
+  let effectful = fp"{root}/effectful.xsh"
+  effectful.write(source)
+  let checked = run.capture --text "xsht" check $effectful
+  assert checked.status.exited_with(2), checked.stderr
+  assert checked.stderr.split("err[check.bool-statement]").len() - 1 == 2, checked.stderr
+  assert checked.stderr.split("err[").len() - 1 == 2, checked.stderr
+  assert "help: insert `assert`" not in checked.stderr, checked.stderr
+  let attempted = run.capture --text "xsht" lint --only check.bool-statement --fix $effectful
+  assert attempted.status.exited_with(2), attempted.stderr
+  assert effectful.read_text()? == source
+
+  let predicate = fp"{root}/predicate.xsh"
+  predicate.write("use helper\nhelper.positive(1)\n")
+  let repaired = run.capture --text "xsht" lint --only check.bool-statement --fix $predicate
+  assert repaired.status.exited_with(0), repaired.stderr
+  assert predicate.read_text()? == "use helper\nassert helper.positive(1)\n"
+}
+
 test test_assertion_helper_migration_targets_assert { |ctx|
   let file = script(
     ctx,

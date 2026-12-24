@@ -43,15 +43,15 @@ cues. `crates/xsht/src/format.rs` owns layout. The language contract is in
   and reparses to the same syntax tree ignoring positions. `fmt` and `lint
   --fix` verify this before writing; a mismatch is a `format-equivalence`
   error.
-- Parentheses match the grouping required by the parser. Formatting ignores
-  only `check.redundant-parens`; every other checker diagnostic blocks a write.
+- Parentheses match the grouping required by the parser: formatting removes
+  the rest. Every checker diagnostic blocks a write.
 - Formatting is idempotent. A fitting conditional value stays on its line; if
   it must break, all branches break. Expression continuations never become
   separate statements. Comprehension values stay grouped at their rendered
   qualifier boundary, and moving an optional pipeline qualifier does not add
   redundant callback parentheses.
 - Formatting neither duplicates nor drops comments, and preserves `fmt: skip`.
-  It leaves lint diagnostics unchanged; see `xsht help lint`.
+  It leaves other lint diagnostics unchanged; see `xsht help lint`.
 - A typed command argument loses parentheses only where its bare form parses
   as the same expression. Parentheses around a name, number, or ordinary string
   remain because those forms are command words.

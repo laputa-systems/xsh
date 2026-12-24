@@ -992,11 +992,7 @@ impl<'a> Linter<'a> {
         let checked_effects_shared = !options.function_effect_facts_checked;
         let statically_resolved_output = checked_output
             .as_ref()
-            .filter(|checked| {
-                checked.diagnostics.iter().all(|diagnostic| {
-                    diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-                })
-            })
+            .filter(|checked| checked.diagnostics.is_empty())
             .cloned();
         macro_rules! checked_fact {
             ($field:ident, $checked:expr, $selector:expr, $force_local:expr) => {{
@@ -6744,9 +6740,7 @@ mod local_annotation_probe_tests {
             let parsed = Parser::parse_source_arena_only(SourceId::new(0), &source);
             assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
             let checked = Checker::check_arena(&parsed.arena, &source);
-            assert!(checked.diagnostics.iter().all(|diagnostic| {
-                diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)
-            }), "{:?}", checked.diagnostics);
+            assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
             let output = Linter::lint(
                 &parsed.arena,
                 &source,

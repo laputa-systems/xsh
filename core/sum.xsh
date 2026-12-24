@@ -40,8 +40,8 @@ proc main(...argv: List[Bytes]) [fs, io, error, process, env] {
   let prepared = prepare_arguments(argv)
   let opts: Options = cli.applet(prepared.text, {
     gnu: {status: 1},
-    bsd: {form: "-r", default: false},
-    sysv: {form: "-s --sysv", default: false},
+    bsd: {form: "-r", default: false, conflicts: ["sysv"]},
+    sysv: {form: "-s --sysv", default: false, conflicts: ["bsd"]},
     help: {form: "--help", default: false, stop: true},
     version: {form: "--version", default: false, stop: true},
     files: {form: "...FILE"},
@@ -51,18 +51,9 @@ proc main(...argv: List[Bytes]) [fs, io, error, process, env] {
     return
   }
   if opts.version { gnu.version("sum"); return }
-  var sysv = false
-  for arg in argv {
-    break when arg == b"--"
-    if arg == b"--sysv" { sysv = true }
-    if arg.starts_with(b"-") and !arg.starts_with(b"--") {
-      for index in range(1, arg.len()) {
-        let flag = arg.byte_at(index)
-        if flag == 115 { sysv = true }
-      }
-    }
-  }
+  let sysv = opts.sysv
   let algorithm = if sysv { "sysv" } else { "bsd" }
+  let explicit_files = ! opts.files.is_empty()
   var files = [argument_bytes(file, prepared.raw) for file in opts.files]
   if files.is_empty() { files = [b"-"] }
   var failed = false
@@ -72,7 +63,7 @@ proc main(...argv: List[Bytes]) [fs, io, error, process, env] {
       Ok(value) => {
         let block_size = if sysv { 512 } else { 1024 }
         let blocks = (value.size + block_size - 1) / block_size
-        let suffix = if name == b"-" { b"" } else { bytes.concat([b" ", name]) }
+        let suffix = if explicit_files { bytes.concat([b" ", name]) } else { b"" }
         let checksum = if sysv { f"{value.checksum}" } else { padded(value.checksum, 5, "0") }
         let count = if sysv { f"{blocks}" } else { padded(blocks, 5, " ") }
         gnu.write_bytes(bytes.concat([bytes.from_text(f"{checksum} {count}"), suffix, b"\n"]))

@@ -9,7 +9,7 @@ use xsh::frontend::check::{
 };
 use xsh::frontend::source::{SourceId, SourceMap};
 use xsh::frontend::syntax::arena::{ArenaProgram, ArenaProgramBuilder};
-use xsh::frontend::syntax::grouping::grouping_diagnostics_in_range;
+use xsh::frontend::syntax::grouping::{grouping_errors, redundant_parens};
 use xsh::frontend::syntax::node::Effect;
 use xsh::frontend::syntax::parser::Parser;
 
@@ -489,10 +489,10 @@ fn checker_preparation_is_scoped_to_each_root_in_a_shared_arena() {
 }
 
 #[test]
-fn grouping_diagnostics_match_standalone_sources_in_a_shared_arena() {
-    let entry_source = "let root_value = (1 + 2)\n";
-    let module_source = "pure calculate(x: Int) -> Int {\n  let values = set.from([(x + 1) for item in [1, 2]])\n  let selected = match x {\n    0 => ((2 + 3)),\n    else => (4 + 5),\n  }\n  return (selected + x) when x > 0\n}\n";
-    let unrelated_source = "let foreign = set.from([(1 + 2), (3 + 4)])\nif true { let nested = (5 + 6) }\n";
+fn grouping_findings_match_standalone_sources_in_a_shared_arena() {
+    let entry_source = "let root_value = (1 + 2)\nlet root_mixed = true or false and true\n";
+    let module_source = "pure calculate(x: Int) -> Int {\n  let values = set.from([(x + 1) for item in [1, 2]])\n  let selected = match x {\n    0 => ((2 + 3)),\n    else => (4 + 5),\n  }\n  let mixed = x > 0 or x < 5 and x != 3\n  return (selected + x) when mixed\n}\n";
+    let unrelated_source = "let other = true or false and true\nlet foreign = set.from([(1 + 2), (3 + 4)])\nif true { let nested = (5 + 6) }\n";
     let entry_id = SourceId::new(0);
     let module_id = SourceId::new(1);
     let unrelated_id = SourceId::new(2);
@@ -521,16 +521,15 @@ fn grouping_diagnostics_match_standalone_sources_in_a_shared_arena() {
         );
         assert!(standalone.diagnostics.is_empty(), "{:?}", standalone.diagnostics);
         let standalone_program = standalone_builder.finish_with_statements(standalone.statements);
-        let shared_diagnostics = grouping_diagnostics_in_range(&shared, shared_statements, source);
-        assert!(
-            !shared_diagnostics.is_empty(),
-            "expected grouping diagnostics for source {source_id:?}"
-        );
-        assert_eq!(
-            shared_diagnostics,
-            grouping_diagnostics_in_range(&standalone_program, standalone.statements, source),
-            "grouping diagnostics changed for source {source_id:?}"
-        );
+        for find in [grouping_errors, redundant_parens] {
+            let found = find(&shared, shared_statements, source);
+            assert!(!found.is_empty(), "expected findings for source {source_id:?}");
+            assert_eq!(
+                found,
+                find(&standalone_program, standalone.statements, source),
+                "findings changed for source {source_id:?}"
+            );
+        }
     }
 }
 

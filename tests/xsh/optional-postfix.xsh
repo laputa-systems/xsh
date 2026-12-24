@@ -553,6 +553,117 @@ trace=0
 assert selected(false) is Err(Local.Bad)
 print $trace
 """},
+    {name: "list-named-read", trace: "124\n1\n", body: r"""
+proc strs(flag:Bool)->Result[List[Str],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; ["x","y"] }
+proc sepArg()->Str { let _=mark(2); "," }
+proc selected(flag:Bool)->Result[Str,Local] { let v=strs(flag)?.join(separator:sepArg()); let _=mark(4); v }
+assert selected(true)==Ok("x,y")
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""},
+    {name: "map-named-read", trace: "124\n1\n", body: r"""
+proc maps(flag:Bool)->Result[Map[Str,Int],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; {x:7} }
+proc selected(flag:Bool)->Result[Int,Local] { let v=maps(flag)?.get(key:textArg(2)) ?? -1; let _=mark(4); v }
+assert selected(true)==Ok(7)
+print $trace
+trace=0
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""},
+    {name: "list-named-failing-arg", trace: "12\n1\n", body: r"""
+proc strs(flag:Bool)->Result[List[Str],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; ["x","y"] }
+proc sepArg()->Str { let _=mark(2); "," }
+proc selected(flag:Bool)->Result[Str,Local] { let v=strs(flag)?.join(separator:failArg()?); let _=mark(4); v }
+let good=selected(true)
+if let Err(problem)=good { assert problem.message=="argument failed" } else { assert false }
+print $trace
+trace=0
+let bad=selected(false)
+if let Err(problem)=bad { assert problem.message=="base failed" } else { assert false }
+print $trace
+"""},
+    {name: "map-named-failing-arg", trace: "12\n1\n", body: r"""
+proc maps(flag:Bool)->Result[Map[Str,Int],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; {x:7} }
+proc selected(flag:Bool)->Result[Int,Local] { let v=maps(flag)?.get(key:failArg()?) ?? -1; let _=mark(4); v }
+let good=selected(true)
+if let Err(problem)=good { assert problem.message=="argument failed" } else { assert false }
+print $trace
+trace=0
+let bad=selected(false)
+if let Err(problem)=bad { assert problem.message=="base failed" } else { assert false }
+print $trace
+"""},
+    {name: "list-named-receiver-snapshot", trace: "124\n", body: r"""
+var words:List[Str]=["x","y"]
+proc wordsResult()->Result[List[Str],Local] { let _=mark(1); words }
+proc sepArg()->Str { let _=mark(2); words=words.push("new"); "," }
+proc selected()->Result[Str,Local] { let v=wordsResult()?.join(separator:sepArg()); let _=mark(4); v }
+assert selected()==Ok("x,y")
+assert words==["x","y","new"]
+print $trace
+"""},
+    {name: "map-named-receiver-snapshot", trace: "124\n", body: r"""
+var table:Map[Str,Int]={x:1}
+proc tableResult()->Result[Map[Str,Int],Local] { let _=mark(1); table }
+proc keyArg()->Str { let _=mark(2); table=table.set("x",2); "x" }
+proc selected()->Result[Int,Local] { let v=tableResult()?.get(key:keyArg()) ?? -1; let _=mark(4); v }
+assert selected()==Ok(1)
+assert (table.get("x") ?? -1)==2
+print $trace
+"""},
+    {name: "list-read-positional-direct-optional", trace: "124\n1\n124\n1\n124\n14\n", body: r"""
+proc strs(flag:Bool)->Result[List[Str],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; ["x","y"] }
+proc sepArg()->Str { let _=mark(2); "," }
+proc opt(flag:Bool)->List[Str]? { let _=mark(1); if flag { ["x","y"] } else { null } }
+proc positional(flag:Bool)->Result[Str,Local] { let v=strs(flag)?.join(sepArg()); let _=mark(4); v }
+proc direct(flag:Bool)->Result[Str,Local] { let v=strs(flag).join(separator:sepArg()); let _=mark(4); v }
+assert positional(true)==Ok("x,y")
+print $trace
+trace=0
+assert positional(false) is Err(Local.Bad)
+print $trace
+trace=0
+assert direct(true)==Ok("x,y")
+print $trace
+trace=0
+assert direct(false) is Err(Local.Bad)
+print $trace
+trace=0
+assert opt(true)?.join(separator:sepArg())=="x,y"
+let _=mark(4)
+print $trace
+trace=0
+assert opt(false)?.join(separator:sepArg())==null
+let _=mark(4)
+print $trace
+"""},
+    {name: "map-read-positional-direct-optional", trace: "124\n1\n124\n1\n124\n14\n", body: r"""
+proc maps(flag:Bool)->Result[Map[Str,Int],Local] { let _=mark(1); if !flag { return Err(Local.Bad("base failed")) }; {x:7} }
+proc opt(flag:Bool)->Map[Str,Int]? { let _=mark(1); let m:Map[Str,Int]={x:7}; if flag { m } else { null } }
+proc positional(flag:Bool)->Result[Int,Local] { let v=maps(flag)?.get(textArg(2)) ?? -1; let _=mark(4); v }
+proc direct(flag:Bool)->Result[Int,Local] { let v=maps(flag).get(key:textArg(2)) ?? -1; let _=mark(4); v }
+assert positional(true)==Ok(7)
+print $trace
+trace=0
+assert positional(false) is Err(Local.Bad)
+print $trace
+trace=0
+assert direct(true)==Ok(7)
+print $trace
+trace=0
+assert direct(false) is Err(Local.Bad)
+print $trace
+trace=0
+assert opt(true)?.get(key:textArg(2))==Ok(7)
+let _=mark(4)
+print $trace
+trace=0
+assert opt(false)?.get(key:textArg(2))==null
+let _=mark(4)
+print $trace
+"""},
   ]
   for row in cases {
     let output = test.expect(ctx, prefix + row.body, status: 0)?
@@ -568,4 +679,81 @@ proc options() -> Options { {from: "x", with: "y"} }
 let observed = receiver()?.replace(...options())
 """, status: 2)?
   assert "check.named-spread" in output.stderr
+}
+
+
+test test_guarded_aggregate_read_named_spread_requires_checked_signature { |ctx|
+  let list = test.expect(ctx, r"""
+proc receiver() -> Result[List[Str]] { Ok(["x"]) }
+let observed = receiver()?.join(...{separator: ","})
+""", status: 2)?
+  assert "check.named-spread" in list.stderr
+  let map = test.expect(ctx, r"""
+proc receiver() -> Result[Map[Str,Int]] { {x:1} }
+let observed = receiver()?.get(...{key: "x"})
+""", status: 2)?
+  assert "check.named-spread" in map.stderr
+}
+
+test test_guarded_result_receiver_of_every_kind_precedes_named_arguments { |ctx|
+  let root = test.temp_dir(ctx, name: "guarded-receiver-kinds")?
+  fp"{root}/plug.xsh".write("""##! Plugin.
+## Unary callable.
+export type Run = pure(value: Int) -> Int
+## Returns its argument.
+export pure keep(value: Int) -> Int { value }
+## Holds a callable value.
+export let hold: Run = keep
+""")
+  let template = r"""use plug
+type Row = {name: Str}
+type Run = pure(value: Int) -> Int
+type Pair = pure(value: Int, extra: Int) -> Int
+type Actions = {run: Run, pair: Pair}
+type Plugin = module { export pure keep(value: Int) -> Int }
+type Valued = module { export let hold: Run }
+error Local = Bad(message: Str)
+var trace = ""
+pure twice(value: Int) -> Int { value * 2 }
+pure both(value: Int, extra: Int) -> Int { value + extra }
+proc arg() -> ARGUMENT { trace = trace + "a"; VALUE }
+proc source(ok: Bool) -> Result[PAYLOAD] {
+  trace = trace + "r"
+  if !ok { return Err(Local.Bad("base failed")) }
+  PRESENT
+}
+proc selected(ok: Bool) -> Result[Str] { let _ = source(ok)?.CALL; "done" }
+let _ = selected(true)
+print $trace
+trace = ""
+assert selected(false) is Err(Local.Bad)
+print $trace
+"""
+  let cases = [
+    {name: "list-join", payload: "List[Str]", present: "[\"x\", \"y\"]", call: "join(separator: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "list-push", payload: "List[Str]", present: "[\"x\", \"y\"]", call: "push(item: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "nonempty", payload: "NonEmpty[Str]", present: "let some: NonEmpty[Str] = [\"x\"]\n  some", call: "push(item: arg())", argument: "Str", value: "\"-\"", trace: "ra"},
+    {name: "map-get", payload: "Map[Str, Int]", present: "{[\"k\"]: 1}", call: "get(key: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "map-remove", payload: "Map[Str, Int]", present: "{[\"k\"]: 1}", call: "remove(key: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "set-add", payload: "Set[Str]", present: "[\"x\"].to_set()", call: "add(item: arg())", argument: "Str", value: "\"k\"", trace: "ra"},
+    {name: "record-get", payload: "Row", present: "{name: \"x\"}", call: "get(field: arg())", argument: "Str", value: "\"name\"", trace: "ra"},
+    {name: "record-callable", payload: "Actions", present: "{run: twice, pair: both}", call: "run(value: arg())", argument: "Int", value: "4", trace: "ra"},
+    {name: "callable-field-typed", payload: "Actions", present: "{run: twice, pair: both}", call: "pair(value: arg(), extra: 1)", argument: "Int", value: "4", trace: "ra"},
+    {name: "fs-root", payload: "FsRoot", present: "fs.tempdir()?", call: "exists(path: arg())", argument: "RelPath", value: "p\"data\"", trace: "ra"},
+    {name: "fs-tree", payload: "FsTree", present: "fs.scan(p\"ROOT\")?", call: "children(id: 0, by: arg())", argument: "Str", value: "\"name\"", trace: "ra"},
+    {name: "sqlite", payload: "SqliteDb", present: "sqlite.open(p\"ROOT/rows.db\")?", call: "query(sql: arg())", argument: "Str", value: "\"select 1\"", trace: "ra"},
+    {name: "udp", payload: "UdpSocket", present: "net.udp_bind(\"127.0.0.1\", 0)?", call: "recv_from(timeout: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "tcp-listener", payload: "TcpListener", present: "net.listen(\"127.0.0.1\", 0)?", call: "accept(timeout: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "tcp", payload: "TcpConnection", present: "Err(Local.Bad(\"not reachable here\"))", call: "recv(max_bytes: arg())", argument: "Int", value: "1", trace: "r"},
+    {name: "http", payload: "HttpStream", present: "Err(Local.Bad(\"not reachable here\"))", call: "read(max_bytes: arg())", argument: "Int", value: "1", trace: "r"},
+    {name: "process", payload: "ProcessHandle", present: "spawn run \"sleep\" \"5\"", call: "cancel(kill_after: arg())", argument: "Duration", value: "1ms", trace: "ra"},
+    {name: "status", payload: "Status", present: "run.status \"true\"", call: "exited_with(code: arg())", argument: "Int", value: "0", trace: "ra"},
+    {name: "module", payload: "Plugin", present: "plug", call: "keep(value: arg())", argument: "Int", value: "4", trace: "ra"},
+    {name: "module-value", payload: "Valued", present: "plug", call: "hold(value: arg())", argument: "Int", value: "4", trace: "ra"},
+  ]
+  for {name, payload, present, call, argument, value, trace} in cases {
+    let source = template.replace(from: "PAYLOAD", with: payload).replace(from: "PRESENT", with: present).replace(from: "CALL", with: call).replace(from: "ARGUMENT", with: argument).replace(from: "VALUE", with: value).replace(from: "ROOT", with: f"{root}")
+    let output = test.expect(ctx, source, status: 0, env: {XSH_MODULE_PATH: root, XSH_PREPARED_CACHE: "off"})?
+    assert output.stdout == f"{trace}\nr\n", f"{name}: {output.stdout}"
+  }
 }

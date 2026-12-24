@@ -781,12 +781,12 @@ test test_uu_rm_rm_recursive_very_deep_hierarchy { |ctx|
   unix.close_fd(fd)
   let r = uu.invoke(s, "rm", ["-rf", "deep"], timeout: 240s)?
   uu.succeeds(r)
+  uu.no_output(r)
+  assert ! dir_exists(s, "deep")?
   if depth < 32768 {
     eprint f"fixture reached {depth} levels of directory nesting"
     test.skip("filesystem nesting limit prevents the deep-directory fixture")
   }
-  uu.no_output(r)
-  assert ! dir_exists(s, "deep")?
 }
 
 # origin: uutils test_rm::test_silently_accepts_presume_input_tty2

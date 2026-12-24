@@ -2807,6 +2807,7 @@ fn external_invocation(
         timeout: None,
         cpu_max: None,
         child_umask: None,
+        address_space: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,

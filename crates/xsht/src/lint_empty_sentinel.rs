@@ -207,15 +207,7 @@ mod tests {
         let parsed = Parser::parse_source_arena_only(SourceId::new(0), source);
         assert!(parsed.diagnostics.is_empty(), "{:?}", parsed.diagnostics);
         let checked = Checker::check_arena(&parsed.arena, source);
-        // Grouping an operand is a layout the findings must not depend on.
-        assert!(
-            checked
-                .diagnostics
-                .iter()
-                .all(|diagnostic| diagnostic.code == Some(DiagnosticCode::CheckRedundantParens)),
-            "{:?}",
-            checked.diagnostics
-        );
+        assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
         Linter::lint(
             &parsed.arena,
             source,

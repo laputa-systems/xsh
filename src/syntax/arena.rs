@@ -1132,7 +1132,7 @@ pub struct ArenaProgram {
     pub root_nominal_namespace: Option<Name>,
     pub docs: ArenaDocComments,
     /// Each source parenthesized expression with the span of its parentheses,
-    /// innermost first. `grouping::grouping_diagnostics` judges them, and the
+    /// innermost first. `grouping::redundant_parens` judges them, and the
     /// linter reads where a statement's parenthesized value ends.
     pub paren_groups: Vec<(ExprId, Span)>,
     symbols: crate::symbol::SymbolOwner,

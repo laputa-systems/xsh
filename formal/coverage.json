@@ -2535,7 +2535,8 @@
         "FloatAsin",
         "FloatAcos",
         "FloatAtan",
-        "ModulePath"
+        "ModulePath",
+        "ProcessCapture"
       ]
     },
     "types.callable_contract": {
@@ -11897,6 +11898,96 @@
       "status": "fragment",
       "scope": "The statement judgment distinguishes discard, propagation, rejected values, script status, and the discardable success of a call.",
       "boundary": "The judgment takes a checked position and type class. The Lean-emitted corpus compares finite checker diagnostics and script outcomes against production."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.text_to_integer_is_parse",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A concrete Str to Int conversion selects the existing fallible parse_int operation.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.bounded_source_reads_base",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.bounded_source_reads_base",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A bounded integer source converts as its underlying integer type.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.integer_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Int to a bounded integer selects require rather than parsing.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.unsigned_to_bounded_uses_require",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A UInt to a bounded integer selects require.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_optional_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_optional_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Optional source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_result_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_result_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A Result source must be handled before any conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.no_dynamic_source",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.no_dynamic_source",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An Any source does not admit a concrete conversion.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.rejected_pair_does_not_require_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A rejected pair reports conversion rather than an additional propagation effect requirement.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.accepted_pair_requires_error_effect",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "An admitted conversion in a restricted procedure requires error.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
+    },
+    {
+      "id": "fragment.Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "module": "Xsh.Typing.Conversion",
+      "declaration": "Xsh.Typing.Conversion.capture_admits_accepted_pair",
+      "evidence_class": "SPEC_PROVED",
+      "status": "fragment",
+      "scope": "A lexical capture admits the conversion without the enclosing procedure error effect.",
+      "boundary": "Already checked concrete source and target types; not generalized conversion constraints, validation implementation or parser precedence."
     },
     {
       "id": "fragment.Xsh.Typing.ResultControl.capture_uses_payload",
