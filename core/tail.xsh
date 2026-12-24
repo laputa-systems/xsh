@@ -310,7 +310,7 @@ proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, 
 
       yield chunk
       offset += chunk.len()
-      break when source.mode == "device" and spec.bytes and ! spec.from_start and offset >= spec.value
+      break when source.kind == 2 and spec.bytes and ! spec.from_start and offset >= spec.value
     }
   }
 

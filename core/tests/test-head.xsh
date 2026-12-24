@@ -135,6 +135,16 @@ test test_head_headers_quote_names_and_follow_the_open_result { |ctx|
   assert result.stderr == "head: error reading 'dir': Is a directory\nhead: cannot open 'missing' for reading: No such file or directory\n", result.stderr
 }
 
+# An endless device is read as far as the count asks, past the 64 MiB that bounds
+# applets which hold their whole input.
+test test_head_byte_count_from_an_endless_device { |ctx|
+  let root = test.temp_dir(ctx, name: "head")?
+  let result = head_run(ctx, root, ["-c", "67108865", "/dev/zero"])?
+
+  assert result.status == 0, result.stderr
+  assert result.stdout.len() == 67108865
+}
+
 test test_head_zero_count_reads_nothing { |ctx|
   let root = test.temp_dir(ctx, name: "head")?
   fp"{root}/dir".mkdir()
