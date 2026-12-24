@@ -243,6 +243,13 @@ proc main(...argv: List[Bytes]) {
   let width = if requested_width >= 0 { requested_width } else if opts.goal != "" { goal_value + 10 } else { 75 }
   # Without -g the goal is LEEWAY (7) percent short of the width, computed as GNU does.
   let goal = if opts.goal == "" { width * 187 / 200 } else { goal_value }
+  # GNU -p treats leading ASCII spaces in its argument as a minimum
+  # indentation, not as literal bytes after the input line's indentation.
+  let prefix_lead = if opts.exact_prefix { 0 } else { indent(bytes.from_text(opts.prefix)) }
+  let prefix = opts.prefix.byte_slice(prefix_lead)
+  let prefix_bytes = bytes.from_text(prefix)
+  var prefix_core_end = prefix_bytes.len()
+  while prefix_core_end > 0 and prefix_bytes.byte_at(prefix_core_end - 1) == 32 { prefix_core_end -= 1 }
   var failed = false
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
   for name in paths {
@@ -250,29 +257,38 @@ proc main(...argv: List[Bytes]) {
     var lines = []
     var first = ""
     var later = ""
+    var paragraph_prefix_margin = 0
     for raw in text.records(data) {
       let line = text.expand(raw, {stops: [], interval: 8, relative: false})
       let margin = indent(line)
-      let prefix_bytes = bytes.from_text(opts.prefix)
       let prefix_start = if opts.exact_prefix { 0 } else { margin }
-      let matches = opts.prefix == "" or line[prefix_start..prefix_start + prefix_bytes.len()] == prefix_bytes
+      let matches = margin >= prefix_lead and (prefix == "" or line[prefix_start..prefix_start + prefix_bytes.len()] == prefix_bytes)
       let skip_start = if opts.exact_skip { 0 } else { margin }
-      let skipped = if let prefix = opts.skip_prefix { let encoded = bytes.from_text(prefix); line[skip_start..skip_start + encoded.len()] == encoded } else { false }
+      let skipped = if let ignored_prefix = opts.skip_prefix { let encoded = bytes.from_text(ignored_prefix); line[skip_start..skip_start + encoded.len()] == encoded } else { false }
       var prefix_end = margin + prefix_bytes.len()
       while prefix_end < line.len() and line.byte_at(prefix_end) == 32 { prefix_end += 1 }
-      let current = text.padding(margin) + opts.prefix + text.padding(prefix_end - margin - prefix_bytes.len())
-      let blank = words_of(line).is_empty()
-      let boundary = blank or skipped or ! matches or opts.split or (opts.tagged and lines.len() == 1 and current == first) or (! lines.is_empty() and current != later and ! ((opts.crown or opts.tagged) and lines.len() == 1))
+      let current = text.padding(margin) + prefix + text.padding(prefix_end - margin - prefix_bytes.len())
+      # A line blank after the prefix is a paragraph separator, not a wordless
+      # paragraph whose prefix disappears. The exact-prefix extension is unchanged.
+      let prefixed_blank = ! opts.exact_prefix and ! skipped and matches and prefix_end == line.len()
+      let blank = words_of(line).is_empty() or prefixed_blank
+      let prefix_shift = ! opts.exact_prefix and ! prefix_bytes.is_empty() and ! lines.is_empty() and margin != paragraph_prefix_margin
+      let boundary = blank or skipped or ! matches or prefix_shift or opts.split or (opts.tagged and lines.len() == 1 and current == first) or (! lines.is_empty() and current != later and ! ((opts.crown or opts.tagged) and lines.len() == 1))
       if boundary and ! lines.is_empty() {
         paragraph(lines, width, goal, opts.quick, first, later, opts.uniform); lines = []
       }
       if blank or skipped or ! matches {
-        # Trim horizontal indentation from unprefixed paragraph separators.
-        let content = if opts.prefix == "" and ! skipped and margin == line.len() { b"" } else { raw }
+        let content = if ! opts.exact_prefix and ! skipped and margin == line.len() {
+          # GNU retains only the minimum prefix indentation on an over-indented
+          # blank line when the prefix consists entirely of spaces.
+          if prefix_bytes.is_empty() and margin > prefix_lead { bytes.from_text(text.padding(prefix_lead)) } else { b"" }
+        } else if prefixed_blank {
+          bytes.concat([bytes.from_text(text.padding(margin)), prefix_bytes[..prefix_core_end]])
+        } else if opts.prefix == "" and ! skipped and margin == line.len() { b"" } else { raw }
         gnu.write_bytes(bytes.concat([content, b"\n"]))
         continue
       }
-      if lines.is_empty() { first = current; later = current } else if lines.len() == 1 and (opts.crown or opts.tagged) { later = current }
+      if lines.is_empty() { first = current; later = current; paragraph_prefix_margin = margin } else if lines.len() == 1 and (opts.crown or opts.tagged) { later = current }
       lines += [line[current.byte_len()..]]
     }
     paragraph(lines, width, goal, opts.quick, first, later, opts.uniform)
