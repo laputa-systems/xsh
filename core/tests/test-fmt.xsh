@@ -10,6 +10,39 @@ test test_fmt_prefix_leaves_other_lines { |ctx|
   assert output == "# one two\nplain\n"
 }
 
+test test_fmt_prefix_leading_spaces_set_minimum_indent { |ctx|
+  let script = fp"{ctx.core_dir}/fmt.xsh"
+  let input = test.temp_file(ctx, name: "prefixed", contents: b"// foo bar baz qux\n  // next words more\n    // other long words\n")?
+  let actual = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- -p "  //" -w 16 $input
+  assert actual.status.exited_with(0)
+  assert actual.stdout == "// foo bar baz qux\n  // next\n  // words more\n    // other\n    // long\n    // words\n"
+  assert actual.stderr == ""
+  let crown = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- -c -p "  //" -w 16 $input
+  assert crown.status.exited_with(0)
+  assert crown.stdout == actual.stdout
+  assert crown.stderr == ""
+
+  let spaced = test.temp_file(ctx, name: "space-prefix", contents: b"  foo bar baz qux\n one two three four words\n    other long words\n")?
+  let minimum = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- -p "  " -w 16 $spaced
+  assert minimum.status.exited_with(0)
+  assert minimum.stdout == "  foo bar\n  baz qux\n one two three four words\n    other\n    long words\n"
+  assert minimum.stderr == ""
+}
+
+test test_fmt_prefix_keeps_empty_comment_lines { |ctx|
+  let script = fp"{ctx.core_dir}/fmt.xsh"
+  let input = test.temp_file(ctx, name: "prefixed-blank", contents: b"  //\n  // foo bar baz\n   //\n")?
+  let actual = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- -p "  //" -w 16 $input
+  assert actual.status.exited_with(0)
+  assert actual.stdout == "  //\n  // foo bar baz\n   //\n"
+  assert actual.stderr == ""
+  let blank = test.temp_file(ctx, name: "space-prefix-blank", contents: b"\n \n  \n   \n")?
+  let empty = run.capture --text LC_ALL=C ${ctx.xsh_bin} $script -- -p "  " -w 16 $blank
+  assert empty.status.exited_with(0)
+  assert empty.stdout == "\n\n\n  \n"
+  assert empty.stderr == ""
+}
+
 test test_fmt_accepts_non_utf8_path_bytes { |ctx|
   let utf8_probe_dir = test.temp_dir(ctx, name: "utf8-probe")?
   let utf8_probe = bytes.concat([utf8_probe_dir.bytes(), b"/probe-\xff"]) as Path
