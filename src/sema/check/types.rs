@@ -508,7 +508,9 @@ impl Checker {
         })? {
             self.type_constraints.constrain_context(expected, actual, span)
         } else if expected.contains_inference() {
-            self.type_constraints.constrain(expected, actual, span)
+            self.type_constraints.constrain(expected, actual, span)?;
+            self.record_unanchored_list_input_check(expected, actual, span);
+            Ok(())
         } else {
             self.type_constraints
                 .constrain_context(expected, actual, span)

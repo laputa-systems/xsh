@@ -150,11 +150,3 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-635 · P3 · Two empty-list forms pass the checker and fail in lowering
-
-- **Area:** Checker · lowering
-- **Where:** the list receiver in `src/sema/check/method.rs`; local record contributions in `src/sema/check/local_inference.rs`; `verify_registered_method` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `proc f() [io] { let out = [].extend([7]); print ${out.len()} }` ends with `compact.indexed-build` (ground method has no receiver contract), and so does the statement at the top level of a script. `[].push(7)`, a declared result type (`let out: List[Int] = [].extend([7])`) and the same statement in a script-level block work. `proc f() { var x = []; x += [{a: 1, b: null}]; x += [{a: 1, b: 2}]; let n = x.len() }` ends with `compact.indexed-build` (ground producer value disagrees with its checked contract); outside a function the checker refuses the null with `check.type-mismatch`, expected Int, found Null.
-- **Recommendation:** `checked_fresh_collection_method_receiver` derives the receiver of a call without a declared result only for `push`; derive it for `extend` in the same way. Give the second case the type mismatch that the script route reports.
-- **Fix with:** root-cause
-- **Effort:** S

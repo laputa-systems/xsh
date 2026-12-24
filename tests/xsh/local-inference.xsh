@@ -1988,3 +1988,38 @@ test script_list_inference_leaves_exports_records_and_factories_as_they_are { |c
     assert "compact.indexed-build" not in output.stderr, output.stderr
   }
 }
+
+test extend_supplies_the_item_type_of_an_empty_list_literal { |ctx|
+  for source in [
+    "proc total() { let out = [].extend([7]); assert out.len() == 1 }\ntotal()\n",
+    "let out = [].extend([7])\nassert out.len() == 1\n",
+    "let out = [].push(7)\nassert out.len() == 1\n",
+  ] {
+    let output = test.expect(ctx, source, status: 0)?
+    assert output.stderr == "", output.stderr
+  }
+}
+
+test local_empty_list_refuses_null_and_plain_values_in_either_order { |ctx|
+  for case in [
+    {first: "{a: 1, b: null}", second: "{a: 1, b: 2}"},
+    {first: "{a: 1, b: 2}", second: "{a: 1, b: null}"},
+    {first: "null", second: "2"},
+    {first: "2", second: "null"},
+  ] {
+    let updates = "var x = []\nx += [" + case.first + "]\nx += [" + case.second + "]\nlet n = x.len()\n"
+    for source in [updates, "proc f() {\n" + updates + "}\nf()\n"] {
+      let output = test.expect(ctx, source, status: 2, stderr: ["check.type-mismatch", "Int", "Null"])?
+      assert "compact.indexed-build" not in output.stderr, output.stderr
+    }
+  }
+  let output = test.expect(ctx, r"""proc f(maybe: Int?) [io] {
+  var x = []
+  x += [null]
+  x += [maybe]
+  print ${x.len()}
+}
+f(2)
+""", status: 0)?
+  assert output.stdout == "2\n", output.stdout
+}

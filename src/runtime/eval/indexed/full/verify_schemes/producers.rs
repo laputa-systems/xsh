@@ -9425,13 +9425,13 @@ impl<'a> ProducerProof<'a> {
                 let empty_list = matches!(self.store.tags[receiver], FullTag::ExprList)
                     && matches!(decoder.expression_view(receiver)?, schema::ExprView::List(items) if items.len() == 0)
                     && self.declared_type(decoder, receiver)?.is_none();
-                let (receiver_kind, op, arity) = if empty_list {
-                    (crate::modules::MethodReceiver::List, super::super::RuntimeOp::ListPush, 1)
+                let (receiver_kind, ops, arity): (_, &[super::super::RuntimeOp], _) = if empty_list {
+                    (crate::modules::MethodReceiver::List, &[super::super::RuntimeOp::ListPush, super::super::RuntimeOp::ListExtend], 1)
                 } else {
-                    (crate::modules::MethodReceiver::Map, super::super::RuntimeOp::MapSet, 2)
+                    (crate::modules::MethodReceiver::Map, &[super::super::RuntimeOp::MapSet], 2)
                 };
                 let Some([method]) = crate::modules::api_spec().method_overloads(receiver_kind, name) else { return Ok(None) };
-                if method.sig.op != op || method.sig.params.len() != arity || args.len() != arity { return Ok(None); }
+                if !ops.contains(&method.sig.op) || method.sig.params.len() != arity || args.len() != arity { return Ok(None); }
                 if !empty_list {
                     let source = if decoder.is_empty_map_module_call(receiver)? { Some(receiver) } else { self.contextual_empty_map_source(decoder, receiver)? };
                     if source.is_none() { return Ok(None); }
