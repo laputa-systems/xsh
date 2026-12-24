@@ -209,7 +209,7 @@ test test_cut_delimited_fields_keep_undecodable_bytes { |ctx|
       {args: ["-d,", "-f2"], expected: b"a\xff\n\xff\n\n\n\n"},
       {args: ["-d,", "-f1,3-"], expected: b",,b\xfe,\n\xff\nx,,y\n\n\n"},
       {args: ["-s", "-d,", "-f2"], expected: b"a\xff\n\n\n"},
-      {args: ["-d,", "-F2,3"], expected: b"a\xff b\xfe\n\xff\ny\n\n\n"},
+      {args: ["-d,", "-F2,3"], expected: b"a\xff \n\xff\n \n\n\n"},
       {args: ["-d,", "-F1"], expected: b"\n\xff\nx\n\n\n"},
       {args: ["-z", "-d,", "-f2"], expected: b"a\xff\0"},
     ] {
@@ -233,4 +233,15 @@ test test_cut_merged_fields_keep_outer_empty_fields { |ctx|
   let unicode = test.temp_file(ctx, name: "unicode-outer-fields", contents: bytes.from_text("\u{2003}one\u{2003}two\u{3000}three\u{2003}\n"))?
   let utf8 = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F1,3 -O : $unicode
   assert utf8 == b":two\n"
+}
+
+test test_cut_merged_mode_preserves_explicit_empty_fields { |ctx|
+  let input = test.temp_file(ctx, name: "explicit-fields", contents: b",,foo,,bar,,,baz,,\n")?
+  let selected = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2 -d, $input
+  assert selected == b"\n"
+  let all = run.bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F1- -d, $input
+  assert all == b"  foo  bar   baz  \n"
+  let unicode = test.temp_file(ctx, name: "unicode-fields", contents: bytes.from_text("🗿a🗿🗿b🗿\nx🗿🗿y\n"))?
+  let selected_utf8 = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/cut.xsh" -- -F2,3 -d "🗿" $unicode
+  assert selected_utf8 == b"a \n y\n"
 }
