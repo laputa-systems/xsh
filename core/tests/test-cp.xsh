@@ -1030,3 +1030,62 @@ test test_cp_preserves_symlink_timestamp_before_followed_lookup { |ctx|
   assert meta.atime_ns == 1400000000123456789
   assert meta.mtime_ns == 1500000000987654321
 }
+
+test test_cp_parents_preserves_readable_parent_xattr { |ctx|
+  let root = test.temp_dir(ctx, name: "cp-parents-xattr")?
+  let source = fp"{root}/src"
+  let dest = fp"{root}/dst"
+  source.mkdir()
+  dest.mkdir()
+  fp"{source}/file".write("contents")
+  fs.xattr_set(source, "user.cp_parent", b"value")
+  let out = fp"{root}/out"
+  let err = fp"{root}/err"
+  let argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"--preserve=xattr", p"src/file", p"dst"]
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(plan)?.exited_with(0), err.read_text()?
+  assert out.read_bytes()? == b"" and err.read_bytes()? == b""
+  assert fp"{dest}/src/file".read_text()? == "contents"
+  assert fs.xattr_get(fp"{dest}/src", "user.cp_parent")? == b"value"
+}
+
+test test_cp_parents_reports_required_parent_xattr_failure { |ctx|
+  let root = test.temp_dir(ctx, name: "cp-parents-xattr-error")?
+  let source = fp"{root}/src"
+  let dest = fp"{root}/dst"
+  source.mkdir()
+  dest.mkdir()
+  fp"{source}/file".write("contents")
+  fs.xattr_set(source, "user.cp_parent", b"value")
+  source.chmod(0o111)
+  defer source.chmod(0o700)
+  # Only exercise this failure on a host that actually refuses the xattr read
+  # while allowing the child file to be copied. No identity change is needed.
+  match fs.xattr_get(source, "user.cp_parent") {
+    Ok(_) => { test.skip("the filesystem permits reading extended attributes of a search-only directory"); return }
+    Err(failure) => { assert failure.errno == 13, failure.message }
+  }
+  assert fp"{source}/file".read_text()? == "contents"
+  let out = fp"{root}/out"
+  let err = fp"{root}/err"
+  let argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"--preserve=xattr", p"src/file", p"dst"]
+  let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", out, err)
+  let status = process.run(plan)?
+  let copied = fp"{dest}/src"
+  defer copied.chmod(0o700)
+  assert status.exited_with(1), err.read_text()?
+  assert out.read_bytes()? == b""
+  assert err.read_text()? == "cp: setting attributes for 'dst/src': Permission denied\n"
+  assert fp"{copied}/file".read_text()? == "contents"
+
+  # Without required attributes the same readable child may be copied.
+  let plain = fp"{root}/plain"
+  plain.mkdir()
+  let plain_argv = [ctx.xsh_bin, fp"{ctx.core_dir}/cp.xsh", p"--", p"--parents", p"src/file", p"plain"]
+  let plain_plan = process.command_argv(ctx.xsh_bin, plain_argv, root, {LC_ALL: "C"}, b"", out, err)
+  assert process.run(plain_plan)?.exited_with(0), err.read_text()?
+  let plain_parent = fp"{plain}/src"
+  defer plain_parent.chmod(0o700)
+  assert out.read_bytes()? == b"" and err.read_bytes()? == b""
+  assert fp"{plain_parent}/file".read_text()? == "contents"
+}
