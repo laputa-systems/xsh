@@ -136,3 +136,16 @@ test test_unexpand_c_locale_preserves_binary_column_controls { |ctx|
   assert output.status.exited_with(0)
   assert output.stdout == b"\0\xff\x08       X\n\x1b\tY\n"
 }
+
+test test_unexpand_counts_nonprinting_controls_without_losing_columns { |ctx|
+  let input = test.temp_file(ctx, name: "control-columns", contents: b"a\x1b  X\na\x7f  Y\na\xc2\x85  Z\na\0   K\na\x1b   Q\n")?
+  let utf8 = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a -t4 $input
+  assert utf8.status.exited_with(0) and utf8.stderr == b""
+  assert utf8.stdout == b"a\x1b\tX\na\x7f\tY\na\xc2\x85\tZ\na\0\tK\na\x1b\t Q\n"
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- -a -t4 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"a\x1b\tX\na\x7f\tY\na\xc2\x85\t Z\na\0\tK\na\x1b\t Q\n"
+  let initial = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/unexpand.xsh" -- --first-only -t4 $input
+  assert initial.status.exited_with(0) and initial.stderr == b""
+  assert initial.stdout == input.read_bytes()?
+}
