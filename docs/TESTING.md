@@ -1344,10 +1344,9 @@ root extraction applies non-zero uid and gid and creates character and block
 devices and FIFOs with their archived modes, including set-id bits; the device
 numbers, kinds, ownership and modes match GNU tar and bsdtar. Unprivileged
 extraction ignores ownership by default and reports refused ownership changes.
-CPIO hard-link sets are unsupported. TAR members with the GNU
-sparse type flag or `GNU.sparse.*` pax keys list as unsupported entries and
-extraction refuses them; XSH never extracts a sparse member as its compacted
-bytes.
+CPIO hard-link sets are unsupported. Old GNU and pax 1.0 sparse TAR members
+extract with their holes expanded; other `GNU.sparse.*` pax versions are
+refused, and XSH never extracts a sparse member as its compacted bytes.
 
 For the root reference fixture, create an empty writable directory and run
 `dev/reference/archive-root.sh DIRECTORY`. Run the `rooted` Rust tests as root
