@@ -1684,7 +1684,7 @@ fn prepare_dynamic_module(
             }
             Ok((checked, contracts))
         };
-        let units = units::Units::new(program, &module_sources, module_roots, &owner, byte_script_arguments, cache);
+        let units = units::Units::new(program, &shared_sources, module_roots, &owner, byte_script_arguments, cache);
         let mut hit_lower_samples = None;
         let hit = image.and_then(|bytes| {
             let started = profile.is_some().then(super::profile::SiteStart::now);
@@ -11000,6 +11000,67 @@ export let tuned = tune
             assert_same_interface("warm", &warm, &cold);
             let output = run_host(&first, &roots, LINK_HOST, &root.path().join("cache"));
             assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn a_unit_reads_no_module_below_its_linked_imports() {
+        on_large_stack(|| {
+            const LENGTH: usize = 24;
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for link in 0..LENGTH {
+                let (import, body) = if link + 1 == LENGTH { (String::new(), "x".to_owned()) } else { (format!("use chain{}\n", link + 1), format!("chain{}.step(x) + 1", link + 1)) };
+                std::fs::write(directory.join(format!("chain{link}.xsh")), format!("##! Link.\n{import}\n## Step.\nexport pure step(x: Int) -> Int {{ {body} }}\n")).unwrap();
+            }
+            let plugin = directory.join("plugin.xsh");
+            std::fs::write(&plugin, "##! Plugin.\nuse chain0\n\n## Value.\nexport pure value(x: Int) -> Int { chain0.step(x) }\n").unwrap();
+            let roots: Arc<[PathBuf]> = Arc::from(vec![directory.clone()]);
+            let cache = root.path().join("cache");
+            let (verified, visited) = (units_verified(), units::MODULES_VISITED.with(std::cell::Cell::get));
+            for (load, units) in [("cold", LENGTH), ("warm", 2 * LENGTH)] {
+                let prepared = prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone()));
+                forget_workspace(&roots);
+                assert!(prepared.module_program.has_links());
+                assert_eq!(units_verified() - verified, units, "{load}: one unit for each link of the chain");
+                assert_eq!(stored_units(&cache).len(), LENGTH, "{load}: every unit is stored");
+            }
+            let visited = units::MODULES_VISITED.with(std::cell::Cell::get) - visited;
+            assert!(visited <= 2 * LENGTH, "{LENGTH} units visited {visited} modules");
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, format!("{}\n", 5 + LENGTH - 1).as_bytes()), "{:?} {:?}", output.diagnostics, output.traceback);
+        });
+    }
+
+    #[test]
+    fn a_unit_links_an_import_whose_contract_names_a_schema_declared_below_it() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            std::fs::create_dir_all(&directory).unwrap();
+            for (name, text) in [
+                ("deep", "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 4}\n"),
+                ("middle", "##! Middle.\nuse deep\n\n## Make.\nexport pure make(name: Str) -> deep.Opts { deep.Opts(name:) }\n\n## Jobs.\nexport pure jobs(opts: deep.Opts) -> Int { opts.jobs }\n"),
+                ("top", "##! Top.\nuse middle\n\n## Jobs.\nexport pure jobs(x: Int) -> Int { middle.jobs(middle.make(\"a\")) + x }\n"),
+                ("plugin", "##! Plugin.\nuse top\n\n## Value.\nexport pure value(x: Int) -> Int { top.jobs(x) }\n"),
+            ] {
+                std::fs::write(directory.join(format!("{name}.xsh")), text).unwrap();
+            }
+            let (plugin, roots) = (directory.join("plugin.xsh"), Arc::from(vec![directory.clone()]));
+            let cache = root.path().join("cache");
+            let verified = units_verified();
+            for (load, units) in [("cold", 2), ("warm", 4)] {
+                assert!(prepare(&plugin, &roots, &crate::prepared_cache::PreparedCache::in_directory(cache.clone())).module_program.has_links());
+                forget_workspace(&roots);
+                assert_eq!(units_verified() - verified, units, "{load}: `top` and `middle` are units");
+                assert_eq!(stored_units(&cache).len(), 2, "{load}: both units are stored");
+            }
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"9\n".as_slice()), "{:?} {:?}", output.diagnostics, output.traceback);
+            std::fs::write(directory.join("deep.xsh"), "##! Deep.\n\n## Options.\nexport type Opts = {name: Str, jobs: Int = 6}\n").unwrap();
+            let output = run_host(&plugin, &roots, LINK_HOST, &cache);
+            assert_eq!((output.status, output.stdout.as_slice()), (0, b"11\n".as_slice()), "an edit below the linked import is read: {:?} {:?}", output.diagnostics, output.traceback);
         });
     }
 

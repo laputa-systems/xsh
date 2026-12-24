@@ -31,7 +31,7 @@ const ENTRY_LIMIT_BYTES: u64 = 64 << 20;
 const DIRECTORY_LIMIT_BYTES: u64 = 512 << 20;
 const MODULE_TAG: &str = "module";
 const UNIT_TAG: &str = "unit";
-const UNIT_KEY_DOMAIN: &[u8] = b"xsh prepared unit v1\0";
+const UNIT_KEY_DOMAIN: &[u8] = b"xsh prepared unit v2\0";
 const ENTRY_SUFFIX: &str = ".xshprep";
 const EXECUTABLE_SUFFIX: &str = ".xshexe";
 const TEMPORARY_SUFFIX: &str = ".tmp";
@@ -124,13 +124,12 @@ impl PreparedCache {
 
     /// The entry of one module's unit, whose `key` already binds the unit's
     /// sources, their resolution and the program state its lowering read.
-    pub(crate) fn unit_entry(&self, key: &[u8; 32], digests: SourceDigests) -> PreparedCacheEntry<'_> {
+    pub(crate) fn unit_entry(&self, key: &[u8; 32]) -> PreparedCacheEntry<'_> {
         let mut hasher = blake3::Hasher::new();
         hasher.update(UNIT_KEY_DOMAIN);
         hash_bytes(&mut hasher, &self.identity);
         hasher.update(key);
-        hash_sources(&mut hasher, &digests);
-        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests }
+        PreparedCacheEntry { cache: self, key: *hasher.finalize().as_bytes(), digests: SourceDigests::new() }
     }
 
     fn locator(

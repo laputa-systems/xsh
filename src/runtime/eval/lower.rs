@@ -742,7 +742,70 @@ pub(in crate::runtime::eval) struct CompactRootScope<'a> {
     /// the contract each unit verified.
     links: Rc<FxHashMap<QualifiedName, super::indexed::full::LinkContract>>,
     linked_modules: Rc<FxHashSet<String>>,
-    unit: bool,
+    unit: Option<UnitScope>,
+}
+
+/// What a unit's scope adds to its modules.
+#[derive(Clone)]
+struct UnitScope {
+    /// The schemas the unit's exports name, whichever module declares them.
+    exported_schemas: Rc<FxHashSet<crate::syntax::arena::TypeDefId>>,
+    index: Rc<DeclarationIndex>,
+}
+
+/// The facts of one checked workspace a scope is lowered from, by source or
+/// namespace, so that lowering each of its units reads only its own.
+pub(in crate::runtime::eval) struct DeclarationIndex {
+    /// Where the operations that need producer proofs start, ascending.
+    proof_operations: FxHashMap<SourceId, Vec<usize>>,
+    /// Where the calls of module functions start, ascending.
+    module_calls: FxHashMap<SourceId, Vec<(usize, QualifiedName)>>,
+    global_bindings: FxHashMap<Option<Name>, Vec<BindingId>>,
+}
+
+impl DeclarationIndex {
+    pub(in crate::runtime::eval) fn new(program: &ArenaProgram, declarations: &CompactDeclOutput) -> Self {
+        let mut index = Self { proof_operations: FxHashMap::default(), module_calls: FxHashMap::default(), global_bindings: FxHashMap::default() };
+        for operation in proof_operations(program, declarations) {
+            index.proof_operations.entry(operation.source_id).or_default().push(operation.start());
+        }
+        for starts in index.proof_operations.values_mut() {
+            starts.sort_unstable();
+            starts.dedup();
+        }
+        for (&call, target) in &declarations.bodies.selected_function_calls {
+            let Some(namespace) = target.namespace else { continue };
+            let span = program.arena.expr_span(call);
+            index.module_calls.entry(span.source_id).or_default().push((span.start(), QualifiedName::new(namespace, target.name)));
+        }
+        for calls in index.module_calls.values_mut() { calls.sort_unstable_by_key(|(start, _)| *start); }
+        for (&id, declaration) in &declarations.bodies.resolved_bindings.declarations {
+            if id != BindingId::args() && declaration.global { index.global_bindings.entry(declaration.namespace).or_default().push(id); }
+        }
+        index
+    }
+
+    /// Whether `statement` holds an operation that needs producer proofs or a call into `scope`'s links.
+    fn needs_proofs(&self, scope: &CompactRootScope<'_>, statement: Span) -> bool {
+        let operations = self.proof_operations.get(&statement.source_id).map_or(&[][..], Vec::as_slice);
+        if operations.get(operations.partition_point(|start| *start < statement.start())).is_some_and(|start| *start < statement.end()) { return true; }
+        let calls = self.module_calls.get(&statement.source_id).map_or(&[][..], Vec::as_slice);
+        calls[calls.partition_point(|(start, _)| *start < statement.start())..].iter()
+            .take_while(|(start, _)| *start < statement.end())
+            .any(|(_, function)| scope.link(*function).is_some())
+    }
+}
+
+fn proof_operations<'a>(program: &'a ArenaProgram, declarations: &'a CompactDeclOutput) -> impl Iterator<Item = Span> + 'a {
+    super::ProducerDemand::checked_result_constructors(program, declarations)
+        .chain(super::ProducerDemand::native_producer_calls(program, declarations))
+        .chain(super::ProducerDemand::erased_callable_calls(program, declarations))
+        .chain(super::ProducerDemand::typed_callable_calls(program, declarations))
+        .chain(super::ProducerDemand::instantiated_calls(program, declarations))
+        .chain(super::ProducerDemand::condition_operations(program, declarations))
+        .chain(super::ProducerDemand::body_producer_operations(program, declarations))
+        .chain(super::ProducerDemand::environment_path_operations(program, declarations))
+        .chain(super::ProducerDemand::process_operations(program, declarations))
 }
 
 impl<'a> CompactRootScope<'a> {
@@ -754,7 +817,7 @@ impl<'a> CompactRootScope<'a> {
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
-            unit: false,
+            unit: None,
         }
     }
 
@@ -766,7 +829,7 @@ impl<'a> CompactRootScope<'a> {
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
-            unit: false,
+            unit: None,
         }
     }
 
@@ -815,51 +878,34 @@ impl<'a> CompactRootScope<'a> {
         calls
     }
 
-    /// The scope of one module's unit: every function of `root`, with the
-    /// module closure it imports. `None` when a linked import escapes.
-    pub(in crate::runtime::eval) fn unit(
-        program: &ArenaProgram, root: &'a ArenaUserModule, modules: Vec<&'a ArenaUserModule>,
-        links: FxHashMap<QualifiedName, super::indexed::full::LinkContract>, linked_modules: FxHashSet<String>,
-        bodies: &CompactBodyFacts, sources: &SourceMap,
-    ) -> Option<Self> {
-        let mut scope = Self {
-            root_statements: ArenaRange::default(),
-            modules,
-            unreachable_functions: Rc::default(),
-            test_only_functions: Rc::default(),
-            links: Rc::new(links),
-            linked_modules: Rc::new(linked_modules),
-            unit: true,
-        };
-        let (unreachable, escaped) = reachable_imports::unreachable_with_links(program, bodies, &scope, sources, Some(&root.key));
-        scope.unreachable_functions = Rc::new(unreachable);
-        (!escaped).then_some(scope)
-    }
-
-    /// The scope of a unit over the module closure `modules`, before it is
-    /// reached or linked.
-    pub(in crate::runtime::eval) fn unit_closure(modules: Vec<&'a ArenaUserModule>) -> Self {
+    /// The scope of a unit whose exports name `exported_schemas`, before it
+    /// is reached or linked. Reaching it decides its modules.
+    pub(in crate::runtime::eval) fn unit(exported_schemas: FxHashSet<crate::syntax::arena::TypeDefId>, index: Rc<DeclarationIndex>) -> Self {
         Self {
             root_statements: ArenaRange::default(),
-            modules,
+            modules: Vec::new(),
             unreachable_functions: Rc::default(),
             test_only_functions: Rc::default(),
             links: Rc::default(),
             linked_modules: Rc::default(),
-            unit: true,
+            unit: Some(UnitScope { exported_schemas: Rc::new(exported_schemas), index }),
         }
     }
 
     /// This scope reached with as many of `candidates`, by key, linked as
     /// can be: each that no statement it reaches names as a value once the
     /// others are linked. Its links are added once their units are obtained.
-    /// `unit_root` names the module a unit scope lowers whole.
+    /// `unit` names the module a unit scope lowers whole and gives the
+    /// scope's modules for the ones it links.
     pub(in crate::runtime::eval) fn reachable_linking(
-        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap, unit_root: Option<&str>,
+        mut self, program: &ArenaProgram, bodies: &CompactBodyFacts, sources: &SourceMap,
+        unit: Option<(&str, &dyn Fn(&FxHashSet<String>) -> Vec<&'a ArenaUserModule>)>,
         candidates: FxHashSet<String>,
     ) -> Self {
+        let unit_root = unit.map(|(root, _)| root);
         self.linked_modules = Rc::new(candidates);
         loop {
+            if let Some((_, modules)) = unit { self.modules = modules(&self.linked_modules); }
             let (unreachable, escaped) = reachable_imports::unreachable_and_escaped(program, bodies, &self, sources, unit_root);
             if escaped.is_empty() {
                 self.unreachable_functions = Rc::new(unreachable);
@@ -893,11 +939,12 @@ impl<'a> CompactRootScope<'a> {
         (!escaped).then_some(self)
     }
 
-    /// The schemas a unit may own: those its module closure declares. `None`
-    /// for a root scope, which owns every schema its declarations name.
+    /// The schemas a unit may own: those its modules declare and those its
+    /// exports name. `None` for a root scope, which owns every schema its
+    /// declarations name.
     pub(in crate::runtime::eval) fn unit_schemas(&self, program: &ArenaProgram) -> Option<FxHashSet<crate::syntax::arena::TypeDefId>> {
-        if !self.unit { return None; }
-        Some(self.modules.iter().flat_map(|module| program.module_statements(module)).filter_map(|statement| {
+        let unit = self.unit.as_ref()?;
+        Some(unit.exported_schemas.iter().copied().chain(self.modules.iter().flat_map(|module| program.module_statements(module)).filter_map(|statement| {
             let mut statement = program.arena.core_stmt_id(statement);
             if let ArenaStmtKind::Export(inner) = program.arena.stmt_kind(statement) {
                 statement = program.arena.core_stmt_id(inner);
@@ -906,14 +953,14 @@ impl<'a> CompactRootScope<'a> {
                 ArenaStmtKind::TypeDef(definition) => Some(definition),
                 _ => None,
             }
-        }).collect())
+        })).collect())
     }
 
     /// Whether functions reach `module` without its module binding: calls
     /// into a linked module lower to links, and a unit runs no module
     /// initialization that could write the binding.
     fn needs_no_module_binding(&self, module: Name) -> bool {
-        self.unit || self.linked_modules.contains(module.as_str().as_ref() as &str)
+        self.unit.is_some() || self.linked_modules.contains(module.as_str().as_ref() as &str)
     }
 
     pub(in crate::runtime::eval) fn link(&self, function: QualifiedName) -> Option<&super::indexed::full::LinkContract> {
@@ -1011,7 +1058,7 @@ pub(super) fn lower_compact_function_units_into(
     // cursor per module produces every function's prefix in a single pass. A
     // fresh scan per function would make preparation quadratic in a module's
     // size.
-    let global_bindings = global_bindings_by_namespace(declarations, index.defs.iter().map(|function| function.namespace));
+    let global_bindings = global_bindings_by_namespace(declarations, &scope, index.defs.iter().map(|function| function.namespace));
     // These probes lower one fixed root. An import owner is unchanged across
     // function units: the key already includes the requesting namespace.
     let pass_memo = Rc::new(RefCell::new(LoweringPassMemo::default()));
@@ -1161,9 +1208,17 @@ fn clear_function_scratch(scratch: &mut BuildScratch) {
 
 type GlobalBindingIndex<'a> = FxHashMap<Option<Name>, Vec<(&'a BindingId, &'a crate::sema::check::BindingDeclaration)>>;
 
-fn global_bindings_by_namespace<'a>(declarations: &'a CompactDeclOutput, namespaces: impl IntoIterator<Item = Option<Name>>) -> GlobalBindingIndex<'a> {
+fn global_bindings_by_namespace<'a>(declarations: &'a CompactDeclOutput, scope: &CompactRootScope<'_>, namespaces: impl IntoIterator<Item = Option<Name>>) -> GlobalBindingIndex<'a> {
+    let bindings = &declarations.bodies.resolved_bindings.declarations;
+    if let Some(unit) = &scope.unit {
+        let args = bindings.get_key_value(&BindingId::args());
+        return namespaces.into_iter().map(|namespace| {
+            let globals = unit.index.global_bindings.get(&namespace).into_iter().flatten().filter_map(|id| bindings.get_key_value(id));
+            (namespace, args.into_iter().chain(globals).collect())
+        }).collect();
+    }
     let mut global_bindings: GlobalBindingIndex<'a> = namespaces.into_iter().map(|namespace| (namespace, Vec::new())).collect();
-    for (id, declaration) in &declarations.bodies.resolved_bindings.declarations {
+    for (id, declaration) in bindings {
         if *id == BindingId::args() {
             for bindings in global_bindings.values_mut() { bindings.push((id, declaration)); }
         } else if declaration.global && let Some(bindings) = global_bindings.get_mut(&declaration.namespace) {
@@ -1185,7 +1240,7 @@ pub(super) fn lower_compact_top_level_program_with_probe(
 ) -> (ProgramBuild, CompactLowerConstructProbeOutput) {
     let scope = Rc::new(scope.clone());
     let namespaces = std::iter::once(None).chain(scope.modules.iter().map(|module| Some(module.name)));
-    let global_bindings = global_bindings_by_namespace(declarations, namespaces);
+    let global_bindings = global_bindings_by_namespace(declarations, &scope, namespaces);
     let mut probe = CompactLowerConstructProbe {
         program,
         scope: Rc::clone(&scope),
@@ -1799,6 +1854,10 @@ pub(super) fn compact_function_selection(
                     .is_none_or(|definition| scope.reaches_function(definition)))))
             .map(|statement| program.arena.stmt_span(statement))
             .collect::<Vec<_>>();
+        if let Some(unit) = &scope.unit {
+            let needed = reachable_statements.iter().any(|&statement| unit.index.needs_proofs(scope, statement));
+            return CompactFunctionSelection { keys, producer_demand: if needed { super::ProducerDemand::Needed } else { producer_demand } };
+        }
         reachable_statements.sort_unstable();
         let reaches_operation = |operation: Span| {
             let following = reachable_statements.partition_point(|statement| {
@@ -1809,15 +1868,7 @@ pub(super) fn compact_function_selection(
                 statement.source_id == operation.source_id && operation.start() < statement.end()
             })
         };
-        let mut proof_operations = super::ProducerDemand::checked_result_constructors(program, declarations)
-            .chain(super::ProducerDemand::native_producer_calls(program, declarations))
-            .chain(super::ProducerDemand::erased_callable_calls(program, declarations))
-            .chain(super::ProducerDemand::typed_callable_calls(program, declarations))
-            .chain(super::ProducerDemand::instantiated_calls(program, declarations))
-            .chain(super::ProducerDemand::condition_operations(program, declarations))
-            .chain(super::ProducerDemand::body_producer_operations(program, declarations))
-            .chain(super::ProducerDemand::environment_path_operations(program, declarations))
-            .chain(super::ProducerDemand::process_operations(program, declarations))
+        let mut proof_operations = proof_operations(program, declarations)
             .chain(declarations.bodies.selected_function_calls.iter().filter_map(|(&call, target)| {
                 scope.link(QualifiedName::new(target.namespace?, target.name)).map(|_| program.arena.expr_span(call))
             }));

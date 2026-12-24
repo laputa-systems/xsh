@@ -227,15 +227,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-387 · P3 · Unit preparation is quadratic in import depth
-
-- **Area:** Modules, performance
-- **Where:** `Units::unit` in `src/runtime/eval/lowered_run/units.rs` (closure, `SourceMap::subset`, `ModuleImageLayout::for_unit`, digests) and the reachability pass in `src/runtime/eval/lower/reachable_imports.rs`
-- **Problem:** Each unit build runs reachability, source subsetting, layout and digests over its whole import closure, so a chain of N stateless modules costs O(N^2) in the lower phase: with the cache off, N=200 0.07 s base against 0.10 s, N=400 0.31 s against 0.44 s, N=800 about 1.8 s against 2.2 s (lower phase 29 ms base against 495 ms at N=800; the check phase is equal). Measured by lane 89 in round three with the reviewer's `gen_chain.sh`. Phase timers in a debug build (cache off, chains of 200 and 800 modules) show every phase that walks the closure growing 12 to 19 times for 4 times the modules: `reachable_linking` 0.08 s to 1.35 s, `compact_function_selection` 0.08 s to 1.29 s, and layout, driver, closure, subset and unit schemas 0.04 s to 0.62 s together. `compact_function_selection`, which this ticket did not name, also scans the operation facts of the whole checked workspace for each unit, so sharing reachability alone leaves the cost quadratic; the fix has to narrow the unit's scope, and with it the image layout and source identity a stored unit is checked against, which is more than Effort M.
-- **Recommendation:** Share per-module reachability across one preparation, and scope a unit to its root module, the imports it copies, and the declarations its linked imports export, so a unit's cost does not grow with the depth below its linked imports.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-388 · P3 · Some content of a decoded image is not compared with its source
 
 - **Area:** Modules, prepared cache, trust boundary

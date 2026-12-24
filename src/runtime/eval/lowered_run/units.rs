@@ -9,7 +9,11 @@
 //! Only stateless closures become units, so sharing the code shares no
 //! module instance: a closure without top-level `let` has nothing to
 //! initialize, and a program that never calls `utils.cache` keeps no memo
-//! keyed by its identity. A unit offers its ground exports whose contracts carry no
+//! keyed by its identity.
+//!
+//! Building a unit reads its module, the imports it copies and the modules it
+//! links, not what lies below a linked import, so a chain of imports costs
+//! its length. An image lists the modules its program names. A unit offers its ground exports whose contracts carry no
 //! callables, streams or resources; an importer that calls any other function
 //! of the module keeps its own copy of the module.
 //!
@@ -30,15 +34,15 @@
 //! comparison is not linked again by this process.
 
 use super::super::indexed::full::{FullBuilder, FullProgram, LinkContract, LinkRequirement, LinkedFunction, link_plain_contract, link_plain_types};
-use super::super::indexed::full::program_image::{ModuleImageLayout, decode_verified_module_image, encode_module_image};
-use super::super::lower::{CompactRootScope, StdlibLowerLinkage};
+use super::super::indexed::full::program_image::{ImageExtent, ModuleImageLayout, SourceDigests, decode_verified_module_image, encode_unit_image, unit_image_modules};
+use super::super::lower::{CompactRootScope, DeclarationIndex, StdlibLowerLinkage};
 use super::super::LoweredFunctionKey;
 use crate::prepared_cache::receipt::{self, Store, UnitLookup};
 use crate::sema::check::{CheckedCallableContract, CompactDeclOutput};
 use crate::sema::types::CallableKind;
 use crate::source::{SourceId, SourceMap};
 use crate::symbol::{Name, QualifiedName, SymbolOwner};
-use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule, ExprId};
+use crate::syntax::arena::{ArenaProgram, ArenaStmtKind, ArenaUserModule, ExprId, TypeDefId};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -123,6 +127,7 @@ fn unit_tables() -> &'static Mutex<FxHashMap<Arc<[PathBuf]>, UnitTable>> {
 #[cfg(test)]
 thread_local! {
     pub(super) static UNITS_VERIFIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(super) static MODULES_VISITED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     pub(super) static LINKS_REFUSED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -130,7 +135,7 @@ thread_local! {
 /// or built from the importer's checked declarations.
 pub(super) struct Units<'a> {
     program: &'a ArenaProgram,
-    sources: &'a SourceMap,
+    sources: &'a Arc<SourceMap>,
     roots: &'a Arc<[PathBuf]>,
     owner: &'a SymbolOwner,
     byte_script_arguments: bool,
@@ -142,17 +147,26 @@ pub(super) struct Units<'a> {
     text_digests: RefCell<FxHashMap<SourceId, Option<[u8; 32]>>>,
     keys: RefCell<FxHashMap<&'a str, Option<[u8; 32]>>>,
     calls: std::cell::OnceCell<CallsBySource>,
+    index: std::cell::OnceCell<std::rc::Rc<DeclarationIndex>>,
+    declaring_modules: std::cell::OnceCell<DeclaringModules<'a>>,
+}
+
+/// The module that owns each source and schema declaration.
+struct DeclaringModules<'a> {
+    sources: FxHashMap<SourceId, &'a ArenaUserModule>,
+    schemas: FxHashMap<TypeDefId, &'a ArenaUserModule>,
 }
 
 impl<'a> Units<'a> {
     pub(super) fn new(
-        program: &'a ArenaProgram, sources: &'a SourceMap, roots: &'a Arc<[PathBuf]>, owner: &'a SymbolOwner,
+        program: &'a ArenaProgram, sources: &'a Arc<SourceMap>, roots: &'a Arc<[PathBuf]>, owner: &'a SymbolOwner,
         byte_script_arguments: bool, cache: Option<&'a crate::prepared_cache::PreparedCache>,
     ) -> Self {
         let modules = program.modules.iter().filter(|module| !module.internal).map(|module| (module.key.as_str(), module)).collect();
         let schemas = super::SourceSchemas { source: program, constructors: std::cell::OnceCell::new(), wire_enums: std::cell::OnceCell::new(), verified: std::cell::RefCell::default() };
         Self { program, sources, roots, owner, byte_script_arguments, cache, modules, schemas, lookups: RefCell::default(),
-            module_imports: RefCell::default(), text_digests: RefCell::default(), keys: RefCell::default(), calls: std::cell::OnceCell::new() }
+            module_imports: RefCell::default(), text_digests: RefCell::default(), keys: RefCell::default(), calls: std::cell::OnceCell::new(),
+            index: std::cell::OnceCell::new(), declaring_modules: std::cell::OnceCell::new() }
     }
 
     /// Counts the units this preparation obtained, once it has succeeded.
@@ -189,6 +203,71 @@ impl<'a> Units<'a> {
         imports
     }
 
+    fn declaring_modules(&self) -> &DeclaringModules<'a> {
+        self.declaring_modules.get_or_init(|| {
+            let mut declaring = DeclaringModules { sources: FxHashMap::default(), schemas: FxHashMap::default() };
+            for &module in self.modules.values() {
+                declaring.sources.insert(module.source_id, module);
+                for definition in ModuleImageLayout::for_unit(self.program, &[module]).definitions() { declaring.schemas.insert(definition, module); }
+            }
+            declaring
+        })
+    }
+
+    /// The digests and layout of an image over `modules`.
+    fn image_closure(&self, modules: &[&'a ArenaUserModule]) -> Option<(SourceDigests, ModuleImageLayout)> {
+        let digests = modules.iter().map(|module| Some((module.key.clone(), self.text_digest(module.source_id)?))).collect::<Option<Vec<_>>>()?;
+        Some((digests, ModuleImageLayout::for_unit(self.program, modules)))
+    }
+
+    /// The modules a unit program of `root` names, `root` first and the rest
+    /// by key. `None` when one is outside the closure the unit's key covers.
+    fn named_modules(&self, root: &'a ArenaUserModule, extent: &ImageExtent) -> Option<Vec<&'a ArenaUserModule>> {
+        let declaring = self.declaring_modules();
+        let mut named = FxHashMap::default();
+        for module in extent.sources.iter().map(|source| declaring.sources.get(source))
+            .chain(extent.definitions.iter().map(|definition| declaring.schemas.get(definition)))
+        {
+            let module = *module?;
+            named.insert(module.key.as_str(), module);
+        }
+        named.remove(root.key.as_str());
+        let imports = self.imports_of(root);
+        if !named.values().all(|module| imports.iter().any(|import| std::ptr::eq(*import, *module))) {
+            let closure = self.closure(root, &FxHashSet::default()).into_iter().map(std::ptr::from_ref).collect::<FxHashSet<_>>();
+            if !named.values().all(|module| closure.contains(&std::ptr::from_ref(*module))) { return None; }
+        }
+        let mut modules = named.into_values().collect::<Vec<_>>();
+        modules.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        modules.insert(0, root);
+        Some(modules)
+    }
+
+    /// The stored program of `module`'s unit, over the modules its image names.
+    fn decode(&self, module: &'a ArenaUserModule, bytes: &[u8]) -> Option<FullProgram> {
+        let modules = unit_image_modules(bytes).ok()?.into_iter().map(|key| self.modules.get(key).copied()).collect::<Option<Vec<_>>>()?;
+        if !modules.first().is_some_and(|root| std::ptr::eq(*root, module)) { return None; }
+        let (digests, layout) = self.image_closure(&modules)?;
+        decode_verified_module_image(bytes, Arc::clone(self.sources), &digests, self.owner.clone(), &layout).ok()
+    }
+
+    /// The schemas the checked contracts of `module`'s functions name.
+    fn exported_schemas(&self, module: &ArenaUserModule, contracts: &CheckedContracts) -> FxHashSet<TypeDefId> {
+        let mut schemas = FxHashSet::default();
+        for statement in self.program.module_statements(module) {
+            let statement = self.program.arena.core_stmt_id(statement);
+            let ArenaStmtKind::Export(inner) = self.program.arena.stmt_kind(statement) else { continue };
+            let (definition, kind) = match self.program.arena.stmt_kind(self.program.arena.core_stmt_id(inner)) {
+                ArenaStmtKind::PureDef(definition) => (definition, CallableKind::Pure),
+                ArenaStmtKind::ProcDef(definition) => (definition, CallableKind::Proc),
+                _ => continue,
+            };
+            let Some(contract) = contracts.get(&(Some(module.name), self.program.arena.function_def(definition).name, kind)) else { continue };
+            schemas.extend(crate::sema::check::scheme_schema_definitions(contract.scheme()));
+        }
+        schemas
+    }
+
     fn module_imports(&self, module: &'a ArenaUserModule) -> Vec<&'a ArenaUserModule> {
         self.imports_of(module).to_vec()
     }
@@ -202,12 +281,17 @@ impl<'a> Units<'a> {
         self.imports(self.program.arena.stmt_ids(self.program.statements))
     }
 
-    fn closure(&self, root: &'a ArenaUserModule) -> Vec<&'a ArenaUserModule> {
+    /// `root` and every module it reaches through imports without passing
+    /// through a module of `linked`.
+    fn closure(&self, root: &'a ArenaUserModule, linked: &FxHashSet<String>) -> Vec<&'a ArenaUserModule> {
         let mut closure = vec![root];
         let mut seen = FxHashSet::from_iter([std::ptr::from_ref(root)]);
         let mut next = 0;
         while let Some(&module) = closure.get(next) {
             next += 1;
+            #[cfg(test)]
+            MODULES_VISITED.with(|count| count.set(count.get() + 1));
+            if linked.contains(&module.key) { continue; }
             for &import in self.imports_of(module).iter() {
                 if seen.insert(std::ptr::from_ref(import)) {
                     closure.push(import);
@@ -286,14 +370,9 @@ impl<'a> Units<'a> {
             if shared.is_some() { self.lookups.borrow_mut().push(UnitLookup::Shared); }
             return shared;
         }
-        let closure = self.closure(module);
-        let unit_sources = Arc::new(self.sources.subset(closure.iter().map(|module| module.source_id))?);
-        let layout = Arc::new(ModuleImageLayout::for_unit(self.program, module, closure.iter().copied(), &unit_sources)?);
-        let digests = layout.sources.iter().map(|&id| Some((unit_sources.get(id)?.name().to_owned(), self.text_digest(id)?)))
-            .collect::<Option<Vec<_>>>()?;
-        let entry = self.cache.map(|cache| cache.unit_entry(&key, digests.clone()));
+        let entry = self.cache.map(|cache| cache.unit_entry(&key));
         if let Some(bytes) = entry.as_ref().and_then(|entry| entry.read_unit_image().ok())
-            && let Ok(program) = decode_verified_module_image(&bytes, Arc::clone(&unit_sources), &digests, self.owner.clone(), &layout)
+            && let Some(program) = self.decode(module, &bytes)
             && let Some((unit, true)) = self.finish(key, module, program, Origin::Image, self.resolver(self.module_imports(module), checked))
         {
             self.lookups.borrow_mut().push(UnitLookup::Hit);
@@ -302,24 +381,24 @@ impl<'a> Units<'a> {
         }
         let checked = checked?;
         let declarations = checked.declarations;
-        let (linked, reached) = self.linked(module.source_id, self.module_imports(module), checked, None, |candidates| {
-            CompactRootScope::unit_closure(closure.clone()).reachable_linking(self.program, &declarations.bodies, self.sources, Some(&module.key), candidates)
-        });
-        let scope = |linked: &[(&ArenaUserModule, Arc<PreparedUnit>)]| {
-            let modules = linked.iter().map(|(import, _)| import.key.clone()).collect();
-            CompactRootScope::unit(self.program, module, closure.clone(), Self::links(linked), modules, &declarations.bodies, self.sources)
-        };
+        let unlinked = CompactRootScope::unit(
+            self.exported_schemas(module, checked.contracts),
+            std::rc::Rc::clone(self.index.get_or_init(|| std::rc::Rc::new(DeclarationIndex::new(self.program, declarations)))),
+        );
+        let reach = |candidates| unlinked.clone().reachable_linking(
+            self.program, &declarations.bodies, self.sources, Some((&module.key, &|linked: &FxHashSet<String>| self.closure(module, linked))), candidates,
+        );
+        let (mut linked, reached) = self.linked(module.source_id, self.module_imports(module), checked, None, reach);
         let build = |scope: CompactRootScope<'_>| {
-            let text = unit_sources.get(module.source_id)?.text();
+            let text = self.sources.get(module.source_id)?.text();
             FullBuilder::build_compact_with_scope(
-                self.program, declarations, text, Arc::clone(&unit_sources), module.source_id, false, StdlibLowerLinkage::External, &scope,
+                self.program, declarations, text, Arc::clone(self.sources), module.source_id, false, StdlibLowerLinkage::External, &scope,
             ).ok()
         };
-        let first = match reached {
-            Some(reached) => Some(reached.with_links(Self::links(&linked))),
-            None => scope(&linked),
-        };
-        let built = first.and_then(build).or_else(|| if linked.is_empty() { None } else { scope(&[]).and_then(build) });
+        let reached = reached.unwrap_or_else(|| reach(linked.iter().map(|(import, _)| import.key.clone()).collect()));
+        linked.retain(|(import, _)| reached.linked_modules().contains(&import.key));
+        let built = build(reached.with_links(Self::links(&linked)))
+            .or_else(|| if linked.is_empty() { None } else { build(reach(FxHashSet::default())) });
         let finished = built.and_then(|program| {
             self.finish(key, module, program, Origin::Built { contracts: checked.contracts }, |namespace| linked.iter().find(|(import, _)| import.name == namespace).map(|(_, unit)| Arc::clone(unit)))
         });
@@ -329,7 +408,7 @@ impl<'a> Units<'a> {
         };
         let store = match &entry {
             Some(_) if !held => Store::Declined,
-            Some(entry) => match encode_module_image(&unit.program, &digests, Arc::clone(&layout)) {
+            Some(entry) => match encode_unit_image(&unit.program, |extent| self.image_closure(&self.named_modules(module, extent)?)) {
                 Ok(bytes) if entry.store_unit_image(&bytes) => Store::Stored,
                 Ok(_) => Store::Failed,
                 Err(_) => Store::Declined,

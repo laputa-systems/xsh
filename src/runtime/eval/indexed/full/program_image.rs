@@ -279,6 +279,14 @@ pub(super) struct ImageWriter {
     symbols: SymbolCanon,
     sources: Option<Arc<SourceMap>>,
     module_layout: Option<Arc<ModuleImageLayout>>,
+    extent: Option<ImageExtent>,
+}
+
+/// The sources and schema declarations an encoded program names.
+#[derive(Default)]
+pub(crate) struct ImageExtent {
+    pub(crate) sources: rustc_hash::FxHashSet<SourceId>,
+    pub(crate) definitions: rustc_hash::FxHashSet<crate::syntax::arena::TypeDefId>,
 }
 
 impl ImageWriter {
@@ -709,6 +717,7 @@ impl ImageCodec for FunctionName {
 
 impl ImageCodec for SourceId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if let Some(extent) = &mut output.extent { extent.sources.insert(*self); }
         let word = match (&output.module_layout, &output.sources) {
             (Some(layout), _) => layout.sources.iter().position(|id| id == self)
                 .ok_or_else(|| ImageError::Unsupported("source outside the module closure".into()))?,
@@ -1941,6 +1950,7 @@ impl ImageCodec for schemes::FullSchemeSchemaDefinition {
 
 impl ImageCodec for crate::syntax::arena::TypeDefId {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
+        if let Some(extent) = &mut output.extent { extent.definitions.insert(*self); }
         let index = match &output.module_layout {
             Some(layout) => layout.definitions.iter().position(|id| id == self)
                 .ok_or_else(|| ImageError::Unsupported("schema outside the module closure".into()))?,
@@ -2230,8 +2240,10 @@ fn spelling_ordered(names: rustc_hash::FxHashSet<Name>) -> Vec<Name> {
     table
 }
 
-pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<Vec<Name>> {
-    let mut collector = ImageWriter { symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), ..ImageWriter::default() };
+pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut ImageWriter) -> ImageResult<()>) -> ImageResult<(Vec<Name>, ImageExtent)> {
+    let mut collector = ImageWriter {
+        symbols: SymbolCanon::Collect(rustc_hash::FxHashSet::default()), extent: Some(ImageExtent::default()), ..ImageWriter::default()
+    };
     let mut packed = rows.clone();
     map_packed_symbols(&mut packed, |word| {
         collector.symbol(Name::from_symbol(Symbol::from_raw(word)))?;
@@ -2239,7 +2251,7 @@ pub(super) fn canonical_symbol_table(rows: &RawFullRows, encode: impl Fn(&mut Im
     })?;
     encode(&mut collector)?;
     let SymbolCanon::Collect(names) = collector.symbols else { unreachable!("the collector keeps its mode") };
-    Ok(spelling_ordered(names))
+    Ok((spelling_ordered(names), collector.extent.unwrap_or_default()))
 }
 
 pub(super) fn canonical_packed_rows(rows: RawFullRows, table: &[Name]) -> ImageResult<(FxHashMap<u32, u32>, RawFullRows)> {
@@ -2302,33 +2314,32 @@ pub(crate) struct ModuleImageLayout {
 }
 
 impl ModuleImageLayout {
+    pub(crate) fn definitions(&self) -> impl Iterator<Item = crate::syntax::arena::TypeDefId> + '_ {
+        self.definitions.iter().copied()
+    }
+
     pub(crate) fn new(program: &crate::syntax::arena::ArenaProgram, entry: SourceId, sources: &SourceMap) -> Option<Self> {
-        Self::with_modules(program, (entry, program.statements), program.modules.iter(), sources)
-    }
-
-    /// The layout of a unit: its root module first, then the rest of the
-    /// closure it was lowered from, in source name order.
-    pub(crate) fn for_unit<'a>(
-        program: &crate::syntax::arena::ArenaProgram, root: &crate::syntax::arena::ArenaUserModule,
-        closure: impl Iterator<Item = &'a crate::syntax::arena::ArenaUserModule>, sources: &SourceMap,
-    ) -> Option<Self> {
-        Self::with_modules(program, (root.source_id, root.statements), closure.filter(|module| module.key != root.key), sources)
-    }
-
-    fn with_modules<'a>(
-        program: &crate::syntax::arena::ArenaProgram, entry: (SourceId, crate::syntax::arena::ArenaRange),
-        modules: impl Iterator<Item = &'a crate::syntax::arena::ArenaUserModule>, sources: &SourceMap,
-    ) -> Option<Self> {
-        use crate::syntax::arena::ArenaStmtKind;
-        let mut units = modules.map(|module| {
+        let mut units = program.modules.iter().map(|module| {
             Some((sources.get(module.source_id)?.name(), module.source_id, module.statements))
         }).collect::<Option<Vec<_>>>()?;
         units.sort_unstable_by_key(|unit| unit.0);
         if units.windows(2).any(|pair| pair[0].0 == pair[1].0) { return None; }
-        let mut layout = Self { sources: Vec::new(), definitions: Vec::new() };
-        for (source, statements) in std::iter::once(entry).chain(
+        Some(Self::ordered(program, std::iter::once((entry, program.statements)).chain(
             units.into_iter().map(|(_, source, statements)| (source, statements)),
-        ) {
+        )))
+    }
+
+    /// The layout of a unit image over `modules`, in their order.
+    pub(crate) fn for_unit(program: &crate::syntax::arena::ArenaProgram, modules: &[&crate::syntax::arena::ArenaUserModule]) -> Self {
+        Self::ordered(program, modules.iter().map(|module| (module.source_id, module.statements)))
+    }
+
+    fn ordered(
+        program: &crate::syntax::arena::ArenaProgram, modules: impl Iterator<Item = (SourceId, crate::syntax::arena::ArenaRange)>,
+    ) -> Self {
+        use crate::syntax::arena::ArenaStmtKind;
+        let mut layout = Self { sources: Vec::new(), definitions: Vec::new() };
+        for (source, statements) in modules {
             layout.sources.push(source);
             for statement in program.arena.stmt_ids(statements) {
                 let mut statement = program.arena.core_stmt_id(statement);
@@ -2340,7 +2351,7 @@ impl ModuleImageLayout {
                 }
             }
         }
-        Some(layout)
+        layout
     }
 }
 
@@ -2351,7 +2362,7 @@ pub(in crate::runtime::eval) fn source_digests(sources: &SourceMap) -> SourceDig
 }
 
 pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &ImageRunState) -> ImageResult<EncodedImage> {
-    encode_program(program, &source_digests(&program.sources), None, IMAGE_MAGIC, |output| {
+    encode_program(program, |_| Ok((source_digests(&program.sources), None)), IMAGE_MAGIC, |output| {
         let start = output.position();
         program.script_driver.put(output)?;
         state.put(output)?;
@@ -2362,7 +2373,38 @@ pub(in crate::runtime::eval) fn encode_image(program: &FullProgram, state: &Imag
 pub(in crate::runtime::eval) fn encode_module_image(
     program: &FullProgram, digests: &SourceDigests, layout: Arc<ModuleImageLayout>,
 ) -> ImageResult<Vec<u8>> {
-    let (image, identities) = encode_program(program, digests, Some(layout), MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
+    encode_owned_program(program, |_| Ok((digests.clone(), Some(layout))))
+}
+
+/// Encodes a unit over the modules `closure` gives for what it names.
+pub(in crate::runtime::eval) fn encode_unit_image(
+    program: &FullProgram, closure: impl FnOnce(&ImageExtent) -> Option<(SourceDigests, ModuleImageLayout)>,
+) -> ImageResult<Vec<u8>> {
+    encode_owned_program(program, |extent| match closure(extent) {
+        Some((digests, layout)) => Ok((digests, Some(Arc::new(layout)))),
+        None => unsupported("the unit names a declaration outside its module closure"),
+    })
+}
+
+/// The modules a unit image names, by key, in image order.
+pub(in crate::runtime::eval) fn unit_image_modules(bytes: &[u8]) -> ImageResult<Vec<&str>> {
+    let mut input = ImageReader::new(bytes);
+    if &input.array::<8>()? != MODULE_IMAGE_MAGIC {
+        return malformed("image magic differs");
+    }
+    let count = input.len()?;
+    let mut modules = Vec::new();
+    for _ in 0..count {
+        modules.push(std::str::from_utf8(input.raw()?).or_else(|_| malformed("text is not UTF-8"))?);
+        <[u8; 32]>::take(&mut input)?;
+    }
+    Ok(modules)
+}
+
+type ImageClosure = (SourceDigests, Option<Arc<ModuleImageLayout>>);
+
+fn encode_owned_program(program: &FullProgram, closure: impl FnOnce(&ImageExtent) -> ImageResult<ImageClosure>) -> ImageResult<Vec<u8>> {
+    let (image, identities) = encode_program(program, closure, MODULE_IMAGE_MAGIC, |_| Ok(Vec::new()))?;
     if !identities.program_owned() {
         return unsupported("the module program shares identities with its checker");
     }
@@ -2383,8 +2425,7 @@ impl ImageIdentities {
 
 fn encode_program(
     program: &FullProgram,
-    digests: &SourceDigests,
-    module_layout: Option<Arc<ModuleImageLayout>>,
+    closure: impl FnOnce(&ImageExtent) -> ImageResult<ImageClosure>,
     magic: &[u8; 8],
     put_tail: impl Fn(&mut ImageWriter) -> ImageResult<Vec<(&'static str, usize)>>,
 ) -> ImageResult<(EncodedImage, ImageIdentities)> {
@@ -2405,7 +2446,8 @@ fn encode_program(
         sizes.extend(put_tail(output)?);
         Ok(sizes)
     };
-    let table = canonical_symbol_table(&rows, |collector| put_named(collector, &rows).map(drop))?;
+    let (table, extent) = canonical_symbol_table(&rows, |collector| put_named(collector, &rows).map(drop))?;
+    let (digests, module_layout) = closure(&extent)?;
     let (canonical, packed) = canonical_packed_rows(rows, &table)?;
     let mut output = ImageWriter {
         symbols: SymbolCanon::Canonical(canonical),
