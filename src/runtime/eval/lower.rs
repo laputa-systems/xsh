@@ -5559,27 +5559,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ArenaExprKind::List(elements) => for element in arena.list_elements(elements) {
                     pending.push(element.value);
                 },
-                kind => {
+                ArenaExprKind::EnvString(_) | ArenaExprKind::EnvPathList => found = SchemeOperands::Reads,
+                ArenaExprKind::Try(value) | ArenaExprKind::NullSafeField { base: value, .. } => {
                     found = SchemeOperands::Reads;
-                    match kind {
-                        ArenaExprKind::EnvString(_) | ArenaExprKind::EnvPathList => {}
-                        ArenaExprKind::Try(value) | ArenaExprKind::NullSafeField { base: value, .. } => pending.push(value),
-                        ArenaExprKind::Index { base, index, .. } => pending.extend([base, index]),
-                        ArenaExprKind::Slice { base, start, end, .. } => pending.extend([Some(base), start, end].into_iter().flatten()),
-                        ArenaExprKind::FmtString(parts) | ArenaExprKind::PathFmtString(parts) => {
-                            pending.extend(arena.fmt_parts(parts).filter_map(|part| match part { ArenaFmtPart::Expr(value, _) => Some(value), ArenaFmtPart::Text(_) => None }));
-                        }
-                        ArenaExprKind::Call { callee, args } => {
-                            pending.push(callee);
-                            for argument in arena.call_args(args) {
-                                let (ArenaCallArgKind::Positional(value) | ArenaCallArgKind::NamedSpread { value, .. }
-                                    | ArenaCallArgKind::Splice { value, .. } | ArenaCallArgKind::Named { value, .. }) = argument.kind;
-                                pending.push(value);
-                            }
-                        }
-                        _ => return SchemeOperands::Bound,
+                    pending.push(value);
+                }
+                ArenaExprKind::Index { base, index, .. } => {
+                    found = SchemeOperands::Reads;
+                    pending.extend([base, index]);
+                }
+                ArenaExprKind::Slice { base, start, end, .. } => {
+                    found = SchemeOperands::Reads;
+                    pending.extend([Some(base), start, end].into_iter().flatten());
+                }
+                ArenaExprKind::FmtString(parts) | ArenaExprKind::PathFmtString(parts) => {
+                    found = SchemeOperands::Reads;
+                    pending.extend(arena.fmt_parts(parts).filter_map(|part| match part { ArenaFmtPart::Expr(value, _) => Some(value), ArenaFmtPart::Text(_) => None }));
+                }
+                ArenaExprKind::Call { callee, args } => {
+                    found = SchemeOperands::Reads;
+                    pending.push(callee);
+                    for argument in arena.call_args(args) {
+                        let (ArenaCallArgKind::Positional(value) | ArenaCallArgKind::NamedSpread { value, .. }
+                            | ArenaCallArgKind::Splice { value, .. } | ArenaCallArgKind::Named { value, .. }) = argument.kind;
+                        pending.push(value);
                     }
                 }
+                ArenaExprKind::GlobStr(_) | ArenaExprKind::ListComp { .. } | ArenaExprKind::MapComp { .. } | ArenaExprKind::Record(_) | ArenaExprKind::If { .. }
+                | ArenaExprKind::Match { .. } | ArenaExprKind::PatternTest { .. } | ArenaExprKind::PatternCondition { .. } | ArenaExprKind::ValuePipelineCall { .. } | ArenaExprKind::Pipeline { .. }
+                | ArenaExprKind::StructuredPipeline { .. } | ArenaExprKind::Run(_) | ArenaExprKind::Spawn(_) | ArenaExprKind::Wait(_) | ArenaExprKind::Capture(_)
+                | ArenaExprKind::CodecSchema { .. } | ArenaExprKind::JsonSchema(_) | ArenaExprKind::Require { .. } | ArenaExprKind::Convert { .. } | ArenaExprKind::Collect { .. }
+                | ArenaExprKind::Loop { .. } | ArenaExprKind::Retry { .. } | ArenaExprKind::ValueBlock(_) | ArenaExprKind::ErrorContext { .. } | ArenaExprKind::ContextScope { .. }
+                | ArenaExprKind::TempDirScope { .. } | ArenaExprKind::ResourceScope { .. } => return SchemeOperands::Bound,
             }
         }
         found

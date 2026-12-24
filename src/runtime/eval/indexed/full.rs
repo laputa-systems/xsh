@@ -9981,20 +9981,35 @@ impl<'a> FullDecoder<'a> {
     /// callable, so a block-local binding of it needs no block scope to
     /// release it.
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
-        fn plain(ty: &Type) -> bool {
-            match ty {
-                Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
-                | Type::Path => true,
-                Type::List(item) | Type::Set(item) | Type::Optional(item) => plain(item),
-                Type::Map(key, value) => plain(key) && plain(value),
-                Type::Record(fields) => fields.values().all(plain),
-                _ => false,
-            }
-        }
         Ok(match self.slot_type_fact(slot)? {
-            Some(fact) => plain(&self.semantic_type(fact)?),
+            Some(fact) => Self::holds_plain_data(&self.semantic_type(fact)?),
             None => false,
         })
+    }
+
+    fn holds_scoped_value(ty: &Type) -> bool {
+        match ty {
+            Type::Stream(_) | Type::Module(_) | Type::DynamicModule | Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)
+            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
+            | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Http2Connection => true,
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_scoped_value(item),
+            Type::Map(key, value) | Type::Result(key, value) => Self::holds_scoped_value(key) || Self::holds_scoped_value(value),
+            Type::Record(fields) => fields.values().any(Self::holds_scoped_value),
+            Type::Union(members) => members.iter().any(Self::holds_scoped_value),
+            Type::Validated(validated) => Self::holds_scoped_value(validated.base()),
+            _ => false,
+        }
+    }
+
+    fn holds_plain_data(ty: &Type) -> bool {
+        match ty {
+            Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
+            | Type::Path => true,
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_plain_data(item),
+            Type::Map(key, value) => Self::holds_plain_data(key) && Self::holds_plain_data(value),
+            Type::Record(fields) => fields.values().all(Self::holds_plain_data),
+            _ => false,
+        }
     }
 
     /// The operand at `instruction`. A lazy `and` or `or` gets a lazy row of
@@ -19095,17 +19110,76 @@ impl<'a> FullDecoder<'a> {
         self.semantic_type(field.type_id).map(Some)
     }
 
+    /// A driver admits a `let` of a plain slot without a block scope, so such a
+    /// slot never receives a value the scope would have to release. A slot that
+    /// holds a module inside another value takes only a writer whose known
+    /// module contracts fit its own.
+    fn verify_slot_writer(&self, slot: usize, writer_type: Option<&Type>) -> Result<(), IrVerifyError> {
+        let Some(writer_type) = writer_type else { return Ok(()) };
+        let Some(fact) = self.slot_type_fact(slot)? else { return Ok(()) };
+        let slot_type = self.semantic_type(fact)?;
+        let fits = if Self::holds_plain_data(&slot_type) {
+            !Self::holds_scoped_value(writer_type)
+        } else {
+            matches!(slot_type, Type::Module(_)) || !slot_type.reaches_module_callable_export()
+                || !writer_type.reaches_module_callable_export() || self.checked_type_fits(writer_type, &slot_type)
+        };
+        if fits { return Ok(()); }
+        Err(IrVerifyError::new("local slot type fact disagrees with its writer"))
+    }
+
+    fn verify_slot_value(&self, slot: usize, value: usize) -> Result<(), IrVerifyError> {
+        let Some(fact) = self.slot_type_fact(slot)? else { return Ok(()) };
+        if self.slot_value_type_id(value)? == Some(fact) { return Ok(()); }
+        self.verify_slot_writer(slot, self.slot_value_type(value)?.as_ref())
+    }
+
+    fn slot_value_type_id(&self, value: usize) -> Result<Option<TypeId>, IrVerifyError> {
+        match &*self.expression_view_ref(value)? {
+            schema::ExprView::Param(source) => self.slot_type_fact(*source),
+            _ => Ok(self.expression_checked_type_id(value).ok().flatten()),
+        }
+    }
+
+    fn slot_value_type(&self, value: usize) -> Result<Option<Type>, IrVerifyError> {
+        if let Some(known) = self.slot_value_type_id(value)? { return self.semantic_type(known).map(Some); }
+        if let schema::ExprView::MapLiteral(entries) = self.expression_view(value)? {
+            let mut map = None;
+            for entry in entries {
+                let (Some(key), value, _) = entry? else { return Ok(None) };
+                let (Some(key), Some(value)) = (self.slot_value_type(key.raw() as usize)?, self.slot_value_type(value.raw() as usize)?) else { return Ok(None) };
+                let entry = Type::Map(Box::new(key), Box::new(value));
+                if map.as_ref().is_some_and(|map| *map != entry) { return Ok(None); }
+                map = Some(entry);
+            }
+            return Ok(map);
+        }
+        Ok(self.derive_checked_expression_type(value).ok().flatten())
+    }
+
+    fn verify_module_item_slots(&self, input: usize, mut stages: ListView<'a, LoweredPipelineStage>) -> Result<(), IrVerifyError> {
+        let mut item = self.slot_value_type(input)?.and_then(|input| input.iteration_item_type());
+        for stage in &mut stages {
+            let stage = stage?;
+            for (slot, role) in Self::pipeline_stage_slots(&stage) {
+                if matches!(role, PipelineStageSlotRole::Item) { self.verify_slot_writer(slot, item.as_ref())?; }
+            }
+            item = self.derive_pipeline_stage_output_type(&stage, item).ok().flatten().and_then(|output| output.iteration_item_type());
+        }
+        Ok(())
+    }
+
     fn verify_callable_slot_writer_type(
         &self,
         slot: usize,
         writer_type: Option<&Type>,
     ) -> Result<(), IrVerifyError> {
         let Some(slot_type) = self.checked_slot_type(slot)? else {
-            return Ok(());
+            return self.verify_slot_writer(slot, writer_type);
         };
         let slot_type = self.semantic_type(slot_type)?;
         if !slot_type.contains_typed_callable() {
-            return Ok(());
+            return self.verify_slot_writer(slot, writer_type);
         }
         let Some(writer_type) = writer_type else {
             return Err(IrVerifyError::new(
@@ -19639,17 +19713,20 @@ impl<'a> FullDecoder<'a> {
         mut stages: ListView<'a, LoweredPipelineStage>,
     ) -> Result<(), IrVerifyError> {
         let position = ListView::position(&stages);
-        let mut callable_writer = false;
+        let (mut callable_writer, mut module_writer) = (false, false);
         for stage in &mut stages {
             for (slot, _) in Self::pipeline_stage_slots(&stage?) {
-                if let Some(ty) = self.checked_slot_type(slot)?
-                    && self.semantic_type(ty)?.contains_typed_callable()
-                { callable_writer = true; break; }
+                let fact = match self.slot_type_fact(slot)? { Some(fact) => Some(fact), None => self.checked_slot_type(slot)? };
+                let Some(fact) = fact else { continue };
+                let ty = self.semantic_type(fact)?;
+                module_writer |= ty.reaches_module_callable_export();
+                if ty.contains_typed_callable() && self.checked_slot_type(slot)?.is_some() { callable_writer = true; break; }
             }
             if callable_writer { break; }
         }
-        if !callable_writer { return Ok(()); }
+        if !callable_writer && !module_writer { return Ok(()); }
         stages.resume(position)?;
+        if !callable_writer { return self.verify_module_item_slots(input, stages); }
         let mut item = self
             .checked_expression_type(input)?
             .and_then(|input| input.iteration_item_type());
@@ -19747,9 +19824,13 @@ impl<'a> FullDecoder<'a> {
                 } => {
                     self.verify_local_let_annotation(slot, annotation)?;
                     self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
+                    self.verify_slot_value(slot, value.raw() as usize)?;
                 }
-                schema::StmtView::Assign { slot, value, .. }
-                | schema::StmtView::DefaultParameter { slot, value, .. } => {
+                schema::StmtView::Assign { slot, op, value, .. } => {
+                    self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
+                    if op == AssignOp::Set { self.verify_slot_value(slot, value.raw() as usize)?; }
+                }
+                schema::StmtView::DefaultParameter { slot, value, .. } => {
                     self.verify_callable_slot_initializer(slot, value.raw() as usize)?;
                 }
                 schema::StmtView::LetInt { slot, .. }
@@ -19817,6 +19898,10 @@ impl<'a> FullDecoder<'a> {
                         .checked_expression_type(iter.raw() as usize)?
                         .and_then(|iter_type| iter_type.iteration_item_type());
                     self.verify_callable_slot_writer_type(slot, item_type.as_ref())?;
+                    if item_type.is_none() && self.slot_type_fact(slot)?.is_some() {
+                        let item_type = self.slot_value_type(iter.raw() as usize)?.and_then(|iter_type| iter_type.iteration_item_type());
+                        self.verify_slot_writer(slot, item_type.as_ref())?;
+                    }
                 }
                 schema::StmtView::ForStrLines { slot, text, .. } => {
                     let text_type = self.checked_expression_type(text.raw() as usize)?;

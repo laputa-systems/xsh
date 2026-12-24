@@ -2808,6 +2808,9 @@ impl GroundProducerIndex {
                 let mutable = slot.flags & super::super::DRIVER_SLOT_MUTABLE != 0 && slot.flags & (super::super::DRIVER_SLOT_TEMPORARY | super::super::DRIVER_SLOT_DEFINITION) == 0 && slot.binding_identity != IR_NONE;
                 owner.storage_bindings.insert(binding, StorageBinding { identity: slot.binding_identity, ty: slot.type_id, mutable });
                 has_mutable_storage |= mutable;
+                if slot.flags & super::super::DRIVER_SLOT_TEMPORARY != 0 && owner.writers.contains_key(&binding) {
+                    return Err(IrVerifyError::new("driver local is written outside its declaring block"));
+                }
                 if slot.flags & super::super::DRIVER_SLOT_TEMPORARY == 0 && slot.binding_identity != IR_NONE
                     && owner.lexical_slots.contains_key(&(slot.slot as usize))
                     && { work.borrow_mut().charge(defined.len())?; !defined.iter().any(|writer| writer.binding_identity == slot.binding_identity) }
