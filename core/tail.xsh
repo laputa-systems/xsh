@@ -319,6 +319,13 @@ proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, 
   Ok({data: data, start: data_start(data, spec, zero)})
 }
 
+proc process_lives(pid: Int) [process] -> Bool {
+  match process.kill(pid, signal: "0") {
+    Ok(_) => true
+    Err(failure) => failure.errno == 1
+  }
+}
+
 # Poll a FIFO with O_NONBLOCK so timeout and --pid can run while no writer has
 # connected or while a writer is silent.
 proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: Duration) [fs, process, net, time, error] -> Result[Bytes] {
@@ -335,7 +342,7 @@ proc followed_fifo_data(fifo: Path, spec: Spec, zero: Bool, pid: Int, interval: 
         }
       }
 
-      let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+      let alive = pid == 0 or process_lives(pid)
       break when ! alive
       time.sleep(interval)
     }
@@ -476,7 +483,7 @@ proc follow_descriptors(files: List[FollowFile], waiting: List[Str], pid: Int, i
 
     active = next
     break when active.is_empty() and pending.is_empty()
-    let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+    let alive = pid == 0 or process_lives(pid)
     break when ! alive and ! produced
     if ! produced {
       if poll_stdout {
@@ -672,7 +679,7 @@ proc follow_names(files: List[NameFile], headers: Bool, retrying: Bool, pid: Int
       break
     }
 
-    let alive = pid == 0 or ! [entry for entry in process.list()? if entry.pid == pid].is_empty()
+    let alive = pid == 0 or process_lives(pid)
     break when ! alive
     io.flush_stderr()
     time.sleep(poll_pause(interval))

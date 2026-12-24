@@ -406,11 +406,12 @@ test test_gnu_tail_pid_log { |ctx|
     uu.touch(s, "here")
     let child = following(s, ["-f", @mode, "here"])?
     defer stop(child)
-    for pids in [[f"--pid={child.pid}"], ["--pid=2147483647", f"--pid={child.pid}"]] {
+    for pids in [[f"--pid={child.pid}"], ["--pid=2147483647", f"--pid={child.pid}"], ["--pid=1"]] {
       let plan = uu.command(s, "tail", ["-f", "-s.1", @pids, @mode, "here"], stdout: uu.at(s, "monitor-out"), stderr: uu.at(s, "monitor-err"))?
       let monitor = spawn plan?
       defer stop(monitor)
-      assert process.wait_timeout([monitor], 1s)? == null
+      let ended = process.wait_timeout([monitor], 1s)?
+      assert ended == null, uu.read_text(s, "monitor-err")?
     }
     for interval in ["-s.1", "-s10"] {
       let r = uu.invoke(s, "tail", ["-f", interval, "--pid=2147483647", @mode, "empty"], timeout: 10s)?
