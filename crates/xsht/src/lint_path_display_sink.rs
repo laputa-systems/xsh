@@ -1,10 +1,11 @@
 use std::collections::BTreeMap;
 use xsh::diagnostic::{Diagnostic, DiagnosticCode, FixHint, Label};
-use xsh::frontend::check::Type;
+use xsh::frontend::check::{CheckOutput, Type};
 use xsh::frontend::source::Span;
 use xsh::frontend::syntax::arena::{
     ArenaCallArgKind, ArenaExprKind, ArenaRecordFieldKind, AstArena, ExprId,
 };
+use xsh_registry::RuntimeOp;
 
 /// `.display()` on a checked Path that is handed straight to an operating
 /// system byte sink, where the Path itself is accepted and arrives as its
@@ -30,6 +31,7 @@ pub(super) fn path_display_sinks(
     arena: &AstArena,
     source: &str,
     expr_types: &BTreeMap<Span, Type>,
+    checked: Option<&CheckOutput>,
     expr: ExprId,
 ) -> Vec<Diagnostic> {
     let call = arena.expr(expr);
@@ -42,14 +44,44 @@ pub(super) fn path_display_sinks(
     let ArenaExprKind::Ident(module) = arena.expr(base).kind else {
         return Vec::new();
     };
+    // Only the existing sinks are eligible; parameter names identify their
+    // roles in the selected registry signature, not their source positions.
+    let (op, target, argv, env) = match (module.as_str().as_str(), name.as_str().as_str()) {
+        ("bytes", "from_text") => (RuntimeOp::BytesFromText, None, None, None),
+        ("process", "command_argv") => (RuntimeOp::ProcessCommandArgv, Some("target"), Some("argv"), Some("env")),
+        ("process", "which") => (RuntimeOp::ProcessWhich, Some("name"), None, None),
+        #[cfg(feature = "native-tests")]
+        ("test", "run_script") => (RuntimeOp::TestRunScript, None, Some("args"), Some("env")),
+        #[cfg(feature = "native-tests")]
+        ("test", "expect") => (RuntimeOp::TestExpect, None, Some("args"), Some("env")),
+        #[cfg(feature = "native-tests")]
+        ("test", "run_xsh") => (RuntimeOp::TestRunXsh, None, None, Some("env")),
+        #[cfg(feature = "native-tests")]
+        ("test", "run_xsht_trace") => (RuntimeOp::TestRunXshtTrace, None, None, Some("env")),
+        _ => return Vec::new(),
+    };
+    let Some(binding) = checked.and_then(|checked| checked.api_calls.get(&call.span)) else {
+        return Vec::new();
+    };
     let args = arena.call_args(args);
+    // Use the checked binding, not the source position: a named argument
+    // may precede a positional one. Spreads can expand a source entry into
+    // multiple checked arguments and are not direct operands of this rule.
+    if binding.receiver.is_some() || binding.sig.op != op || binding.argument_slots.len() != args.len()
+        || args.iter().any(|argument| !matches!(
+            argument.kind, ArenaCallArgKind::Positional(_) | ArenaCallArgKind::Named { .. }
+        ))
+    {
+        return Vec::new();
+    }
     let displayed = |operand: ExprId| displayed_path(arena, source, expr_types, operand);
-    if module == "bytes" && name == "from_text" {
+    if binding.sig.op == RuntimeOp::BytesFromText {
         let [argument] = args else {
             return Vec::new();
         };
-        let ArenaCallArgKind::Positional(text) = argument.kind else {
-            return Vec::new();
+        let text = match argument.kind {
+            ArenaCallArgKind::Positional(text) | ArenaCallArgKind::Named { value: text, .. } => text,
+            _ => return Vec::new(),
         };
         let Some((path, _)) = displayed(text) else {
             return Vec::new();
@@ -72,16 +104,6 @@ pub(super) fn path_display_sinks(
         }
         return vec![diagnostic];
     }
-    // Positions of the operands that are byte sinks, by function, and the
-    // name the word list may be passed by. `env` may also be passed by name.
-    let (target, argv, argv_name, env) = match (module.as_str().as_str(), name.as_str().as_str()) {
-        ("process", "command_argv") => (Some(0), Some(1), "argv", Some(3)),
-        ("process", "which") => (Some(0), None, "", None),
-        ("test", "run_script") => (None, Some(2), "args", Some(3)),
-        ("test", "expect") => (None, Some(5), "args", Some(6)),
-        ("test", "run_xsh" | "run_xsht_trace") => (None, None, "", Some(4)),
-        _ => return Vec::new(),
-    };
     let words = |list: ExprId| -> Vec<ExprId> {
         match arena.expr(list).kind {
             ArenaExprKind::List(items) => arena
@@ -93,24 +115,19 @@ pub(super) fn path_display_sinks(
         }
     };
     let mut operands = Vec::new();
-    for (position, argument) in args.iter().enumerate() {
-        match argument.kind {
-            ArenaCallArgKind::Positional(value) if Some(position) == target => {
-                operands.push(value);
-            }
-            ArenaCallArgKind::Positional(value) if Some(position) == argv => {
-                operands.extend(words(value));
-            }
-            ArenaCallArgKind::Named { name, value, .. } if argv.is_some() && name == argv_name => {
-                operands.extend(words(value));
-            }
-            ArenaCallArgKind::Positional(value) if Some(position) == env => {
-                operands.extend(record_values(arena, value));
-            }
-            ArenaCallArgKind::Named { name, value, .. } if env.is_some() && name == "env" => {
-                operands.extend(record_values(arena, value));
-            }
-            _ => {}
+    for (argument, &slot) in args.iter().zip(&binding.argument_slots) {
+        let value = match argument.kind {
+            ArenaCallArgKind::Positional(value) | ArenaCallArgKind::Named { value, .. } => value,
+            _ => continue,
+        };
+        let Some(parameter) = binding.sig.params.get(slot) else { continue; };
+        let name = Some(parameter.name);
+        if target == name {
+            operands.push(value);
+        } else if argv == name {
+            operands.extend(words(value));
+        } else if env == name {
+            operands.extend(record_values(arena, value));
         }
     }
     operands

@@ -171,7 +171,10 @@ impl SetLikeBindings {
     }
 
     /// A statement the traversal is about to descend into.
-    pub(super) fn visit_stmt(&mut self, arena: &AstArena, source: &str, stmt_id: StmtId) {
+    pub(super) fn visit_stmt(
+        &mut self, arena: &AstArena, source: &str, stmt_id: StmtId,
+        set_is_shadowed: impl FnOnce() -> bool,
+    ) {
         let stmt = arena.stmt(stmt_id);
         if self
             .region
@@ -189,7 +192,7 @@ impl SetLikeBindings {
                 target,
                 ty,
                 initializer: ArenaExprOrRun::Expr(initializer),
-            } => self.declare(arena, source, target, ty, initializer),
+            } => self.declare(arena, source, target, ty, initializer, set_is_shadowed),
             ArenaStmtKind::Assign {
                 target,
                 op,
@@ -213,6 +216,7 @@ impl SetLikeBindings {
         target: xsh::frontend::syntax::arena::BindingTargetId,
         ty: Option<TypeExprId>,
         initializer: ExprId,
+        set_is_shadowed: impl FnOnce() -> bool,
     ) {
         let Some(region) = self.region else {
             return;
@@ -254,7 +258,9 @@ impl SetLikeBindings {
             element,
             uses: 1,
             edits,
-            fixable: !duplicate,
+            // The replacement introduces a call to the standard set module
+            // at the initializer, before this declaration binds its name.
+            fixable: !duplicate && !set_is_shadowed(),
         });
     }
 

@@ -1480,8 +1480,8 @@ if true { const i = 0; let row = [[], []]; print f"{row[i].is_empty()}" }
   assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
 }
 
-proc immutable_literal_index_run(ctx: TestContext, source: Str, status: Int, forced: Bool) {
-  let script = test.temp_file(ctx, name: "immutable-literal-index.xsh", contents: bytes.from_text(source))?
+proc local_inference_run_route(ctx: TestContext, source: Str, status: Int, forced: Bool) {
+  let script = test.temp_file(ctx, name: "local-inference-route.xsh", contents: bytes.from_text(source))?
   let xsh = ctx.xsh_bin
   let output = if forced {
     run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $script
@@ -1507,13 +1507,13 @@ print $n
     r"""if true { let rows = [[]]; let i = 0; let _ = rows[i].push(7) }
 """,
   ] {
-    let output = immutable_literal_index_run(ctx, source, 2, forced)?
+    let output = local_inference_run_route(ctx, source, 2, forced)?
     assert "check.local-inference" in output.stderr, output.stderr
     assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
     assert !("compact.indexed-build" in output.stderr), output.stderr
   }
 
-  let good = immutable_literal_index_run(ctx, r"""if true {
+  let good = local_inference_run_route(ctx, r"""if true {
   let i = 0
   let typed: List[List[Int]] = [[]]
   let inferred = [[], [1]]
@@ -1528,11 +1528,11 @@ print $n
   assert good.stdout == "0:0\n1\n", good.stdout
   assert good.stderr == "", good.stderr
 
-  let arg = immutable_literal_index_run(ctx, r"""if true { let i = 0; let rows = [[]]; print f"{rows[i].join(13)}" }
+  let arg = local_inference_run_route(ctx, r"""if true { let i = 0; let rows = [[]]; print f"{rows[i].join(13)}" }
 """, 2, forced)?
   assert "check.type-mismatch" in arg.stderr and ! ("check.local-inference" in arg.stderr), arg.stderr
 
-  let bounds = immutable_literal_index_run(ctx, r"""if true { let i = 1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
+  let bounds = local_inference_run_route(ctx, r"""if true { let i = 1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
 """, 3, forced)?
   assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
 }
@@ -1542,6 +1542,103 @@ test empty_list_queries_follow_immutable_literal_indexes { |ctx|
   }
 }
 
+
+
+test empty_list_queries_follow_direct_negative_indexes { |ctx|
+  for forced in [false, true] {
+    for source in [
+      r"""if true { let rows = [[]]; print f"{rows[-1].len()}" }
+""",
+      r"""if true { let rows = [[], []]; print f"{rows[-2].is_empty()}" }
+""",
+      r"""if true { let rows = [[], []]; print f"{rows[-1].join(",")}" }
+""",
+      r"""if true { let rows = [[]]; let _ = rows[-1].push(7) }
+""",
+      r"""print f"{[[]][-1].len()}"
+""",
+    ] {
+      let output = local_inference_run_route(ctx, source, 2, forced)?
+      assert "check.local-inference" in output.stderr, output.stderr
+      assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+      assert ! ("compact.indexed-build" in output.stderr), output.stderr
+    }
+
+    let good = local_inference_run_route(ctx, r"""if true {
+  let typed: List[List[Int]] = [[]]
+  let inferred = [[], [1]]
+  let inert = [[]]
+  let _ = inert[-1]
+  print f"{typed[-1].len()}:{inferred[-1].len()}:{inferred[0].len()}"
+}
+""", 0, forced)?
+    assert good.stdout == "0:1:0\n" and good.stderr == "", good.stdout
+
+    for source in [
+      r"""if true { let rows: List[List[Int]] = [[]]; print f"{rows[-2].len()}" }
+""",
+      r"""if true { const i = -1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
+""",
+      r"""if true { let i = -1; let rows: List[List[Int]] = [[]]; print f"{rows[i].len()}" }
+""",
+    ] {
+      let bounds = local_inference_run_route(ctx, source, 3, forced)?
+      assert "list index" in bounds.stderr and ! ("check.local-inference" in bounds.stderr), bounds.stderr
+    }
+
+    let literal_bounds = local_inference_run_route(ctx, r"""print f"{[[]][-2].len()}"
+""", 2, forced)?
+    assert "check.index-out-of-range" in literal_bounds.stderr and ! ("check.local-inference" in literal_bounds.stderr), literal_bounds.stderr
+
+    let arg = local_inference_run_route(ctx, r"""if true { let rows = [[]]; print f"{rows[-1].join(13)}" }
+""", 2, forced)?
+    assert "check.type-mismatch" in arg.stderr and ! ("check.local-inference" in arg.stderr), arg.stderr
+
+    let splice = local_inference_run_route(ctx, r"""if true { let other = [[]]; let rows = [[], @other]; print f"{rows[-1].len()}" }
+""", 2, forced)?
+    assert ! ("check.local-inference" in splice.stderr), splice.stderr
+  }
+}
+
+test empty_list_queries_follow_all_empty_match_arms { |ctx|
+  for forced in [false, true] {
+    for source in [
+      r"""if true { let row = match true { true => [], false => [] }; print f"{row.len()}" }
+""",
+      r"""if true { let row = match true { true => [], false => [] }; print f"{row.is_empty()}" }
+""",
+      r"""if true { let row = match true { true => [], false => [] }; let _ = row.push(7) }
+""",
+    ] {
+      let output = local_inference_run_route(ctx, source, 2, forced)?
+      assert "check.local-inference" in output.stderr, output.stderr
+      assert "this list method requires a concrete receiver type" in output.stderr, output.stderr
+      assert ! ("compact.indexed-build" in output.stderr), output.stderr
+    }
+
+    let good = local_inference_run_route(ctx, r"""if true {
+  let typed: List[Int] = match true { true => [], false => [] }
+  let inferred = match true { true => [], false => [1] }
+  let sibling: List[Int] = []
+  let mixed = match true { true => [], false => sibling }
+  let inert = match true { true => [], false => [] }
+  let _ = inert
+  print f"{typed.len()}:{inferred.len()}:{mixed.len()}"
+}
+""", 0, forced)?
+    assert good.stdout == "0:0:0\n" and good.stderr == "", good.stdout
+
+    for source in [
+      r"""if true { let row = match true { true => [], false => [] }; print f"{row.join(13)}" }
+""",
+      r"""if true { let row = match true { true => [], 4 => [] }; print f"{row.len()}" }
+""",
+    ] {
+      let bad = local_inference_run_route(ctx, source, 2, forced)?
+      assert "check.type-mismatch" in bad.stderr and ! ("check.local-inference" in bad.stderr), bad.stderr
+    }
+  }
+}
 
 test nested_empty_list_provenance_preserves_inferred_and_inert_shapes { |ctx|
   let output = test.expect(ctx, r"""if true {
