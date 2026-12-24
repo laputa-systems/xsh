@@ -1096,6 +1096,7 @@ impl<'a> Linter<'a> {
                 else_block,
             } => {
                 rules::statement(self, stmt_id, rules::StatementSite::ListPattern, exported);
+                rules::statement(self, stmt_id, rules::StatementSite::TryResultMatch, exported);
                 rules::statement(self, stmt_id, rules::StatementSite::IfAsGuard, exported);
                 rules::statement(self, stmt_id, rules::StatementSite::LexicalBlock, exported);
                 for branch in self.arena.if_branches(branches).to_vec() {

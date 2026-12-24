@@ -168,8 +168,14 @@ proc close_output(pending: Bytes) [process, env, error, io] {
 
 proc parse_count(text: Str, what: Str) [process, env] -> Count {
   let elide = text.starts_with("-")
-  let digits = if elide or text.starts_with("+") { text.byte_slice(1) } else { text }
-  let value = tio.parse_count(digits)
+  let digits = if elide { text.byte_slice(1) } else { text }
+  # Like GNU's unsigned conversion, skip leading ASCII whitespace and an
+  # optional plus only when immediately followed by a decimal digit. A suffix
+  # alone is valid only without whitespace or a plus sign.
+  let unsigned = if rx"^[\x09-\x0d ]*\+?[0-9]".matches(digits) {
+    rx"^[\x09-\x0d ]*\+?".replace(digits, with: "")
+  } else { digits }
+  let value = tio.parse_count(unsigned)
 
   if value == null {
     gnu.error(f"invalid number of {what}: {gnu.quote_value(digits)}")

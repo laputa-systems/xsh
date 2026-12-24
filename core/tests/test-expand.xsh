@@ -101,3 +101,16 @@ test test_expand_initial_uses_locale_breaking_blanks { |ctx|
   let normal = run.bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} $applet -- -t 4 $ordinary_input
   assert normal == bytes.from_text("\u{2003}   X\n\u{3000}  Y\n\u{a0}   Z\nx\u{2003}  Q\n")
 }
+
+test test_expand_counts_nonprinting_controls_and_nul { |ctx|
+  let input = test.temp_file(ctx, name: "control-columns", contents: b"a\0\tX\na\x1b\tY\na\x7f\tZ\na\xc2\x85\tK\n")?
+  let byte = run.capture --bytes LC_ALL=C ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t4 $input
+  assert byte.status.exited_with(0) and byte.stderr == b""
+  assert byte.stdout == b"a\0   X\na\x1b  Y\na\x7f  Z\na\xc2\x85 K\n"
+  let utf8 = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t4 $input
+  assert utf8.status.exited_with(0) and utf8.stderr == b""
+  assert utf8.stdout == b"a\0   X\na\x1b  Y\na\x7f  Z\na\xc2\x85  K\n"
+  let initial = run.capture --bytes LC_ALL=C.UTF-8 ${ctx.xsh_bin} fp"{ctx.core_dir}/expand.xsh" -- -t4 -i $input
+  assert initial.status.exited_with(0) and initial.stderr == b""
+  assert initial.stdout == input.read_bytes()?
+}

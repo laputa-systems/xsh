@@ -158,7 +158,8 @@ export proc is_unsafe_overwrite(source: Source, out: Str, written: Int) [fs, err
 ## ..., `Q`); an overflowing value clamps to `MAX_COUNT`. Returns null for
 ## text that is not a count.
 export pure parse_count(text: Str) -> Int? {
-  let parts = rx"^([0-9]*)(.*)$".captures(text)
+  let parts = rx"\A([0-9]*)([^\n]*)\z".captures(text)
+  return null when parts.is_empty()
   let digits = parts[1]
   let suffix = parts[2]
 

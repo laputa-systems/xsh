@@ -142,7 +142,7 @@ proc main(...argv: List[Bytes]) {
   let delimiter_bytes = if delimiter_text == "" { b"\0" } else { input_delimiter }
   let delimiter = delimiter_bytes.byte_at(0) ?? 9
   let whitespace = opts.whitespace != null or (! opts.merged.is_empty() and opts.delimiter == null)
-  let trimmed = ! opts.merged.is_empty() or (opts.whitespace != null and opts.whitespace != "untrimmed")
+  let trimmed = opts.whitespace != null and opts.whitespace != "untrimmed"
   if let mode = opts.whitespace {
     if mode != "untrimmed" and ! "trimmed".starts_with(mode) { gnu.usage_error(f"invalid argument {gnu.quote_value(mode)} for '--whitespace-delimited'") }
   }
@@ -180,9 +180,6 @@ proc main(...argv: List[Bytes]) {
         var parts = []
         if byte_fields {
           parts = line.split(delimiter_bytes)
-          if ! opts.merged.is_empty() and parts.len() > 2 {
-            parts = [parts[0], @[part for part in parts[1..parts.len() - 1] if ! part.is_empty()], parts[-1]]
-          }
         } else {
           var start = 0
           var at = 0
@@ -191,7 +188,7 @@ proc main(...argv: List[Bytes]) {
             if separator > 0 {
               parts += [line[start..at]]
               at += separator
-              if whitespace or ! opts.merged.is_empty() {
+              if whitespace {
                 while at < line.len() {
                   let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
                   break when size == 0
