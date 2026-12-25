@@ -37,6 +37,9 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "module.ssh" | "module.ssh.connect" | "module.ssh.exec" | "module.ssh.close" => {
             include_str!("../../../docs/snippets/api/ssh-connect.xsh")
         }
+        "module.unix.listen_stream" | "module.unix.accept_stream" => {
+            include_str!("../../../docs/snippets/api/unix-listen-stream.xsh")
+        }
         "module.net.validate_root_bundle" => {
             include_str!("../../../docs/snippets/api/net-validate-root-bundle.xsh")
         }

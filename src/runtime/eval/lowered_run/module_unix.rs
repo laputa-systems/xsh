@@ -93,6 +93,8 @@ macro_rules! with_unix_call_rows {
                 internal {
             internal; RuntimeOp::UnixDaemonStart
             | RuntimeOp::UnixConnectStream
+            | RuntimeOp::UnixListenStream
+            | RuntimeOp::UnixAcceptStream
             | RuntimeOp::UnixPollFds
             | RuntimeOp::UnixSignalSetup
             | RuntimeOp::UnixTakeSignals
@@ -179,6 +181,19 @@ macro_rules! with_unix_call_rows {
                 let path = lowered_path_arg(unix_require_arg($values.first().cloned(), "unix.connect_stream", $span)?, "unix.connect_stream", $span)?;
                 let timeout = Duration::from_millis(lowered_duration_arg($values.get(1).cloned(), "unix.connect_stream", $span)?.millis);
                 $this.connect_unix_stream(&path, timeout, $span)
+            }
+            callable; RuntimeOp::UnixListenStream => {
+                use std::os::fd::IntoRawFd;
+                let path = lowered_path_arg(unix_require_arg($values.first().cloned(), "unix.listen_stream", $span)?, "unix.listen_stream", $span)?;
+                Ok(match unix_module::stream::listen(&$this.host_path(&path)) {
+                    Ok(listener) => Value::ok(Value::Int(i64::from(listener.into_raw_fd()))),
+                    Err(error) => Value::err(Value::Error(Box::new(RuntimeError::host("unix-listen-stream", &error).with_span($span)))),
+                })
+            }
+            callable; RuntimeOp::UnixAcceptStream => {
+                let listener = lowered_int_arg($values.first().cloned(), "unix.accept_stream", $span)?;
+                let timeout = Duration::from_millis(lowered_duration_arg($values.get(1).cloned(), "unix.accept_stream", $span)?.millis);
+                $this.accept_unix_stream(listener, timeout, $span)
             }
             callable; RuntimeOp::UnixPollFds => {
                 let entries = $values.first().cloned()
@@ -544,7 +559,7 @@ impl Evaluator {
         timeout: Duration,
         span: Span,
     ) -> Result<Value, RuntimeError> {
-        use rustix::net::{self, AddressFamily, SocketAddrUnix, SocketType};
+        use rustix::net;
         use std::os::fd::{AsRawFd, IntoRawFd};
         let kind = "unix-connect-stream";
         let fail = |error: rustix::io::Errno| Value::err(Value::Error(Box::new(
@@ -553,9 +568,9 @@ impl Evaluator {
             Some(deadline) => deadline,
             None => return Ok(Value::err(Value::Error(Box::new(RuntimeError::new(kind, "timeout is too large").with_span(span))))),
         };
-        let address = match SocketAddrUnix::new(self.host_path(path)) {
-            Ok(address) => address,
-            Err(error) => return Ok(fail(error)),
+        let peer = match unix_module::stream::peer(&self.host_path(path)) {
+            Ok(peer) => peer,
+            Err(error) => return Ok(Value::err(Value::Error(Box::new(RuntimeError::host(kind, &error).with_span(span))))),
         };
         loop {
             self.service_pending_signal(span)?;
@@ -565,18 +580,8 @@ impl Evaluator {
                     None => RuntimeError::new("canceled", "unix.connect_stream was canceled by shutdown"),
                 }.with_span(span));
             }
-            #[cfg(target_os = "linux")]
-            let socket = net::socket_with(AddressFamily::UNIX, SocketType::STREAM,
-                net::SocketFlags::CLOEXEC | net::SocketFlags::NONBLOCK, None);
-            #[cfg(not(target_os = "linux"))]
-            let socket = net::socket(AddressFamily::UNIX, SocketType::STREAM, None).and_then(|socket| {
-                rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
-                let flags = rustix::fs::fcntl_getfl(&socket)?;
-                rustix::fs::fcntl_setfl(&socket, flags | rustix::fs::OFlags::NONBLOCK)?;
-                Ok(socket)
-            });
-            let socket = match socket { Ok(socket) => socket, Err(error) => return Ok(fail(error)) };
-            match net::connect(&socket, &address) {
+            let socket = match unix_module::stream::socket() { Ok(socket) => socket, Err(error) => return Ok(fail(error)) };
+            match net::connect(&socket, &peer.address) {
                 Ok(()) => return Ok(Value::ok(Value::Int(i64::from(socket.into_raw_fd())))),
                 Err(rustix::io::Errno::INPROGRESS) | Err(rustix::io::Errno::INTR) => {
                     let interest = [unix_module::poll::writable(socket.as_raw_fd())];
@@ -612,6 +617,38 @@ impl Evaluator {
                     }
                 }
                 Err(error) => return Ok(fail(error)),
+            }
+        }
+    }
+
+    fn accept_unix_stream(
+        &mut self,
+        listener: i64,
+        timeout: Duration,
+        span: Span,
+    ) -> Result<Value, RuntimeError> {
+        use std::os::fd::{AsRawFd, IntoRawFd};
+        let failed = |error: RuntimeError| Ok(Value::err(Value::Error(Box::new(error))));
+        let prepared = unix_module::stream::listener(listener, span)
+            .and_then(|listener| Ok((listener, unix_module::poll::deadline(Some(timeout), span)?)));
+        let (listener, deadline) = match prepared {
+            Ok(prepared) => prepared,
+            Err(error) => return failed(error),
+        };
+        let interest = [unix_module::poll::PollInterest::new(listener.as_raw_fd(), &[unix_module::poll::Request::Readable])];
+        loop {
+            match self.poll_fds_until(&interest, deadline, span)? {
+                Value::Result(ResultValue::Ok(ready)) if matches!(&*ready, Value::List(ready) if ready.is_empty()) => {
+                    return failed(RuntimeError::new("timeout", "unix.accept_stream timed out")
+                        .with_host_facet(&std::io::Error::from(std::io::ErrorKind::TimedOut)).with_span(span));
+                }
+                Value::Result(ResultValue::Ok(_)) => {}
+                refused => return Ok(refused),
+            }
+            match unix_module::stream::accept(listener, span) {
+                Ok(Some(connection)) => return Ok(Value::ok(Value::Int(i64::from(connection.into_raw_fd())))),
+                Ok(None) => {}
+                Err(error) => return failed(error),
             }
         }
     }
