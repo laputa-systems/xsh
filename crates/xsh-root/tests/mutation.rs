@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::os::fd::AsFd;
 use xsh_root::transfer::{
-    Cancellation, SyncOperands, SyncOptions, SyncProgress, SyncRequest, sync_tree,
+    Action, Boundary, Cancellation, EngineOptions, Progress, PublishRequest, SyncOperands,
+    SyncOptions, SyncProgress, SyncRequest, observe_entry, publish_tree, sync_tree,
 };
 use xsh_root::{FileKind, OpenOptions, RenameMode, Root};
 
@@ -349,5 +350,49 @@ fn sync_replaces_an_empty_directory_without_delete() -> io::Result<()> {
     fixture.sync(SyncOptions::default())?;
     assert_eq!(fs::read_to_string(&destination)?, "new");
     fixture.assert_only_entry();
+    Ok(())
+}
+
+#[test]
+fn a_replacement_syncs_its_data_before_the_exchange() -> io::Result<()> {
+    for (action, durable, synced) in [
+        (Action::Replace, false, 1),
+        (Action::Replace, true, 1),
+        (Action::Transfer, false, 0),
+        (Action::Transfer, true, 1),
+    ] {
+        let base = tempfile::tempdir()?;
+        fs::write(base.path().join("source"), "new")?;
+        if action == Action::Replace {
+            fs::write(base.path().join("destination"), "old")?;
+        }
+        let parent = fs::File::open(base.path())?;
+        let observe = |name: &str| observe_entry(parent.as_fd(), name.as_ref());
+        let mut progress = Progress::default();
+        publish_tree(
+            PublishRequest {
+                source_parent: parent.as_fd(),
+                source_name: "source".as_ref(),
+                destination_parent: parent.as_fd(),
+                destination_name: "destination".as_ref(),
+                expected_source: observe("source")?,
+                expected_destination: observe("destination").ok(),
+                action,
+                engine: EngineOptions { durable, ..EngineOptions::default() },
+                cancellation: &Cancellation::default(),
+                progress: &mut progress,
+                live: None,
+            },
+            |boundary| match boundary {
+                Boundary::BeforePublish => Err(io::Error::other("stopped before publication")),
+                _ => Ok(()),
+            },
+        )
+        .expect_err("publication was stopped");
+        assert_eq!(progress.synced_files, synced, "{action:?} durable {durable}");
+        if action == Action::Replace {
+            assert_eq!(fs::read_to_string(base.path().join("destination"))?, "old");
+        }
+    }
     Ok(())
 }
