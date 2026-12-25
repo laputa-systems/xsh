@@ -1,6 +1,9 @@
 # XSH formal project
 
-This maintenance project uses Lean 4.35.0, pinned in [`lean-toolchain`](lean-toolchain).
+This maintenance project uses the Lean release named in
+[`lean-toolchain`](lean-toolchain). CI installs its official archive, which
+[`lean-sources.lock.json`](lean-sources.lock.json) pins by size and SHA-256 in
+the format of Buildlib's source locks.
 Cargo builds and XSH products do not depend on Lean. [`Xsh.lean`](Xsh.lean)
 imports mathematical models of selected XSH behavior. A `SPEC_PROVED` theorem
 proves a property of its Lean definitions; it does not establish correspondence
@@ -2535,7 +2538,7 @@ Aeneas translation of the production source, for every operator and every
 signed or unsigned 64-bit operand, against `Core/Arith.lean` and
 `Values/DurationOps.lean`. They are conditional on that pipeline and its
 audited library models, taken from the laputa-systems Aeneas fork at
-`6d7c51a5`, are not about the shipping binary, and leave `IMPL-REFINE`
+`f2df0c27`, are not about the shipping binary, and leave `IMPL-REFINE`
 planned.
 
 ```sh
@@ -2949,7 +2952,9 @@ The fresh check's [tests](tests/scripts/test-check-fresh.xsh) run from the
 repository root with `xsht test formal/tests/scripts/test-check-fresh.xsh`.
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
-`sorry`; its permitted dependency list is defined in the linked script. The
+`sorry`; its permitted dependency list is defined in the linked script. The one
+unsafe definition it accepts is `T.ctorIdx._impl`, which Lean generates to
+compile `T.ctorIdx`, and only with the type and body that Lean gives it. The
 Test workflow's `formal` job runs the audit and its self-test on every pull
 request and every push to master; the audit builds every module first. The
 fresh check is separate, and no CI job runs it. It builds a temporary
