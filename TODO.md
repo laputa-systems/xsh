@@ -49,15 +49,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-711 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
-
-- **Area:** Checker, IR verifier
-- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
-- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
-- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-712 · P2 · Expose the resolved module graph to tooling as typed JSON
 
 - **Area:** Tooling, module loading
