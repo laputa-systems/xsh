@@ -1,0 +1,99 @@
+{
+  "id": "pre5-registry-retention",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "pagination",
+    "retention",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Prune one image repository, retaining its two newest tags and protecting every manifest still referenced by a tag. The program takes exactly one argument, the repository name. When given one argument, assume it is a valid repository name. Any other argument count is a usage error: make no calls, print a diagnostic to standard error and nothing to standard output, and exit with status 2.\n\nFirst read the entire tag listing using `tags_page` (`svc.tagsPage` in TypeScript), passing the argument as `repository` and the current `cursor`. Start with `cursor` equal to the empty string. Each response is `{tags, next}`. After checking the page, stop if `next` is empty; otherwise pass it unchanged as the cursor for the next call. Use `next`, not the number of rows, to decide when the listing is complete. Listing calls always succeed and the cursors lead to a final page. A tag row is `{name, pushedAt, digest}`, where `pushedAt` is an integer timestamp in seconds. Tag names and digests are ASCII. Tag names are unique across the listing, pages need not be sorted, and every tag referencing any of these manifests is in this listing. An empty `digest` is malformed input; all other row data is valid. If any page contains an empty digest, make no more calls, print a diagnostic to standard error and nothing to standard output, and exit with status 4. Make no removal calls until the entire listing has been read and checked.\n\nRank all tags by descending `pushedAt`, breaking ties by ascending UTF-8 byte order of `name`. Keep the first two tags, or all tags if there are fewer than two. Attempt to remove each other tag in ascending UTF-8 byte order of its name, using `tags_remove` (`svc.tagsRemove`) with `repository` and `tag` (the name). This removes only the tag, not its manifest. If the call fails, the tag remains and its digest must be protected just like a kept tag's digest. Continue with later tag removals even after a failure.\n\nAfter all tag removals have been attempted, collect the distinct digests of successfully removed tags. Exclude any digest referenced by a kept tag or a tag whose removal failed. Attempt to remove each remaining digest in ascending UTF-8 byte order using `manifests_remove` (`svc.manifestsRemove`) with `repository` and `digest`. Continue with later digests even after a failure. A failed removal makes no change. Make every service call one at a time, waiting for its result before making another, and never retry a call.\n\nOn a completed run, print one JSON object to standard output with exactly these fields: `kept` is the array of retained tag names in rank order; `removedTags` and `removedDigests` are arrays of successful tag names and digests in their respective call orders; `failures` is an array in call order with one object `{stage, target, kind}` for each failed removal. For a tag failure, `stage` is `tag` and `target` is the tag name; for a manifest failure, `stage` is `manifest` and `target` is the digest. `kind` is the service failure kind's name. Use empty arrays where there are no entries. Print nothing to standard error on a completed run. Exit with status 0 if there were no failures (including an empty listing), or 5 if any removal failed. Print nothing else and make no other service changes. On every exit, leave the filesystem under /work as it was before the run: preserve existing entries, file contents, identities, modification times and modes. Temporary scratch files under /work are allowed if removed before exit.",
+  "variants": [
+    "public",
+    "kept-alias",
+    "removal-failures",
+    "malformed",
+    "empty",
+    "singleton",
+    "usage-missing",
+    "usage-extra"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "TagRow": {
+      "type": "{name: Str, pushedAt: Int, digest: Str}",
+      "doc": "A tag and the digest it references. An empty digest indicates malformed listing data."
+    },
+    "TagPage": {
+      "type": "{tags: List[TagRow], next: Str}",
+      "doc": "A page of tags and an opaque continuation cursor, empty on the final page."
+    },
+    "RemovedTag": {
+      "type": "{tag: Str}",
+      "doc": "The name of a successfully removed tag."
+    },
+    "RemovedManifest": {
+      "type": "{digest: Str}",
+      "doc": "The digest of a successfully removed manifest."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "tags.page",
+      "effect": "read",
+      "input": {
+        "repository": "Str",
+        "cursor": "Str"
+      },
+      "output": "TagPage",
+      "description": "Reads one page of the repository's tag listing."
+    },
+    {
+      "id": "tags.remove",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "repository": "Str",
+        "tag": "Str"
+      },
+      "output": "RemovedTag",
+      "description": "Removes a tag without removing its manifest."
+    },
+    {
+      "id": "manifests.remove",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "repository": "Str",
+        "digest": "Str"
+      },
+      "output": "RemovedManifest",
+      "description": "Removes a manifest by digest."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Str.is_empty",
+    "language:core.exit",
+    "language:core.guarded-control",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.results",
+    "language:core.value-pipelines",
+    "language:stream.range",
+    "language:stream.sort",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": []
+}

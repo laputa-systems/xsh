@@ -1,0 +1,87 @@
+{
+  "id": "pre5-build-fanout",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-fanout",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Run builds for an ordered list of targets. The arguments are `LIMIT BUDGET MODE [TARGET ...]`. The caller always supplies the first three arguments: LIMIT and BUDGET are decimal integers from 1 through 99, written with ASCII digits and no leading zero, and MODE is either `keep` or `stop`. Each target name is a nonempty ASCII string. The target list may be empty. The only usage error to detect is a repeated target name. Check for duplicates before making any service calls. On a usage error, print a diagnostic to standard error, print nothing to standard output, make no service calls, change no files, and exit with status 2.\n\nThe limit is on live builds, not on simultaneous service calls. Make service calls one at a time and wait for each reply; do not sleep between calls. Use the following rounds until no targets are waiting and no builds are live:\n\n1. Start waiting targets in argument order until there are LIMIT live builds or no targets are waiting. Use `builds_start` (`svc.buildsStart` in TypeScript) with `{target}`. It always succeeds and returns `{job}`, a unique job id. The new build is live immediately.\n2. Visit the live builds in the order they were started, including those just started. For each, call `builds_poll` (`svc.buildsPoll`) with `{job}` exactly once for this round. The budget is per build, and each poll attempt counts, including one that returns a service error. If the reply is `{state: \"passed\"}`, record `passed`; the build is no longer live. If the call returns a `Failed` service error, the build itself has failed and is no longer live: record `failed` without retrying or canceling it. If the reply is `{state: \"running\"}` and this was the build's BUDGET-th poll, immediately cancel it and record `exhausted`. Otherwise a `running` build stays live for the next round. A pass on the last allowed poll is still a pass. Do not fill slots freed during polling until the start of the next round.\n\nTo cancel a build, call `builds_cancel` (`svc.buildsCancel`) with `{job}`. It always succeeds, returns `{job}`, and removes that build from the live set. Never cancel a build that is not live.\n\nIn `keep` mode, after `failed` or `exhausted`, continue polling the remaining builds in the current round before starting the next round. In `stop` mode, at the first `failed` or `exhausted`, stop the round immediately, without polling any more builds or starting any more targets. After any cancellation needed for the `exhausted` build itself, cancel every build still live, in start order, and record `canceled` for each. This includes live builds already polled in this round as well as ones not yet polled. Record `skipped` for targets that were never started.\n\nFor a valid invocation, print one JSON object to standard output: `{\"results\":[{\"target\":NAME,\"status\":STATUS,\"polls\":N}, ...]}`. Include one row per input target, sorted by target name in ascending UTF-8 byte order, not in argument or completion order. STATUS is one of the five labels above; N is the number of poll attempts for that target (zero if skipped or canceled before its first poll). For an empty target list, make no service calls and report `{\"results\":[]}`. Exit with status 0 if every target passed, including the empty case, or 5 if any target did not pass. For valid input print nothing to standard error. Print nothing else and change no files.",
+  "variants": [
+    "public",
+    "report-order",
+    "stop",
+    "keep-going",
+    "budget",
+    "budget-keep",
+    "usage",
+    "empty"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "BuildJob": {
+      "type": "{job: Str}",
+      "doc": "The unique id of the build that was started or canceled."
+    },
+    "BuildPoll": {
+      "type": "{state: Str}",
+      "doc": "A successful poll reports either running or passed."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "builds.start",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "target": "Str"
+      },
+      "output": "BuildJob",
+      "description": "Starts a live build for a target and returns its job id."
+    },
+    {
+      "id": "builds.poll",
+      "effect": "read",
+      "input": {
+        "job": "Str"
+      },
+      "output": "BuildPoll",
+      "description": "Reports the build state. A Failed service error means the build has terminated unsuccessfully."
+    },
+    {
+      "id": "builds.cancel",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "job": "Str"
+      },
+      "output": "BuildJob",
+      "description": "Cancels a live build and returns its job id."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.is_empty",
+    "method:List.len",
+    "method:Map.get",
+    "language:core.exit",
+    "language:core.fallback",
+    "language:core.guarded-control",
+    "language:core.list-concatenation",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.records",
+    "language:core.slicing",
+    "language:core.value-pipelines",
+    "language:stream.sort"
+  ],
+  "ts_modules": []
+}

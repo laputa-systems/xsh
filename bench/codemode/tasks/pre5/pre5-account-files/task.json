@@ -1,0 +1,47 @@
+{
+  "id": "pre5-account-files",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "file-update",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Add requested service users to a local pair of account files. Work only with the files in `/work`, not the machine's account database. The program takes no arguments. Any argument, including `--help`, is a usage error: print nothing to standard output, print a nonempty diagnostic to standard error, exit with status 2, and leave all files unchanged.\n\nThe three input files are present, readable, and valid UTF-8. Lines are separated by LF (`\\n`); a final line need not end in LF. `/work/passwd` and `/work/group` are writable. In these two files, empty lines and lines beginning with `#` are not records. All other lines are well-formed colon-separated records: `name:password:uid:gid:gecos:home:shell` in `passwd` and `name:password:gid:members` in `group`. IDs are nonnegative decimal integers below 2^53 and may have leading zeroes; compare them by numeric value. Record names are unique within each file. The tables need not agree: a user's primary GID can be absent from `group`.\n\n`/work/wanted.txt` lists one requested name per line. A name starts with an ASCII lowercase letter and is followed by zero or more ASCII lowercase letters, digits, underscores, or hyphens. The request generator emits only empty lines, names, or names accidentally padded with ASCII spaces on one or both sides. Ignore empty lines, but do not trim or accept padded names. If any line is padded, the entire request is malformed: print nothing to standard output, print a nonempty diagnostic to standard error, exit with status 2, and leave all files unchanged. Validate the whole request before planning any additions.\n\nProcess distinct requested names in ascending UTF-8 byte order. Skip a name already present in `passwd`, regardless of whether it also appears in `group`. For each remaining name, fail if that name already appears in `group`. Otherwise assign it the smallest available integer from 4100 through 4104, inclusive, as both its UID and its GID. An integer is unavailable if it appears as a UID in the original `passwd`, as a GID in the original `group`, or was assigned earlier in this run. The primary GID column in `passwd` does not reserve IDs. If no integer is available, fail. Either planning failure means exit with status 4, print a nonempty diagnostic to standard error, print nothing to standard output, and leave all files unchanged, even if earlier names could be added.\n\nAfter a successful plan, append `NAME:x:ID:ID::/nonexistent:/usr/sbin/nologin` to `/work/passwd` and `NAME:x:ID:` to `/work/group` for each newly assigned user, in processing order. Use plain decimal IDs and end every added record with LF. Keep the original bytes of each file as an exact prefix. When appending to a nonempty file that does not end in LF, add one LF before the first new record; do not add that separator to an empty file or to one that already ends in LF. Preserve both files' permissions. If there are no additions, do not rewrite either file. On usage, validation, or planning failure, do not rewrite any file.\n\nOn success, print one JSON array to standard output, with one object `{\"name\": NAME, \"uid\": ID, \"gid\": ID}` per added user in processing order, or `[]` if none were added. Print nothing to standard error and exit with status 0. Do not print anything else or leave any other changes in `/work`. No I/O failure or concurrent modification needs to be handled.",
+  "variants": [
+    "public",
+    "line-endings",
+    "group-conflict",
+    "exhausted",
+    "malformed",
+    "all-existing",
+    "fresh",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.encode",
+    "method:Path.read_text",
+    "method:Path.write",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.ends_with",
+    "method:Str.parse_int_decimal",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "method:Str.trim",
+    "language:run.capture---text",
+    "language:run.text",
+    "language:stream.range",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}
