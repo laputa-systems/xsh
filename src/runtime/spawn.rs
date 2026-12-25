@@ -407,6 +407,12 @@ impl Command {
         self
     }
 
+    /// Starts the child as `credentials`; hooks added later run with them.
+    pub(crate) fn credentials(&mut self, credentials: &crate::runtime::credentials::Credentials) -> io::Result<()> {
+        self.hooks.push(Box::new(crate::runtime::credentials::child_hook(credentials)?));
+        Ok(())
+    }
+
     /// Lowers both `RLIMIT_AS` bounds in the child, never above its inherited hard bound.
     #[cfg(target_os = "linux")]
     pub(crate) fn child_address_space(&mut self, bytes: u64) {

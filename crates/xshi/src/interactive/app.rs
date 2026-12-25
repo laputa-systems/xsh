@@ -2843,6 +2843,7 @@ fn external_invocation(
         namespaces: None,
         confinement: None,
         rooted_executable: None,
+        credentials: None,
     })
 }
 

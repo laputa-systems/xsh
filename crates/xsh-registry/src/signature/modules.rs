@@ -4293,6 +4293,20 @@ fn process_module() -> ModuleSig {
             ),
         ),
         (
+            "with_credentials",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("uid", Type::Int),
+                    labeled_param("gid", Type::Int),
+                    labeled_param("groups", Type::List(Box::new(Type::Int))),
+                ],
+                result(Type::Command),
+                true,
+                RuntimeOp::ProcessWithCredentials,
+            ),
+        ),
+        (
             "spawn",
             sig(
                 vec![param("command", Type::Command), default_param("umask", Type::Int)],

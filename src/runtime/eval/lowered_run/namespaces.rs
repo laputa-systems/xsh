@@ -190,6 +190,12 @@ impl Evaluator {
             ));
         }
 
+        if plan.credentials.is_some() && (uid.is_some() || gid.is_some() || drop_groups) {
+            return Err(invalid(
+                "the command has credentials, so uid, gid and drop_groups cannot name another identity".to_string(),
+            ));
+        }
+
         let mut invocation = self.invocation_from_command_plan(&plan, span)?;
         invocation.namespaces = Some(NamespaceEntry {
             unshare,

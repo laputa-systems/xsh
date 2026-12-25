@@ -898,6 +898,7 @@ impl ProcessInvocationBuilder {
             cpu_max: self.cpu_max,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: self.accepted_exit_codes,
             namespaces: None,
             confinement: None,
