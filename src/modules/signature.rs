@@ -584,6 +584,20 @@ pub struct ModuleFnSig {
 }
 
 impl ModuleFnSig {
+    /// Whether the failure of a stream that this call pulls from the parameter
+    /// at `position` can lie outside the error that the call declares.
+    pub(crate) fn pull_fails_beyond_result(&self, position: usize) -> bool {
+        fn admits_stream(ty: &Type) -> bool {
+            match ty.unvalidated() {
+                Type::Stream(_) => true,
+                Type::Union(members) => members.iter().any(admits_stream),
+                _ => false,
+            }
+        }
+        self.params.get(position).is_some_and(|parameter| admits_stream(&parameter.ty))
+            && !matches!(self.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error))
+    }
+
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {

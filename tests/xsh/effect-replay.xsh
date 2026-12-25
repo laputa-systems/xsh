@@ -236,3 +236,69 @@ let values = nested(30) |> collect()
 print (values[0])
 """, "0\n")
 }
+
+test a_type_tested_value_is_used_as_an_optional { |ctx|
+  check_replay(ctx, r"""
+type Row = {n: Int}
+pure int(v: Any) -> Int? { if v is Int { v } else { null } }
+pure text(v: Any) -> Str? { if v is Str { v } else { null } }
+pure row(v: Any) -> Row? { if v is Row { v } else { null } }
+pure ints(v: Any) -> List[Int]? { if v is List[Int] { v } else { null } }
+pure matched(v: Any) -> Int? { match v { x is Int => x, else => null } }
+pure returned(v: Any) -> Int? {
+  if v is Int { return v }
+  null
+}
+proc annotated(v: Any) [] -> Int {
+  let found: Int? = if v is Int { v } else { null }
+  found ?? 0
+}
+pure wanted(v: Int?) -> Int { v ?? 0 }
+pure passed(v: Any) -> Int { if v is Int { wanted(v) } else { 0 } }
+let dynamic: List[Any] = [7, "x"]
+print ${int(1) ?? 0} ${int("x") ?? 0}
+print ${text("a") ?? "none"} ${text(1) ?? "none"}
+print ${(row({n: 4}) ?? {n: 0}).n} ${(row(1) ?? {n: 0}).n}
+print ${(ints([1, 2]) ?? []).len()} ${(ints(1) ?? []).len()}
+print ${matched(3) ?? 0} ${matched("x") ?? 0}
+print ${returned(5) ?? 0} ${returned("x") ?? 0}
+print ${annotated(6)} ${annotated("x")}
+print ${passed(8)} ${passed("x")}
+for found in dynamic |> map { |v| let found: Int? = if v is Int { v } else { null }; found } { print ${found ?? 0} }
+""", "1 0\na none\n4 0\n2 0\n3 0\n5 0\n6 0\n8 0\n7\n0\n")
+}
+
+test a_negated_type_test_narrows_its_other_branch { |ctx|
+  check_replay(ctx, r"""
+error Fault = Bad
+pure int(v: Any) -> Int { if !(v is Int) { 0 } else { v } }
+pure text(v: Any) -> Str? { if !(v is Str) { null } else { v } }
+pure guarded(v: Any) -> Int {
+  if !(v is Int) { return 0 }
+  v
+}
+proc fault(v: Any) [] -> Str {
+  if !(v is Error) { "none" } else { v.message }
+}
+pure other(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }
+pure either(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }
+pure member(v: Union[Int, Str, Bool]) -> Int { if !(v is Str) and !(v is Bool) { v } else { 0 } }
+print ${int(1)} ${int("x")}
+print ${text("a") ?? "none"} ${text(1) ?? "none"}
+print ${guarded(2)} ${guarded("x")}
+print ${fault(Fault.Bad("bad"))} ${fault(1)}
+print ${other(3)} ${other("x")}
+print ${either(4)} ${either("x")} ${either(true)}
+print ${member(5)} ${member("x")} ${member(true)}
+""", "1 0\na none\n2 0\nbad none\n3 0\n4 0 0\n5 0 0\n")
+}
+
+test a_comprehension_reaches_a_native_list_parameter { |ctx|
+  check_replay(ctx, r"""
+let db = sqlite.memory()?
+print ${db.query("SELECT ? AS a", [null for _ in range(1)])?.rows.len()}
+print ${db.query("SELECT ? AS a, ? AS b", [if n == 0 { null } else { n } for n in range(2)])?.rows[0][1] == 1}
+print ${db.query(params: ["x" for _ in range(1)], sql: "SELECT ? AS a")?.rows[0][0] == "x"}
+db.close()?
+""", "1\ntrue\ntrue\n")
+}

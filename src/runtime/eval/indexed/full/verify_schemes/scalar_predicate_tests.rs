@@ -305,3 +305,26 @@ fn pattern_condition_rejects_a_rebound_capture_slot() {
 
     assert!(FullVerifier::verify(&malformed).is_err());
 }
+
+#[test]
+fn a_type_test_narrows_only_the_operand_that_runs_after_it_holds() {
+    for declaration in ["", "var value = source; "] {
+        let subject = if declaration.is_empty() { "value" } else { "source" };
+        let program = standalone_program(&format!(
+            "pure holds({subject}: Any, name: Str) -> Bool {{ {declaration}value is Map[Any] and name in value }}\nlet _ = holds(1, \"a\")\n"
+        ));
+        FullVerifier::verify(&program).unwrap();
+
+        let mut disjunction = program.clone();
+        let operator = disjunction
+            .store
+            .binary_ops
+            .iter_mut()
+            .find(|op| **op == crate::syntax::node::BinaryOp::And)
+            .expect("the fixture joins its tests with `and`");
+        *operator = crate::syntax::node::BinaryOp::Or;
+        let failure = FullVerifier::verify(&disjunction)
+            .expect_err("the right operand of `or` runs when the type test fails");
+        assert_eq!(failure.message, "membership operands have no checked domain");
+    }
+}

@@ -572,22 +572,20 @@ impl PreparedSchema {
             Self::Map(key_type, schema) => {
                 if !lexical && policy == UnknownFields::Preserve
                     && let LoweredValue::Map(items) = &value
-                    && items.iter().all(|(key, item)| super::map_key_matches_type(key, key_type) && schema.accepts_unchanged(item))
+                    && keys_match(items, key_type) && schema.accepts_all_unchanged(items)
                 {
                     return Ok(value);
                 }
-                let items = match value {
+                let mut items: MapEntries = match value {
                     LoweredValue::Map(items) => super::lower::take_shared(items),
-                    LoweredValue::Record(items) if *key_type == Type::Str => {
-                        super::lower::take_shared(items)
-                            .into_iter()
-                            .map(|(name, value)| (name.to_string().into(), value))
-                            .collect()
-                    }
+                    LoweredValue::Record(items) if *key_type == Type::Str => match Arc::try_unwrap(items) {
+                        Ok(items) => items.into_iter().map(|(name, value)| (name.into(), value)).collect(),
+                        Err(shared) => shared.iter().map(|(name, value)| (Arc::clone(name).into(), value.clone())).collect(),
+                    },
                     LoweredValue::RecordVec(items) if *key_type == Type::Str => {
                         super::lower::take_shared(items)
                             .into_iter()
-                            .map(|(name, value)| (name.to_string().into(), value))
+                            .map(|(name, value)| (name.as_str().into_arc().into(), value))
                             .collect()
                     }
                     value => {
@@ -597,16 +595,15 @@ impl PreparedSchema {
                         )));
                     }
                 };
-                let mut converted = std::collections::BTreeMap::new();
-                for (key, item) in items {
-                    let item_path = SchemaPath::MapKey(path, &key);
-                    if !super::map_key_matches_type(&key, key_type) {
+                for (key, slot) in &mut items {
+                    let item_path = SchemaPath::MapKey(path, key);
+                    if !super::map_key_matches_type(key, key_type) {
                         return Err(failure(format!("expected {key_type} key at {item_path}")));
                     }
-                    let decoded = schema.decode_at(evaluator, item, &item_path, span, policy, lexical)?;
-                    converted.insert(key, decoded);
+                    let item = std::mem::replace(slot, LoweredValue::Unit);
+                    *slot = schema.decode_at(evaluator, item, &item_path, span, policy, lexical)?;
                 }
-                Ok(LoweredValue::Map(Arc::new(converted)))
+                Ok(LoweredValue::Map(Arc::new(items)))
             }
         }
     }
@@ -621,12 +618,25 @@ impl PreparedSchema {
                 _ => false,
             },
             Self::Map(key_type, schema) => match value {
-                LoweredValue::Map(items) => items.iter().all(|(key, item)| super::map_key_matches_type(key, key_type) && schema.accepts_unchanged(item)),
+                LoweredValue::Map(items) => keys_match(items, key_type) && schema.accepts_all_unchanged(items),
                 _ => false,
             },
             _ => false,
         }
     }
+
+    fn accepts_all_unchanged(&self, items: &MapEntries) -> bool {
+        matches!(self, Self::Validate(Type::Any)) || items.values().all(|item| self.accepts_unchanged(item))
+    }
+}
+
+type MapEntries = std::collections::BTreeMap<crate::map_key::MapKey, LoweredValue>;
+
+/// Whether every key of `items` belongs to `key_type`. Keys sort by kind and
+/// then by value, and each key type is one range of that order, so the first
+/// and the last key decide it for all.
+fn keys_match(items: &MapEntries, key_type: &Type) -> bool {
+    [items.first_key_value(), items.last_key_value()].into_iter().flatten().all(|(key, _)| super::map_key_matches_type(key, key_type))
 }
 
 fn scalar_matches(value: &LoweredValue, ty: &Type) -> bool {
@@ -769,6 +779,56 @@ mod tests {
             panic!("requirement retains the list");
         };
         assert!(Arc::ptr_eq(&items, &checked));
+    }
+
+    #[test]
+    fn the_first_and_last_key_decide_the_key_type_of_a_map() {
+        use crate::map_key::MapKey;
+        let all = [
+            MapKey::Str("".into()), MapKey::Str("z".into()), MapKey::Int(i64::MIN), MapKey::Int(-1), MapKey::Int(0), MapKey::Int(i64::MAX),
+            MapKey::Bool(false), MapKey::Bool(true), MapKey::Bytes(Arc::from(*b"b")), MapKey::Path(Arc::from(*b"p")), MapKey::Duration(5),
+        ];
+        let types = [Type::Str, Type::Int, Type::UInt, Type::Bool, Type::Bytes, Type::Path, Type::Duration, Type::Any];
+        for subset in 0_u32..1 << all.len() {
+            let items = all.iter().enumerate().filter(|(index, _)| subset & (1 << index) != 0)
+                .map(|(_, key)| (key.clone(), LoweredValue::Null)).collect::<MapEntries>();
+            for ty in &types {
+                let each = items.keys().all(|key| super::super::map_key_matches_type(key, ty));
+                assert_eq!(keys_match(&items, ty), each, "{ty}: {:?}", items.keys());
+            }
+        }
+    }
+
+    #[test]
+    fn a_record_required_as_a_map_shares_its_key_text_and_leaves_the_record_alone() {
+        crate::symbol::SymbolOwner::new().with_current(|| {
+            let evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(crate::source::SourceId::new(0), 0, 0);
+            let schema = |item: Type| PreparedSchema::compile(&Type::Map(Type::Str.into(), item.into()), &PreparedWireEnums::default());
+            let keys: Vec<Arc<str>> = ["b", "a", "c"].map(Arc::from).into();
+            let nested = Arc::new(vec![LoweredValue::Int(1)]);
+            let fields = BTreeMap::from([
+                (Arc::clone(&keys[0]), LoweredValue::Str("text".into())),
+                (Arc::clone(&keys[1]), LoweredValue::SharedList(Arc::clone(&nested))),
+                (Arc::clone(&keys[2]), LoweredValue::Str("other".into())),
+            ]);
+            let shared = Arc::new(fields.clone());
+            for record in [LoweredValue::Record(Arc::clone(&shared)), LoweredValue::Record(Arc::new(fields.clone()))] {
+                let LoweredValue::Map(map) = schema(Type::Any).decode(&evaluator, record, "$", span).unwrap() else { panic!("a map") };
+                assert_eq!(map.len(), 3);
+                for ((key, value), (name, field)) in map.iter().zip(&fields) {
+                    let crate::map_key::MapKey::Str(key) = key else { panic!("a text key") };
+                    assert!(Arc::ptr_eq(key, name), "{name} was copied");
+                    assert_eq!(value, field);
+                }
+            }
+            assert_eq!(*shared, fields, "the conversion changed a record that another value holds");
+            let error = schema(Type::Int).decode(&evaluator, LoweredValue::Record(Arc::clone(&shared)), "$", span).unwrap_err();
+            assert_eq!(error.message, "schema check failed at $[\"a\"]: expected Int, found List", "the first field in key order is reported");
+            let error = schema(Type::Str).decode(&evaluator, LoweredValue::Record(Arc::clone(&shared)), "rows", span).unwrap_err();
+            assert_eq!(error.message, "schema check failed at rows[\"a\"]: expected Str, found List");
+            assert_eq!(*shared, fields, "a failed conversion changed a record that another value holds");
+        });
     }
 
     #[test]

@@ -125,7 +125,7 @@ def moduleCallRows : List ModuleCallRow := [
       "link_down", "set_ipv4_address", "flush_ipv4_addresses", "add_default_ipv4_route",
       "del_default_ipv4_route"],
     linuxOnly := false, effects := [.process, .net] },
-  { modules := ["unix"], functions := .named ["connect_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
+  { modules := ["unix"], functions := .named ["connect_stream", "listen_stream", "accept_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
     linuxOnly := false, effects := [.process, .net] },
   { modules := ["process", "unix", "linux"], functions := .any, linuxOnly := false, effects := [.process] },
   { modules := ["codec"], functions := .named ["read", "read_as", "read_all", "write"], linuxOnly := false,

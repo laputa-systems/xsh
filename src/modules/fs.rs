@@ -73,6 +73,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use xsh_fs::remove::{Access, empty_directory};
+use xsh_root::staging::{atomic_temp_builder, atomic_temp_prefix};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
 mod prims;
@@ -2876,13 +2877,7 @@ fn readlink_unnamed(path: PathBuf, span: Span) -> Result<Value, RuntimeError> {
     ))
 }
 
-pub(crate) fn lock_path(
-    path: PathBuf,
-    shared: bool,
-    nonblocking: bool,
-    mode: i64,
-    span: Span,
-) -> Result<std::fs::File, RuntimeError> {
+pub(crate) fn open_lock_file(path: PathBuf, mode: i64, span: Span) -> Result<std::fs::File, RuntimeError> {
     if !(0..=0o7777).contains(&mode) {
         return Err(RuntimeError::new("fs-lock", "mode is out of range").with_span(span));
     }
@@ -2899,32 +2894,38 @@ pub(crate) fn lock_path(
     } else {
         opened
     };
-    let file = match opened {
-        Ok(descriptor) => std::fs::File::from(descriptor),
+    match opened {
+        Ok(descriptor) => Ok(std::fs::File::from(descriptor)),
         Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
             if std::fs::symlink_metadata(lock_path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
             let error = std::io::Error::from(rustix::io::Errno::LOOP);
-            return Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
+            Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
                 .with_host_facet(&error)
-                .with_span(span));
+                .with_span(span))
         }
-        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
-    };
-    let operation = match (shared, nonblocking) {
-        (true, true) => FlockOperation::NonBlockingLockShared,
-        (true, false) => FlockOperation::LockShared,
-        (false, true) => FlockOperation::NonBlockingLockExclusive,
-        (false, false) => FlockOperation::LockExclusive,
-    };
-    if let Err(error) = rfs::flock(&file, operation) {
-        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
-        if nonblocking && std::io::Error::from(error).kind() == std::io::ErrorKind::WouldBlock {
-            failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
-        }
-        Err(failure)
-    } else {
-        Ok(file)
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
     }
+}
+
+/// Takes the lock on `file` unless another open file holds it, which is
+/// `Ok(false)`.
+pub(crate) fn try_lock_file(file: &impl std::os::fd::AsFd, shared: bool, span: Span) -> Result<bool, RuntimeError> {
+    let operation = if shared {
+        FlockOperation::NonBlockingLockShared
+    } else {
+        FlockOperation::NonBlockingLockExclusive
+    };
+    match rfs::flock(file, operation) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+    }
+}
+
+pub(crate) fn lock_held_elsewhere(span: Span) -> RuntimeError {
+    let mut failure = RuntimeError::host("fs-lock", &rustix::io::Errno::WOULDBLOCK).with_span(span);
+    failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+    failure
 }
 
 pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {
@@ -3269,35 +3270,6 @@ pub(crate) fn range_blocked(
     )?;
     Ok(request.l_type != libc::F_UNLCK as libc::c_short)
 }
-
-/// The longest file name the staged names of the atomic writers may have: the
-/// `NAME_MAX` of common Unix filesystems. The directory's own limit is not
-/// asked for.
-const STAGED_NAME_LIMIT: usize = 255;
-/// The bytes of `.NAME.RANDOM.tmp` that are not `NAME`: two dots, six random
-/// characters and `.tmp`.
-const STAGED_NAME_OVERHEAD: usize = 12;
-
-/// The one form of the hidden temporary file an atomic writer stages beside
-/// its destination: `.NAME.RANDOM.tmp`, where `NAME` is the final component of
-/// the destination and `RANDOM` is six letters and digits. When the whole name
-/// would exceed 255 bytes, `NAME` is cut from its end to fit, by bytes (this
-/// module only builds on Unix, where a name is bytes). Every writer that
-/// stages a file beside its destination takes its name from this one builder.
-pub(crate) fn atomic_temp_prefix(leaf: &OsStr) -> OsString {
-    let kept = &leaf.as_bytes()[..leaf.len().min(STAGED_NAME_LIMIT - STAGED_NAME_OVERHEAD)];
-    let mut prefix = OsString::from(".");
-    prefix.push(OsStr::from_bytes(kept));
-    prefix.push(".");
-    prefix
-}
-
-pub(crate) fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
-    let mut builder = tempfile::Builder::new();
-    builder.prefix(prefix).suffix(".tmp");
-    builder
-}
-
 /// The final component of a hidden temporary path beside `path`:
 /// `.NAME.RANDOM.tmp`, where `NAME` is the final component of `path`.
 ///
@@ -3855,7 +3827,6 @@ mod tests {
     };
     #[cfg(target_os = "linux")]
     use super::names_created_during;
-    use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
     use std::os::unix::fs::PermissionsExt;
     use crate::runtime::value::Value;
@@ -4024,34 +3995,16 @@ mod tests {
             .count()
     }
 
+    // Linux filesystems hold a name to 255 bytes and cannot store this one.
+    #[cfg(target_os = "macos")]
     #[test]
-    fn the_staged_name_is_cut_to_fit_255_bytes() {
-        use super::{atomic_temp_builder, atomic_temp_prefix};
-        let staged_len = |leaf_len: usize| {
-            let leaf = "a".repeat(leaf_len);
-            let prefix = atomic_temp_prefix(OsStr::new(&leaf));
-            let directory = tempfile::tempdir().unwrap();
-            let name = atomic_temp_builder(&prefix)
-                .disable_cleanup(true)
-                .make_in(directory.path(), |_| Ok(()))
-                .unwrap()
-                .path()
-                .file_name()
-                .unwrap()
-                .len();
-            (name, prefix)
-        };
-        let (fits, prefix) = staged_len(243);
-        assert_eq!(fits, 255);
-        assert_eq!(prefix.len(), 245);
-        let (over, prefix) = staged_len(244);
-        assert_eq!(over, 255);
-        assert_eq!(prefix.as_bytes(), format!(".{}.", "a".repeat(243)).as_bytes());
-        let (longest, _) = staged_len(255);
-        assert_eq!(longest, 255);
-        let (short, prefix) = staged_len(3);
-        assert_eq!(short, 15);
-        assert_eq!(prefix.as_bytes(), b".aaa.");
+    fn an_atomic_write_reaches_a_name_whose_cut_would_split_a_character() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("é".repeat(200));
+        super::write_atomic(path.clone(), b"first", Durability::Full, test_span()).unwrap();
+        super::write_atomic(path.clone(), b"second", Durability::Full, test_span()).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"second");
+        assert_eq!(stray_temporaries(directory.path()), 0);
     }
 
     #[cfg(target_os = "linux")]

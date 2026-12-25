@@ -41,8 +41,13 @@ const SIGNALS: List[Long] = [
   {name: "bytes.chunks", setup: "let digits = [\"0123456789\"] |> repeat(1000000)\nlet raw = bytes.from_text(digits.join(\"\"))\n", expr: "raw |> bytes.chunks(1) |> count()", limit: ""},
 ]
 
+# What a signalled stage prints when it ended before the signal was sent.
+const LATE = "after 0\n"
+
 # The later operand divides by zero: a signal that waits for the stage to end
-# would let that failure win.
+# would let that failure win. A busy host can also finish the stage before it
+# lets the other process send the signal. The marker tells the two apart: it is
+# written after the signal is sent, and without it the operand is `0`.
 const LATER_FAULT = r"""let me = process.current_pid()?
 let zero = args.len()
 """
@@ -72,15 +77,45 @@ test test_a_deadline_ends_a_stage_that_is_still_running { |ctx|
   assert failures.is_empty(), failures.join("\n")
 }
 
-pure signalled(item: Long, signal: Str) -> Str {
-  LATER_FAULT + item.setup + f"run sh -c \"(sleep 0.05; kill -{signal} $1) > /dev/null 2>&1 &\" sh (me)\n" + f"let record = {{value: {item.expr}, fault: 8 / zero}}\nprint f\"after {{record.fault}}\"\n"
+pure signalled(item: Long, signal: Str, sent: Path) -> Str {
+  LATER_FAULT + item.setup + f"let sent = p\"{sent}\"\nrun sh -c \"(sleep 0.05; kill -{signal} $1; : > $2) > /dev/null 2>&1 &\" sh (me) (sent)\n" + f"let record = {{value: {item.expr}, fault: if sent.exists()? {{ 8 / zero }} else {{ 0 }}}}\nprint f\"after {{record.fault}}\"\n"
+}
+
+proc signalled_once(ctx: TestContext, hook: Str, item: Long, signal: Str, forced: Bool) [fs, process, error] -> Result[Outcome, Error] {
+  let xsh = ctx.xsh_bin
+  let dir = test.temp_dir(ctx, name: "signalled")?
+  let script = fp"{dir}/stage.xsh"
+  script.write(hook + signalled(item, signal, fp"{dir}/sent"))
+  if forced {
+    let frames = run.capture --text --timeout=60s XSH_INTERNAL_TEST_FORCE_FRAMES=1 XSH_PREPARED_CACHE=off $xsh $script
+    return {route: f"{item.name}, forced frames", status: frames.status, stdout: frames.stdout, stderr: frames.stderr}
+  }
+
+  let direct = run.capture --text --timeout=60s XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+  {route: f"{item.name}, default route", status: direct.status, stdout: direct.stdout, stderr: direct.stderr}
+}
+
+## Runs a signalled stage on both routes, again while the signal comes after the stage.
+proc signalled_outcomes(ctx: TestContext, hook: Str, item: Long, signal: Str) [fs, process, error] -> Result[List[Outcome], Error] {
+  collect {
+    for forced in [false, true] {
+      var outcome = signalled_once(ctx, hook, item, signal, forced)?
+      var retries = 4
+      while outcome.stdout == LATE and retries > 0 {
+        outcome = signalled_once(ctx, hook, item, signal, forced)?
+        retries -= 1
+      }
+
+      yield outcome
+    }
+  }
 }
 
 test test_a_signal_from_another_process_ends_a_stage_before_later_operands { |ctx|
   let hook = "on USR1 [io] {\n  print \"hook\"\n  exit 7\n}\n"
   let failures = collect {
     for item in SIGNALS {
-      for output in both_routes(ctx, hook + signalled(item, "USR1"), item.name)? {
+      for output in signalled_outcomes(ctx, hook, item, "USR1")? {
         yield f"{output.route}: {output.stdout}{output.stderr}" unless output.status.exited_with(7) and output.stdout == "hook\n" and output.stderr.is_empty()
       }
     }
@@ -91,7 +126,7 @@ test test_a_signal_from_another_process_ends_a_stage_before_later_operands { |ct
 test test_an_unhooked_interrupt_ends_a_stage_before_later_operands { |ctx|
   let failures = collect {
     for item in SIGNALS {
-      for output in both_routes(ctx, signalled(item, "INT"), item.name)? {
+      for output in signalled_outcomes(ctx, "", item, "INT")? {
         yield f"{output.route}: {output.stdout}{output.stderr}" unless output.status.exited_with(3) and output.stdout.is_empty() and "division" not in output.stderr
       }
     }

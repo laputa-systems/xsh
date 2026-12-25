@@ -1621,6 +1621,102 @@ fn prepared_cache_reuses_an_absolute_entry_from_another_working_directory() {
 }
 
 #[test]
+fn prepared_cache_stores_a_relative_entry_that_reaches_one_module_under_two_spellings() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path().canonicalize().unwrap();
+    let source = |value: u8| format!("##! Shared.\n## Value.\nexport pure value() -> Int {{ {value} }}\n");
+    let project = |name: &str, value: u8| {
+        let directory = root.join(name);
+        std::fs::create_dir_all(directory.join("lib")).unwrap();
+        std::fs::write(directory.join("xsht-config.ini"), "module_path = .\n").unwrap();
+        std::fs::write(directory.join("main.xsh"), "use lib.shared\nuse lib.wrap\nprint (shared.value() * 10 + wrap.value())\n").unwrap();
+        std::fs::write(directory.join("lib/wrap.xsh"), "##! Wrap.\nuse lib.shared\n## Value.\nexport pure value() -> Int { shared.value() }\n").unwrap();
+        std::fs::write(directory.join("lib/shared.xsh"), source(value)).unwrap();
+        directory
+    };
+    let (first, second) = (project("first", 1), project("second", 2));
+    let cache = fixture.cache("spellings");
+    let receipt = receipt_path(&cache);
+    let run = |label: &str, cwd: &Path, entry: &str, roots: Option<&Path>, stdout: &str, lookup: &str| {
+        let invoke = |policy: &Path| {
+            let _ = std::fs::remove_file(&receipt);
+            let mut command = full_verifying_xsh();
+            command.arg(entry).current_dir(cwd).env(CACHE_ENV, policy).env(RECEIPT_ENV, &receipt).stdin(Stdio::null());
+            match roots {
+                Some(roots) => command.env("XSH_MODULE_PATH", roots),
+                None => command.env_remove("XSH_MODULE_PATH"),
+            };
+            command.output().expect("run xsh")
+        };
+        let fresh = invoke(Path::new("off"));
+        assert_eq!((fresh.status.code(), String::from_utf8_lossy(&fresh.stdout).as_ref()), (Some(0), stdout), "{label}: {fresh:?}");
+        assert_same_run(label, &fresh, &invoke(&cache));
+        let line = std::fs::read_to_string(&receipt).expect("read receipt");
+        assert_outcome(label, &line, lookup, if lookup == "hit" { "none" } else { "stored" });
+    };
+    run("relative cold", &first, "main.xsh", None, "11\n", "miss");
+    run("relative warm", &first, "main.xsh", None, "11\n", "hit");
+    run("another working directory", &second, "main.xsh", None, "22\n", "miss");
+    run("another working directory warm", &second, "main.xsh", None, "22\n", "hit");
+    run("the first directory again", &first, "main.xsh", None, "11\n", "hit");
+    run("absolute module path", &first, "main.xsh", Some(&first), "11\n", "miss");
+    run("absolute module path warm", &first, "main.xsh", Some(&first), "11\n", "hit");
+    run("a module path elsewhere", &first, "main.xsh", Some(&second), "12\n", "miss");
+    run("a module path elsewhere warm", &first, "main.xsh", Some(&second), "12\n", "hit");
+
+    std::fs::write(first.join("lib/shared.xsh"), source(3)).unwrap();
+    run("changed module", &first, "main.xsh", None, "33\n", "miss");
+    run("changed module warm", &first, "main.xsh", None, "33\n", "hit");
+
+    std::fs::remove_file(first.join("lib/shared.xsh")).unwrap();
+    std::os::unix::fs::symlink(second.join("lib/shared.xsh"), first.join("lib/shared.xsh")).unwrap();
+    run("symlinked module", &first, "main.xsh", None, "22\n", "miss");
+    run("symlinked module warm", &first, "main.xsh", None, "22\n", "hit");
+    std::fs::write(root.join("third.xsh"), source(4)).unwrap();
+    std::fs::remove_file(first.join("lib/shared.xsh")).unwrap();
+    std::os::unix::fs::symlink(root.join("third.xsh"), first.join("lib/shared.xsh")).unwrap();
+    run("retargeted symlink", &first, "main.xsh", None, "44\n", "miss");
+
+    std::fs::create_dir_all(first.join("lib/lib")).unwrap();
+    std::fs::write(first.join("lib/lib/shared.xsh"), source(5)).unwrap();
+    run("a nearer module for one importer", &first, "main.xsh", None, "45\n", "miss");
+}
+
+#[test]
+fn prepared_cache_stores_a_program_beside_a_copy_of_a_shipped_library() {
+    let fixture = Fixture::new();
+    let root = fixture.root.path();
+    let script = fixture.script("library.xsh", "use stdlib.git\nif let Err(failure) = git.tree(p\".\", \"HEAD\") { print f\"{failure.message}\" }\n");
+    let copy = root.join("stdlib/git.xsh");
+    let shipped = include_str!("../../stdlib/git.xsh");
+    std::fs::create_dir(root.join("stdlib")).unwrap();
+    std::fs::write(&copy, shipped).unwrap();
+    let cache = fixture.cache("library-copy");
+    assert_cached_runs_match("a copy beside the program", &script, &[], &cache);
+    let expected = xsh(&script, &[], None);
+
+    let changed = shipped.replacen("Typed", "typed", 1);
+    assert_eq!(changed.len(), shipped.len());
+    std::fs::write(&copy, &changed).unwrap();
+    let refused = xsh(&script, &[], Some(&cache));
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_same_run("a changed copy", &xsh(&script, &[], None), &refused);
+
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::write(root.join("shipped.xsh"), shipped).unwrap();
+    std::fs::write(root.join("changed.xsh"), &changed).unwrap();
+    std::os::unix::fs::symlink(root.join("shipped.xsh"), &copy).unwrap();
+    assert_same_run("a link to a copy", &expected, &xsh(&script, &[], Some(&cache)));
+    std::fs::remove_file(&copy).unwrap();
+    std::os::unix::fs::symlink(root.join("changed.xsh"), &copy).unwrap();
+    assert_same_run("a link to another module", &refused, &xsh(&script, &[], Some(&cache)));
+
+    std::fs::remove_file(&copy).unwrap();
+    assert_cached_runs_match("no copy", &script, &[], &fixture.cache("library-alone"));
+    assert_same_run("a removed copy", &expected, &xsh(&script, &[], Some(&cache)));
+}
+
+#[test]
 fn prepared_cache_validates_manifest_resolution_before_reuse() {
     let fixture = Fixture::new();
     let root = fixture.root.path();

@@ -607,6 +607,26 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    /// Waits as `time.sleep` does, so a deadline or a cancellation ends the
+    /// wait. The outer error unwinds the script; the inner one is the call's
+    /// own `Err`. Dropping `file` closes the only descriptor of the lock.
+    pub(super) fn lock_file<F: std::os::fd::AsFd>(
+        &mut self, file: F, shared: bool, nonblocking: bool, span: Span,
+    ) -> Result<Result<F, RuntimeError>, RuntimeError> {
+        let since = std::time::Instant::now();
+        loop {
+            match fs_module::try_lock_file(&file, shared, span) {
+                Ok(true) => return Ok(Ok(file)),
+                Ok(false) if nonblocking => return Ok(Err(fs_module::lock_held_elsewhere(span))),
+                Ok(false) => {}
+                Err(error) => return Ok(Err(error)),
+            }
+            self.service_pending_signal(span)?;
+            self.blocking_wait_abort(span)?;
+            std::thread::sleep(self.idle_wait(since));
+        }
+    }
+
     pub(super) fn eval_lowered_fs_lock_handle_values(
         &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {

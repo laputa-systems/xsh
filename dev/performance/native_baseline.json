@@ -1,0 +1,122 @@
+[
+  {
+    "name": "empty",
+    "directory": "$scratch",
+    "module_path": [],
+    "entry": "$scratch/empty.xsh",
+    "arguments": [],
+    "stop_before": "",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "laputa-plan",
+    "directory": "$laputa",
+    "module_path": ["$laputa", "$buildlib/src/buildlib/xsh"],
+    "entry": "$laputa/pm.xsh",
+    "arguments": ["repo", "plan", "--all", "--target", "x86_64-linux-musl", "--output", "$scratch/plan.json"],
+    "stop_before": "  repo_plan_cmd.pm_repo_plan_command(",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "laputa-catalog",
+    "directory": "$laputa",
+    "module_path": ["$laputa"],
+    "entry": "$laputa/bench/catalog.xsh",
+    "arguments": [],
+    "stop_before": "  let value = catalog.load_for_target(",
+    "stop_with": "  return when true",
+    "status": 3,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "buildlib-tasks",
+    "directory": "$stuff",
+    "module_path": ["$buildlib/src/buildlib/xsh"],
+    "entry": "$stuff/fleet/tasks.xsh",
+    "arguments": ["plan", "lint", "--json"],
+    "stop_before": "exit task_runner.run_cli(",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "buildlib-cached",
+    "directory": "$buildlib",
+    "module_path": ["$buildlib/src/buildlib/xsh"],
+    "entry": "$buildlib/src/buildlib/xsh/tools_cached.xsh",
+    "arguments": ["--", "tools", "cached", "mold", "--cache", "$tools", "--lock", "$stuff/docker/owned-tools/tools.lock.json"],
+    "stop_before": "  let options =",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "stuff-lint",
+    "directory": "$stuff",
+    "module_path": ["$sources/xsh", "$sources/xsh/repomod"],
+    "entry": "$sources/xsh/repomod/native_baseline_lint.xsh",
+    "arguments": ["$stuff/fleet/catalog.toml", "laputa-systems/laputa", "$linted"],
+    "stop_before": "  let data =",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": true,
+    "source": "##! Run Stuff's local repomod rules on one checkout, without asking GitHub for its visibility.\nuse fleet.api\nuse fleet.intent\nuse fleet.views\nuse lint\nuse rule\n\ncli main(catalog: Path, repository: Str, checkout: Path, ...rules: List[Str]) {\n  let data = api.load_catalog(catalog)?\n  let item = views.inventory(data)?.get(repository)?\n  let repo = lint.target(repository, item, true)?\n  let chosen = if rules.is_empty() { rule.ids() } else { rules }\n  let rows = lint.check(repository, checkout, repo.tags, chosen, true, repo.ignored)?\n  for line in lint.render(rows, [], false) { print $line }\n  print f\"{chosen.len()} rules, {rows.len()} findings\"\n}\n"
+  },
+  {
+    "name": "stuff-render",
+    "directory": "$stuff",
+    "module_path": ["$sources/xsh", "$sources/xsh/repomod"],
+    "entry": "$sources/xsh/repomod/cli.xsh",
+    "arguments": ["deps", "render", "--include-private", "--repo", "laputa-systems/xsh", "--output", "$scratch/dashboard"],
+    "stop_before": "  let result = try { deps.run_render(",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": true,
+    "source": ""
+  },
+  {
+    "name": "freight-plan",
+    "directory": "$freight",
+    "module_path": ["$buildlib/src/buildlib/xsh"],
+    "entry": "$freight/src/plan.xsh",
+    "arguments": ["$toolchain", "$freight/fixtures/crabc", "$freight/fixtures/crabc/vendor", "$scratch/crabc.json", "--", "--release", "--workspace", "--target", "aarch64-unknown-linux-musl"],
+    "stop_before": "  let asked = options(",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "usr-policy",
+    "directory": "$usr",
+    "module_path": ["$usr/tools/sync"],
+    "entry": "$usr/tools/policy/policy.xsh",
+    "arguments": ["generate", "--check"],
+    "stop_before": "match policy_cli.run_cli(",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": ""
+  },
+  {
+    "name": "rust-scan",
+    "directory": "$scratch",
+    "module_path": ["$here/.."],
+    "entry": "$scratch/rust-scan.xsh",
+    "arguments": ["$here/../../crates/xsh-fs/src"],
+    "stop_before": "  var lines = 0",
+    "stop_with": "exit 0",
+    "status": 0,
+    "beside": false,
+    "source": "##! Scan every Rust file of one directory with XSH's own source metrics.\nuse source_metrics\n\ncli main(root: Path) {\n  var lines = 0\n  for entry in fs.walk(root, gitignore: false)? |> where .kind == \"file\" |> sort-by .path {\n    continue when !entry.name.ends_with(\".rs\")\n    let scan = source_metrics.scan_file(entry.path.relative_to(root).display(), entry.path.read_text()?)?\n    lines += scan.count.production\n  }\n  print f\"{lines} production lines\"\n}\n"
+  }
+]

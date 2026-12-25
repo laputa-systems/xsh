@@ -555,6 +555,17 @@ fn spawned_run_dispatch_does_not_capture_a_run_value_pipeline() {
 }
 
 #[test]
+fn fail_and_exit_take_an_expression_over_several_lines() {
+    for source in [
+        "error E = Newer(found: Int, known: Int)\nproc f() { fail .Newer(\n  found: 2,\n  known: 1,\n) }\n",
+        "error E = Bad\nproc f(low: Bool) { fail E.Bad(\n  \"low\",\n) if low }\n",
+        "exit code(\n  1,\n)\n",
+    ] {
+        assert_parser_and_grammar_agree(source, true);
+    }
+}
+
+#[test]
 fn builder_blocks_are_rejected_by_parser_and_grammar() {
     for source in [
         "let plan = process.command { run true }\n",

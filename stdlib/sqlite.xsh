@@ -60,8 +60,7 @@ export proc check(steps: List[List[Str]], statements: List[Statement]) -> Result
   migrate(db, steps)
   Ok(collect {
     for statement in statements {
-      let unset: List[Union[Int, Float, Str, Bytes, Bool]?] = [null for _ in range(statement.params)]
-      if let Err(failure) = db.query(f"EXPLAIN {statement.sql}", unset) {
+      if let Err(failure) = db.query(f"EXPLAIN {statement.sql}", [null for _ in range(statement.params)]) {
         yield f"{failure.message}: {statement.sql}"
       }
     }

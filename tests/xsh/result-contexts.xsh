@@ -684,3 +684,67 @@ let _ = wrong()
   )?
   assert "compact.indexed-build" not in refused.stderr, refused.stderr
 }
+
+const PULLS = INFERRED_STREAM_ERRORS + r"""
+proc held() -> Result[Stream[Int], Narrow] { Ok(bad_input()) }
+proc held_steady() -> Result[Stream[Int], Narrow] { Ok(steady_input()) }
+proc relayed(value: Int) [error] -> Stream[Int] { bad_input() }
+stream bad_chunks() [error] -> Stream[Bytes] {
+  yield b"abc"
+  other_failure()?
+}
+"""
+
+test test_every_pull_is_held_to_the_declared_capture_error { |ctx|
+  for case in [
+    {pull: "bad_input().collect()", ok: "List[Int]", err: "Narrow"},
+    {pull: "bad_input().collect().len()", ok: "Int", err: "Narrow"},
+    {pull: "held()?.collect()", ok: "List[Int]", err: "Narrow"},
+    {pull: "[1] |> flat-map { |value| bad_input() } |> collect()", ok: "List[Int]", err: "Narrow"},
+    {pull: "[1] |> flat-map(relayed) |> collect()", ok: "List[Int]", err: "Narrow"},
+    {pull: "archive.list(bad_chunks(), .Tar)?; 1", ok: "Int", err: "ArchiveError"},
+  ] {
+    let refused = test.expect(
+      ctx,
+      PULLS + f"proc pulled() -> Result[{case.ok}, {case.err}] {{ try {{ {case.pull} }} }}\n",
+      status: 2,
+      stderr: ["check.type-mismatch", f"expected {case.err}, found Error"],
+    )?
+    assert "compact.indexed-build" not in refused.stderr, refused.stderr
+  }
+
+  let accepted = test.expect(ctx, PULLS + r"""
+proc collected() -> Result[List[Int]] { try { bad_input().collect() } }
+proc chained() -> Result[List[Int]] { try { held()?.collect() } }
+proc flattened() -> Result[List[Int]] { try { [1] |> flat-map { |value| bad_input() } |> collect() } }
+proc listed() -> Result[Int] { try { archive.list(bad_chunks(), .Tar)?.collect().len() } }
+proc steady() -> Result[List[Int], Narrow] { try { steady_input().collect() } }
+proc steady_chained() -> Result[List[Int], Narrow] { try { held_steady()?.collect() } }
+proc steady_flattened() -> Result[List[Int], Narrow] { try { [1, 2] |> flat-map { |value| steady_input() } |> collect() } }
+proc inferred(source) {
+  let outcome = try {
+    let _ = source?
+    bad_input().collect().len() + ([1] |> flat-map { |value| bad_input() } |> collect()).len()
+  }
+  outcome is Err(_)
+}
+for outcome in [collected(), chained(), flattened()] { assert outcome is Err(OtherInput.Unreadable) }
+assert listed() is Err(OtherInput.Unreadable)
+assert steady() == Ok([1])
+assert steady_flattened() == Ok([1, 1])
+let opened: Result[Int] = Ok(1)
+assert inferred(opened)?
+print "accepted"
+""", status: 0, stdout: ["accepted\n"])?
+  assert accepted.stderr == "", accepted.stderr
+}
+
+test test_collecting_a_propagated_stream_is_held_to_the_declared_error { |ctx|
+  let refused = test.expect(
+    ctx,
+    PULLS + "proc pulled() -> Result[List[Int], Narrow] { Ok(held()?.collect()) }\n",
+    status: 2,
+    stderr: ["check.try-error", "cannot propagate Error from function returning Narrow"],
+  )?
+  assert refused.stdout == ""
+}

@@ -1910,19 +1910,6 @@ fn run_native_test(
     outcome
 }
 
-fn remove_native_test_directory(root: &Path) -> std::io::Result<()> {
-    match fs::remove_dir_all(root) {
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
-            remove_native_test_directory_by_handle(root)
-        }
-        Err(error) if matches!(error.raw_os_error(), Some(libc::ENAMETOOLONG | libc::EMFILE)) => {
-            remove_native_test_directory_by_handle(root)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
 fn clear_inherited_setgid(directory: &Path) -> std::io::Result<()> {
     const SETGID: u32 = 0o2000;
     let metadata = rustix::fs::statat(CWD, directory, AtFlags::SYMLINK_NOFOLLOW)
@@ -1940,7 +1927,10 @@ fn clear_inherited_setgid(directory: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn remove_native_test_directory_by_handle(root: &Path) -> std::io::Result<()> {
+// Tests run as threads of this process and share its descriptor table, so
+// `fs::remove_dir_all`, which holds a descriptor for each level, could leave
+// the tests beside it none.
+fn remove_native_test_directory(root: &Path) -> std::io::Result<()> {
     let parent_path = root.parent().ok_or_else(|| {
         std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -1953,11 +1943,21 @@ fn remove_native_test_directory_by_handle(root: &Path) -> std::io::Result<()> {
             "native test directory has no name",
         )
     })?;
-    let parent = fs::File::open(parent_path)?;
+    let parent = match fs::File::open(parent_path) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        result => result?,
+    };
     let root_flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let root_fd = match rustix::fs::openat(&parent, name, root_flags, Mode::empty()) {
         Ok(fd) => fd,
         Err(error) if error == Errno::NOENT => return Ok(()),
+        Err(error) if error == Errno::NOTDIR || error == Errno::LOOP => {
+            let found = rustix::fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if rustix::fs::FileType::from_raw_mode(found.st_mode as _) != rustix::fs::FileType::Symlink {
+                return Err(error.into());
+            }
+            return rustix::fs::unlinkat(&parent, name, AtFlags::empty()).map_err(Into::into);
+        }
         Err(error) if error == Errno::ACCESS || error == Errno::PERM => {
             restore_native_directory_access_at(parent.as_fd(), name)?;
             rustix::fs::openat(&parent, name, root_flags, Mode::empty())
@@ -2018,7 +2018,13 @@ fn remove_native_files_until_subdirectory(
         if name == OsStr::new(".") || name == OsStr::new("..") {
             continue;
         }
-        let child = match rustix::fs::openat(directory, name, flags, Mode::empty()) {
+        let opened = match entry.file_type() {
+            rustix::fs::FileType::Directory | rustix::fs::FileType::Unknown => {
+                rustix::fs::openat(directory, name, flags, Mode::empty())
+            }
+            _ => Err(Errno::NOTDIR),
+        };
+        let child = match opened {
             Ok(child) => child,
             Err(error) if error == Errno::NOENT => continue,
             Err(error) if error == Errno::NOTDIR || error == Errno::LOOP => {
@@ -3160,20 +3166,71 @@ mod tests {
         std::fs::create_dir_all(&scratch).unwrap();
         let sandbox = tempfile::TempDir::new_in(scratch).unwrap();
         let root = sandbox.path().join("root");
-        let mut deepest = root.clone();
-        for _ in 0..100 {
-            deepest.push("a");
-        }
-        std::fs::create_dir_all(&deepest).unwrap();
-        std::fs::write(deepest.join("file"), "contents").unwrap();
-        let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
-        // SAFETY: both calls receive a valid, exclusively borrowed rlimit.
-        assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
-        limit.rlim_cur = 32;
-        // SAFETY: as above; this child process runs only this test.
-        assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+        let deep_trees = |count: usize| {
+            for tree in 0..count {
+                let mut deepest = root.join(tree.to_string());
+                for _ in 0..100 {
+                    deepest.push("a");
+                }
+                std::fs::create_dir_all(&deepest).unwrap();
+                std::fs::write(deepest.join("file"), "contents").unwrap();
+            }
+        };
+        let limit_descriptors = |soft: libc::rlim_t| {
+            let mut limit = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+            // SAFETY: both calls receive a valid, exclusively borrowed rlimit,
+            // and this child process runs only this test.
+            assert_eq!(unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) }, 0);
+            limit.rlim_cur = soft;
+            // SAFETY: as above.
+            assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+        };
+        // SAFETY: F_GETFD only asks whether a descriptor is open.
+        let open_descriptors = || (0..160).filter(|fd| unsafe { libc::fcntl(*fd, libc::F_GETFD) } != -1).count();
+
+        deep_trees(20);
+        limit_descriptors(160);
+        let before = open_descriptors();
+        let removed = std::sync::atomic::AtomicBool::new(false);
+        let peak = std::thread::scope(|scope| {
+            let sampler = scope.spawn(|| {
+                let mut peak = 0;
+                while !removed.load(std::sync::atomic::Ordering::Acquire) {
+                    peak = peak.max(open_descriptors());
+                }
+                peak
+            });
+            let result = super::remove_native_test_directory(&root);
+            removed.store(true, std::sync::atomic::Ordering::Release);
+            result.unwrap();
+            sampler.join().unwrap()
+        });
+        assert!(!root.exists());
+        assert!(peak <= before + 8, "removal held {} descriptors", peak - before);
+
+        deep_trees(1);
+        limit_descriptors(32);
         super::remove_native_test_directory(&root).unwrap();
         assert!(!root.exists());
+    }
+
+    #[test]
+    fn native_test_directory_removal_unlinks_a_link_at_its_root_and_refuses_a_file() {
+        let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
+        std::fs::create_dir_all(&scratch).unwrap();
+        let sandbox = tempfile::TempDir::new_in(scratch).unwrap();
+        let target = sandbox.path().join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::fs::write(target.join("kept"), "kept").unwrap();
+        let root = sandbox.path().join("root");
+        std::os::unix::fs::symlink(&target, &root).unwrap();
+        super::remove_native_test_directory(&root).unwrap();
+        assert!(std::fs::symlink_metadata(&root).is_err());
+        assert_eq!(std::fs::read_to_string(target.join("kept")).unwrap(), "kept");
+        std::fs::write(&root, "file").unwrap();
+        super::remove_native_test_directory(&root).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&root).unwrap(), "file");
+        super::remove_native_test_directory(&sandbox.path().join("absent/root")).unwrap();
     }
 
     #[test]

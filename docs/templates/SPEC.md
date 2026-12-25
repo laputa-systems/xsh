@@ -543,7 +543,9 @@ the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
 `use stdlib.git` is an ordinary dotted import of a library whose source every
-XSH executable carries; `git` is the only one. The search above still runs: a
+XSH executable carries. There are two: `git`, and `redact`, which hides secrets in
+text for display. `redact` reduces accidental exposure and is not a security
+boundary. The search above still runs: a
 file it finds at `stdlib/git.xsh` with other contents is an error that names
 both, so neither replaces the other unnoticed. A byte-identical file passes,
 because XSH's own source tree holds the library there. Every other `stdlib.`
@@ -561,7 +563,9 @@ program resolves through the entry script's roots, including the imports of a
 module loaded with `module.load`. A program whose entry script has no config
 above it has no project roots; the current directory is never one. A config
 that cannot be read or decoded, or whose `module_path` is not text, is an
-error before anything runs. `xsh`, `xshi`, and every `xsht` command share this
+error before anything runs. The exception is a config that `xsh` lacks
+permission to read: it names no roots, and `xsh` reports it only when the
+program does not load. `xsh`, `xshi`, and every `xsht` command share this
 resolution, each file `xsht` is given being its own entry, so a `use` that
 checks is a `use` that loads.
 
@@ -3103,8 +3107,9 @@ the destination's directory, where `NAME` is the destination's final component
 and `RANDOM` is drawn anew each time the statement runs, the way `write_atomic`
 names its own temporary file. `NAME` is shortened when the full name would not
 fit: the name is at most 255 bytes, so a `NAME` longer than 243 bytes is cut
-from its end, by bytes. Nothing is at the path when the body starts, and
-nothing is created there for it, so the body may produce a file or a directory.
+to its first 243, and a UTF-8 character that this would split is left out as a
+whole. Nothing is at the path when the body starts, and nothing is created
+there for it, so the body may produce a file or a directory.
 The local that holds the destination has no spelling in source, and `xsht
 desugar` prints it under a fresh name. "Atomically" means visibility by rename
 within one directory: another process sees the old destination or the complete
@@ -4322,8 +4327,8 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
 - A foreground child process (any `run` form) that is still running at the
   deadline is stopped the way a cancelled one is: its process group gets
   `SIGTERM`, and `SIGKILL` 150 ms later if it is still running.
-- `time.sleep`, `retry` delays, `wait` on a process handle, network
-  operations, and the wait for `par-map` workers poll, and stop at the
+- `time.sleep`, `retry` delays, `wait` on a process handle, the wait for
+  `fs.lock`, network operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
 - Computation is checked before each statement, at each iteration of a loop,
   within a stage or comprehension, and when a failure starts to propagate. A
@@ -4915,7 +4920,7 @@ not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at
 checkpoints: between statements, at loop iterations, around deferred actions,
-while waiting on processes, pipelines, and network jobs, during `time.sleep`
+while waiting on processes, pipelines, network jobs, and `fs.lock`, during `time.sleep`
 and `unix.poll_fds`, and while scheduling or collecting parallel stream work.
 While `fs.copy_file` reads a FIFO or device, a recorded signal ends the copy
 with a `canceled` error before its next read. CPU-bound expression evaluation
