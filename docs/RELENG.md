@@ -55,7 +55,7 @@ no build script reads git and an ordinary `cargo dev build` does not rebuild
 when a commit is made. Cargo rebuilds the `xsh` library, and so every product,
 when either variable changes.
 
-The release workflow sets `XSH_SOURCE_REVISION` to `github.sha` for the
+The release workflow sets `XSH_SOURCE_REVISION` to the tested commit for the
 package job, the same hex as the `release-SHA` tag, so a release asset's
 `--version` names the revision in its tag. `cargo dev dist` passes both
 variables to the container it builds in and reads nothing else. For one
@@ -510,8 +510,9 @@ standard library and C, and the Cargo target directory. Run the native suite on 
 refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the
 `portable-<sha>` tag exists.
 
-TLS, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2. On an
-older processor they fail with an error that names what is missing.
+HTTP requests, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2.
+On an older processor they fail with an error that names what is missing. A plain `http://` request
+fails too, because every client loads its TLS settings first.
 
 ## Linux test image lock
 
