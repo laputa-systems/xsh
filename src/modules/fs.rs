@@ -1498,8 +1498,13 @@ fn rooted_create_dir_all(
         let leaf = prefix
             .file_name()
             .expect("normal component has a file name");
-        rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE))
-            .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+        match rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE)) {
+            Ok(()) => {}
+            // Another process created the name first. A directory is accepted
+            // as one that was there from the start; anything else is refused.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && root.open_dir(&prefix).is_ok() => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
         let Some(mode) = mode else {
             continue;
         };
@@ -3879,6 +3884,45 @@ mod tests {
     }
 
     #[test]
+    fn rooted_mkdir_with_parents_accepts_directories_a_racing_caller_creates() {
+        let directory = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let failures = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let root = Root::open(directory.path()).unwrap();
+                    for round in 0..500 {
+                        barrier.wait();
+                        if let Err(error) = super::rooted_mkdir(&root, Path::new(&format!("{round}/a/b/c")), None, true, test_span()) {
+                            failures.lock().unwrap().push(error);
+                        }
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn rooted_mkdir_with_parents_refuses_entries_that_are_no_directory_in_the_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file"), b"").unwrap();
+        std::os::unix::fs::symlink("missing", directory.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), directory.path().join("escape")).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        for name in ["file", "dangling", "escape"] {
+            for path in [name.to_owned(), format!("{name}/below")] {
+                assert!(super::rooted_mkdir(&root, Path::new(&path), None, true, test_span()).is_err(), "{path}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(!directory.path().join("missing").exists());
+    }
+
+    #[test]
     fn create_path_has_exactly_one_concurrent_writer() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("target");
@@ -4259,8 +4303,7 @@ mod tests {
         std::fs::remove_dir(&gone).expect("remove directory");
         for ordered in [false, true] {
             let error = list_filesystem(gone.clone(), true, ordered, test_span())
-                .err()
-                .expect("a missing directory fails");
+                .expect_err("a missing directory fails");
             assert_eq!(error.errno(), Some(i64::from(libc::ENOENT)));
             assert!(error.message.contains(&gone.display().to_string()));
         }

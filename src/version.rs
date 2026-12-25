@@ -32,12 +32,11 @@ const fn is_revision(text: &str) -> bool {
     true
 }
 
-const _: () = match REVISION {
-    Some(revision) => assert!(
+const _: () = if let Some(revision) = REVISION {
+    assert!(
         is_revision(revision),
         "XSH_SOURCE_REVISION must be 40 lowercase hex digits"
-    ),
-    None => {}
+    );
 };
 
 /// `PROGRAM VERSION`, then ` (REVISION)` or ` (REVISION-dirty)` when `revision`

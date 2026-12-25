@@ -106,15 +106,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
-
-- **Area:** xshi · tests
-- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
-- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
-- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
 
 - **Area:** IR verifier, checker
@@ -162,21 +153,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
-
-- **Area:** Tests
-- **Where:** `group-leak` in `xsh-test-helper` and the pipeline cancellation tests that start it
-- **Problem:** The helpers ignore TERM on purpose and wait without a limit. When the test run itself was killed on 2026-12-25, four of them stayed for 90 minutes and held an 8 GB build reservation on the shared host.
-- **Recommendation:** Let the helper exit when its test process is gone, or after a few minutes.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### XSH-683 · P4 · `cargo dev check` stops at Clippy
 
 - **Area:** Developer tools · CI
-- **Where:** the `check-clippy` step in `dev/build.xsh`; `.github/workflows`
-- **Problem:** With the current toolchain, Clippy reports about 55 findings on master, so `cargo dev check` fails before it reaches the steps after it. No hosted job runs Clippy, so nothing shows this. None of the findings is a defect: most are nested `if`s, needless borrows and items after a test module.
-- **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
+- **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
+- **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
+- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules.
+- **Decide:** Whether the hosted Lint job runs the same Clippy command. `dev/ci_container.xsh` holds the commands of that job. By its Dockerfiles the pinned image has no Clippy component, so `rustup` would fetch it in each run unless the image gains it.
 - **Fix with:** none
 - **Effort:** S
 

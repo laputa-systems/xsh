@@ -1,4 +1,11 @@
-use super::*;
+#[cfg(test)]
+use super::UnitVariants;
+use super::{
+    ImageCodec, ImageWriter, ImageResult, ImageReader, malformed, ImmediateRows, ImageKind,
+    FullProgram, unsupported, Arc, SymbolCanon, spelling_ordered, first_dynamic_symbol, FxHashMap,
+    SourceMap, SourceDigests, SourceId, ImageRunState, decode_image, SymbolOwner, ModuleImageLayout,
+    decode_module_image, IrVerifyError,
+};
 use super::super::{FullVerifier, VerifiedProgram};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};
 use crate::runtime::eval::prepared_image::{ImageProof, ProofPolicy};
