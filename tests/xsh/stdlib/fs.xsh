@@ -991,6 +991,43 @@ test test_remove_manifest_does_not_follow_linked_directories { |ctx|
   assert fp"{outside}/victim".read_text()? == "kept"
 }
 
+test test_rooted_operations_do_not_wait_on_a_fifo { |ctx|
+  let base = test.temp_dir(ctx, name: "rooted-fifo")?
+  fs.mkfifo(fp"{base}/pipe", 0o600)
+  fp"{base}/directory".mkdir()
+  let root = fs.open_root(base)?
+  let script = fp"{base}/operation.xsh"
+  script.write("""proc attempt(root: FsRoot, operation: Str) [fs, error] {
+  match operation {
+    "read_result" => { let _ = root.read_result(p"pipe")? }
+    "read_bytes" => { let _ = root.read_bytes(p"pipe")? }
+    "read_text" => { let _ = root.read_text(p"pipe")? }
+    "install" => { fs.root_install_file(root, p"pipe", root, p"copy", 0o600)? }
+    "metadata" => { let _ = root.metadata(p"pipe")? }
+    else => { root.chmod(p"pipe", 0o640)? }
+  }
+}
+
+proc main(base: Path, operation: Str) [fs, error] {
+  match attempt(fs.open_root(base)?, operation) {
+    Ok(_) => { print "done" }
+    Err(failure) => { print $failure.message }
+  }
+}
+""")
+  for operation in ["read_result", "read_bytes", "read_text", "install", "metadata", "chmod"] {
+    let expected = if operation in ["metadata", "chmod"] { "done\n" } else { "path must name a regular file\n" }
+    let shown = run.text --timeout=10s ${ctx.xsh_bin} $script $base $operation
+    assert shown.ends_with(expected), f"{operation}: {shown}"
+  }
+  test.error_kind(root.read_result(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_bytes(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_text(p"pipe"), "not-regular-file")
+  test.error_kind(fs.root_install_file(root, p"pipe", root, p"copy", 0o600), "not-regular-file")
+  assert fs.stat(fp"{base}/pipe")?.mode % 512 == 0o640
+  assert root.read_result(p"directory")?.state == "read_failure"
+}
+
 test test_stable_tables_sort_files_and_process_records { |ctx|
   let root = test.temp_dir(ctx, name: "table-sort-process")?
   fp"{root}/small".write("a")
