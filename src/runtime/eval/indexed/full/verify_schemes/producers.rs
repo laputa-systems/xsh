@@ -1503,6 +1503,16 @@ enum CapturedResultUse {
     Iterate,
 }
 
+/// What a capture does with the errors of code that never runs, such as a
+/// callback of an empty pipeline. The checker cannot see every such place and
+/// charges all of them, so a capture compared with the checker's own list
+/// counts them too.
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum DeadErrors {
+    Counted,
+    Skipped,
+}
+
 pub(super) enum StreamProducer {
     Value(usize),
     ResultSuccess(usize),
@@ -3460,7 +3470,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
             for (instruction, _) in &actual {
                 if transfers.last() != Some(instruction) { transfers.push(*instruction); }
             }
-            for (instruction, error) in proof.derive_captured_error_events(&decoder, request.instruction, &transfers)? {
+            for (instruction, error) in proof.derive_captured_error_events(&decoder, request.instruction, &transfers, DeadErrors::Counted)? {
                 actual.push((instruction, crate::sema::wrapper_operation::WrapperErrorContribution::Explicit(crate::sema::schemes::SchemeType::Ground(error))));
             }
             charged_capture_event_sort(&mut actual, &mut proof.budget)?;
@@ -3494,7 +3504,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
                 errors.extend(closed);
             }
         }
-        for (_, error) in proof.derive_captured_error_events(&decoder, request.instruction, &transfers)? { errors.push(error); }
+        for (_, error) in proof.derive_captured_error_events(&decoder, request.instruction, &transfers, DeadErrors::Skipped)? { errors.push(error); }
         if !errors.is_empty() {
             let actual = proof.join_captured_errors(&errors)?;
             if !super::body_type_matches(&crate::sema::schemes::SchemeType::Ground(actual), &request.expected_error, &mut proof.budget)? {
@@ -8283,7 +8293,7 @@ impl<'a> ProducerProof<'a> {
         Ok((spliced, fallible))
     }
 
-    fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, errors: &mut Vec<Type>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {
+    fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, dead: DeadErrors, errors: &mut Vec<Type>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {
         let stages = &self.index.owners[&decoder.owner].pipeline_stages[&instruction];
         self.budget.charge(1 + stages.len())?;
         let stages = stages.clone();
@@ -8297,7 +8307,9 @@ impl<'a> ProducerProof<'a> {
         for (position, stage) in stages.into_iter().enumerate() {
             self.budget.charge(1)?;
             let stage = super::super::StageView::decode(super::super::DecodeContext::from_decoder(decoder), stage)?;
-            if !completes || super::super::indexed_stage_callback_demand(pulls[position + 1], cardinality, &stage) == super::super::IndexedCallbackDemand::Never {
+            if dead == DeadErrors::Skipped
+                && (!completes || super::super::indexed_stage_callback_demand(pulls[position + 1], cardinality, &stage) == super::super::IndexedCallbackDemand::Never)
+            {
                 let mut roots = rustc_hash::FxHashSet::default();
                 super::super::indexed_stage_callback_roots(decoder, &stage, &mut roots)?;
                 self.budget.charge(roots.len())?;
@@ -8545,20 +8557,22 @@ impl<'a> ProducerProof<'a> {
     }
 
     fn derive_captured_error_types(&mut self, decoder: &FullDecoder<'a>, capture: usize) -> Result<Vec<Type>, IrVerifyError> {
-        Ok(self.derive_captured_error_events(decoder, capture, &[])?.into_iter().map(|(_, error)| error).collect())
+        Ok(self.derive_captured_error_events(decoder, capture, &[], DeadErrors::Skipped)?.into_iter().map(|(_, error)| error).collect())
     }
 
-    fn derive_captured_error_events(&mut self, decoder: &FullDecoder<'a>, capture: usize, transfers: &[usize]) -> Result<Vec<(usize, Type)>, IrVerifyError> {
+    fn derive_captured_error_events(&mut self, decoder: &FullDecoder<'a>, capture: usize, transfers: &[usize], dead: DeadErrors) -> Result<Vec<(usize, Type)>, IrVerifyError> {
         let mut events = Vec::new();
         let mut skipped = BTreeSet::new();
         let mut recorded_transfers = BTreeSet::new();
         let mut pending = vec![capture];
         while let Some(instruction) = pending.pop() {
             self.budget.charge(1)?;
-            if skipped.contains(&instruction) || self.index.owners[&decoder.owner].unreachable_roots.contains(&instruction) { continue; }
+            if skipped.contains(&instruction)
+                || dead == DeadErrors::Skipped && self.index.owners[&decoder.owner].unreachable_roots.contains(&instruction)
+            { continue; }
             let mut errors = Vec::new();
             if self.store.tags[instruction] == FullTag::ExprPipeline {
-                self.captured_pipeline_errors(decoder, instruction, &mut errors, &mut skipped)?;
+                self.captured_pipeline_errors(decoder, instruction, dead, &mut errors, &mut skipped)?;
             }
             if instruction != capture && !charged_capture_transfer_contains(transfers, instruction, &mut self.budget)? {
                 if self.store.tags[instruction].kind() == schema::InstructionKind::Expr

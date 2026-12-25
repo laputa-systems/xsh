@@ -2179,7 +2179,10 @@ impl Checker {
                         self.check_call_arg_arena(arena, source, &arg.kind, Some(&Type::Int));
                     self.expect_type(&Type::Int, &actual, call_arg_span_arena(arena, &arg.kind));
                 }
-                if !self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) { self.builtin_calls.insert(span, super::CheckedBuiltinCall::Range); }
+                if !self.diagnostics[reported..].iter().any(|diagnostic| diagnostic.severity == crate::diagnostic::Severity::Error) {
+                    self.builtin_calls.insert(span, super::CheckedBuiltinCall::Range);
+                    self.record_captured_failure(span);
+                }
                 Type::Stream(Box::new(Type::Int))
             }
             _ => {

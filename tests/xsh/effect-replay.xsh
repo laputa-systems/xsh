@@ -337,6 +337,43 @@ print ${rewritten(1, ())} ${rewritten("x", ())}
 """, "1 0\n1 0\n2 0\n1 0\n80 0\nbad none\n1 0\n1 0\n3 0\n7 0\n3 0\n3\n1 2\n")
 }
 
+test a_generic_try_counts_the_errors_of_code_that_never_runs { |ctx|
+  check_replay(ctx, r"""
+stream bad() [error] -> Stream[Int] {
+  yield 1
+  let _ = "x".parse_int()?
+}
+proc mapped(x) { let r = try { let _ = x?; (range(0) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }
+proc flattened(x) { let r = try { let _ = x?; ([1] |> take(0) |> flat-map { |n| bad() } |> collect()).len() }; r is Err(_) }
+proc source(x) { let r = try { let _ = x?; (range(0) |> map { |n| x? } |> collect()).len() }; r is Err(_) }
+proc counted(x) { let r = try { let _ = x?; range(3).collect().len() }; r is Err(_) }
+proc looped(x) {
+  let r = try {
+    let _ = x?
+    for n in range(2) { let _ = [m for m in range(n)] }
+    1
+  }
+  r is Err(_)
+}
+proc after_return(x, stop: Bool) -> Bool {
+  let r = try {
+    let _ = x?
+    if stop {
+      return true
+      let _ = range(2).collect().len() + bad().collect().len()
+    }
+    1
+  }
+  r is Err(_)
+}
+proc ran(x) { let r = try { let _ = x?; (range(1) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }
+let good: Result[Int] = Ok(1)
+let failed: Result[Int] = Err(error.failure("refused"))
+print ${mapped(good)?} ${flattened(good)?} ${source(good)?} ${counted(good)?} ${looped(good)?} ${after_return(good, false)} ${ran(good)?}
+print ${mapped(failed)?} ${flattened(failed)?} ${source(failed)?} ${counted(failed)?} ${looped(failed)?} ${after_return(failed, false)} ${ran(failed)?}
+""", "false false false false false false true\ntrue true true true true true true\n")
+}
+
 test a_negated_type_test_narrows_its_other_branch { |ctx|
   check_replay(ctx, r"""
 error Fault = Bad

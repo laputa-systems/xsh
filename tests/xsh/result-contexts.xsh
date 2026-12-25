@@ -703,6 +703,7 @@ test test_every_pull_is_held_to_the_declared_capture_error { |ctx|
     {pull: "[1] |> flat-map { |value| bad_input() } |> collect()", ok: "List[Int]", err: "Narrow"},
     {pull: "[1] |> flat-map(relayed) |> collect()", ok: "List[Int]", err: "Narrow"},
     {pull: "archive.list(bad_chunks(), .Tar)?; 1", ok: "Int", err: "ArchiveError"},
+    {pull: "range(3).collect().len()", ok: "Int", err: "Narrow"},
   ] {
     let refused = test.expect(
       ctx,
