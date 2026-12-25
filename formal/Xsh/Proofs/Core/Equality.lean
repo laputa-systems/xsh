@@ -21,7 +21,7 @@ theorem valueEqual_erase (left right : Value Declaration Identity Source) :
   | .scalar _ | .list _ | .map _ | .set _ | .stream _ | .record _ | .filesystemEntry _ | .module _ _ | .ok _
   | .err _ | .status _ | .environmentPaths _ | .error _ | .processError _ | .callable _ _ | .command _
   | .processHandle _ | .networkJob _ | .filesystemRoot _ | .filesystemLock _ | .filesystemFile _
-  | .sshSession _ | .tagged _ _ _ =>
+  | .filesystemSharedMap _ | .sshSession _ | .tagged _ _ _ =>
     rfl
 
 /-- A value that is not `null` is unequal to `null`: `T == T?` compares the
@@ -38,7 +38,7 @@ theorem valueEqual_null (value : Value Declaration Identity Source) (present : i
   | .list _ | .map _ | .set _ | .record _ | .ok _ | .err _ => simp [valueEqual, Value.eraseNominal]
   | .stream _ | .filesystemEntry _ | .module _ _ | .status _ | .error _ | .processError _ | .callable _ _
   | .command _ | .processHandle _ | .networkJob _ | .filesystemRoot _ | .filesystemLock _ | .filesystemFile _
-  | .sshSession _ | .tagged _ _ _ =>
+  | .filesystemSharedMap _ | .sshSession _ | .tagged _ _ _ =>
     simp [valueEqual, handleEqual, handleOf, isNull, Value.eraseNominal]
 
 /-- Record equality reads the other record's fields only by label, so their

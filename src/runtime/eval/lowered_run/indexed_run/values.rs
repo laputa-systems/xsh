@@ -366,7 +366,7 @@ impl Evaluator {
             return self.eval_lowered_queue_method(receiver, name, values, span).map(ControlFlow::Continue);
         }
         if !signature.sig.pure
-            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SqliteDb
+            && matches!(domain, crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::RelPath | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SharedMap | crate::modules::MethodReceiver::SqliteDb
                 | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)
         {
             if values.len() > signature.sig.params.len()
@@ -834,6 +834,29 @@ fn eval_immediate_int(execution: &FullExecution<'_>, nodes: &[ImmediateNode], no
     }
 }
 
+fn rem_pow2_zero_compare(nodes: &[ImmediateNode], left: u32, right: u32) -> Option<(u32, i64)> {
+    let rem_pow2 = |id: u32| -> Option<(u32, i64)> {
+        let &ImmediateNode::IntBinary { op: BinaryOp::Rem, left: inner, right: div, .. } = &nodes[id as usize] else {
+            return None;
+        };
+        let &ImmediateNode::Int(divisor) = &nodes[div as usize] else {
+            return None;
+        };
+        Some((inner, crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(divisor)?))
+    };
+    if matches!(nodes[right as usize], ImmediateNode::Int(0))
+        && let Some(matched) = rem_pow2(left)
+    {
+        return Some(matched);
+    }
+    if matches!(nodes[left as usize], ImmediateNode::Int(0))
+        && let Some(matched) = rem_pow2(right)
+    {
+        return Some(matched);
+    }
+    None
+}
+
 fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], node: u32, slots: &[LoweredValue], call_span: Span) -> Result<bool, RuntimeError> {
     match &nodes[node as usize] {
         &ImmediateNode::Bool(value) => Ok(value),
@@ -844,6 +867,12 @@ fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], n
         },
         &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(execution, nodes, value, slots, call_span)?),
         &ImmediateNode::IntCompare { op, left, right } => {
+            if let Some(negate) = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op)
+                && let Some((expr, mask)) = rem_pow2_zero_compare(nodes, left, right)
+            {
+                let value = eval_immediate_int(execution, nodes, expr, slots, call_span)?;
+                return Ok(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(value, mask, negate));
+            }
             let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
             let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;
             Ok(match op {

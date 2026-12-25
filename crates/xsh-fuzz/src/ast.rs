@@ -458,6 +458,21 @@ impl Program {
             program: self,
             out: String::new(),
             indent: 0,
+            direct_print: false,
+        };
+        printer.program_text();
+        printer.out
+    }
+
+    /// Prints the program with `Stmt::Out` emitting `print` directly so
+    /// pre-error and `defer` output flushes even when a runtime domain error
+    /// aborts `__entry`.
+    pub fn print_direct(&self) -> String {
+        let mut printer = Printer {
+            program: self,
+            out: String::new(),
+            indent: 0,
+            direct_print: true,
         };
         printer.program_text();
         printer.out
@@ -468,6 +483,7 @@ struct Printer<'a> {
     program: &'a Program,
     out: String,
     indent: usize,
+    direct_print: bool,
 }
 
 // Binding strengths come from the XSH grammar's operator table, so a printed
@@ -634,18 +650,33 @@ impl Printer<'_> {
         for function in &program.functions {
             self.function(function);
         }
-        self.line(&format!("proc {ENTRY}() [] -> Result[List[Str]] {{"));
-        self.indent += 1;
-        self.line("try {");
-        self.indent += 1;
-        self.line("var out: List[Str] = []");
-        self.block_stmts(&program.body);
-        self.line("out");
-        self.indent -= 1;
-        self.line("}");
-        self.indent -= 1;
-        self.line("}");
-        self.line(&format!("for line in {ENTRY}()? {{ print ${{line}} }}"));
+        if self.direct_print {
+            self.line(&format!("proc {ENTRY}() [] -> Result[Null] {{"));
+            self.indent += 1;
+            self.line("try {");
+            self.indent += 1;
+            self.line("var __out: Str = \"\"");
+            self.block_stmts(&program.body);
+            self.line("null");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("let _ = {ENTRY}()?"));
+        } else {
+            self.line(&format!("proc {ENTRY}() [] -> Result[List[Str]] {{"));
+            self.indent += 1;
+            self.line("try {");
+            self.indent += 1;
+            self.line("var out: List[Str] = []");
+            self.block_stmts(&program.body);
+            self.line("out");
+            self.indent -= 1;
+            self.line("}");
+            self.indent -= 1;
+            self.line("}");
+            self.line(&format!("for line in {ENTRY}()? {{ print ${{line}} }}"));
+        }
     }
 
     fn function(&mut self, function: &FnDecl) {
@@ -802,7 +833,12 @@ impl Printer<'_> {
             }
             Stmt::Out(expr) => {
                 let text = self.expr_text(expr, 0);
-                self.line(&format!("out += [{text}]"));
+                if self.direct_print {
+                    self.line(&format!("__out = {text}"));
+                    self.line("print ${__out}");
+                } else {
+                    self.line(&format!("out += [{text}]"));
+                }
             }
             Stmt::ContinueWhen(cond) => {
                 let text = self.header_text(cond);
@@ -866,6 +902,7 @@ impl Printer<'_> {
             program: self.program,
             out: String::new(),
             indent: self.indent + 1,
+            direct_print: self.direct_print,
         };
         printer.block_stmts(block);
         if let Some(tail) = &block.tail {

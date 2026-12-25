@@ -592,6 +592,10 @@ pub fn fs_file_type() -> Type {
     Type::FsFile
 }
 
+pub fn fs_shared_map_type() -> Type {
+    Type::SharedMap
+}
+
 pub fn fs_file_identity_type() -> Type {
     Type::Record(name_type_map(vec![
         ("dev".to_string(), Type::Int),

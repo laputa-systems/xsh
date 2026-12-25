@@ -617,6 +617,97 @@ pub(super) fn checked_int_binary(
         })
 }
 
+// Interpreter-only specializations of the canonical checked arithmetic above.
+/// Bitmask `2^k - 1` when `divisor` is a positive signed 64-bit power of two
+/// (`2^k` for `1 <= k <= 62`, so `2 <= divisor <= 2^62`).
+///
+/// Kernel-checked arithmetic equivalence (`RemPow2BitAnd.lean`, Lean v4.35.0):
+/// for all `x: i64` (including `i64::MIN` and negative values) and `1 <= k <= 62`,
+/// `(x % 2^k) == 0` iff `(x & (2^k - 1)) == 0`, and `x % 2^k` never fails.
+#[inline]
+pub(super) fn pow2_rem_zero_mask(divisor: i64) -> Option<i64> {
+    if divisor >= 2 && (divisor as u64).is_power_of_two() {
+        Some(divisor - 1)
+    } else {
+        None
+    }
+}
+
+/// Returns `Some(false)` for `==` and `Some(true)` for `!=`.
+#[inline]
+pub(super) fn rem_pow2_zero_negate(op: BinaryOp) -> Option<bool> {
+    match op {
+        BinaryOp::Eq => Some(false),
+        BinaryOp::Ne => Some(true),
+        _ => None,
+    }
+}
+
+/// Evaluates `((value % (mask + 1)) == 0) ^ negate` using a single bitmask test.
+#[inline]
+pub(super) fn eval_rem_pow2_zero(value: i64, mask: i64, negate: bool) -> bool {
+    ((value & mask) == 0) ^ negate
+}
+
+#[cfg(test)]
+mod rem_pow2_tests {
+    use super::*;
+    use crate::arith::checked_int_binary;
+
+    #[test]
+    fn pow2_rem_zero_matches_checked_rem_for_all_admitted_exponents() {
+        let samples = [
+            i64::MIN,
+            i64::MIN + 1,
+            -(1i64 << 62),
+            -(1i64 << 62) + 1,
+            -(1i64 << 62) - 1,
+            -1025,
+            -1024,
+            -9,
+            -8,
+            -7,
+            -4,
+            -3,
+            -2,
+            -1,
+            0,
+            1,
+            2,
+            3,
+            4,
+            7,
+            8,
+            9,
+            1024,
+            1025,
+            (1i64 << 62) - 1,
+            1i64 << 62,
+            (1i64 << 62) + 1,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        for k in 1..=62u32 {
+            let divisor = 1i64 << k;
+            let mask = pow2_rem_zero_mask(divisor).expect("2^k for 1<=k<=62 is admitted");
+            assert_eq!(mask, divisor - 1);
+            for &x in &samples {
+                let rem = checked_int_binary(BinaryOp::Rem, x, divisor)
+                    .expect("rem is an int binary op")
+                    .expect("rem by 2^k never overflows or divides by zero");
+                assert_eq!(eval_rem_pow2_zero(x, mask, false), rem == 0, "x={x}, k={k}");
+                assert_eq!(eval_rem_pow2_zero(x, mask, true), rem != 0, "x={x}, k={k}");
+            }
+        }
+        // Negative controls: rejected divisors
+        for bad in [i64::MIN, -(1i64 << 62), -4, -2, -1, 0, 1, 3, 5, 6, 7, 9, i64::MAX] {
+            assert_eq!(pow2_rem_zero_mask(bad), None, "bad divisor {bad} must be rejected");
+        }
+        // Negative control: signed (-1 % 2) == 1 is false, whereas (-1 & 1) == 1 is true.
+        assert_ne!(checked_int_binary(BinaryOp::Rem, -1, 2).unwrap().unwrap() == 1, (-1i64 & 1) == 1);
+    }
+}
+
 pub(super) fn checked_duration_binary(
     op: BinaryOp,
     left: crate::duration::DurationOperand,
@@ -1247,6 +1338,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
             | (LoweredType::NetJob, LoweredValue::NetJob(_))
             | (LoweredType::FsRoot, LoweredValue::FsRoot(_))
             | (LoweredType::FsFile, LoweredValue::FsFile(_))
+            | (LoweredType::SharedMap, LoweredValue::SharedMap(_))
             | (LoweredType::FsLock, LoweredValue::FsLock(_))
             | (LoweredType::SshSession, LoweredValue::SshSession(_))
             | (LoweredType::SqliteDb, LoweredValue::SqliteDb(_))
@@ -1319,6 +1411,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::NetJob => "NetJob",
         LoweredType::FsRoot => "FsRoot",
         LoweredType::FsFile => "FsFile",
+        LoweredType::SharedMap => "SharedMap",
         LoweredType::FsLock => "FsLock",
         LoweredType::SshSession => "SshSession",
         LoweredType::SqliteDb => "SqliteDb",
@@ -1377,6 +1470,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
         (LoweredType::NetJob, Value::NetJob(value)) => Some(LoweredValue::NetJob(value.clone())),
         (LoweredType::FsRoot, Value::FsRoot(value)) => Some(LoweredValue::FsRoot(value.clone())),
         (LoweredType::FsFile, Value::FsFile(value)) => Some(LoweredValue::FsFile(value.clone())),
+        (LoweredType::SharedMap, Value::SharedMap(value)) => Some(LoweredValue::SharedMap(value.clone())),
         (LoweredType::FsLock, Value::FsLock(value)) => Some(LoweredValue::FsLock(value.clone())),
         (LoweredType::SshSession, Value::SshSession(value)) => Some(LoweredValue::SshSession(*value)),
         (LoweredType::SqliteDb, Value::SqliteDb(value)) => Some(LoweredValue::SqliteDb(value.clone())),
@@ -1435,6 +1529,7 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
         Value::NetJob(value) => Some(LoweredValue::NetJob(value.clone())),
         Value::FsRoot(value) => Some(LoweredValue::FsRoot(value.clone())),
         Value::FsFile(value) => Some(LoweredValue::FsFile(value.clone())),
+        Value::SharedMap(value) => Some(LoweredValue::SharedMap(value.clone())),
         Value::FsLock(value) => Some(LoweredValue::FsLock(value.clone())),
         Value::SshSession(value) => Some(LoweredValue::SshSession(*value)),
         Value::SqliteDb(value) => Some(LoweredValue::SqliteDb(value.clone())),
@@ -1605,6 +1700,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         | (LoweredType::NetJob, LoweredValue::NetJob(_))
         | (LoweredType::FsRoot, LoweredValue::FsRoot(_))
         | (LoweredType::FsFile, LoweredValue::FsFile(_))
+        | (LoweredType::SharedMap, LoweredValue::SharedMap(_))
         | (LoweredType::FsLock, LoweredValue::FsLock(_))
         | (LoweredType::SshSession, LoweredValue::SshSession(_))
         | (LoweredType::SqliteDb, LoweredValue::SqliteDb(_))
@@ -1781,7 +1877,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
         domain,
         Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest | Domain::FsTree
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
-            | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::FsFile | Domain::SqliteDb
+            | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::FsFile | Domain::SharedMap | Domain::SqliteDb
             | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
             | Domain::Http2Connection | Domain::ProcessHandle
     )
