@@ -129,9 +129,9 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 ### XSH-639 · P3 · A release still offers a second full copy of the program for `xshi`
 
 - **Area:** Release, binary size
-- **Where:** `package_binaries` in `dev/release.xsh`, the `xshi` binary target in `crates/xshi/Cargo.toml`; in Laputa, `seed/xsh_seed.xsh`, `packages/xsh/PKGBUILD.xsh`, `pm/build.xsh`, the `xsh-native` rule of its `Makefile` and `guest/qemu-developer-proof.xsh`
-- **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Two leftovers remain for consumers. Each release still publishes `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa builds the `xshi` Cargo target from source, which is a separate program, and copies `xsh` and `xshi` as two files into its packages, so its image does not get the saving yet.
-- **Recommendation:** In Laputa, build only `xsh` and install `xshi` as a link to it. Then remove the Cargo target with its `laputa-asterinas` feature, and the `xshi-TAG-TARGET` assets.
+- **Where:** `products` in `dev/targets.xsh`, `package_binaries` and the `xshi` smoke test in `dev/release.xsh`, the `xshi` binary target and the `laputa-asterinas` feature in `crates/xshi/Cargo.toml`
+- **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Each release still builds the separate `xshi` program and publishes it as `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa no longer needs either: since its `ac5f30bb` it builds only `xsh`, installs `xshi` as a link and does not use the `laputa-asterinas` feature.
+- **Recommendation:** Remove the `xshi` Cargo target, the `laputa-asterinas` feature and the `xshi-TAG-TARGET` assets. Run the release smoke test through the `xshi` link instead.
 - **Fix with:** delete
 - **Effort:** S
 
