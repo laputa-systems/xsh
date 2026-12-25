@@ -925,6 +925,59 @@ assert release.exists()?
     assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
 }
 
+/// The open of the pipe holds the launch back, so the first stage always uses
+/// the terminal before the script hands it over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreground_stage_that_uses_the_terminal_early_does_not_hang_the_script() {
+    use ptytest::{CommandSpec, ExitStatus, PtyTest, Scenario, TestEnv};
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let root = tempfile::tempdir().expect("private terminal fixture");
+    let pid = root.path().join("pid");
+    let pipe = root.path().join("pipe");
+    let script = root.path().join("early.xsh");
+    std::fs::write(&script, r#"let pipe = Path(args[1])
+fs.mkfifo(pipe, mode: 384)
+run sh -c "echo $$ > \"$1\"; stty -echo; stty echo; echo finished" sh (args[0]) | run cat > (pipe) ?
+"#).expect("write the script");
+    let command = CommandSpec::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .args([&pid, &pipe])
+        .current_dir(root.path())
+        .env("XSH_PREPARED_CACHE", "off");
+    let scenario = Scenario::new("early terminal use")
+        .expect("valid fixture name")
+        .environment(TestEnv::hermetic_ascii().expect("private process environment"))
+        .command(command);
+    let mut terminal = PtyTest::spawn(scenario).expect("run xsh on a controlling PTY");
+    let bound = Duration::from_secs(10);
+    let stopped = || {
+        let pid = std::fs::read_to_string(&pid).ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+        Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+    };
+    let deadline = Instant::now() + bound;
+    while stopped() != Some(true) {
+        assert!(
+            terminal.observe_exit().expect("poll xsh").is_none() && Instant::now() < deadline,
+            "the first stage did not reach the terminal: {:?}",
+            String::from_utf8_lossy(terminal.raw_output())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("open the pipe for reading");
+    assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
+    let mut written = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut written).expect("read the pipe");
+    assert_eq!(written, "finished\n");
+    assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn sigint_cancels_byte_pipeline_and_process_tree() {

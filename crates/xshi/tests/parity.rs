@@ -1953,6 +1953,40 @@ fn ctrl_c_ends_a_redirection_that_waits_on_an_idle_fifo() {
     });
 }
 
+/// The open of the pipe holds the launch back, so the first stage always uses
+/// the terminal before the shell hands it over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_stage_that_sets_terminal_modes_before_it_has_the_terminal_keeps_running() {
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    run_xshi_only(&Fixture::new().size(24, 100), |sh| {
+        sh.line("mkfifo pipe");
+        sh.text("/bin/sh -c 'echo $$ > pid; stty -echo; stty echo; echo finished' | /bin/cat > pipe");
+        sh.enter();
+        let stopped = || {
+            let pid = std::fs::read_to_string(sh.home().join("pid")).ok()?;
+            let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+            Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+        };
+        let deadline = std::time::Instant::now() + STEP_TIMEOUT;
+        while stopped() != Some(true) {
+            assert!(std::time::Instant::now() < deadline, "the first stage did not reach the terminal");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let mut pipe = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(sh.home().join("pipe"))
+            .expect("open the pipe for reading");
+        sh.wait_prompt();
+        assert!(!sh.screen_text().contains("stopped:"), "{}", sh.screen_text());
+        let mut written = String::new();
+        std::io::Read::read_to_string(&mut pipe, &mut written).expect("read the pipe");
+        assert_eq!(written, "finished\n");
+    });
+}
+
 #[test]
 fn forced_exit_terminates_a_stopped_job() {
     let fixture = Fixture::new().executable(
