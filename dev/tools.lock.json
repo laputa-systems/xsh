@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "tools": {
+    "mold": {
+      "assets": {
+        "aarch64-apple-darwin": {
+          "name": "mold-3.1.0-arm64-macos.tar.xz",
+          "sha256": "012dd6ffd8c2370ad9b91dfa4738f8e9910287582d2c9116637cd0be70b5f8c7",
+          "size": 5724668
+        }
+      },
+      "product": "mold",
+      "repository": "joshuarli/mold",
+      "tag": "mold-musl-3.1.0-5464524",
+      "version": "3.1.0"
+    }
+  }
+}

@@ -1534,7 +1534,7 @@ the largest slot count of any function or driver step, then install it instead
 of running the full verifier. A refused proof is replaced by the one the hit
 derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
-otherwise rewrite them on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
+otherwise replace it on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
 full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
 trusted or derived proof with the full verifier's. Off Linux no executable
 digest binds a proof, so every hit keeps the full verifier. A trusted module or

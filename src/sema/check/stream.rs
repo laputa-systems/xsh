@@ -294,6 +294,7 @@ impl Checker {
         }
         let arguments = named_stage_arguments
             .unwrap_or_else(|| self.check_stage_arguments_arena(arena, source, stage));
+        if matches!(stage.kind, StreamStageKind::Range | StreamStageKind::Repeat) { self.record_captured_failure(stage_span); }
         match stage.kind {
             StreamStageKind::Where => {
                 self.check_stage_no_args_arena(arena, stage);

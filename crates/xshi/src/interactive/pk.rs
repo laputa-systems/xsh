@@ -399,7 +399,14 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn native_bound_handle_rejects_an_exited_owned_fixture() {
-        let mut child = std::process::Command::new("/bin/sleep").arg("60").spawn().unwrap();
+        use std::io::Read;
+        // Linux can return from spawn before exec has replaced the child's
+        // argv; output from the child proves that its metadata has settled.
+        let mut child = std::process::Command::new("/bin/sh")
+            .args(["-c", "echo; read unused"])
+            .stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped())
+            .spawn().unwrap();
+        child.stdout.as_mut().unwrap().read_exact(&mut [0]).unwrap();
         let backend = Native;
         let pid = Pid::new(child.id() as i32).unwrap();
         let metadata = backend.metadata(pid).unwrap();

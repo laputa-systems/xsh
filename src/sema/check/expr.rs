@@ -2743,10 +2743,12 @@ impl Checker {
         arena: &ArenaProgram,
         source: &str,
         qualifiers: ArenaRange,
+        results: &[ExprId],
         map: bool,
     ) -> usize {
         let mut scopes = 0;
-        for qualifier in arena.arena.comp_qualifiers(qualifiers) {
+        let qualifiers = arena.arena.comp_qualifiers(qualifiers);
+        for (position, qualifier) in qualifiers.iter().enumerate() {
             match *qualifier {
                 ArenaCompQualifier::For { target, iter, span } => {
                     let iter_ty = self.check_expr_arena(arena, source, iter, None);
@@ -2769,6 +2771,13 @@ impl Checker {
                             Type::Unknown
                         }
                     });
+                    if scopes == 0 {
+                        let repeated = qualifiers[position + 1..].iter().map(|qualifier| match *qualifier {
+                            ArenaCompQualifier::For { iter, .. } => iter,
+                            ArenaCompQualifier::If { condition, .. } => condition,
+                        }).chain(results.iter().copied()).map(crate::syntax::arena::ArenaChild::Expr).collect::<Vec<_>>();
+                        self.end_narrowings_the_loop_can_overwrite(arena, &repeated);
+                    }
                     self.push_scope();
                     scopes += 1;
                     let origin = self.stream_iteration_origin(arena, iter, &iter_ty);
@@ -2805,7 +2814,7 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
-        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, false);
+        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[body], false);
         let expected_item = match expected.map(Type::unvalidated) {
             Some(Type::List(item)) => Some(item.as_ref()),
             _ => None,
@@ -2847,7 +2856,7 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
-        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, true);
+        let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[key, value], true);
         let (expected_key, expected_value) = match expected {
             Some(Type::Map(key, value)) => (Some(key.as_ref()), Some(value.as_ref())),
             _ => (None, None),

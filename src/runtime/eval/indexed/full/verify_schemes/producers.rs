@@ -1500,7 +1500,6 @@ enum ProducerTargetPurpose {
 enum CapturedResultUse {
     Propagate,
     Discard,
-    Iterate,
 }
 
 /// What a capture does with the errors of code that never runs, such as a
@@ -8303,7 +8302,7 @@ impl<'a> ProducerProof<'a> {
         Ok((spliced, fallible))
     }
 
-    fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, dead: DeadErrors, errors: &mut Vec<Type>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {
+    fn captured_pipeline_errors(&mut self, decoder: &FullDecoder<'a>, instruction: usize, dead: DeadErrors, errors: &mut Vec<Type>, stage_events: &mut Vec<(usize, Type)>, skipped: &mut BTreeSet<usize>) -> Result<(), IrVerifyError> {
         let stages = &self.index.owners[&decoder.owner].pipeline_stages[&instruction];
         self.budget.charge(1 + stages.len())?;
         let stages = stages.clone();
@@ -8330,11 +8329,26 @@ impl<'a> ProducerProof<'a> {
             if completes && let super::super::StageView::Zip { other } = &stage
                 && query.expression(other.raw() as usize)? != super::super::IndexedCardinality::Empty
             { zipped.push(other.raw()); }
+            if completes || dead == DeadErrors::Counted {
+                match &stage {
+                    super::super::StageView::Range { start, end } => stage_events.push((start.raw().max(end.raw()) as usize, Type::Error)),
+                    super::super::StageView::Repeat { count } => stage_events.push((count.raw() as usize, Type::Error)),
+                    _ => {}
+                }
+            }
             cardinality = query.stage(cardinality, &stage)?;
         }
         self.budget.charge(query.memo.len())?;
-        for other in zipped { self.captured_zip_errors(decoder, other, errors)?; }
-        for value in flattened { self.captured_drain_errors(decoder, value, errors)?; }
+        for other in zipped {
+            let mut pulled = Vec::new();
+            self.captured_zip_errors(decoder, other, &mut pulled)?;
+            stage_events.extend(pulled.into_iter().map(|error| (other as usize, error)));
+        }
+        for value in flattened {
+            let mut pulled = Vec::new();
+            self.captured_drain_errors(decoder, value, &mut pulled)?;
+            stage_events.extend(pulled.into_iter().map(|error| (value, error)));
+        }
         if completes {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
@@ -8465,6 +8479,17 @@ impl<'a> ProducerProof<'a> {
         let (source, scope) = super::scoped_expression_in_scope(self.store, decoder, source, &scopes.scopes, &mut self.budget)?.ok_or_else(missing)?;
         let iteration = super::iteration_contract(self.store, &source, &scope, &mut self.budget)?;
         self.captured_iteration_errors(iteration, pulls, errors)
+    }
+
+    fn captured_loop_source_errors(&mut self, decoder: &FullDecoder<'a>, iter: usize, events: &mut Vec<(usize, Type)>) -> Result<(), IrVerifyError> {
+        let mut errors = Vec::new();
+        match self.need_context(decoder, iter)? {
+            Some(source) if source.as_ref() == &Type::Any => return Err(IrVerifyError::new("captured propagation source has no Result contract")),
+            Some(source) => self.captured_source_errors(decoder, iter, source, true, &mut errors)?,
+            None => self.captured_inferred_source_errors(decoder, iter as u32, true, &mut errors)?,
+        }
+        events.extend(errors.into_iter().map(|error| (iter, error)));
+        Ok(())
     }
 
     /// The `Err` of a `Result` source leaves whether or not a stage pulls.
@@ -8604,6 +8629,7 @@ impl<'a> ProducerProof<'a> {
 
     fn derive_captured_error_events(&mut self, decoder: &FullDecoder<'a>, capture: usize, transfers: &[usize], dead: DeadErrors) -> Result<Vec<(usize, Type)>, IrVerifyError> {
         let mut events = Vec::new();
+        let mut source_events = Vec::new();
         let mut skipped = BTreeSet::new();
         let mut recorded_transfers = BTreeSet::new();
         let mut pending = vec![capture];
@@ -8614,7 +8640,7 @@ impl<'a> ProducerProof<'a> {
             { continue; }
             let mut errors = Vec::new();
             if self.store.tags[instruction] == FullTag::ExprPipeline {
-                self.captured_pipeline_errors(decoder, instruction, dead, &mut errors, &mut skipped)?;
+                self.captured_pipeline_errors(decoder, instruction, dead, &mut errors, &mut source_events, &mut skipped)?;
             }
             if instruction != capture && !charged_capture_transfer_contains(transfers, instruction, &mut self.budget)? {
                 if self.store.tags[instruction].kind() == schema::InstructionKind::Expr
@@ -8650,7 +8676,18 @@ impl<'a> ProducerProof<'a> {
                     }
                     FullTag::StmtFor | FullTag::StmtForRecord => {
                         let (schema::StmtView::For { iter, .. } | schema::StmtView::ForRecord { iter, .. }) = decoder.statement_view(instruction)? else { unreachable!() };
-                        Some((iter.raw() as usize, CapturedResultUse::Iterate))
+                        self.captured_loop_source_errors(decoder, iter.raw() as usize, &mut source_events)?;
+                        None
+                    }
+                    FullTag::ExprListComp | FullTag::ExprMapComp => {
+                        let (schema::ExprView::ListComp { qualifiers, .. } | schema::ExprView::MapComp { qualifiers, .. }) = decoder.expression_view(instruction)? else { unreachable!() };
+                        for qualifier in qualifiers {
+                            self.budget.charge(1)?;
+                            if let super::super::decode::CompQualifierView::For { iter, .. } = qualifier? {
+                                self.captured_loop_source_errors(decoder, iter.raw() as usize, &mut source_events)?;
+                            }
+                        }
+                        None
                     }
                     FullTag::ExprRange => {
                         errors.push(Type::Error);
@@ -8736,25 +8773,15 @@ impl<'a> ProducerProof<'a> {
                     let source = match self.need_context(decoder, value)? {
                         Some(source) => Some(source),
                         None if use_kind == CapturedResultUse::Discard && Self::expression_never_completes(decoder, value)? => None,
-                        None if use_kind == CapturedResultUse::Iterate => {
-                            self.captured_inferred_source_errors(decoder, value as u32, true, &mut errors)?;
-                            None
-                        }
                         None => return Err(IrVerifyError::new("captured propagation has no executable source contract")),
                     };
                     if let Some(source) = source {
-                        if let Type::Result(ok, error) = source.unvalidated() {
+                        if let Type::Result(_, error) = source.unvalidated() {
                             self.budget.charge_clone(error)?;
                             errors.push((**error).clone());
-                            if use_kind == CapturedResultUse::Iterate && matches!(ok.unvalidated(), Type::Stream(_))
-                                && self.stream_may_propagate_error(decoder, StreamProducer::ResultSuccess(value))?
-                            { errors.push(Type::Error); }
                             self.expression(decoder.owner, value, source, false);
                         } else if use_kind == CapturedResultUse::Propagate || source.as_ref() == &Type::Any {
                             return Err(IrVerifyError::new("captured propagation source has no Result contract"));
-                        } else if use_kind == CapturedResultUse::Iterate && matches!(source.unvalidated(), Type::Stream(_)) {
-                            if self.stream_may_propagate_error(decoder, StreamProducer::Value(value))? { errors.push(Type::Error); }
-                            self.expression(decoder.owner, value, source, false);
                         }
                     }
                 }
@@ -8771,6 +8798,8 @@ impl<'a> ProducerProof<'a> {
                 child = owner.siblings[next - owner.range.start];
             }
         }
+        // A source fails after its own operand, and before the code that consumes its items runs.
+        events.append(&mut source_events);
         Ok(events)
     }
 

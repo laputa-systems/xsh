@@ -104,6 +104,8 @@ let numbers = loaded(file)?.lines(3)
 print ${numbers.collect().len()}
 let parts = loaded(file)?.split(2)
 for part in parts { print ${part.collect().len()} }
+let pair = loaded(file)?.split(4)
+print ${pair[0].collect().len()} ${pair[-1].collect().len()} ${loaded(file)?.split(6)[1].collect().len()}
 let db = loaded(file)?.context(7)?
 print ${db.query("SELECT n FROM t")?.rows.len()}
 let root = loaded(file)?.parent(Path(args[1]))?
@@ -131,7 +133,7 @@ test test_an_export_named_like_a_value_method_is_called_on_a_propagated_module {
   script.write(PROPAGATED)
   let direct = run.capture --text XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script $exports $root
   assert direct.status.exited_with(0), direct.stderr
-  assert direct.stdout == "3 4\n3\n2\n3\n1\ntrue\n31 45\n5 true\n", direct.stdout
+  assert direct.stdout == "3 4\n3\n2\n3\n4 5 7\n1\ntrue\n31 45\n5 true\n", direct.stdout
   let frames = run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 ${ctx.xsh_bin} $script $exports $root
   assert frames.stdout == direct.stdout, frames.stderr
 }

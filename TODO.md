@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 683
+Next: 688
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -29,6 +29,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
+### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** the parameter and value checks in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` ("ground producer parameter disagrees with its signature", "ground producer value disagrees with its checked contract")
+- **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
+- **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
+- **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -43,8 +52,8 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Runtime, IR verifier
 - **Where:** `slot_holds_plain_data` and `verify_slot_writer` in `src/runtime/eval/indexed/full.rs`; `ProducerDemand`, `GroundProducerIndex::new_with_types` and `verify` in `full/verify_schemes/producers.rs`
-- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
-- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
+- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known. Measured 2026-12-25 on macOS arm64 with a debug build of 96df54baf: the proof was demanded for every program, in `ProducerDemand::for_declarations` and in `new_with_types`, and `verify` called `call_arguments` for every ground row of `checked_call_targets` that is not a generic application. It refused no program in `tests/xsh`: the 7 failures of 6,843 cases were time limits of the debug build and one signal test, all of which also fail without the change and pass in a release build. Cold preparation, median instructions: `core/wc.xsh` 1,301.2M to 1,302.1M; a three-line script that skips the proof today 116.1M to 116.5M, with a spread of 7%. Not done: the forged stores, so it is not shown that this refuses cases 1 and 2; a release build; the Laputa rows.
+- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together. Start from the measured change, add one forged-store test for each of cases 1 and 2, then measure a release build on short scripts and on the Laputa rows. Case 3 needs its own change in `declare_slot`, which is in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
@@ -67,6 +76,44 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
+### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
+
+- **Area:** xshi · tests
+- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
+- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
+- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
+
+- **Area:** IR verifier, checker
+- **Where:** `captured_loop_source_errors` and the "capture contributions disagree with its actual body" check in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `check_comp_qualifiers_arena` in `src/sema/check`
+- **Problem:** In a `try` of a generic function, `[nar(n)? for n in range(2)]` or `[nar(n)? for n in bad()]`, where `nar` has another typed error than the source, passes `xsht check` and is refused at load. A map comprehension does the same. The checker records the source's error first; the IR holds the element before the qualifiers, so the verifier derives the errors in the other order. Older than #1613.
+- **Recommendation:** Order a comprehension's errors by evaluation, qualifiers before the element, in the verifier. Do not compare the lists as sets: the forged-order tests `wrapper_capture_*_order` need the order.
+- **Acceptance:** List and map comprehensions with two different errors run, and the forged-order tests still pass.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
+- **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
+
+- **Area:** Checker, diagnostics
+- **Where:** `untyped_empty_lists` and "callable generalization failed" in `src/sema/check/decl.rs`
+- **Problem:** In a generic body, `map.empty().len()`, `for k in map.empty()` or a returned `map.empty()` reports `callable generalization failed: Build(UnresolvedType)` over the whole body. The message names an internal state and not the expression that needs a type.
+- **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
+- **Acceptance:** Each form reports the position of the constructor and says to declare its type.
+- **Fix with:** error-model
+- **Effort:** S
+
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
 - **Area:** Formal, build
@@ -86,42 +133,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-676 · P3 · A `try` does not count the error of a `range` or `repeat` pipeline stage
-
-- **Area:** Checker, verifier
-- **Where:** `record_captured_failure` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** The stages `range` and `repeat` can fail, for example on a negative count, but neither the checker nor the verifier counts that error in a `try` around them. A `try` with a narrower declared error can then return another error under that type, as in XSH-659. The call `range(...)` is counted since XSH-656.
-- **Recommendation:** Count both stages where the call is counted, on both sides.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
-
-- **Area:** Checker, generic bodies
-- **Where:** `check.local-inference` in `src/sema/check`
-- **Problem:** `[] |> map { ... }` in a function with an unannotated parameter fails with `check.local-inference` and names `RecoveryType`, an internal type.
-- **Recommendation:** Infer the empty list as in a ground body, or report that its item type is missing.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
-
-- **Area:** Verifier
-- **Where:** "callable index producer is missing its checked base type" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `let all = m.streams()` and then `all[0]` checks and is refused at load when the export returns a list of streams. With an annotation on `all` it loads.
-- **Recommendation:** Find why the base type is not recorded for an inferred binding, and record it.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
-
-- **Area:** Checker, generic bodies
-- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
-- **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-680 · P4 · An interrupted mv --replace across directories leaves the contents swapped
 
 - **Area:** File transfers · crash recovery
@@ -131,15 +142,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
-
-- **Area:** xshi · tests
-- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
-- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
-- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
-- **Fix with:** root-cause
-- **Effort:** M
-
 ### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
 
 - **Area:** Tests
@@ -147,4 +149,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The helpers ignore TERM on purpose and wait without a limit. When the test run itself was killed on 2026-12-25, four of them stayed for 90 minutes and held an 8 GB build reservation on the shared host.
 - **Recommendation:** Let the helper exit when its test process is gone, or after a few minutes.
 - **Fix with:** lifecycle-concurrency
+- **Effort:** S
+
+### XSH-683 · P4 · `cargo dev check` stops at Clippy
+
+- **Area:** Developer tools · CI
+- **Where:** the `check-clippy` step in `dev/build.xsh`; `.github/workflows`
+- **Problem:** With the current toolchain, Clippy reports about 55 findings on master, so `cargo dev check` fails before it reaches the steps after it. No hosted job runs Clippy, so nothing shows this. None of the findings is a defect: most are nested `if`s, needless borrows and items after a test module.
+- **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
+- **Fix with:** none
 - **Effort:** S

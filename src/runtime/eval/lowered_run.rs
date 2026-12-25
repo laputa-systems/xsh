@@ -11421,21 +11421,19 @@ export pure value(x: Int) -> Int {{ base.base(x) }}
     const PROOF_HELPER: &str = "##! Counting helper.\n\n## Sums below a bound.\nexport pure below(n: Int) -> Int {\n  var total = 0\n  var i = 0\n  while i < n {\n    if i > 1 { total += i }\n    i += 1\n  }\n  total\n}\n";
     const PROOF_PLUGIN: &str = "##! Plugin.\nuse counting\n\n## Value.\nexport pure value(x: Int) -> Int {\n  var count = 0\n  while count < x { count += 1 }\n  counting.below(count) + count\n}\n";
 
-    /// Every sealed module and unit file of a cache directory.
-    fn proven_files(cache: &std::path::Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    /// The files of a cache directory with one of the `tags`, and their inodes.
+    fn tagged_files(cache: &std::path::Path, tags: [&str; 2]) -> BTreeMap<PathBuf, (u64, Vec<u8>)> {
         std::fs::read_dir(cache).expect("read the module cache").map(|entry| entry.expect("read a cache entry").path())
-            .filter(|path| [b".module.xshprep".as_slice(), b".unit.xshprep"].iter().any(|suffix| path.as_os_str().as_bytes().ends_with(suffix)))
-            .map(|path| { let bytes = std::fs::read(&path).unwrap(); (path, bytes) }).collect()
+            .filter(|path| tags.iter().any(|tag| path.to_str().unwrap().ends_with(&format!(".{tag}.xshprep"))))
+            .map(|path| { let file = (path.metadata().unwrap().ino(), std::fs::read(&path).unwrap()); (path, file) }).collect()
     }
 
-    fn with_proof(promoted: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
-        let payload = sealed_payload(promoted);
-        let image = usize::try_from(u64::from_le_bytes(promoted[payload.start..payload.start + 8].try_into().unwrap())).unwrap();
-        let mut proof = promoted[payload.start + 8 + image..payload.end].to_vec();
+    fn with_proof(sealed_proof: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+        let payload = sealed_payload(sealed_proof);
+        let mut proof = sealed_proof[payload.clone()].to_vec();
         edit(&mut proof);
-        let mut sealed = promoted[..payload.start - 8].to_vec();
-        sealed.extend_from_slice(&((8 + image + proof.len()) as u64).to_le_bytes());
-        sealed.extend_from_slice(&promoted[payload.start..payload.start + 8 + image]);
+        let mut sealed = sealed_proof[..payload.start - 8].to_vec();
+        sealed.extend_from_slice(&(proof.len() as u64).to_le_bytes());
         sealed.extend_from_slice(&proof);
         let checksum = *blake3::hash(&sealed).as_bytes();
         sealed.extend_from_slice(&checksum);
@@ -11464,27 +11462,31 @@ export pure value(x: Int) -> Int {{ base.base(x) }}
                 forget_prepared(&modules, &roots);
                 assert_eq!((output.status, output.stdout.as_slice()), (0, b"14\n".as_slice()), "{label}: {}", String::from_utf8_lossy(&output.stderr));
             };
-            let restore = |files: &BTreeMap<PathBuf, Vec<u8>>| for (path, bytes) in files { std::fs::write(path, bytes).unwrap() };
-            let magics = || proven_files(&directory).values().map(|bytes| bytes[..8].to_vec()).collect::<Vec<_>>();
+            let images = || tagged_files(&directory, ["module", "unit"]);
+            let proofs = || tagged_files(&directory, ["proof-module", "proof-unit"]);
+            let contents = |files: BTreeMap<PathBuf, (u64, Vec<u8>)>| files.into_iter().map(|(path, (_, bytes))| (path, bytes)).collect::<BTreeMap<_, _>>();
             run("cold");
-            assert_eq!(magics(), [b"XSHPREP1".to_vec(), b"XSHPREP1".to_vec()], "a cold run stores a module and a unit image without a proof");
+            let stored = images();
+            assert_eq!((stored.len(), proofs().len()), (2, 0), "a cold run stores a module and a unit image without a proof");
             run("first hit");
-            let promoted = proven_files(&directory);
-            assert_eq!(magics(), [b"XSHPREP2".to_vec(), b"XSHPREP2".to_vec()], "the first hit stores both proofs");
-            let inodes = || promoted.keys().map(|path| path.metadata().unwrap().ino()).collect::<Vec<_>>();
-            let kept = inodes();
+            assert!(images() == stored, "the first hit rewrote a stored image");
+            let written = proofs();
+            assert_eq!(written.len(), 2, "the first hit stores both proofs");
             run("trusted hit");
-            assert!(proven_files(&directory) == promoted && inodes() == kept, "a trusted hit rewrote a stored image");
+            assert!(images() == stored && proofs() == written, "a trusted hit rewrote a stored file");
 
-            let [first, second] = promoted.values().collect::<Vec<_>>()[..] else { unreachable!("two stored images") };
+            let promoted = contents(written);
+            let [first, second] = promoted.values().collect::<Vec<_>>()[..] else { unreachable!("two stored proofs") };
             let proof_of = |sealed: &[u8]| {
                 let mut found = Vec::new();
                 with_proof(sealed, |proof| found = proof.clone());
                 found
             };
-            let proofs = [proof_of(second), proof_of(first)];
-            for ((path, honest), foreign) in promoted.iter().zip(proofs) {
-                let damaged: [(&str, Vec<u8>); 6] = [
+            let swapped = [(second, proof_of(second)), (first, proof_of(first))];
+            for ((path, honest), (other, foreign)) in promoted.iter().zip(swapped) {
+                let damaged: [(&str, Vec<u8>); 8] = [
+                    ("the proof file of another image", other.clone()),
+                    ("a torn proof file", honest[..honest.len() / 2].to_vec()),
                     ("the proof of another image", with_proof(honest, |proof| *proof = foreign)),
                     ("a truncated proof", with_proof(honest, |proof| { proof.pop(); })),
                     ("an extended proof", with_proof(honest, |proof| proof.push(0))),
@@ -11495,20 +11497,24 @@ export pure value(x: Int) -> Int {{ base.base(x) }}
                 for (label, bytes) in damaged {
                     std::fs::write(path, &bytes).unwrap();
                     run(label);
-                    assert!(proven_files(&directory) == promoted, "{label}: the hit did not store the proof it derived");
+                    assert!(contents(proofs()) == promoted, "{label}: the hit did not store the proof it derived");
                 }
+                std::fs::remove_file(path).unwrap();
+                run("a missing proof");
+                assert!(contents(proofs()) == promoted, "the hit did not store the missing proof again");
                 let foreign_executable = with_proof(honest, |proof| proof[8 + 4 + 4] ^= 1);
                 std::fs::write(path, &foreign_executable).unwrap();
                 run("a proof of another executable");
                 assert!(std::fs::read(path).unwrap() == foreign_executable, "the hit replaced another executable's proof");
-                restore(&promoted);
+                std::fs::write(path, honest).unwrap();
+            }
+            for (path, honest) in contents(stored).iter().chain(&promoted) {
                 for at in (0..honest.len()).step_by(honest.len() / 24) {
                     let mut flipped = honest.clone();
                     flipped[at] ^= 0x10;
                     std::fs::write(path, &flipped).unwrap();
                     run("a flipped bit");
-                    assert_ne!(std::fs::read(path).unwrap(), flipped, "a damaged image at byte {at} was kept");
-                    restore(&promoted);
+                    assert!(std::fs::read(path).unwrap() == *honest, "a damaged file at byte {at} was kept");
                 }
             }
         });
