@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 658
+Next: 659
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -158,4 +158,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
 - **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-658 · P3 · Two `xsh-fs` gate cases never complete because a child test prints into their results
+
+- **Area:** Build tooling
+- **Where:** `a_deep_and_wide_tree_needs_few_descriptors` in `crates/xsh-fs/tests/discover.rs`, `concurrent_walks_of_deep_trees_share_the_default_descriptor_limit` in `crates/xsh-fs/tests/remove.rs`; `test-fs-engine-discover` and `test-fs-engine-remove` in `dev/gates.xsh`
+- **Problem:** Both tests run their own binary again under a descriptor limit, and the child writes its plain test report to the inherited stdout. The gate reads that stream as JSON events and ends with "malformed event stream", exit 2, although every test passes. `cargo dev gate PATH...` for a change in `src` stops at `test-fs-engine-discover`, before the cases of XSH-653.
+- **Recommendation:** Capture the child's output in the test and print it only when the child fails.
+- **Fix with:** none
 - **Effort:** S
