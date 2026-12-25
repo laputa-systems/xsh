@@ -9,18 +9,20 @@ use super::indexed::full::PreparedInvocationBindings;
 use super::lower;
 use super::lowered_ops;
 use super::lowered_run;
-use super::{Evaluator, FullProgram, LoweredFunctionKey, LoweredValue};
-use crate::map_key::MapKeyRef;
+use super::require;
+use super::type_view::ValueView;
+use super::{Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
+use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
-use crate::runtime::value::{RecordMap, Value, identified_structured_error_constructor};
-use crate::sema::types::CallableKind;
+use crate::runtime::value::{RecordMap, Value, error_constructor, identified_structured_error_constructor};
 use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::Name;
 use crate::syntax::node::BinaryOp;
 use crate::syntax::parser::Parser;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 /// An owned XSH value, in the evaluator's own representation.
 #[derive(Clone, Debug)]
@@ -41,6 +43,18 @@ pub enum Exit {
     Raised(Box<Value>),
     /// A runtime fault, which no `Result` catches.
     Fault(RuntimeError),
+}
+
+/// The type that a `require` checks.
+#[derive(Debug)]
+pub struct Requirement(LoweredTypeCheck);
+
+/// Compiled code that takes an `Int` and a `Str`, with the constants `I` of its module.
+pub struct Case<I> {
+    pub name: &'static str,
+    /// Whether the function returns a `Result`.
+    pub fallible: bool,
+    pub run: fn(&mut Runtime<'_>, &I, i64, &str) -> Result<V, Exit>,
 }
 
 /// Record fields in the order the evaluator stores them.
@@ -88,6 +102,7 @@ impl<const N: usize> Shape<N> {
 /// The evaluator state that compiled code runs against.
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
+    program: &'e FullProgram,
     source: SourceId,
 }
 
@@ -111,6 +126,34 @@ impl Runtime<'_> {
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
+
+    pub fn requirement(&self, function: &str, id: u32) -> Result<Requirement, String> {
+        read::requirement(self.program, function, id).map(Requirement)
+    }
+
+    /// `value.require(Type)`
+    pub fn require(&self, value: V, requirement: &Requirement, at: At) -> Result<V, Exit> {
+        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        unwrap(V(require::require_value(self.evaluator, value.0, &requirement.0, span)))
+    }
+
+    /// The value of a `UInt`, or the fault that `place` reports for a negative one.
+    #[inline]
+    pub fn unsigned(&self, value: i64, place: &str, name: &str, at: At) -> Result<i64, Exit> {
+        if value >= 0 { return Ok(value); }
+        Err(self.fault("type-error", &format!("{place} violates UInt constraint in {name}"), at))
+    }
+
+    /// `needle in list`
+    pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
+        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        lowered_ops::lowered_membership_value(needle.0, list.0, span).map_err(Exit::Fault)
+    }
+
+    /// Appends what an interpolation of the value shows.
+    pub fn show(&self, text: &mut String, value: &V, at: At) -> Result<(), Exit> {
+        ValueView::Lowered(&value.0).push_display(text, self.span(at)).map_err(Exit::Fault)
+    }
 
     #[cold]
     fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, at: At) -> Exit {
@@ -198,19 +241,6 @@ impl Runtime<'_> {
         }
     }
 
-    /// `Err(Family.Variant(field: value, ..))`
-    #[cold]
-    pub fn raise(&self, family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>) -> Exit {
-        let mut payload = RecordMap::new();
-        for (name, value) in fields {
-            payload.insert(Arc::from(name), value.0.into_value());
-        }
-        let message = match payload.get("message") {
-            Some(Value::Str(message)) => message.to_string(),
-            _ => format!("{family}.{variant}"),
-        };
-        Exit::Raised(Box::new(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message)))
-    }
 }
 
 impl V {
@@ -219,16 +249,27 @@ impl V {
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
-    pub fn ok(value: Self) -> Self { Self(LoweredValue::ResultOk(Box::new(value.0))) }
+    pub fn null() -> Self { Self(LoweredValue::Null) }
+    pub fn string(text: String) -> Self { Self(LoweredValue::Str(text.into())) }
+
+    pub fn list(items: Vec<Self>) -> Self {
+        let items = items.into_iter().map(|item| lowered_run::lowered_held_value(item.0)).collect();
+        Self(lowered_run::lowered_held_value(LoweredValue::List(items)))
+    }
+
+    /// The `Any` that decoding a JSON document gives.
+    pub fn json(text: &str) -> Result<Self, String> {
+        let span = Span::new(SourceId::new(0), 0, 0);
+        crate::modules::codec::decode_json_into(text, span).map(Self).map_err(|error| error.message.clone())
+    }
+
+    fn ok(value: Self) -> Self { Self(LoweredValue::ResultOk(Box::new(value.0))) }
 
     #[inline]
     pub fn text(&self) -> &str { R(&self.0).text() }
 
     #[inline]
     pub fn borrow(&self) -> R<'_> { R(&self.0) }
-
-    /// Whether this is the `Ok` of a `Result`.
-    pub fn is_ok(&self) -> bool { matches!(self.0, LoweredValue::ResultOk(_)) }
 }
 
 impl<'a> R<'a> {
@@ -249,6 +290,25 @@ impl<'a> R<'a> {
     pub fn get(self, index: i64) -> Option<R<'a>> {
         usize::try_from(index).ok().and_then(|index| self.items().get(index)).map(R)
     }
+
+    /// `map.get(key)` for a `Str` key.
+    #[inline]
+    pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R) }
+
+    /// `map.get(key)` for an `Int` key.
+    #[inline]
+    pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R) }
+
+    #[inline]
+    fn entries(self) -> &'a BTreeMap<MapKey, LoweredValue> {
+        match self.0 {
+            LoweredValue::Map(entries) => entries,
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool { matches!(self.0, LoweredValue::Null) }
 
     #[inline]
     pub fn text(self) -> &'a str {
@@ -279,6 +339,51 @@ impl<'a> R<'a> {
     pub fn to_owned(self) -> V { V(self.0.clone()) }
 }
 
+/// `Err(Family.Variant(field: value, ..))`
+#[cold]
+pub fn raise(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>) -> Exit {
+    let mut payload = RecordMap::new();
+    for (name, value) in fields {
+        payload.insert(Arc::from(name), value.0.into_value());
+    }
+    let message = match payload.get("message") {
+        Some(Value::Str(message)) => message.to_string(),
+        _ => format!("{family}.{variant}"),
+    };
+    Exit::Raised(Box::new(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message)))
+}
+
+/// `Err(error)` of `fail message`.
+#[cold]
+pub fn failure(message: &str) -> Exit { Exit::Raised(Box::new(error_constructor("validation", message))) }
+
+/// What a `Result` value holds.
+pub fn unwrap(result: V) -> Result<V, Exit> {
+    match result.0 {
+        LoweredValue::ResultOk(value) => Ok(V(*value)),
+        LoweredValue::ResultErr(error) => Err(Exit::Raised(error)),
+        other => unreachable!("a checked Result, not {}", other.type_name()),
+    }
+}
+
+/// A `Result` as a value. A fault still leaves the function.
+pub fn settle(result: Result<V, Exit>) -> Result<V, Exit> {
+    match result {
+        Ok(value) => Ok(V::ok(value)),
+        Err(Exit::Raised(error)) => Ok(V(LoweredValue::ResultErr(error))),
+        Err(fault) => Err(fault),
+    }
+}
+
+/// The value that `??` keeps.
+pub fn present(value: V) -> Option<V> {
+    match value.0 {
+        LoweredValue::Null | LoweredValue::ResultErr(_) => None,
+        LoweredValue::ResultOk(value) => Some(V(*value)),
+        value => Some(V(value)),
+    }
+}
+
 /// `needle in text`
 #[inline]
 pub fn text_in(needle: &str, text: &str) -> bool {
@@ -290,6 +395,22 @@ pub fn text_in(needle: &str, text: &str) -> bool {
 pub fn find(text: &str, needle: &str) -> Option<i64> {
     let position = lowered_ops::lowered_find_text_bytes(text, needle, 0);
     (position >= 0).then_some(position)
+}
+
+/// What stops a running program from outside.
+#[derive(Clone, Copy, Debug)]
+pub enum Interruption { Deadline, Signal }
+
+/// An interruption that is on its way. A signal is taken back when this is dropped.
+pub struct Interrupted(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for Interrupted {
+    fn drop(&mut self) {
+        if let Some(sender) = self.0.take() {
+            let _ = sender.join();
+            crate::runtime::process::clear_cancellation_request();
+        }
+    }
 }
 
 /// A checked and verified module, with the evaluator that interprets it.
@@ -313,26 +434,55 @@ impl Program {
         Ok(Self { evaluator, program, source })
     }
 
-    /// The verified code of `function` and of every function it calls.
-    pub fn read(&self, function: &str) -> Result<Vec<read::Function>, String> { read::functions(&self.program, function) }
+    /// The verified code of the functions and of every function they call.
+    pub fn read(&self, roots: &[String]) -> Result<Vec<read::Function>, String> { read::functions(&self.program, roots) }
+
+    /// Stops what the program runs next `after` a time, as a deadline block or the signal handler does.
+    /// A deadline stays open for the life of the program.
+    pub fn interrupt(&mut self, by: Interruption, after: Duration) -> Interrupted {
+        match by {
+            Interruption::Deadline => {
+                self.evaluator.open_within_deadline(after, Span::new(self.source, 0, 0));
+                Interrupted(None)
+            }
+            Interruption::Signal => Interrupted(Some(std::thread::spawn(move || {
+                std::thread::sleep(after);
+                crate::runtime::process::record_signal(libc::SIGTERM);
+            }))),
+        }
+    }
 
     pub fn interpret(&mut self, function: &str, arguments: Vec<V>) -> Result<V, RuntimeError> {
         let key = LoweredFunctionKey::Name(self.program.symbol_owner().with_current(|| Name::intern(function)));
         self.evaluator.eval_indexed_with_invocation(
             &self.program,
             key,
-            CallableKind::Proc,
+            read::kind(&self.program, key),
             arguments.into_iter().map(|value| value.0).collect(),
             PreparedInvocationBindings::default(),
             Span::new(self.source, 0, 0),
         ).map(V)
     }
 
-    /// Runs compiled code as the body of a function that returns a `Result`.
-    pub fn native(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>) -> Result<V, RuntimeError> {
+    /// Whether a run failed, and all of its result as text. How a list is shared does not show.
+    pub fn shown(&self, outcome: &Result<V, RuntimeError>) -> (bool, String) {
         let _symbols = self.program.symbol_owner().enter();
-        match body(&mut Runtime { evaluator: &mut self.evaluator, source: self.source }) {
-            Ok(value) => Ok(V::ok(value)),
+        match outcome {
+            Ok(value) => (matches!(value.0, LoweredValue::ResultErr(_)), format!("{:?}", value.0.clone().into_value())),
+            Err(error) => (true, format!("{error:?}")),
+        }
+    }
+
+    /// Lends the runtime that compiled code and its constants need.
+    pub fn with_runtime<T>(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> T) -> T {
+        let _symbols = self.program.symbol_owner().enter();
+        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, source: self.source })
+    }
+
+    /// Runs compiled code as the body of a function, which returns a `Result` if it is `fallible`.
+    pub fn native(&mut self, fallible: bool, body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>) -> Result<V, RuntimeError> {
+        match self.with_runtime(body) {
+            Ok(value) => Ok(if fallible { V::ok(value) } else { value }),
             Err(Exit::Raised(error)) => Ok(V(LoweredValue::ResultErr(error))),
             Err(Exit::Fault(error)) => Err(error),
         }
