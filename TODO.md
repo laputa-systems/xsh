@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 688
+Next: 690
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -46,6 +46,26 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
 - **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
 - **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-688 · P2 · cli.commands rejects separated short option value like -n 4 while -n4 works
+
+- **Area:** stdlib / cli
+- **Where:** src/modules/cli.rs (`parse_commands`)
+- **Problem:** `cli.commands` rejects a short option followed by a separate argument value (for example `-n 4`), while accepting the attached form (`-n4`). Callers using standard POSIX short-option syntax fail unexpectedly.
+- **Recommendation:** Fix short-option value parsing in `cli.commands` so both `-n 4` and `-n4` parse identically and add regression tests covering separated and attached short option values.
+- **Acceptance:** `cli.commands` accepts both `-n 4` and `-n4` with identical parsed values, verified by unit tests.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-689 · P2 · Debug build of xsh running as PID 1 can crash guest during shutdown
+
+- **Area:** runtime / unix
+- **Where:** src/modules/unix.rs (`shutdown_process_groups_native`), src/modules/linux/real/boot.rs (`kill_all`), src/runtime/process.rs
+- **Problem:** A debug build of `xsh` running as PID 1 can panic/crash the guest during shutdown, likely when reading the process group (`getpgid`) of kernel threads (which have pgid 0 and fail a debug assertion or non-zero PID/PGID assumption).
+- **Recommendation:** Audit PID 1 shutdown and process-group inspection paths for kernel threads (pgid 0 / non-positive pid/pgid), handle them without panicking in debug builds, and add a regression test.
+- **Acceptance:** A debug build of `xsh` running as PID 1 completes guest shutdown cleanly without crashing, with a regression test covering kernel-thread / pgid-0 entries.
 - **Fix with:** root-cause
 - **Effort:** S
 
@@ -159,3 +179,4 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
 - **Fix with:** none
 - **Effort:** S
+
