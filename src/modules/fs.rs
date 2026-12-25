@@ -4303,8 +4303,7 @@ mod tests {
         std::fs::remove_dir(&gone).expect("remove directory");
         for ordered in [false, true] {
             let error = list_filesystem(gone.clone(), true, ordered, test_span())
-                .err()
-                .expect("a missing directory fails");
+                .expect_err("a missing directory fails");
             assert_eq!(error.errno(), Some(i64::from(libc::ENOENT)));
             assert!(error.message.contains(&gone.display().to_string()));
         }

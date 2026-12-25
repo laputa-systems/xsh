@@ -884,7 +884,7 @@ impl Evaluator {
         {
             let signatures = Arc::make_mut(&mut self.module_export_signatures);
             for (name, signature) in ownership.module_export_signatures.iter() {
-                signatures.entry(name.clone()).or_insert_with(|| signature.clone());
+                signatures.entry(*name).or_insert_with(|| signature.clone());
             }
         }
         let program_namespace = self

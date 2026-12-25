@@ -1263,21 +1263,21 @@ mod tests {
         };
         let full = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "/var/cache/user")]);
         assert_eq!(
-            cache_directory(Some(OsStr::new("/srv/prepared")), &full),
+            cache_directory(Some(OsStr::new("/srv/prepared")), full),
             Some(CacheDirectory { path: PathBuf::from("/srv/prepared"), home: None }),
         );
         for disabled in ["off", "", "relative/dir"] {
-            assert_eq!(cache_directory(Some(OsStr::new(disabled)), &full), None, "{disabled:?}");
+            assert_eq!(cache_directory(Some(OsStr::new(disabled)), full), None, "{disabled:?}");
         }
         let expected = if cfg!(target_os = "macos") {
             under("/home/user/Library/Caches", Some("/home/user"))
         } else {
             under("/var/cache/user", None)
         };
-        assert_eq!(cache_directory(None, &full), expected);
+        assert_eq!(cache_directory(None, full), expected);
         let relative_xdg = environment(&[("HOME", "/home/user"), ("XDG_CACHE_HOME", "cache")]);
         let base = if cfg!(target_os = "macos") { "/home/user/Library/Caches" } else { "/home/user/.cache" };
-        assert_eq!(cache_directory(None, &relative_xdg), under(base, Some("/home/user")));
+        assert_eq!(cache_directory(None, relative_xdg), under(base, Some("/home/user")));
         assert_eq!(cache_directory(None, environment(&[("HOME", "relative")])), None);
         assert_eq!(cache_directory(None, environment(&[])), None);
     }

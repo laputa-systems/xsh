@@ -2061,8 +2061,8 @@ fn derived_module_interface(
         }
         interface.checked_contracts.push(((namespace, name, kind), contract));
     }
-    interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
-    interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
+    interface.checked_contracts.sort_by_key(|entry| entry.0);
+    interface.qualified_schemes.sort_by_key(|entry| entry.0);
     if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return None;
     }
@@ -6812,7 +6812,7 @@ impl Evaluator {
                 let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
                 let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
                 lowered_runtime_result(
-                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(|key| Value::Bytes(key.into())),
+                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(Value::Bytes),
                     span,
                 )?
             }
@@ -10791,7 +10791,7 @@ export let tuned = tune
         let reversed = left.iter().rev().cloned().collect::<Vec<_>>();
         assert!(same_export_signatures(&left, &reversed));
         let mut changed = reversed.clone();
-        changed[0].1.sig.return_ty = Box::new(crate::sema::types::Type::Int);
+        *changed[0].1.sig.return_ty = crate::sema::types::Type::Int;
         assert!(!same_export_signatures(&left, &changed));
         assert!(!same_export_signatures(&left, &left[..1]));
         let repeated = vec![left[0].clone(), left[0].clone()];

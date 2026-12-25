@@ -1,4 +1,8 @@
-use super::*;
+use super::{
+    in_place, IrVerifyError, FullStore, BLOCK_SEQUENCE_KIND_MASK, schema, BLOCK_LIST, IrData,
+    FullVerifier, FullProgram, IR_NONE, IrFunctionId, driver_owner_index, BLOCK_STATEMENTS,
+    BLOCK_FUNCTION_BODY, ImmediateRows, InstructionMarks, Arc, PreparedFieldSpellings,
+};
 use super::program_image::ImageKind;
 use super::wire_shape::{PayloadShape, WordRole};
 use crate::prepared_cache::receipt::{ImagePhase, image_phase};

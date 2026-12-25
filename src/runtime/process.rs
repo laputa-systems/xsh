@@ -5952,12 +5952,12 @@ mod tests {
 
     #[test]
     fn preparation_ends_on_every_path_out_of_it() {
-        let failed: Result<(), &str> = (|| {
+        fn failing_preparation() -> Result<(), &'static str> {
             let _preparing = Preparation::begin();
             assert!(PREPARING.load(Ordering::SeqCst));
             Err("check failed")
-        })();
-        assert!(failed.is_err());
+        }
+        assert!(failing_preparation().is_err());
         assert!(!PREPARING.load(Ordering::SeqCst), "a failed preparation left the process preparing");
         let unwound = std::panic::catch_unwind(|| {
             let _preparing = Preparation::begin();

@@ -4274,7 +4274,7 @@ impl LocalCoverageSpan {
 
 impl CoverageLocal {
     fn span(&mut self, span: Span) -> &mut LocalCoverageSpan {
-        let slot = (span.start() ^ span.end().rotate_left(2)) as usize & 3;
+        let slot = (span.start() ^ span.end().rotate_left(2)) & 3;
         let index = match self.recent[slot] {
             Some((recent, index)) if recent == span => index,
             _ => {

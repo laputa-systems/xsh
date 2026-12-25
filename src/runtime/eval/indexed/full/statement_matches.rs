@@ -130,6 +130,48 @@ fn pattern_variants(
     Some(true)
 }
 
+impl FullExecution<'_> {
+    /// The index of a statement or expression match, built on first use.
+    pub(in crate::runtime::eval) fn indexed_match(
+        &self,
+        instruction: u32,
+        arm_count: usize,
+    ) -> Option<Arc<IndexedStatementMatch>> {
+        if !self.verified
+            || arm_count < MIN_INDEXED_ARMS
+            || !self.instruction_range.contains(&(instruction as usize))
+        {
+            return None;
+        }
+        let index = self.program().statement_match_indexes.instructions.get(&instruction)?;
+        index
+            .get_or_init(|| {
+                let (tag, payload) = self.instruction_id(instruction).ok()?;
+                let plan = if tag == FullTag::ExprMatch {
+                    let ExprView::MatchExpr { arms, .. } = ExprView::decode(self, tag, payload).ok()? else {
+                        return None;
+                    };
+                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
+                        pattern: pattern.raw(),
+                        guard: guard.map(|guard| guard.raw()),
+                        body: body.raw(),
+                    })))
+                } else {
+                    let StmtView::Match { arms, .. } = StmtView::decode(self, tag, payload).ok()? else {
+                        return None;
+                    };
+                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
+                        pattern: pattern.raw(),
+                        guard: guard.map(|guard| guard.raw()),
+                        body: body.block_id(),
+                    })))
+                };
+                plan.map(Arc::new)
+            })
+            .clone()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::noncompletion_tests;
@@ -188,47 +230,5 @@ proc visit(item: Dispatch, ready: Bool) -> Int {
         assert_eq!(plan.arm_at(&foreign, 0).unwrap().body, fallback);
         assert!(plan.arm_at(&foreign, 1).is_none());
         assert_eq!(plan.arm_at(&LoweredValue::Unit, 0).unwrap().body, fallback);
-    }
-}
-
-impl FullExecution<'_> {
-    /// The index of a statement or expression match, built on first use.
-    pub(in crate::runtime::eval) fn indexed_match(
-        &self,
-        instruction: u32,
-        arm_count: usize,
-    ) -> Option<Arc<IndexedStatementMatch>> {
-        if !self.verified
-            || arm_count < MIN_INDEXED_ARMS
-            || !self.instruction_range.contains(&(instruction as usize))
-        {
-            return None;
-        }
-        let index = self.program().statement_match_indexes.instructions.get(&instruction)?;
-        index
-            .get_or_init(|| {
-                let (tag, payload) = self.instruction_id(instruction).ok()?;
-                let plan = if tag == FullTag::ExprMatch {
-                    let ExprView::MatchExpr { arms, .. } = ExprView::decode(self, tag, payload).ok()? else {
-                        return None;
-                    };
-                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
-                        pattern: pattern.raw(),
-                        guard: guard.map(|guard| guard.raw()),
-                        body: body.raw(),
-                    })))
-                } else {
-                    let StmtView::Match { arms, .. } = StmtView::decode(self, tag, payload).ok()? else {
-                        return None;
-                    };
-                    IndexedStatementMatch::prepare(self, arms.map(|arm| arm.map(|(pattern, guard, body)| StatementMatchArm {
-                        pattern: pattern.raw(),
-                        guard: guard.map(|guard| guard.raw()),
-                        body: body.block_id(),
-                    })))
-                };
-                plan.map(Arc::new)
-            })
-            .clone()
     }
 }

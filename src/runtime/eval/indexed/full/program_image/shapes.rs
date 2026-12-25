@@ -1,4 +1,16 @@
-use super::*;
+#[cfg(test)]
+use super::IrRange;
+use super::{
+    FullCodec, FullStore, stage_view_decoder, FullCursor, Name, LoweredFunctionKey, Span, Arc,
+    NameText, PathValue, PreparedConstantValue, RegexValue, Type, LoweredType, LoweredValue,
+    LoweredPipelineStage, BuildExprId, BuildStmtId, BuildIntId, BuildBoolId, BuildPatternId,
+    RuntimeOp, AssignOp, BinaryOp, RunKind, RedirectionKind, FloatValue, DurationValue,
+    LoweredStrPredicate, ReduceByOp, HashAlgorithm, CallableKind, QualifiedName, FunctionName,
+    FormatSpec, LoweredModuleExport, LoweredValueCheck, LoweredTypeCheck, SmallVec, BTreeMap,
+    FxHashMap, LoweredRecordUpdates, LoweredAssignPath, LoweredAssignStep, LoweredCompQualifiers,
+    LoweredCompQualifier, FullValueTag, FullBlock, BTreeSet, BLOCK_LIST, IrData,
+    RawFullRows, IR_NONE,
+};
 use crate::runtime::eval::indexed::full::wire_shape::{CustomValueShape, PayloadShape, PayloadWords, WordRole};
 use crate::runtime::eval::indexed::semantic::RawSemanticTables;
 
@@ -440,7 +452,7 @@ fn a_payload_scan_refuses_blocks_shared_past_its_word_table() {
     let words = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(word(WordRole::Raw)))));
     let nested = PayloadShape::Block(BLOCK_LIST, Box::new(PayloadShape::Repeat(Box::new(words.clone()))));
     let mut scan = PayloadScan::new(&extra[..inner], &blocks[..1]);
-    assert!(scan.row(&[nested.clone()], IrData { lhs: 0, rhs: 1 }, || "row".into()).is_err(), "the scan follows a block outside its table");
+    assert!(scan.row(std::slice::from_ref(&nested), IrData { lhs: 0, rhs: 1 }, || "row".into()).is_err(), "the scan follows a block outside its table");
     let mut scan = PayloadScan::new(&extra, &blocks);
     let refused = scan.row(&[nested], IrData { lhs: 0, rhs: 1 }, || "row".into());
     assert!(refused.as_ref().is_err_and(|error| error.contains("more words than the image holds")), "{refused:?}");

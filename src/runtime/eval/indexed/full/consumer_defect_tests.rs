@@ -673,7 +673,7 @@ fn dynamic_container_narrowing_needs_a_bare_binding_read_as_any() {
         Type::Union(vec![Type::List(Box::new(Type::Str)), Type::Int]),
         Type::Union(vec![Type::Map(Box::new(Type::Str), Box::new(Type::Str)), Type::List(Box::new(Type::Str)), Type::Int]),
     ] {
-        let forged = reissued(&program, owner, |callable| callable.return_ty = Box::new(forged_return.clone()));
+        let forged = reissued(&program, owner, |callable| *callable.return_ty = forged_return.clone());
         assert_eq!(
             FullVerifier::verify(&forged).unwrap_err().message,
             "ground method has no registered parameter contract",

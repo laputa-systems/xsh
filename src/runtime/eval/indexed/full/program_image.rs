@@ -1,6 +1,27 @@
 #[cfg(test)]
 use crate::sema::types::Composite;
-use super::*;
+#[cfg(test)]
+use super::FullVerifier;
+use super::{
+    FullCodec, FullStore, stage_view_decoder, FullCursor, Name, LoweredFunctionKey, Span, Arc,
+    NameText, PathValue, PreparedConstantValue, RegexValue, Type, LoweredType, LoweredValue,
+    LoweredPipelineStage, BuildExprId, BuildStmtId, BuildIntId, BuildBoolId, BuildPatternId,
+    RuntimeOp, AssignOp, BinaryOp, RunKind, RedirectionKind, FloatValue, DurationValue,
+    LoweredStrPredicate, ReduceByOp, HashAlgorithm, CallableKind, QualifiedName, FunctionName,
+    FormatSpec, LoweredModuleExport, LoweredValueCheck, LoweredTypeCheck, SmallVec, BTreeMap,
+    FxHashMap, LoweredRecordUpdates, LoweredAssignPath, LoweredAssignStep, LoweredCompQualifiers,
+    LoweredCompQualifier, FullValueTag, FullBlock, BTreeSet, BLOCK_LIST, IrData, IR_NONE, SourceId,
+    FullTag, FullPatternTag, FullStageTag, FullDriverStep, FullDriverSlot, FullDriverWriter,
+    FullDriverSync, FullDriverRegion, FullDriverProgram, FullBindingIdentity, FullFunction,
+    FullCheckedExprType, FullCheckedCallTarget, CheckedPatternVariantKey, FullPatternVariantSchema,
+    FullFunctionMetadata, schemes, FullSchemeTypeNode, scheme_values, value_materialization,
+    SchemeTypeId, Effect, guard_schemes, FullParam, FullParamCold, FullCapture, FullValidation,
+    IrRange, TypeId, IrLocation, FullLink, FullProgram, static_calls, DecodedRows, ScriptDriver,
+    SourceMap, statement_matches, ExternalScopes, ProgramLinks, Symbol, size_of, SignatureId,
+    IrFunctionId, FullSchemeId, ScriptTail, FullDriverTag, CheckedPatternVariantKind, schema,
+    FullPatternFieldType, LoweredTagValue, FullCallableContract, FullCheckedExprPurpose,
+    ExecutableOwner, ImmediateRows, IrVerifyError,
+};
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
 use crate::runtime::eval::PreparedConstantOrigin;
 use crate::symbol::SymbolOwner;
