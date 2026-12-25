@@ -130,7 +130,7 @@ pure join_tokens(found: List[Found], ascii: Bool, ends_line: Bool) -> Lexed? {
       yield {text: text, start: start, end: cursor, line: start_line, last_line: line, literal: literal}
     }
   }
-  if !ordinary or depth > 0 { return null }
+  return null when !ordinary or depth > 0
   let lines = if cursor == 0 { 0 } else { line - (if ends_line { 1 } else { 0 }) }
   {tokens: tokens, mates: mates, marks: marks, size: cursor, lines: lines}
 }
@@ -297,11 +297,12 @@ proc lex_scalars(source_path: Str, source: Str) [error] -> Result[Lexed] {
   }
   if depth > 0 { invalid(source_path, tokens[stack[0]].line, "unclosed Rust delimiter") }
   let physical = if source == "" { 0 } else { line - (if source.ends_with("\n") { 1 } else { 0 }) }
-  var marks: List[Int] = []
   var token_index = 0
-  for token in tokens {
-    if token.text in MARKS { marks += [token_index] }
-    token_index += 1
+  let marks: List[Int] = collect {
+    for token in tokens {
+      yield token_index when token.text in MARKS
+      token_index += 1
+    }
   }
   {tokens: tokens, mates: mates, marks: marks, size: chars.len(), lines: physical}
 }
