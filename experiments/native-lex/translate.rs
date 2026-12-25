@@ -669,7 +669,9 @@ impl Translator<'_> {
             Expr::Field { base, name, at: span } => {
                 if let Some((access, kind)) = self.struct_field_access(base, name)? {
                     return Ok(match kind {
-                        FieldKind::Int | FieldKind::Bool => access,
+                        FieldKind::Int if part == ".int()" => access,
+                        FieldKind::Bool if part == ".bool()" => access,
+                        FieldKind::Int | FieldKind::Bool => return refuse("a borrowed unboxed record field"),
                         FieldKind::Value if part == ".text()" => format!("{access}.text()"),
                         FieldKind::Value => format!("{access}.borrow(){part}"),
                     });
@@ -1129,9 +1131,18 @@ impl Translator<'_> {
             let whole = !matches!(param, Ty::Str) && ty == Ty::Str;
             if is_struct(param) {
                 if let Expr::Slot(slot) = arg && exact_type(&self.slots[*slot], param) && !self.items.contains(slot) {
-                    let arg_ref = if self.struct_param(*slot) { format!("s{slot}") } else { format!("&s{slot}") };
-                    let _ = write!(code, "let a{index} = {arg_ref}; ");
-                    let _ = write!(names, ", a{index}");
+                    // Evaluate the record argument before later arguments that can
+                    // write a local. A borrowed local here would delay the snapshot
+                    // (or create an invalid Rust borrow across that write).
+                    if args[index + 1..].iter().any(writes) {
+                        let snapshot = if self.struct_param(*slot) { format!("(*s{slot}).clone()") } else { format!("s{slot}.clone()") };
+                        let _ = write!(code, "let a{index} = {snapshot}; ");
+                        let _ = write!(names, ", &a{index}");
+                    } else {
+                        let arg_ref = if self.struct_param(*slot) { format!("s{slot}") } else { format!("&s{slot}") };
+                        let _ = write!(code, "let a{index} = {arg_ref}; ");
+                        let _ = write!(names, ", a{index}");
+                    }
                 } else {
                     let val = self.value(arg, param)?;
                     let _ = write!(code, "let a{index} = {val}; ");

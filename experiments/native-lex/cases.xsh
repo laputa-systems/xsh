@@ -198,6 +198,16 @@ pure case_layout_pair(n: Int, text: Str) -> LayoutPair {
   row
 }
 
+pure layout_argument(row: LayoutPair, offset: Int) -> Int {
+  row.left + offset
+}
+
+pure case_layout_argument_snapshot(n: Int, text: Str) -> Int {
+  var row = {left: n, right: text.byte_len()}
+  let observed = layout_argument(row, { row = {left: 0, right: 0}; 1 })
+  observed + row.left
+}
+
 type LayoutTriple = {left: Int, middle: Int, right: Int}
 
 pure layout_triple(row: LayoutTriple) -> LayoutTriple {
@@ -238,6 +248,7 @@ pure layout_narrow(row: LayoutNarrow) -> LayoutNarrow { row }
 test test_native_layout_controls {
   let pair = case_layout_pair(2, "abc")
   assert pair.left == 8 and pair.right == 6
+  assert case_layout_argument_snapshot(2, "abc") == 3
   let triple = case_layout_triple(2, "abc")
   assert triple.left == 3 and triple.middle == 3 and triple.right == 4
   let ordered = case_layout_field_order(2, "abc")
