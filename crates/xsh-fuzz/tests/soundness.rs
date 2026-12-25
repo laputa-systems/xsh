@@ -305,8 +305,8 @@ fn domain_failures_run_defers_and_report_expected_error() {
 #[test]
 fn lazy_stream_producer_stops_early_and_runs_defers() {
     let sandbox = sandbox();
-    // Seeded lazy stream-producer differential matrix: take(k) and break stop
-    // before unreached failing/logging yields and run LIFO defers once.
+    // Each take(k) stops before unreached yields or errors and runs the
+    // registered defers once in LIFO order.
     for take_n in [1usize, 2, 3] {
         let source = format!(
             r#"

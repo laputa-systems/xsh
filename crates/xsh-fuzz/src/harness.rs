@@ -535,6 +535,7 @@ pub fn verify_generated(
 
 /// Verifies a generated program expected to fail with a runtime domain error
 /// (`integer-overflow` or `division-by-zero`) after running its `defer`s.
+/// Without a sandbox this checks source admission only.
 pub fn verify_domain_failure(
     source: &str,
     expected_stdout: &str,
@@ -589,10 +590,11 @@ pub fn verify_domain_failure(
             run.stderr
         )));
     }
-    if run.status == Some(0) {
+    // The script runner reports an unhandled runtime error as exit status 3.
+    if run.status != Some(3) {
         return Err(Failure::Runtime(format!(
-            "expected {expected_kind}, but exited 0\nstdout:\n{}",
-            run.stdout
+            "expected {expected_kind} with status 3, got {:?}\nstdout:\n{}\nstderr:\n{}",
+            run.status, run.stdout, run.stderr
         )));
     }
     let stderr_lower = run.stderr.to_ascii_lowercase();
