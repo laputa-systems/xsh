@@ -282,9 +282,9 @@ ARM64 package. These pilot measurements are neither matched GitHub comparisons n
 
 ## Optional tools
 
-Lean 4.35.0 is required for `formal/` only. Install Lean using the
-[Lean installation guide](https://lean-lang.org/install/) and use the pinned
-version in `formal/lean-toolchain`. See [formal/README.md](../formal/README.md)
+Lean is required for `formal/` only. Install the version in
+`formal/lean-toolchain` using the
+[Lean installation guide](https://lean-lang.org/install/). See [formal/README.md](../formal/README.md)
 for the project commands. The pinned test image provides
 rust-lld. For optional x86-64 container acceleration, install a musl-compatible
 [mold release](https://github.com/joshuarli/mold/releases) at `/usr/local/bin/mold`

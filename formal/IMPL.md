@@ -58,8 +58,10 @@ release's Aeneas binary and Charon built from that commit on a musl host,
 because the bundled Charon links the glibc `rustc_driver`; the proofs use its
 Lean library from the
 [laputa-systems fork](https://github.com/laputa-systems/aeneas) at
-`6d7c51a5bcaafd876542afa5804f53b4173abaff`, which is `5a392f4b80a4` plus one
-commit that corrects the signed remainder model (below).
+`f2df0c27cf7542eeed3607dd199ce212a267b377`, which is `5a392f4b80a4` plus a
+correction of the signed remainder model (below), models of core's panic
+functions and the changes that Lean 4.37.1 needs. No model that the translation
+calls differs from the release's library except the corrected one.
 
 This harness adopts four methods: the subject is identified bytes, the
 statement is fixed before the proof, the checker audits every assumption
@@ -144,8 +146,8 @@ identified source. They rely on rustc nightly-2026-09-17 (the extraction
 compiler, not the production nightly-2026-11-09) producing MIR with the
 production meaning, on core's `TryFrom` bodies at that nightly matching the
 production ones, on Charon and Aeneas preserving it, on the audited Aeneas
-library models at the fork commit, and on the Lean 4.35.0 kernel. They say nothing about LLVM,
-the linked binary or the host.
+library models at the fork commit, and on the pinned Lean kernel. They say
+nothing about LLVM, the linked binary or the host.
 
 ## Library audit
 
@@ -163,11 +165,11 @@ is `Option.ofResult (IScalar.rem x y)`, and `IScalar.rem` failed only on a
 zero divisor, so the model answered `Some(0)` for `i64::MIN.checked_rem(-1)`,
 and the `%` model answered 0 for `MIN % -1`. Rust returns `None` and panics
 there; the slice witness test checks `checked_rem` with the production
-compiler. The fork commit `6d7c51a5` makes `IScalar.rem` fail with
+compiler. The fork makes `IScalar.rem` fail with
 `integerOverflow` at `MIN % -1`, as `IScalar.div` does, gives the signed
 remainder lemmas the division lemmas' `hNoOverflow` premise, and adds guards
-for every signed width. `check.sh` requires the Lake package to be that
-commit with a clean working tree. The upstream draft is laputa-systems/aeneas#1; upstream tracks the defect as AeneasVerif/aeneas#1275, with an open fix in #1531.
+for every signed width. `check.sh` requires the Lake package to be the pinned
+fork commit with a clean working tree. The upstream draft is laputa-systems/aeneas#1; upstream tracks the defect as AeneasVerif/aeneas#1275, with an open fix in #1531.
 Aeneas models
 `core::num::error::TryFromIntError` as `Unit`, while Charon translates core's
 constructor with its `IntErrorKind` payload; `extract.sh` erases exactly those
@@ -328,8 +330,8 @@ The remaining assumptions about the adapters are these:
 ## Reproduce
 
 From the repository root. `extract.sh` and `mutant.sh` need Docker, the first
-run needs network access, and `check.sh` and `mutant.sh` need Lean 4.35.0
-(elan toolchain v4.35.0) on `PATH`:
+run needs network access, and `check.sh` and `mutant.sh` need the Lean that
+`dev/verify/aeneas/lean/lean-toolchain` names on `PATH`:
 
 ```sh
 dev/verify/aeneas/extract.sh --check
@@ -350,14 +352,16 @@ translation with the committed file (without `--check` it installs it).
 pinned fork commit with a clean working tree, builds `XshImpl`, audits the axioms of the 25 recorded theorems
 and runs `leanchecker --fresh XshImpl`.
 
-Measured on the shared 32-CPU host in one 4-CPU Lean slot, over three runs
-under varying load: extraction 5 s; warm `check.sh` 184, 228 and 288 s;
-`leanchecker --fresh XshImpl` 172, 204 and 264 s wall, 164, 194 and 250 s
-user, 2.50 to 2.51 GiB peak resident memory each time, over the whole import closure including the Mathlib and Aeneas modules
-it reaches; a cold `check.sh` against the fork, which clones the Lake
-packages and builds the Aeneas library from source, 902 s, with its fresh
-check 232 s wall and 2.55 GiB; both source mutants 23 to 44 s. Mathlib v4.35.0
-(`56a00585`, Apache-2.0) and Aeneas (Apache-2.0) are dev-only dependencies of
+Measured on the shared 32-CPU host under varying load. On Lean 4.35.0, over
+three runs in one 4-CPU slot: extraction 5 s; warm `check.sh` 184, 228 and
+288 s; `leanchecker --fresh XshImpl` 172, 204 and 264 s wall, 164, 194 and
+250 s user and 2.5 GiB peak resident memory, over the whole import closure
+including the Mathlib and Aeneas modules it reaches; a cold `check.sh` 902 s;
+both source mutants 23 to 44 s. On Lean 4.37.1, over two runs in one 8-CPU
+slot: warm `check.sh` 167 s; `leanchecker --fresh XshImpl` 106 and 160 s wall,
+101 and 150 s user and 2.75 GiB; both source mutants 64 s. The loads differed, so
+these figures do not compare the two releases. Mathlib (`58f6e1ab`,
+Apache-2.0) and Aeneas (Apache-2.0) are dev-only dependencies of
 this harness, not of `formal/` or any product.
 
 ## Binary route
