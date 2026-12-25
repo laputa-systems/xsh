@@ -56,7 +56,7 @@ proc check() [fs, process, env, net, error, io] {
   files_and_processes()
 
   expect_missing("HMAC", try { let _ = crypto.hmac_sha256(b"key", b"message")? })
-  expect_missing("HTTPS", try { let _ = net.request({url: "https://127.0.0.1/"})? })
+  expect_missing("HTTPS", try { let _ = net.request({method: "GET", url: "https://127.0.0.1/"})? })
   let fingerprint = "SHA256:" + "A".repeat(43)?
   expect_missing("SSH", try {
     let _ = ssh.connect({host: "127.0.0.1", port: 22, user: "root", key: p"/tmp/key", host_key: fingerprint})?
