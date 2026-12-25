@@ -21,6 +21,9 @@ identity, and when any harness file or formal module that the harness imports
 `Values/Scalars.lean`, `Foundation.lean` and every file under
 `dev/verify/aeneas`) changes or appears. Such a record must be regenerated and
 rechecked, or marked `stale`, which keeps it out of the evidence.
+[`record-implementation.xsh`](scripts/record-implementation.xsh) does the first:
+it replays the extraction check, the proofs and the source mutants, and only when
+all pass writes the digests, the pins and the measured resources.
 
 ## Methods adopted
 
