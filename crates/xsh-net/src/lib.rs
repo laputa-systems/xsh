@@ -1129,13 +1129,24 @@ fn response_reason<B>(response: &Response<B>) -> String {
     text
 }
 
+/// A header value as text. A server may send any byte above 0x7F; one that is
+/// not part of UTF-8 text is shown as `\xNN`, as in a reason phrase.
+fn header_text(value: &HeaderValue) -> String {
+    let mut text = String::new();
+    for chunk in value.as_bytes().utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().escape_ascii().map(char::from));
+    }
+    text
+}
+
 fn response_headers(response: &Response<Incoming>) -> Vec<NetHeader> {
     response
         .headers()
         .iter()
         .map(|(name, value)| NetHeader {
             name: response_header_name(name.as_str()),
-            value: value.to_str().unwrap_or_default().to_string(),
+            value: header_text(value),
         })
         .collect()
 }
@@ -2598,6 +2609,23 @@ mod body_limit_tests {
             stream.write_all(&response).unwrap();
         });
         (url, server)
+    }
+
+    #[test]
+    fn header_values_beyond_ascii_reach_the_caller() {
+        let (url, server) = serve(
+            b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\nX-Utf8: caf\xc3\xa9\r\nX-Latin1: caf\xe9 1\r\n\r\n"
+                .to_vec(),
+        );
+        let mut owner = NetRuntimeOwner::new().unwrap();
+        let op = owner.submit_request(agent(&owner), request(url, 2), NetProtocol::Http1).unwrap();
+        let headers = op.receive().unwrap().unwrap().headers;
+        let value = |name: &str| {
+            headers.iter().find(|header| header.name.eq_ignore_ascii_case(name)).unwrap().value.clone()
+        };
+        assert_eq!((value("x-utf8").as_str(), value("x-latin1").as_str()), ("caf\u{e9}", r"caf\xe9 1"));
+        server.join().unwrap();
+        owner.shutdown();
     }
 
     fn not_found(body: &[u8]) -> Vec<u8> {
