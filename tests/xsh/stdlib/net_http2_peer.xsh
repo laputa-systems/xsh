@@ -35,6 +35,10 @@ type Account = {
   ended: Bool,
 }
 
+# The socket took the whole answer before the peer could lower the window, so the
+# scenario did not happen.
+error Missed = Drained
+
 pure fixtures(test_file: Path) -> Files {
   let root = fp"{test_file.parent()}/../../../core/tests/fixtures/http-tls"
   {cert_chain: fp"{root}/leaf.pem", key: fp"{root}/leaf.key", ca: fp"{root}/ca.pem"}
@@ -156,7 +160,7 @@ proc peer(conn: TcpConnection, gate: TcpListener, setup: Setup) [net, error] -> 
       let _ = gate.accept(timeout: 10s)?
       conn.send(window(0)?)
       seen = read_until(conn, "ping", seen)?
-      assert ! seen.ended
+      return Err(Missed.Drained()) when seen.ended
       if setup.scenario == "raised" {
         let short = seen.body
         conn.send(frame(8, 0, 1, bytes.pack_be(1073741824, 4)?)?)
@@ -330,7 +334,14 @@ proc check(scenario: Str, files: Files, expected: List[Str], client: List[Str]? 
   for part in ["server", "client"] {
     for wire in ["clear", "tls", "tls cut off"] {
       let setup = Setup(scenario:, part:, tls: wire != "clear", clean: wire != "tls cut off")
-      let accounts = play(setup, files)?
+      var played = play(setup, files)
+      # A kernel can grow a full socket. One that always takes everything is a window that nobody obeys.
+      for _ in range(4) {
+        break unless played is Err(Missed.Drained)
+        played = play(setup, files)
+      }
+
+      let accounts = played?
       let mine = accounts[if part == "server" { 0 } else { 1 }]
       let received = accounts[if part == "server" { 1 } else { 0 }]
       let wanted = if part == "client" { client ?? ["response 1", @expected] } else { ["request 1", @expected] }
