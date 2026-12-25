@@ -2849,6 +2849,15 @@ proc execute_case_command(ctx: context.Context, profile: tests.TestProfile, entr
   outside_lane
 }
 
+# Kache's `cargo` collects unused build output after every Cargo command, and a
+# harness it removes can link to other bytes later, which makes the evidence of
+# the cases that ran it stale. The first harness step of a run still collects.
+pure collection_environment(prepared: Map[Str]) -> Map[Str] {
+  return {} when prepared.is_empty()
+
+  {KACHE_CARGO_GC: "0"}
+}
+
 ## Executes a selected plan under its declared runtime limits. An incomplete case does not stop the cases after it.
 export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, paths: List[Str], expected_source: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let reader_xsh = applet.current_exe()?.display()
@@ -2927,8 +2936,10 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
             let output = fp"{scratch.host_path()?}/cargo.jsonl"
             print f"compilation: preparing {entry.id} outside the runtime budget"
             let prepare = leaf_adapter(ctx, profile, "prepare", entry.id, paths)?
-            let status = process.run(process.command_argv(prepare.executable, prepare.argv,
-              cwd: prepare.cwd, env: prepare.environment, stdout: output))?
+            let status = env (collection_environment(harnesses)) {
+              process.run(process.command_argv(prepare.executable, prepare.argv,
+                cwd: prepare.cwd, env: prepare.environment, stdout: output))?
+            }
             let raw = status.shell_code()?
             return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
             if ! status.ok {
@@ -2951,7 +2962,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
           }
         } else if spec.executable == "cargo" and spec.argv[1] in ["build", "check"] {
           print f"compilation: {entry.id} outside the runtime budget"
-          tests.run_commands([spec])
+          env (collection_environment(harnesses)) { tests.run_commands([spec]) }
           compiled = true
         } else {
           commands = [spec]
