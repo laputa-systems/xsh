@@ -953,7 +953,7 @@ fn r43_exit_statement() -> Item {
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
             Item::Term(term(Class::Word("exit"), false)),
-            Item::Line(Box::new(Item::Rule("expression"))),
+            Item::Rule("expression"),
             Item::Opt(Box::new(Item::Alt(vec![
                 Item::Rule("postfix_guard"),
                 Item::Rule("if_guard"),
@@ -967,7 +967,7 @@ fn r44_fail_statement() -> Item {
         Item::NameStatement(NameStatementForm::Command),
         Item::Seq(vec![
             Item::Term(term(Class::Word("fail"), false)),
-            Item::Line(Box::new(Item::Rule("expression"))),
+            Item::Rule("expression"),
             Item::Opt(Box::new(Item::Alt(vec![
                 Item::Rule("postfix_guard"),
                 Item::Rule("if_guard"),
