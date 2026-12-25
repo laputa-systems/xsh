@@ -610,9 +610,9 @@ impl Evaluator {
     /// Waits as `time.sleep` does, so a deadline or a cancellation ends the
     /// wait. The outer error unwinds the script; the inner one is the call's
     /// own `Err`. Dropping `file` closes the only descriptor of the lock.
-    pub(super) fn lock_file(
-        &mut self, file: std::fs::File, shared: bool, nonblocking: bool, span: Span,
-    ) -> Result<Result<std::fs::File, RuntimeError>, RuntimeError> {
+    pub(super) fn lock_file<F: std::os::fd::AsFd>(
+        &mut self, file: F, shared: bool, nonblocking: bool, span: Span,
+    ) -> Result<Result<F, RuntimeError>, RuntimeError> {
         let since = std::time::Instant::now();
         loop {
             match fs_module::try_lock_file(&file, shared, span) {
