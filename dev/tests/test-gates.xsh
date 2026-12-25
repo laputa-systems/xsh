@@ -1872,6 +1872,31 @@ test test_other_platform_tests_do_not_leave_linux_scope_unresolved {
   assert [entry.id for entry in by_case.cases] == [f"native-{file}"]
 }
 
+test test_macos_only_native_tests_are_outside_the_linux_lane {
+  let repository = fs.cwd()?
+  var other_platform = []
+  for exclusion in gate_lane.lane_exclusions {
+    other_platform += exclusion.tests when exclusion.missing == gate_lane.other_platform
+  }
+  let macos_only: List[Str] = collect {
+    for folder in ["core/tests", "tests/xsh"] {
+      for entry in fs.walk(fp"{repository}/{folder}")? {
+        continue when entry.kind != "file" or ! entry.name.ends_with(".xsh")
+        let lines = entry.path.read_text()?.split("\n")
+        var name = ""
+        for index in range(lines.len() - 1) {
+          name = lines[index].fields()[1] when lines[index].starts_with("test ")
+          let leaves_linux = lines[index].starts_with("  guard system.uname()?.sysname == \"Darwin\" else {") or lines[index].starts_with("  if system.uname()?.sysname != \"Darwin\"")
+          yield f"{entry.path.relative_to(repository)}::{name}" when leaves_linux and lines[index + 1].starts_with("    test.skip(")
+        }
+      }
+    }
+  }
+  assert macos_only.len() >= 7
+  let selected = [id for id in macos_only if id not in other_platform]
+  assert selected.is_empty(), selected.join("\n")
+}
+
 test test_evidence_is_current_only_for_the_target_and_profile_it_ran_on { |ctx|
   let root = test.temp_dir(ctx, name: "evidence-profile")?
   let on_linux = fixtures.linux_context(root)?
