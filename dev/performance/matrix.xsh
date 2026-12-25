@@ -109,7 +109,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-wc-{small,medium,large}",
-    location: "dev/performance/core_cases.xsh:179",
+    location: "dev/performance/core_cases.xsh:231",
     activity: "core/wc.xsh line counting",
     regime: "64 KiB, 1 MiB, 16 MiB; repeated text, NUL and invalid UTF-8",
     oracle: "equivalent checks exact line count and path, zero status, no stderr, timeout or working-directory effects",
@@ -121,7 +121,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-sort-{small,medium,large}",
-    location: "dev/performance/core_cases.xsh:186",
+    location: "dev/performance/core_cases.xsh:238",
     activity: "core/sort.xsh numeric key ordering",
     regime: "256, 2048, 16384 reversed tab-separated records",
     oracle: "equivalent checks all exact sorted bytes, status, stderr, timeout and working-directory effects",
@@ -133,7 +133,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-awk-{small,medium,large}",
-    location: "dev/performance/core_cases.xsh:191",
+    location: "dev/performance/core_cases.xsh:243",
     activity: "grouped text aggregation through core/awk.xsh and direct XSH",
     regime: "256, 2048, 16384 reversed records across 13 groups; the same input bytes go to XSH-hosted AWK, direct XSH, Python and native AWK",
     oracle: "an independently computed shared oracle checks exact count, sum and two group counts, status, stderr, timeout and working-directory effects for all four implementations",
@@ -145,13 +145,25 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "text and filesystem processing",
     name: "core-traversal-{small,medium,large}",
-    location: "dev/performance/core_cases.xsh:196",
+    location: "dev/performance/core_cases.xsh:248",
     activity: "fs.walk used by XSH filesystem scripts",
     regime: "32, 256, 2048 files, hidden paths, ignore file and three links",
     oracle: "equivalent checks ordered path, kind and file size for every entry, status, stderr, timeout and working-directory effects",
     strength: "strong",
     usage: "correctness and diagnostic; no accepted current timing",
     held: true,
+  ),
+
+  Workload(
+    family: "text and filesystem processing",
+    name: "core-scan-{small,medium,large}",
+    location: "dev/performance/core_cases.xsh:261",
+    activity: "file checks of the fleet's Git hook: name and content expressions, JSON, TOML and YAML parsing, and case conflicts against the whole listing",
+    regime: "5, 256 and 12288 selected files of 1 to 3 KiB from a listing of 12288; planted key headers and malformed JSON; no Git",
+    oracle: "equivalent checks every reported file, the file count and the bytes read, status, stderr, timeout and working-directory effects; a test adds case conflicts",
+    strength: "strong",
+    usage: "correctness and diagnostic; no accepted current timing",
+    held: false,
   ),
 
   Workload(
@@ -181,7 +193,7 @@ export const WORKLOADS: List[Workload] = [
   Workload(
     family: "structured data",
     name: "core-json-{small,medium,large}",
-    location: "dev/performance/core_cases.xsh:174",
+    location: "dev/performance/core_cases.xsh:226",
     activity: "json.decode and typed records used in Laputa package metadata",
     regime: "256, 2048, 16384 ordered records with index, label and modular values",
     oracle: "fixture asserts each index, label and value; equivalent checks exact count and sum, status, stderr, timeout and effects",
