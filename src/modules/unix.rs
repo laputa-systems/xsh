@@ -31,6 +31,7 @@ pub(crate) mod daemon;
 pub(crate) mod poll;
 mod process;
 mod sessions;
+pub(crate) mod stream;
 mod tty;
 
 /// Whether `op` is a typed Unix primitive from the submodules.

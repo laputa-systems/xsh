@@ -626,7 +626,9 @@ program resolves through the entry script's roots, including the imports of a
 module loaded with `module.load`. A program whose entry script has no config
 above it has no project roots; the current directory is never one. A config
 that cannot be read or decoded, or whose `module_path` is not text, is an
-error before anything runs. `xsh`, `xshi`, and every `xsht` command share this
+error before anything runs. The exception is a config that `xsh` lacks
+permission to read: it names no roots, and `xsh` reports it only when the
+program does not load. `xsh`, `xshi`, and every `xsht` command share this
 resolution, each file `xsht` is given being its own entry, so a `use` that
 checks is a `use` that loads.
 

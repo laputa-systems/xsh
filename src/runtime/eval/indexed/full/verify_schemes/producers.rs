@@ -806,6 +806,11 @@ impl<'a> ProducerPrefixContext<'a> {
             Ok(accepted)
         };
         let mut enclosing = |parent: usize, child: usize, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>| -> Result<bool, IrVerifyError> {
+            if let Some((left, when_true, is_boolean, right)) = decoder.checked_short_circuit_path_for_child(parent, child, charge)? {
+                return Ok(accepts(left, when_true, is_boolean, charge)?
+                    && self.evidence.visible_binding(decoder.store, decoder.owner, left, target.0)? == Some(binding)
+                    && decoder.checked_branch_preserves_binding_path(parent, &[right], instruction, &target, charge)?);
+            }
             if !matches!(decoder.store.tags[parent], FullTag::StmtIf | FullTag::StmtIfBool | FullTag::ExprIf | FullTag::StmtPatternIf | FullTag::ExprPatternIf | FullTag::StmtWhile | FullTag::StmtWhileBool) { return Ok(false); }
             let Some((conditions, body_roots)) = decoder.checked_branch_conditions_for_child(parent, child, charge)? else { return Ok(false) };
             for (condition, when_true, is_boolean) in conditions {
@@ -1967,9 +1972,12 @@ impl ProducerOwner {
             let Some(parent) = self.parent(at - self.range.start) else { return Ok(false) };
             if let Some(active) = active.as_mut() {
                 if active(parent, at, charge)? { return Ok(true); }
-            } else if let Some((conditions, _)) = decoder.checked_branch_conditions_for_child_with(parent, at,
-                |child, roots| Ok(roots.contains(&child)), &mut *charge)?
-            {
+            } else {
+                let conditions = match decoder.checked_short_circuit_path_for_child(parent, at, &mut *charge)? {
+                    Some((left, when_true, is_boolean, _)) => vec![(left, when_true, is_boolean)],
+                    None => decoder.checked_branch_conditions_for_child_with(parent, at,
+                        |child, roots| Ok(roots.contains(&child)), &mut *charge)?.map_or_else(Vec::new, |(conditions, _)| conditions),
+                };
                 for (condition, when_true, is_boolean) in conditions {
                     charge(1)?;
                     if proves(BindingReadGuard::Condition { condition, when_true, is_boolean, preceding: None }, charge)?

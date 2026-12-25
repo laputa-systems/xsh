@@ -551,6 +551,14 @@ const REQUIRED: &[(&str, &[&str])] = &[
         "module.unix.connect_stream",
         &["close-on-exec", "finite Duration", "ECONNREFUSED"],
     ),
+    (
+        "module.unix.listen_stream",
+        &["mode 0600", "EADDRINUSE", "stays untouched", "removes the file after use", "107 bytes on Linux, 103 on macOS"],
+    ),
+    (
+        "module.unix.accept_stream",
+        &["close-on-exec", "Timeout", "zero timeout", "left before this call"],
+    ),
     // Process
     ("module.process", &["failure.errno"]),
     ("module.process.signals", &["EXIT pseudo-signal (0)"]),

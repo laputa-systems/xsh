@@ -13,20 +13,6 @@ fn compact_pattern_tag_name(name: Name) -> Name {
 }
 
 impl<'p> CompactLowerConstructProbe<'p, '_> {
-    /// Turns the lowered `VALUE is PATTERN` into its negation by exchanging
-    /// its two answers, so a branch on it still names the tested value.
-    pub(super) fn negate_pattern_test(&self, lowered: BuildExprId) -> bool {
-        let mut scratch = self.scratch.borrow_mut();
-        let Some(BuildExprRow::MatchExpr { arms, .. }) = scratch.expressions.get(lowered.index()) else { return false };
-        let &[(_, None, accepted), (_, None, rejected)] = arms.as_slice() else { return false };
-        if !matches!((scratch.expressions.get(accepted.index()), scratch.expressions.get(rejected.index())),
-            (Some(BuildExprRow::Bool(true)), Some(BuildExprRow::Bool(false))))
-        { return false; }
-        let Some(BuildExprRow::MatchExpr { arms, .. }) = scratch.expressions.get_mut(lowered.index()) else { unreachable!("the row was a match") };
-        (arms[0].2, arms[1].2) = (rejected, accepted);
-        true
-    }
-
     pub(super) fn lower_pattern_condition_parts(
         &mut self,
         id: ExprId,
@@ -34,14 +20,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         current_function: Option<Name>,
         item_slot: Option<usize>,
     ) -> Option<(BuildExprId, Vec<usize>)> {
-        let value = match self.program.arena.expr_kind(id) {
-            ArenaExprKind::PatternCondition { value, .. } => value,
-            ArenaExprKind::Unary { op: UnaryOp::Not, expr } if matches!(self.program.arena.expr_kind(expr), ArenaExprKind::PatternTest { .. }) => {
-                let test = self.lower_expr(expr, slots, current_function, item_slot)?;
-                let condition = if self.negate_pattern_test(test) { test } else { self.lower_expr(id, slots, current_function, item_slot)? };
-                return Some((condition, Vec::new()));
-            }
-            _ => return Some((self.lower_expr(id, slots, current_function, item_slot)?, Vec::new())),
+        let ArenaExprKind::PatternCondition { value, .. } = self.program.arena.expr_kind(id)
+        else {
+            return Some((
+                self.lower_expr(id, slots, current_function, item_slot)?,
+                Vec::new(),
+            ));
         };
         let (ok_ty, err_ty) = self.compact_match_scrutinee_result_types(value);
         let subject = self.lower_expr(value, slots, current_function, item_slot)?;

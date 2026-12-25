@@ -17950,6 +17950,18 @@ impl<'a> FullDecoder<'a> {
                 schema::ExprView::Binary { op: BinaryOp::Or, left, right, .. } if !when_true => {
                     return self.checked_type_test_in_either(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
                 }
+                // `!test` encodes as `if test { false } else { true }`.
+                schema::ExprView::IfExpr { mut branches, else_value, .. } => {
+                    charge(3)?;
+                    if branches.len() != 1 { return Ok(None); }
+                    let (nested, value) = branches.next().unwrap()?;
+                    let (schema::ExprView::Bool(yes), schema::ExprView::Bool(no)) =
+                        (self.expression_view(value.raw() as usize)?, self.expression_view(else_value.raw() as usize)?)
+                    else { return Ok(None) };
+                    if yes == no { return Ok(None); }
+                    condition = nested.raw() as usize;
+                    when_true = when_true == yes;
+                }
                 schema::ExprView::MatchExpr { value, mut arms, .. } => {
                     charge(2)?;
                     if arms.len() != 2 { return Ok(None); }
