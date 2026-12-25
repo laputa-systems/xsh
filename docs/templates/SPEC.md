@@ -1394,7 +1394,7 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   `fs.map_shared(file, length)` (see 10.4 and 11.8). `file` is a writable
   `FsFile` and `length` a positive byte count no larger than the file's
   current size; the mapping starts at offset zero and is shared, so stores
-  reach the file and other mappings of it. `len`, `read_at`, `write_at`,
+  reach the file and other mappings of it. `length`, `read_at`, `write_at`,
   `load_u32`, `store_u32`, `fence` and `close` operate on the mapping; byte
   and word operations check their ranges against the mapped length, words
   require a 4-byte aligned offset, and failures never touch memory outside

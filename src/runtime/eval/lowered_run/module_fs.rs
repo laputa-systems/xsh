@@ -895,7 +895,7 @@ impl Evaluator {
                 )));
             };
             let operation = match op {
-                RuntimeOp::FsMapLen => "len",
+                RuntimeOp::FsMapLen => "length",
                 RuntimeOp::FsMapReadAt => "read_at",
                 RuntimeOp::FsMapWriteAt => "write_at",
                 RuntimeOp::FsMapLoadU32 => "load_u32",

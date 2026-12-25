@@ -1611,7 +1611,7 @@ test test_fs_shared_map_byte_and_atomic_operations { |ctx|
   let file = fs.open_file(path, create: true)?
   file.write_at(0, "0123456789abcdef")
   let map = fs.map_shared(file, 16)?
-  assert map.len()? == 16
+  assert map.length()? == 16
   assert map.read_at(0, 4)? == b"0123"
   assert map.read_at(12, 4)? == b"cdef"
   assert map.read_at(14, 2)? == b"ef"
@@ -1648,7 +1648,7 @@ test test_fs_shared_map_byte_and_atomic_operations { |ctx|
 
   let alias = map
   map.close()
-  test.error_kind(alias.len(), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.length(), "fs-map", message: "shared map is not active")
   test.error_kind(alias.read_at(0, 1), "fs-map", message: "shared map is not active")
   test.error_kind(alias.write_at(0, b"x"), "fs-map", message: "shared map is not active")
   test.error_kind(alias.load_u32(0, .SeqCst), "fs-map", message: "shared map is not active")
@@ -1683,7 +1683,7 @@ test test_fs_shared_map_rejects_bad_mappings_and_guards_truncation { |ctx|
   test.error_kind(fs.copy_file(source, path, overwrite: true), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
   assert path.read_text()? == "0123456789abcdef"
   file.resize(16)
-  assert map.len()? == 16
+  assert map.length()? == 16
   file.resize(32)
   assert map.read_at(0, 4)? == b"0123"
   map.close()
@@ -1713,7 +1713,7 @@ test test_fs_shared_map_scope_release_and_foreign_evaluator { |ctx|
   file.close()
 
   let foreign = foreign_open_map(fp"{dir}/foreign")?
-  test.error_kind(foreign.len(), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.length(), "fs-map", message: "shared map is not active")
   test.error_kind(foreign.read_at(0, 1), "fs-map", message: "shared map is not active")
   test.error_kind(foreign.write_at(0, b"x"), "fs-map", message: "shared map is not active")
   test.error_kind(foreign.close(), "fs-map", message: "shared map is not active")

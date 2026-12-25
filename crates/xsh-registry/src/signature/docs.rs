@@ -2380,29 +2380,29 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
                 "Close consumes the handle's live slot and removes the mapping from the process's live-map registry. A second close, a released handle or a handle from another evaluator fails with fs-map; a with scope's release tolerates an already closed handle. Host failures keep errno and the host facet under fs-map.",
                 &["filesystem", "memory", "mapping"],
             ),
-            "len" => (
+            "length" => (
                 "Returns the mapped byte length.",
                 "The length is the one bound at fs.map_shared and does not change; a closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping"],
             ),
             "read_at" => (
                 "Copies bytes from the mapping into Bytes.",
-                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed len(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
+                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "read"],
             ),
             "write_at" => (
                 "Copies all bytes into the mapping.",
-                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed len(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
+                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "write"],
             ),
             "load_u32" => (
                 "Atomically loads a 32-bit word at an aligned offset with the given memory order.",
-                "offset must be a multiple of 4 and offset plus 4 must not exceed len(); otherwise the call fails with fs-map without touching memory. order is fs.MemoryOrder: Relaxed, Acquire or SeqCst; Release and AcqRel fail with fs-map. The word is read with a 32-bit atomic load and returned as UInt in 0..4294967295. A closed, released or foreign handle fails with fs-map.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed length(); otherwise the call fails with fs-map without touching memory. order is fs.MemoryOrder: Relaxed, Acquire or SeqCst; Release and AcqRel fail with fs-map. The word is read with a 32-bit atomic load and returned as UInt in 0..4294967295. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "atomics"],
             ),
             "store_u32" => (
                 "Atomically stores a 32-bit word at an aligned offset with the given memory order.",
-                "offset must be a multiple of 4 and offset plus 4 must not exceed len(); otherwise the call fails with fs-map without touching memory. value must be at most 4294967295. order is fs.MemoryOrder: Relaxed, Release or SeqCst; Acquire and AcqRel fail with fs-map. The word is written with a 32-bit atomic store. A closed, released or foreign handle fails with fs-map.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed length(); otherwise the call fails with fs-map without touching memory. value must be at most 4294967295. order is fs.MemoryOrder: Relaxed, Release or SeqCst; Acquire and AcqRel fail with fs-map. The word is written with a 32-bit atomic store. A closed, released or foreign handle fails with fs-map.",
                 &["filesystem", "memory", "mapping", "atomics"],
             ),
             "fence" => (

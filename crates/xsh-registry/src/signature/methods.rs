@@ -1647,7 +1647,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             receiver: MethodReceiver::SharedMap,
             methods: method_map(vec![
                 method(
-                    "len",
+                    "length",
                     Vec::new(),
                     result(Type::UInt),
                     Effectful,
