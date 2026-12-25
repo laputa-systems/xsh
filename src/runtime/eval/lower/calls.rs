@@ -836,9 +836,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             && !slots.postfix_receivers.contains_key(&base)
             && let Some(Type::Result(payload, _)) = self.checked_expr_type(base)
             && let Type::Module(signature) = payload.as_ref()
-            && matches!(signature.get(&name), Some(crate::sema::types::ModuleExportType::Value {
-                ty: Type::Callable(_), optional: false,
-            }))
+            && matches!(signature.get(&name), Some(
+                ModuleExportType::Value { ty: Type::Callable(_), optional: false }
+                | ModuleExportType::Callable { optional: false, .. }
+            ))
+            && !matches!(signature.get(&name), Some(ModuleExportType::Callable { sig, .. }) if sig.return_ty.contains_typed_callable())
         {
             let receiver = self.lower_postfix_receiver(base, slots, current_function, item_slot)?;
             let snapshot = slots.enter();

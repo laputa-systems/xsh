@@ -1,13 +1,17 @@
 use super::noncompletion_tests::{checked_program, function_index};
 use super::*;
 
-fn reissued(program: &FullProgram, owner: usize, edit: impl FnOnce(&mut crate::sema::types::CallableType)) -> FullProgram {
+fn ground_signature(program: &FullProgram, owner: usize) -> crate::sema::types::CallableType {
     let FullCallableContract::Ground(signature) = program.store.functions[owner].contract else { panic!("ground function") };
-    let mut callable = program.store.semantic.to_signature_with_budget(
+    program.store.semantic.to_signature_with_budget(
         signature,
         0,
         &mut crate::runtime::eval::indexed::semantic::TypeMaterializationBudget::default(),
-    ).unwrap();
+    ).unwrap()
+}
+
+fn reissued(program: &FullProgram, owner: usize, edit: impl FnOnce(&mut crate::sema::types::CallableType)) -> FullProgram {
+    let mut callable = ground_signature(program, owner);
     edit(&mut callable);
     let mut forged = program.clone();
     let mut pool = SemanticPoolBuilder::default();
@@ -1102,4 +1106,153 @@ fn a_driver_local_is_written_only_inside_its_declaring_block() {
     forged.store.in_place.take();
     forged.store.extra[site] = inner;
     assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
+}
+
+const TESTED_READ_AS_OPTIONAL: &str = "type Port = Int range 1..=65535\n\
+pure port() -> Port { 80 }\n\
+pure returned(v: Any) -> Int? { if v is Int { v } else { null } }\n\
+pure nothing(v: Any) -> Any { if v is null { v } else { 1 } }\n\
+pure wanted(v: Int?) -> Int { v ?? 0 }\n\
+pure rewritten(start: Any) -> Int {\n\
+  var v = start\n\
+  if v is Int {\n    assert wanted(v) == 1\n    v = \"text\"\n  }\n  0\n}\n\
+assert rewritten(1) == 0\n\
+assert port() == 80\n";
+
+#[test]
+fn a_type_tested_read_reaches_the_optional_of_the_tested_type_only() {
+    let program = checked_program("tested-read-as-optional.xsh", TESTED_READ_AS_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let optional = |ty: Type| Type::Optional(Box::new(ty));
+    let port = *ground_signature(&program, function_index(&program, "port")).return_ty;
+    assert!(matches!(port, Type::Validated(_)));
+    for (function, forged) in [
+        ("returned", optional(Type::Str)),
+        ("returned", optional(Type::UInt)),
+        ("returned", optional(port)),
+        ("returned", optional(optional(Type::Int))),
+        ("nothing", optional(Type::Int)),
+    ] {
+        let forged_program = reissued(&program, function_index(&program, function), |callable| *callable.return_ty = forged.clone());
+        assert_eq!(refusal(&forged_program), "ground producer value disagrees with its checked contract", "{function} as {forged:?}");
+    }
+}
+
+#[test]
+fn a_type_tested_read_reaches_the_optional_only_where_the_test_holds() {
+    let program = checked_program("tested-read-as-optional-moved.xsh", TESTED_READ_AS_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+
+    let returned = program.store.function_instruction_range(function_index(&program, "returned")).unwrap();
+    let answers = returned.filter(|&instruction| program.store.tags[instruction] == FullTag::ExprBool).collect::<Vec<_>>();
+    assert_eq!(answers.len(), 2, "one arm accepts the type and the other refuses it");
+    let mut outside = program.clone();
+    outside.store.data.swap(answers[0], answers[1]);
+    assert_eq!(refusal(&outside), "ground producer value disagrees with its checked contract");
+
+    let rewritten = program.store.function_instruction_range(function_index(&program, "rewritten")).unwrap();
+    let write = rewritten.clone().find(|&instruction| format!("{:?}", program.store.tags[instruction]).starts_with("StmtAssign")).expect("the branch rewrites the var");
+    let words = program.store.blocks.iter().filter_map(|block| {
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (block.flags & BLOCK_STATEMENTS != 0 && words.len() == 3 && program.store.extra[words.end - 1] == write as u32).then_some(words)
+    }).next().expect("the branch reads the var and then rewrites it");
+    let mut moved = program.clone();
+    moved.store.extra.swap(words.start + 1, words.start + 2);
+    assert_eq!(refusal(&moved), "ground producer value disagrees with its checked contract");
+}
+
+const TWO_TESTS_IN_A_CONDITION: &str = "pure both(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }\n\
+pure neither(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }\n\
+assert both(1) == 1\n\
+assert neither(1) == 1\n";
+
+#[test]
+fn a_condition_with_two_type_tests_proves_the_read_by_the_one_that_holds() {
+    let program = checked_program("two-tests-in-a-condition.xsh", TWO_TESTS_IN_A_CONDITION);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["both", "neither"] {
+        let owner = function_index(&program, function);
+        let decoder = function_view_decoder(&program.store, owner);
+        let tests = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| {
+            let Ok(schema::ExprView::MatchExpr { mut arms, .. }) = decoder.expression_view(instruction) else { return None };
+            let (_, _, accepted) = arms.next()?.unwrap();
+            let (_, _, rejected) = arms.next()?.unwrap();
+            Some((accepted.raw() as usize, rejected.raw() as usize))
+        }).collect::<Vec<_>>();
+        assert_eq!(tests.len(), 2, "{function} tests the value for Str and for Int");
+        for (accepted, rejected) in tests {
+            let mut forged = program.clone();
+            forged.store.data.swap(accepted, rejected);
+            assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{function}");
+        }
+    }
+}
+
+const COMPREHENSION_TO_A_NATIVE: &str = "proc inline(db: SqliteDb, item: Union[Int, Float, Str, Bytes, Bool]?, wrong: Path) -> Int {\n\
+  let _ = wrong\n\
+  db.query(\"SELECT ?\", [if n == 0 { null } else { item } for n in range(2)])?.rows.len()\n}\n\
+proc named(db: SqliteDb, item: Union[Int, Float, Str, Bytes, Bool]?, wrong: Path) -> Int {\n\
+  let _ = wrong\n\
+  db.query(params: [if n == 0 { null } else { item } for n in range(2)], sql: \"SELECT ?\")?.rows.len()\n}\n\
+proc nulls(db: SqliteDb) -> Int {\n\
+  db.query(params: [null for _ in range(1)], sql: \"SELECT ?\")?.rows.len()\n}\n\
+let db = sqlite.memory()?\n\
+assert nulls(db) == 1\n";
+
+#[test]
+fn a_comprehension_passed_to_a_native_call_answers_for_every_item() {
+    let program = checked_program("comprehension-to-native.xsh", COMPREHENSION_TO_A_NATIVE);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["inline", "named"] {
+        let owner = function_index(&program, function);
+        let decoder = function_view_decoder(&program.store, owner);
+        let read = |slot: usize| program.store.function_instruction_range(owner).unwrap().filter(|&instruction| {
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(read)) if read == slot)
+        }).collect::<Vec<_>>();
+        let (items, wrong) = (read(1), read(2));
+        assert_eq!((items.len(), wrong.len()), (1, 1));
+        let mut forged = program.clone();
+        forged.store.data[items[0]] = program.store.data[wrong[0]];
+        assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{function}");
+    }
+}
+
+const CAPTURED_PULLS: &str = "error Narrow = Late\n\
+stream late() [error] -> Stream[Int] {\n  yield 1\n  let _ = \"late\".parse_int()?\n}\n\
+stream chunks() [error] -> Stream[Bytes] {\n  yield b\"\"\n  let _ = \"late\".parse_int()?\n}\n\
+proc collected() -> Result[List[Int], Error] { try { late().collect() } }\n\
+proc flattened() -> Result[List[Int], Error] { try { [1] |> flat-map { |value| late() } |> collect() } }\n\
+proc listed() -> Result[Int, Error] { try { let _ = archive.list(chunks(), .Tar)?\n1 } }\n\
+proc narrow() -> Result[Int, Narrow] { Ok(1) }\n\
+proc archived() -> Result[Int, ArchiveError] { Ok(1) }\n\
+assert collected() is Err(_)\n\
+assert flattened() is Err(_)\n\
+assert listed() is Err(_)\n\
+assert narrow() == Ok(1)\n\
+assert archived() == Ok(1)\n";
+
+#[test]
+fn a_capture_answers_for_every_stream_it_pulls() {
+    let program = checked_program("captured-pulls.xsh", CAPTURED_PULLS);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived")] {
+        let Type::Result(_, error) = *ground_signature(&program, function_index(&program, declared)).return_ty else { panic!("a declared result") };
+        let owner = function_index(&program, function);
+        let range = program.store.function_instruction_range(owner).unwrap();
+        let mut forged = reissued(&program, owner, |callable| {
+            let Type::Result(ok, _) = callable.return_ty.as_ref().clone() else { panic!("a declared result") };
+            *callable.return_ty = Type::Result(ok, error.clone());
+        });
+        let mut pool = SemanticPoolBuilder::default();
+        for index in 0..forged.store.checked_expr_types.len() {
+            let fact = forged.store.checked_expr_types[index];
+            if !range.contains(&(fact.instruction as usize)) { continue; }
+            let Type::Result(ok, claimed) = forged.store.semantic.to_type(fact.type_id).unwrap() else { continue };
+            if *claimed != Type::Error { continue; }
+            forged.store.checked_expr_types[index].type_id = pool.intern_type(&mut forged.store.semantic, &Type::Result(ok, error.clone())).unwrap();
+        }
+        assert_eq!(refusal(&forged), "captured error producer disagrees with its nominal error contract", "{function}");
+    }
 }

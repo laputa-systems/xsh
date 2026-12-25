@@ -799,8 +799,7 @@ impl<'a> ProducerPrefixContext<'a> {
         let snapshot = self.evidence.binding_path_is_snapshot(decoder, binding, target.0, &mut charge)? || self.immutable_driver_definition(decoder, binding)?;
         let matched = RefCell::new(None);
         let accepts = |condition: usize, when_true: bool, is_boolean: bool, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>| -> Result<bool, IrVerifyError> {
-            let found = decoder.checked_type_test_contract(condition, when_true, is_boolean, instruction, &target, charge)?
-                .and_then(|(ty, outcome)| (outcome == super::super::TypeTestOutcome::Accepted).then_some(ty));
+            let found = decoder.checked_type_test_contract(condition, when_true, is_boolean, instruction, &target, charge)?;
             let accepted = found.is_some();
             if accepted { *matched.borrow_mut() = found; }
             Ok(accepted)
@@ -892,28 +891,31 @@ impl<'a> ProducerPrefixContext<'a> {
         let proven = self.evidence.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
             |guard, charge| {
                 let BindingReadGuard::Condition { condition, when_true, is_boolean, .. } = guard else { return Ok(false) };
-                let Some((alternatives, outcome)) = decoder.checked_type_test_alternatives(condition, when_true, is_boolean, instruction, &target, charge)? else { return Ok(false) };
+                let tests = decoder.checked_type_tests(condition, when_true, is_boolean, instruction, &target, charge)?;
+                if tests.is_empty() { return Ok(false); }
                 if self.evidence.visible_binding(decoder.store, decoder.owner, condition, target.0)? != Some(binding) { return Ok(false); }
                 let mut work = self.evidence.work.borrow_mut();
-                let mut tested = Vec::with_capacity(alternatives.len());
-                for alternative in alternatives {
-                    let super::super::TestedType::Semantic(alternative) = alternative else { return Ok(false) };
-                    let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
-                    let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { return Ok(false) };
-                    tested.push((alternative, kind));
-                }
-                let mut surviving = remaining.clone();
-                for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
-                    let mut accepted = false;
-                    for (alternative, tested_kind) in &tested {
-                        work.charge(1)?;
-                        let fits = member.matches_expected(alternative);
-                        if fits != (*kind == *tested_kind) { return Ok(false); }
-                        accepted |= fits;
+                'tests: for (alternatives, outcome) in tests {
+                    let mut tested = Vec::with_capacity(alternatives.len());
+                    for alternative in alternatives {
+                        let super::super::TestedType::Semantic(alternative) = alternative else { continue 'tests };
+                        let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
+                        let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { continue 'tests };
+                        tested.push((alternative, kind));
                     }
-                    *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
+                    let mut surviving = remaining.clone();
+                    for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
+                        let mut accepted = false;
+                        for (alternative, tested_kind) in &tested {
+                            work.charge(1)?;
+                            let fits = member.matches_expected(alternative);
+                            if fits != (*kind == *tested_kind) { continue 'tests; }
+                            accepted |= fits;
+                        }
+                        *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
+                    }
+                    remaining = surviving;
                 }
-                remaining = surviving;
                 Ok(remaining.iter().filter(|survives| **survives).count() == 1)
             }, None, &mut charge)?;
         let survivors = remaining.iter().enumerate().filter(|(_, survives)| **survives).map(|(index, _)| index).collect::<Vec<_>>();
@@ -6982,7 +6984,9 @@ impl<'a> ProducerProof<'a> {
                 } else { match actual.unvalidated() {
                     Type::Any | Type::Union(_) => self.declared_read_type(&decoder, instruction, Arc::clone(actual))?.as_ref() == container
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.as_ref() == Some(container),
+                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| {
+                                tested == *container || matches!(container, Type::Optional(payload) if **payload == tested)
+                            }),
                             None => false,
                         }
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
@@ -8217,6 +8221,7 @@ impl<'a> ProducerProof<'a> {
         let completes = super::super::indexed_expr_can_complete(decoder, input.raw() as usize, 0)?;
         let mut cardinality = query.expression(input.raw() as usize)?;
         let mut zipped = Vec::new();
+        let mut flattened = Vec::new();
         for (position, stage) in stages.into_iter().enumerate() {
             self.budget.charge(1)?;
             let stage = super::super::StageView::decode(super::super::DecodeContext::from_decoder(decoder), stage)?;
@@ -8225,7 +8230,9 @@ impl<'a> ProducerProof<'a> {
                 super::super::indexed_stage_callback_roots(decoder, &stage, &mut roots)?;
                 self.budget.charge(roots.len())?;
                 skipped.extend(roots);
-            }
+            } else if let super::super::StageView::FlatMap { value, .. } | super::super::StageView::FlatMapBlock { value, .. }
+                | super::super::StageView::ParMapFlatMapReduceBy { value, flatten: true, .. } = &stage
+            { flattened.push(value.raw() as usize); }
             if completes && let super::super::StageView::Zip { other } = &stage
                 && query.expression(other.raw() as usize)? != super::super::IndexedCardinality::Empty
             { zipped.push(other.raw()); }
@@ -8233,6 +8240,7 @@ impl<'a> ProducerProof<'a> {
         }
         self.budget.charge(query.memo.len())?;
         for other in zipped { self.captured_zip_errors(decoder, other, errors)?; }
+        for value in flattened { self.captured_drain_errors(decoder, value, errors)?; }
         if completes {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
@@ -8299,6 +8307,17 @@ impl<'a> ProducerProof<'a> {
             };
             self.captured_source_errors(decoder, source_instruction, source, !pulls[0].never, errors)?;
         }
+        Ok(())
+    }
+
+    /// A stream that `collect`, `flat-map` or a native call pulls.
+    fn captured_drain_errors(&mut self, decoder: &FullDecoder<'a>, value: usize, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        self.budget.charge(1)?;
+        let stream = match self.need_context(decoder, value)? {
+            Some(ty) => matches!(ty.unvalidated(), Type::Stream(_)),
+            None => matches!(self.scoped_expression_type(decoder, value)?, Some(super::SchemeType::Stream(_) | super::SchemeType::Ground(Type::Stream(_)))),
+        };
+        if stream && self.stream_may_propagate_error(decoder, StreamProducer::Value(value))? { errors.push(Type::Error); }
         Ok(())
     }
 
@@ -8507,6 +8526,23 @@ impl<'a> ProducerProof<'a> {
                     }
                     FullTag::ExprRange => {
                         errors.push(Type::Error);
+                        None
+                    }
+                    FullTag::ExprMethod => {
+                        if let schema::ExprView::Method { receiver, name: "collect", .. } = decoder.expression_view(instruction)? {
+                            self.captured_drain_errors(decoder, receiver.raw() as usize, &mut errors)?;
+                        }
+                        None
+                    }
+                    FullTag::ExprModuleCall => {
+                        let schema::ExprView::ModuleCall { op, args, .. } = decoder.expression_view(instruction)? else { unreachable!() };
+                        for (position, argument) in args.enumerate() {
+                            self.budget.charge(1)?;
+                            let Some(argument) = argument? else { continue };
+                            if crate::modules::signature::native_static_operation_signatures(op).any(|signature| signature.pull_fails_beyond_result(position)) {
+                                self.captured_drain_errors(decoder, argument.raw() as usize, &mut errors)?;
+                            }
+                        }
                         None
                     }
                     FullTag::StmtAssert => {
@@ -8779,6 +8815,7 @@ impl<'a> ProducerProof<'a> {
                                 && !actual.matches_expected(&parameter.ty)
                                 && !NativeParameterDomain::for_operation(op, &original.params[position].ty).accepts(&parameter.ty, actual)
                                 && !self.contextual_list_argument(decoder, argument, &parameter.ty)?
+                                && self.fresh_comprehension_argument(decoder, argument, &parameter.ty)?.is_none()
                                 && !self.relative_path_literal_argument(decoder, argument, &parameter.ty)?
                                 && !self.guarded_optional_argument(decoder, argument, actual, &parameter.ty)?
                             {
@@ -8832,6 +8869,9 @@ impl<'a> ProducerProof<'a> {
                             actual
                         } else if self.contextual_list_argument(decoder, argument, &parameter)? {
                             Arc::new(parameter)
+                        } else if let Some(comprehension) = self.fresh_comprehension_argument(decoder, argument, &parameter)? {
+                            self.expression(decoder.owner, comprehension, Arc::new(parameter), false);
+                            continue;
                         } else if self.guarded_optional_argument(decoder, argument, &actual, &parameter)? {
                             fact = None;
                             Arc::new(parameter)
@@ -9225,6 +9265,11 @@ impl<'a> ProducerProof<'a> {
     fn contextual_list_argument(&mut self, decoder: &FullDecoder<'a>, argument: usize, expected: &Type) -> Result<bool, IrVerifyError> {
         if !matches!(expected, Type::List(_)) { return Ok(false); }
         Ok(self.fresh_contextual_list_source(decoder, argument)?.is_some())
+    }
+
+    fn fresh_comprehension_argument(&mut self, decoder: &FullDecoder<'a>, argument: usize, expected: &Type) -> Result<Option<usize>, IrVerifyError> {
+        if !matches!(expected, Type::List(_)) { return Ok(None); }
+        Ok(self.fresh_contextual_argument_source(decoder, argument)?.filter(|&source| self.store.tags[source] == FullTag::ExprListComp))
     }
 
     fn relative_path_literal_argument(&mut self, decoder: &FullDecoder<'a>, mut argument: usize, expected: &Type) -> Result<bool, IrVerifyError> {

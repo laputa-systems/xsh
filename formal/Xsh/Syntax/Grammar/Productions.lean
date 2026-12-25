@@ -1038,8 +1038,7 @@ def «exit_statement» : Rule where
       .nameStatement .command,
       .seq [
         .term ⟨.word "exit", false⟩,
-        .line (
-          .rule "expression"),
+        .rule "expression",
         .opt (
           .alt [
             .rule "postfix_guard",
@@ -1056,8 +1055,7 @@ def «fail_statement» : Rule where
       .nameStatement .command,
       .seq [
         .term ⟨.word "fail", false⟩,
-        .line (
-          .rule "expression"),
+        .rule "expression",
         .opt (
           .alt [
             .rule "postfix_guard",
