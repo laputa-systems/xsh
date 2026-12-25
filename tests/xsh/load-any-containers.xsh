@@ -1,6 +1,6 @@
 ##! Programs that passed the checker and were refused when they were loaded.
 
-error Refused = Bad(message: Str)
+error Refused = Bad
 
 proc positive(x: Int) -> Result[Unit, Refused] {
   fail .Bad("negative") when x < 0
