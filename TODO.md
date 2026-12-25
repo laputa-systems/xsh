@@ -157,8 +157,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Developer tools · CI
 - **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
 - **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
-- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules.
-- **Decide:** Whether the hosted Lint job runs the same Clippy command. `dev/ci_container.xsh` holds the commands of that job. By its Dockerfiles the pinned image has no Clippy component, so `rustup` would fetch it in each run unless the image gains it.
+- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules. The owner decides whether the hosted Lint job then runs the same Clippy command: its image has no Clippy component by its Dockerfiles, so `rustup` would fetch it in each run unless the image gains it.
 - **Fix with:** none
 - **Effort:** S
 
