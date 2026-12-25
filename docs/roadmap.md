@@ -1643,7 +1643,7 @@ XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
 as a major architectural research priority. It starts after the
 [stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
 how much time native code could remove from real programs. How much of that a compiler
-would reach, and the right code generator, are unproven.
+would reach is measured for [one function](#native-lex); the production code generator is not chosen.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1797,6 +1797,45 @@ With the entries and arguments of that JSON file, `xsht profile --quiet --json` 
 `xsht runtime-stats --json` the allocations, `XSH_PREPARED_CACHE_RECEIPT` the decode and verification
 time, and `perf record -e instructions:u -c 2000003` with `perf report --sort comm` the children.
 
+### Native `lex`
+
+The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh` runs as native
+code on Linux x86-64, translated from its verified IR to Rust by `experiments/native-lex`. No product
+contains that code: it sits behind the `native-lex` Cargo feature, which is off by default. The
+results equal the interpreter's on every Rust file in `src` and `crates` and on texts that reach every
+error of `lex`, spans included.
+
+| `lex` on `crates/xsh-fs/src`, `release` profile | Interpreter | Native |
+| --- | ---: | ---: |
+| User instructions, millions | 6,757 | 253 |
+| Time, ms, on a busy host | 742 | 33 |
+| Peak memory of the process, MiB | 46 | 46 |
+
+- Native code used 3.7% of the interpreter's instructions; the limit was 20%. It uses the evaluator's
+  own strings, lists, records and maps, no unsafe code, and keeps checked arithmetic, bounds checks and
+  the signal check of every loop.
+- About 94% of those instructions are in the runtime: copying and dropping values, list appends,
+  records, allocation and the map. Faster machine code would gain little. Fewer copies would gain more.
+- The translator unboxes integers and booleans and knows record layouts, because the IR carries those
+  types. It refuses a function with a record parameter: the function header says only `Record`. It also
+  refuses `?`. These two block most of the rest of the module, so they come next.
+- `rustc` takes 2.2 s of CPU for these 160 lines with LLVM and 1.6 s with Forge, and `lex` is 25 to 34 KB
+  of machine code.
+
+**Code generator.** Recommended: keep generating Rust and compile it with Forge, for programs that are
+compiled when they are built or released. It needs no unsafe code and no new dependency, `Drop` cleans up
+on every error path, and it gives a static musl binary. Its price is a Rust toolchain and seconds of
+compile time. Revisit Cranelift when a machine without that toolchain has to compile XSH. Cranelift
+would need stable layouts for the evaluator's values, unsafe code where compiled code meets the runtime,
+and our own cleanup on errors; its size in `xsh` and its compile time are not measured, because
+the registry mirror does not carry it. Bun wrote its own instruction selection and register allocation,
+which this campaign rules out for now.
+
+To reproduce, build with `cargo build --release --features native-lex --bin native-lex`. Then
+`native-lex compare FILE..` checks results against the interpreter, `native-lex run ENGINE COUNT FILE..`
+under `perf stat` measures one (subtract a run with count 0), and `native-lex translate MODULE FUNCTION`
+prints the Rust or names the construct it refuses.
+
 ### Sequence
 
 Deliver one end-to-end vertical slice early rather than building horizontal
@@ -1825,9 +1864,8 @@ for the backend and does not replace the Rust lexer; see
 [XSH in XSH](#xsh-in-xsh) for what would have to hold first.
 
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
-backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
-choosing a backend. Generated Rust can serve as an early feasibility oracle and
-a Forge workload without becoming the production backend. Do not write an
+backend. The [native `lex`](#native-lex) experiment recommends generated Rust first; the owner has not
+chosen a production backend. Do not write an
 assembler, register allocator or optimizer from scratch before the semantics and
 representation model have shown the gains.
 
