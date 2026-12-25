@@ -9,12 +9,15 @@ use super::{
 };
 use crate::runtime::process::{
     CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
-    cancel_managed, open_child_exit_fd, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
+    cancel_managed, drain_signal_wake, open_child_exit_fd, run_capture_with_limit, signal_wake_reader,
+    spawn_duplex_child, with_cleanup_error,
 };
 use crate::runtime::credentials::Credentials;
 use crate::runtime::value::ProcessHandleValue;
 use crate::trace::{TraceKind, TracePayload};
-use std::os::fd::OwnedFd;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use std::os::fd::{BorrowedFd, OwnedFd};
 
 pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunError> {
     let Some(mask) = mask else { return Ok(None) };
@@ -588,15 +591,44 @@ impl Evaluator {
     fn await_exit_or_stop(
         &mut self, exit_fds: Option<&[OwnedFd]>, until: Option<Instant>, span: Span,
     ) -> Result<(), RuntimeError> {
+        let wake = self.only_events_end_a_wait().then(signal_wake_reader).and_then(Result::ok);
         self.service_pending_signal(span)?;
         self.blocking_wait_abort(span)?;
-        await_any_exit(exit_fds, until);
+        match (exit_fds, wake) {
+            (Some(exit_fds), Some(wake)) => await_exit_or_signal(exit_fds, wake, until),
+            _ => await_any_exit(exit_fds, until),
+        }
         Ok(())
+    }
+
+    /// Whether an exit or a signal is all that a wait for children has to notice.
+    /// The rest is looked for between short waits: the end of a `within` block or
+    /// a parallel stage, a test's cancellation, and a child that this evaluator
+    /// still feeds or stops at a deadline.
+    fn only_events_end_a_wait(&self) -> bool {
+        self.within_deadlines.is_empty()
+            && self.stage_abandoned.is_none()
+            && self.test_cancellation.is_none()
+            && self.process_handles.values().all(|live| live.child.needs_no_service())
     }
 
     /// One exit descriptor per child, or `None` when some child has none to wait on.
     fn exit_fds(&self, ids: impl Iterator<Item = u64>) -> Option<Vec<OwnedFd>> {
         ids.map(|id| self.process_handles.get(&id).and_then(|live| open_child_exit_fd(live.child.pid))).collect()
+    }
+}
+
+/// Returns when one of the children exits, a signal arrives or `until` passes.
+/// The caller obtains `wake` before it looks for a pending signal, so a signal
+/// that arrives after that look ends the wait too.
+fn await_exit_or_signal(exit_fds: &[OwnedFd], wake: BorrowedFd<'_>, until: Option<Instant>) {
+    let mut descriptors: Vec<PollFd<'_>> = exit_fds.iter().map(|fd| PollFd::new(fd, PollFlags::IN)).collect();
+    descriptors.push(PollFd::from_borrowed_fd(wake, PollFlags::IN));
+    let timeout = until.and_then(|until| Timespec::try_from(until.saturating_duration_since(Instant::now())).ok());
+    match poll(&mut descriptors, timeout.as_ref()) {
+        Ok(_) if descriptors.last().is_some_and(|wake| !wake.revents().is_empty()) => drain_signal_wake(),
+        Ok(_) | Err(Errno::INTR) => {}
+        Err(_) => std::thread::sleep(WAIT_POLL),
     }
 }
 
