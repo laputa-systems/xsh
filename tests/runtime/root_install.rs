@@ -28,6 +28,7 @@ fn kill_install_mid_copy(site: &Path, collision: &str) {
         .stdout(Stdio::null())
         .stderr(Stdio::inherit());
     let limits = [(libc::RLIMIT_CORE, 0), (libc::RLIMIT_FSIZE, WRITTEN)];
+    // SAFETY: between fork and exec the closure only makes system calls and allocates nothing.
     unsafe {
         command.pre_exec(move || {
             if libc::signal(libc::SIGXFSZ, libc::SIG_DFL) == libc::SIG_ERR {
