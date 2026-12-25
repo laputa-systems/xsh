@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
-set -euo pipefail
-libdir="$(rustc --print target-libdir)"
-exec -a ld.lld "${libdir%/lib}/bin/rust-lld" "$@"
+#!/bin/sh
+set -eu
+libdir=$(rustc --print target-libdir)
+exec "${libdir%/lib}/bin/rust-lld" -flavor gnu "$@"
