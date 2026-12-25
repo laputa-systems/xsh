@@ -55,7 +55,7 @@ pub fn main() -> ExitCode {
         if option == STARTUP.names[0] {
             return finish(run_startup());
         }
-        return write_launcher_stdout(&format!("{}\n", xsh::version::version_line("xsh", env!("CARGO_PKG_VERSION"))));
+        return write_launcher_stdout(&xsh::version::version_output("xsh", env!("CARGO_PKG_VERSION"), &std::io::stdout()));
     }
 
     match parse_run(args) {
