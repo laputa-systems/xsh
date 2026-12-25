@@ -16,6 +16,22 @@ pure half(n: Int) -> Result[Int] {
   Ok(n - 1)
 }
 
+pure passed(n: Int) -> Result[Int] { Ok(half(n)? + half(n - 2)?) }
+
+pure returned(n: Int) -> Result[Int] { passed(n) }
+
+pure kept(n: Int) -> Result[Int] {
+  let result = returned(n)
+  result
+}
+
+pure stated(n: Int) -> Result[Int] {
+  let found = returned(n)?
+  Ok(found - n)
+}
+
+pure retried(n: Int) -> Result[Int] { Ok(passed(n) ?? returned(n + 1)?) }
+
 pure twice(n: Int) -> Int { n * 2 }
 
 pure point(n: Int, text: Str) -> Point { {a: n, b: text} }
@@ -40,6 +56,8 @@ proc fresh() [] -> Str {
 }
 
 proc one(options: List[Str]) [] -> Str { options[below(options.len())] }
+
+proc failing() [] -> Str { one(["half", "passed", "returned", "kept", "stated", "retried"]) }
 
 proc known(scope: List[Name], ty: Str) [] -> Str { one([name.text for name in scope if name.ty == ty]) }
 
@@ -70,7 +88,7 @@ proc int(scope: List[Name], depth: Int, fails: Bool) [] -> Str {
       let inner = scope + [Name(text: found, ty: "Int?", writable: false)]
       f"(match {known(scope, "Int?")} {{\nnull => {int(scope, next, fails)}\n{found} => {int(inner, next, fails)}\n}})"
     }
-    16 => f"half({int(scope, next, fails)})?"
+    16 => f"{failing()}({int(scope, next, fails)})?"
     else => f"{known(scope, "Result[Int]")}?"
   }
 }
@@ -138,8 +156,8 @@ proc result(scope: List[Name], depth: Int, fails: Bool) [] -> Str {
   return known(scope, "Result[Int]") when depth < 1 or below(3) == 0
   let next = depth - 1
   match below(3) {
-    0 => f"(if {bool(scope, next, fails)} {{ {known(scope, "Result[Int]")} }} else {{ half({int(scope, next, fails)}) }})"
-    else => f"half({int(scope, next, fails)})"
+    0 => f"(if {bool(scope, next, fails)} {{ {known(scope, "Result[Int]")} }} else {{ {failing()}({int(scope, next, fails)}) }})"
+    else => f"{failing()}({int(scope, next, fails)})"
   }
 }
 

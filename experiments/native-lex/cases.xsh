@@ -112,6 +112,44 @@ pure case_edges(n: Int, text: Str) -> Int {
   first + last + n
 }
 
+# Each function passes an error on in its own way, so the call path of a traceback differs.
+pure propagated(n: Int) -> Result[Int] { Ok(checked(n)? + 1) }
+
+pure returned(n: Int) -> Result[Int] { propagated(n - 1) }
+
+pure held(n: Int) -> Result[Int] {
+  let result = propagated(n)
+  result
+}
+
+proc stated(n: Int) [error] {
+  fail "negative" when returned(n)? < 0
+}
+
+pure case_path_returned(n: Int, text: Str) -> Result[Int] {
+  Ok(returned(n)? + returned(text.byte_len())?)
+}
+
+pure case_path_kept(n: Int, text: Str) -> Result[Int] {
+  Ok(held(n)? + held(text.byte_len())?)
+}
+
+proc case_path_stated(n: Int, text: Str) [error] -> Result[Int] {
+  stated(n)
+  stated(text.byte_len())
+  Ok(n)
+}
+
+# The second error is equal to the one that `??` handles, but it has its own path.
+pure case_path_handled(n: Int, text: Str) -> Result[Int] {
+  Ok((returned(n) ?? checked(n)?) + text.byte_len())
+}
+
+pure case_path_unpropagated(n: Int, text: Str) -> Result[Int] {
+  return checked(n) when text == ""
+  returned(n)
+}
+
 pure case_spin(n: Int, text: Str) -> Int {
   var turn = 0
   while text == "spin" or (turn < n and turn < 3) { turn = if turn < 1000 { turn + 1 } else { 0 } }
@@ -138,5 +176,10 @@ test test_cases_keep_their_results {
   assert case_find(9, "ab") == 2
   assert case_edges(0, "ab") == 3
   assert case_edges(1, "ba") == 1
+  assert case_path_returned(3, "abc")? == 6
+  assert case_path_kept(2, "ab")? == 6
+  assert case_path_stated(3, "abc")? == 3
+  assert case_path_handled(3, "ab")? == 5
+  assert case_path_unpropagated(2, "")? == 2
   assert case_spin(2, "") == 2
 }

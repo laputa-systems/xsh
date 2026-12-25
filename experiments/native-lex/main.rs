@@ -98,7 +98,7 @@ impl Compiled<generated::Image> {
     fn run(&mut self, engine: Engine, path: &str, source: &str) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("lex", vec![V::str(path), V::str(source)]),
-            Engine::Native => self.program.native(true, |runtime| generated::xsh_lex(runtime, &self.image, path, source)),
+            Engine::Native => self.program.native("lex", true, |runtime| generated::xsh_lex(runtime, &self.image, path, source)),
         }
     }
 }
@@ -107,7 +107,7 @@ impl Compiled<generated_inventory::Image> {
     fn run(&mut self, engine: Engine, document: &V) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("parse_repository", vec![document.clone()]),
-            Engine::Native => self.program.native(true, |runtime| {
+            Engine::Native => self.program.native("parse_repository", true, |runtime| {
                 generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow())
             }),
         }
@@ -123,13 +123,13 @@ fn run_case(
 ) -> Outcome {
     match engine {
         Engine::Interpreter => program.interpret(case.name, vec![V::int(number), V::str(text)]),
-        Engine::Native => program.native(case.fallible, |runtime| (case.run)(runtime, image, number, text)),
+        Engine::Native => program.native(case.name, case.fallible, |runtime| (case.run)(runtime, image, number, text)),
     }
 }
 
 fn read(path: &str) -> Result<String, String> { std::fs::read_to_string(path).map_err(|error| format!("{path}: {error}")) }
 
-/// Compares whole results: values, errors, payloads and spans.
+/// Compares whole results: values, errors, payloads, spans and tracebacks.
 #[derive(Default)]
 struct Comparison { inputs: usize, failures: usize, differences: usize }
 
