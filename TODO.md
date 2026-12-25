@@ -39,16 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-689 · P2 · Debug build of xsh running as PID 1 can crash guest during shutdown
-
-- **Area:** runtime / unix
-- **Where:** src/modules/unix.rs (`shutdown_process_groups_native`), src/modules/linux/real/boot.rs (`kill_all`), src/runtime/process.rs
-- **Problem:** A debug build of `xsh` running as PID 1 can panic/crash the guest during shutdown, likely when reading the process group (`getpgid`) of kernel threads (which have pgid 0 and fail a debug assertion or non-zero PID/PGID assumption).
-- **Recommendation:** Audit PID 1 shutdown and process-group inspection paths for kernel threads (pgid 0 / non-positive pid/pgid), handle them without panicking in debug builds, and add a regression test.
-- **Acceptance:** A debug build of `xsh` running as PID 1 completes guest shutdown cleanly without crashing, with a regression test covering kernel-thread / pgid-0 entries.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
 
 - **Area:** Lowering, IR verifier
