@@ -1912,6 +1912,10 @@ report the same error. Nothing else about a running program is visible in native
 Tracebacks are the one gap a user of a compiled program would see, so they must be equal, and compared,
 before any product runs native code.
 
+CI does not build the feature. After a change to the evaluator or the verified IR,
+`cargo check --features native-lex --bin native-lex` shows whether it still compiles. Once built,
+`native-lex compare` without files fails when a committed translation is out of date.
+
 To reproduce, build with `cargo build --profile verification --features native-lex --bin native-lex`. Then
 `native-lex compare FILE..` checks results against the interpreter for Rust files and JSON inventories.
 `native-lex run ENGINE COUNT FILE..` under `perf stat` measures one engine; subtract a run with count 0.
