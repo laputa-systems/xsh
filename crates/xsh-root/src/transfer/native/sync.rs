@@ -28,7 +28,8 @@ const SYNC_TEMP_PREFIX: &[u8] = b".xsh-sync-";
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 
 struct FileWork {
-    name: OsString,
+    source_name: OsString,
+    destination_name: OsString,
     observed: Observation,
     replaced_directory: Option<Observation>,
 }
@@ -273,7 +274,8 @@ impl SyncSession<'_> {
                     return Ok(());
                 }
                 pending.push(FileWork {
-                    name: destination_name.to_os_string(),
+                    source_name: source_name.to_os_string(),
+                    destination_name: destination_name.to_os_string(),
                     observed: source,
                     replaced_directory,
                 });
@@ -417,9 +419,9 @@ impl SyncSession<'_> {
                         let Some(work) = work else { break };
                         match copy_staged(
                             source,
-                            &work.name,
+                            &work.source_name,
                             destination,
-                            &work.name,
+                            &work.destination_name,
                             work.observed,
                             work.replaced_directory,
                             &mut buffer,

@@ -354,6 +354,30 @@ fn sync_replaces_an_empty_directory_without_delete() -> io::Result<()> {
 }
 
 #[test]
+fn sync_gives_an_exact_file_its_destination_name() -> io::Result<()> {
+    let base = tempfile::tempdir()?;
+    let cwd = fs::File::open(base.path())?;
+    let source = base.path().join("source");
+    let destination = base.path().join("renamed");
+    for content in ["first", "second one"] {
+        fs::write(&source, content)?;
+        sync_tree(SyncRequest {
+            cwd: cwd.as_fd(),
+            operands: SyncOperands::Exact {
+                source: "source".into(),
+                destination: "renamed".into(),
+            },
+            options: SyncOptions::default(),
+            cancellation: &Cancellation::default(),
+        })?;
+        assert_eq!(fs::read_to_string(&destination)?, content);
+        assert_eq!(fs::read_to_string(&source)?, content);
+        assert_eq!(fs::read_dir(base.path())?.count(), 2);
+    }
+    Ok(())
+}
+
+#[test]
 fn a_replacement_syncs_its_data_before_the_exchange() -> io::Result<()> {
     for (action, durable, synced) in [
         (Action::Replace, false, 1),
