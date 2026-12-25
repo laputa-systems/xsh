@@ -336,12 +336,18 @@ impl Checker {
             crate::sema::types::CalleeErrorFlow::Latent => { self.latent_stream_error_spans.insert(span); }
             crate::sema::types::CalleeErrorFlow::Immediate => {
                 self.propagating_error_spans.insert(span);
-                if self.boundary.retry_attempt_depth > 0
-                    && let Some(errors) = self.boundary.error_boundary_errors.last_mut()
-                {
-                    errors.push((WrapperErrorContribution::Explicit(Type::Error), span));
-                }
+                self.record_captured_failure(span);
             }
+        }
+    }
+
+    /// An operation that can fail with any error contributes it to the
+    /// `try` around it.
+    pub(super) fn record_captured_failure(&mut self, span: Span) {
+        if self.boundary.retry_attempt_depth > 0
+            && let Some(errors) = self.boundary.error_boundary_errors.last_mut()
+        {
+            errors.push((WrapperErrorContribution::Explicit(Type::Error), span));
         }
     }
 

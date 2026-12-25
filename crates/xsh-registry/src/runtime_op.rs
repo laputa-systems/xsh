@@ -857,4 +857,5 @@ pub enum RuntimeOp {
     FloatAtan,
     ModulePath,
     ProcessCapture,
+    ProcessWithCredentials,
 }

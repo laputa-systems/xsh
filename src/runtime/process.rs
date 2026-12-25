@@ -1228,6 +1228,8 @@ pub struct ProcessInvocation {
     pub child_umask: Option<u16>,
     /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
     pub address_space: Option<u64>,
+    /// Optional identity the child takes before it executes the command.
+    pub credentials: Option<crate::runtime::credentials::Credentials>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
     pub namespaces: Option<crate::runtime::namespace::NamespaceEntry>,
@@ -5102,6 +5104,25 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
     Ok(command)
 }
 
+/// The work of the forked child in the order it needs: namespaces while it has
+/// the caller's privileges, the requested identity, the Landlock domain, then a
+/// held executable.
+fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
+    if let Some(entry) = &invocation.namespaces {
+        crate::runtime::namespace::prepare(entry, command)?;
+    }
+    if let Some(credentials) = &invocation.credentials {
+        command.credentials(credentials).map_err(map_spawn_error)?;
+    }
+    if let Some(confinement) = &invocation.confinement {
+        crate::runtime::confinement::prepare(confinement, command)?;
+    }
+    if let Some(executable) = &invocation.rooted_executable {
+        exec_rooted_executable(command, executable, invocation)?;
+    }
+    Ok(())
+}
+
 fn command_with_stdio(
     invocation: &ProcessInvocation,
     executable: PathBuf,
@@ -5124,15 +5145,7 @@ fn command_with_stdio(
     configure_process_group(&mut command, group);
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    if let Some(entry) = &invocation.namespaces {
-        crate::runtime::namespace::prepare(entry, &mut command)?;
-    }
-    if let Some(confinement) = &invocation.confinement {
-        crate::runtime::confinement::prepare(confinement, &mut command)?;
-    }
-    if let Some(executable) = &invocation.rooted_executable {
-        exec_rooted_executable(&mut command, executable, invocation)?;
-    }
+    prepare_child(&mut command, invocation)?;
     Ok(command)
 }
 
@@ -5157,15 +5170,7 @@ fn command_with_managed_stdio(
         | (if options.stderr == ManagedStdio::Inherit { 4 } else { 0 });
     inherit_standard_streams(&mut command, inherited, &invocation.redirections);
     apply_redirections(&mut command, &invocation.redirections, policy)?;
-    if let Some(entry) = &invocation.namespaces {
-        crate::runtime::namespace::prepare(entry, &mut command)?;
-    }
-    if let Some(confinement) = &invocation.confinement {
-        crate::runtime::confinement::prepare(confinement, &mut command)?;
-    }
-    if let Some(executable) = &invocation.rooted_executable {
-        exec_rooted_executable(&mut command, executable, invocation)?;
-    }
+    prepare_child(&mut command, invocation)?;
     Ok(command)
 }
 
@@ -5795,6 +5800,12 @@ fn map_spawn_error(error: io::Error) -> RunError {
     {
         return failure;
     }
+    if let Some(cause) = crate::runtime::credentials::change_failure(&error) {
+        return RunError {
+            errno: cause.raw_os_error(),
+            ..RunError::new(crate::runtime::credentials::KIND, format!("cannot apply the child credentials: {cause}"))
+        };
+    }
     match error.raw_os_error() {
         Some(libc::ENOEXEC) => RunError::new("exec-format", "executable format error"),
         Some(libc::EACCES) => RunError::new("permission-denied", "permission denied"),
@@ -5834,6 +5845,7 @@ fn setup_error_is_hard(error: &RunError) -> bool {
     matches!(
         error.kind.as_str(),
         "redirection" | "canceled" | "cgroup" | "unsupported-platform" | "io" | crate::runtime::confinement::KIND
+            | crate::runtime::credentials::KIND
     )
 }
 
@@ -5928,6 +5940,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6748,6 +6761,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6821,6 +6835,7 @@ mod tests {
                 cpu_max: None,
                 child_umask: None,
                 address_space: None,
+                credentials: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -6959,6 +6974,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

@@ -42,6 +42,37 @@ const OVERWRITTEN_NULL_TEST = """proc f(start: Int?) [] -> List[Int] {
 print f"{f(1).len()}"
 """
 
+const OVERWRITTEN_GENERIC_TEST = """proc f(start: Any, w) [] -> List[Int] {
+  let _ = w
+  var v = start
+  var out: List[Int] = []
+  let ok = v is Int and [{
+    let r: Int = v
+    v = "text"
+    out = out + [r]
+    1
+  } for _ in range(2)].len() == 2
+  out
+}
+print f"{f(1, 1).len()}"
+"""
+
+const OVERWRITTEN_GENERIC_FIELD_TEST = """type Row = {a: Any, b: Int?}
+proc f(start: Row, w) [] -> List[Int] {
+  let _ = w
+  var v = start
+  var out: List[Int] = []
+  let ok = v.a is Int and v.b != null and [{
+    let r: Int = v.a + v.b
+    v = {a: "text", b: null}
+    out = out + [r]
+    1
+  } for _ in range(2)].len() == 2
+  out
+}
+print f"{f({a: 1, b: 2}, 1).len()}"
+"""
+
 pure early_return(fill: Bool) -> Box {
   var x: Box? = null
   if fill {
@@ -152,7 +183,7 @@ test test_a_narrowed_value_from_a_branch_or_block_has_the_payload_type {
 
 # The checker accepts these, so only the verifier stands between a second pass and a value of another type.
 test test_a_condition_does_not_narrow_a_loop_that_overwrites_the_value { |ctx|
-  for source in [OVERWRITTEN_TYPE_TEST, OVERWRITTEN_NEGATED_TEST, OVERWRITTEN_NULL_TEST] {
+  for source in [OVERWRITTEN_TYPE_TEST, OVERWRITTEN_NEGATED_TEST, OVERWRITTEN_NULL_TEST, OVERWRITTEN_GENERIC_TEST, OVERWRITTEN_GENERIC_FIELD_TEST] {
     let script = test.temp_file(ctx, name: "overwritten.xsh", contents: bytes.from_text(source))?
     let output = run.capture --text XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script
     assert output.status.exited_with(2) and output.stdout.is_empty(), output.stdout + output.stderr

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 676
+Next: 680
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -29,15 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-631 · P2 · Command execution has no native child identity policy
-
-- **Area:** Process execution · Laputa xinit
-- **Where:** `Command`, `process.command_argv`, `process.run`, `process.spawn`, `unix.exec`, and the process-group/logging/notify spawn variants; `core/su.xsh` and `unix.set_credentials` are existing identity primitives.
-- **Problem:** Laputa service modules cannot express the equivalent of OpenRC's command_user on the command itself. They invoke a separate su applet or a launcher. Changing the supervisor's own identity is not an option.
-- **Recommendation:** Design one typed, opt-in child credential policy for Command, shared by the supported launch paths. Reuse existing account/group lookup and credential mechanics; keep name resolution and service defaults in ordinary XSH where possible. Define primary and supplementary groups, environment/cwd behavior, failure reporting and unsupported-platform behavior explicitly. Do not change ambient defaults or silently run as the caller when a requested identity cannot be applied.
-- **Acceptance:** In isolated Linux fixtures, assert the requested real/effective/saved IDs and supplementary groups, unchanged parent credentials, explicit failure for invalid identities, preserved argv/env/cwd and exit/signal behavior, and compatibility with process-group/log/notify spawning. Prove the existing su and default command behavior unchanged. Document platform limits and coordinate adoption with LAP-177.
-- **Fix with:** architect, os-boundaries
-- **Effort:** M
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -61,7 +52,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker, lowering, verifier
 - **Where:** the scheme body lowering in `src/runtime/eval/lower.rs` (`lower_scheme_*`); `body::verify_body` and `BindingAccess::StaticCallableNamespace` in `src/runtime/eval/indexed/full/verify_schemes`; `static_contract_instance` in `src/sema/check/callable_contract.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
+- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). A call on a propagated module, `pure g(y) -> Result[Int] { let _ = y; Ok(built()?.wrap(8)) }`, is refused like the first. The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
 - **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
@@ -83,33 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Each release still builds the separate `xshi` program and publishes it as `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa no longer needs either: since its `ac5f30bb` it builds only `xsh`, installs `xshi` as a link and does not use the `laputa-asterinas` feature.
 - **Recommendation:** Remove the `xshi` Cargo target, the `laputa-asterinas` feature and the `xshi-TAG-TARGET` assets. Run the release smoke test through the `xshi` link instead.
 - **Fix with:** delete
-- **Effort:** S
-
-### XSH-654 · P3 · A type-tested union member cannot be used as its optional
-
-- **Area:** Verifier
-- **Where:** `declared_read_type` and the `Type::Any | Type::Union(_)` arm of `narrowed_read` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `pure f(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }` is refused at load with "ground producer value disagrees with its checked contract". The same function over `Any` loads, because a runtime-tested read also reaches the optional of the proven type. A union read must equal the required type.
-- **Recommendation:** When the members that survive the tests are one type, accept an optional whose payload equals it, one level deep, as the `Any` arm does. Prove with forged programs that another member, a wider integer, a nested optional and a read outside the branch stay refused.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-655 · P3 · A generic function cannot use a value after testing its type
-
-- **Area:** Verifier, generic bodies
-- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** `pure f(v: Any, w) -> Int { let _ = w; if v is Int { v } else { 0 } }` is refused at load. Without the inferred parameter `w` it loads. The body of a scheme is checked without the type-test evidence that a ground body has. `v.require(Int)` works in both.
-- **Recommendation:** Give the scheme body the evidence of `tested_read_type` for reads of a parameter with a closed type, with the same conditions on writes and scope. Do not accept the read because the checker typed it.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
-
-- **Area:** Checker, verifier
-- **Where:** `src/sema/check/method.rs` (the native stream arguments); `captured_drain_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both sides look for exactly `Stream`. In `proc f() -> Result[Int, ArchiveError] { let c = true; try { let _ = archive.list(if c { badb() } else { b"" }, .Tar)?; 1 } }`, with `badb()` a byte stream that fails with another family after one item, `f` returns that error typed as `ArchiveError`.
-- **Recommendation:** Count a union that has a stream member as a stream in the one rule that checker and verifier share since XSH-636.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-663 · P3 · A worker thread that cannot start aborts the process in par-map and file transfers
@@ -211,29 +175,38 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
+### XSH-676 · P3 · A `try` does not count the error of a `range` or `repeat` pipeline stage
 
-- **Area:** Lowering
-- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`; the receiver binding in `src/runtime/eval/lower/calls.rs`
-- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
-- **Recommendation:** Do not wrap the call in a value block, as befe87fdc did: leaving the block released the stream, database or root handle that an export returned, also for exports that are not generic. Bind the receiver only for a generic export whose result can hold no resource, and test exports that return a stream, a list of streams, a `SqliteDb` and an `FsRoot`.
+- **Area:** Checker, verifier
+- **Where:** `record_captured_failure` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** The stages `range` and `repeat` can fail, for example on a negative count, but neither the checker nor the verifier counts that error in a `try` around them. A `try` with a narrower declared error can then return another error under that type, as in XSH-659. The call `range(...)` is counted since XSH-656.
+- **Recommendation:** Count both stages where the call is counted, on both sides.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-656 · P4 · A generic `try` is refused when a callback in it is never called
+### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
 
-- **Area:** Checker, verifier, captures
-- **Where:** "capture contributions disagree with its actual body" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** In `proc f(x) { let r = try { let _ = x?; (range(0) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }` the checker counts the error of the `map` callback, but the verifier counts only what can run, and nothing is pulled from `range(0)`. A ground body may declare more errors than it has. A generic capture whose error is inferred must list exactly the same ones, so this program is refused at load.
-- **Recommendation:** Use one rule for a callback that cannot run on both sides. The checker cannot see every empty source, so let the verifier count the callback too rather than accept a longer list.
-- **Fix with:** single-source-of-truth
+- **Area:** Checker, generic bodies
+- **Where:** `check.local-inference` in `src/sema/check`
+- **Problem:** `[] |> map { ... }` in a function with an unannotated parameter fails with `check.local-inference` and names `RecoveryType`, an internal type.
+- **Recommendation:** Infer the empty list as in a ground body, or report that its item type is missing.
+- **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-657 · P4 · A generic function cannot bind a stream from a native call
+### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
 
-- **Area:** Verifier, generic bodies
-- **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
-- **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
+- **Area:** Verifier
+- **Where:** "callable index producer is missing its checked base type" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `let all = m.streams()` and then `all[0]` checks and is refused at load when the export returns a list of streams. With an annotation on `all` it loads.
+- **Recommendation:** Find why the base type is not recorded for an inferred binding, and record it.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
+
+- **Area:** Checker, generic bodies
+- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
+- **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
 - **Fix with:** root-cause
 - **Effort:** S

@@ -95,6 +95,9 @@ mod validated;
 mod type_view;
 pub(crate) mod route_witness;
 mod json;
+#[cfg(feature = "native-lex")]
+#[path = "../../experiments/native-lex/runtime.rs"]
+pub mod native_lex;
 use type_view::{ValueView, value_matches_static_type};
 
 pub(crate) fn borrowed_codec_value<'a>(

@@ -83,6 +83,22 @@ test test_unix_fake_covers_module_surface { |ctx|
   assert "\"log_path\"" in log_text
   assert "\"op\":\"spawn_logged_process_group\"" in log_text
   assert "\"op\":\"exec\"" in log_text
+  assert "\"uid\"" not in log_text
+}
+
+test test_unix_fake_records_the_identity_a_command_names { |ctx|
+  let log = fp"{test.temp_dir(ctx, name: "unix-identity")?}/unix.jsonl"
+  let command = process.with_credentials(process.command_argv("demo", ["demo"]), uid: 1000, gid: 1001, groups: [1001, 27])?
+  test.unix_fake(ctx, {log: log})
+  let _ = unix.spawn_process_group(command)?
+  let _ = unix.spawn_process_group_log(command, p"child.log")?
+  let _ = unix.spawn_logged_process_group(command, command)?
+  let _ = unix.spawn_with_tty(command, tty: "tty1")?
+  let lines = log.read_lines()?
+  assert lines.len() == 4
+  for line in lines {
+    for field in ["\"uid\":\"1000\"", "\"gid\":\"1001\"", "\"groups\":\"1001,27\""] { assert field in line, line }
+  }
 }
 
 test test_unix_fake_child_events_are_typed { |ctx|

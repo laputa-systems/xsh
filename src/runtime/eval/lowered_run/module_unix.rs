@@ -513,6 +513,13 @@ macro_rules! with_unix_call_rows {
 }
 pub(crate) use with_unix_call_rows;
 
+/// The log fields that show a faked launch the identity its plan names.
+fn fake_credentials(plan: &CommandPlan) -> Vec<(&'static str, String)> {
+    let Some(credentials) = &plan.credentials else { return Vec::new() };
+    let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+    vec![("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]
+}
+
 impl Evaluator {
     pub(super) fn eval_lowered_unix_call(
         &mut self,
@@ -1032,6 +1039,7 @@ impl Evaluator {
         if let Some(tty) = tty {
             fields.push(("tty", tty));
         }
+        fields.extend(fake_credentials(&plan));
         self.unix_fake_log(op, &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
@@ -1059,21 +1067,19 @@ impl Evaluator {
             .map(|item| Value::Str(String::from_utf8_lossy(item).into_owned().into()))
             .collect::<Vec<_>>();
         let notify_fd = if notify { pid } else { -1 };
-        self.unix_fake_log(
-            "spawn_process_group",
-            &[
-                ("pid", pid.to_string()),
-                ("command", command.clone()),
-                ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
-                ("log", "append".to_string()),
-                ("log_path", log_path),
-                ("detach", "true".to_string()),
-                ("new_session", "false".to_string()),
-                ("ignore_hup", "true".to_string()),
-                ("notify_fd", notify_fd.to_string()),
-            ],
-            span,
-        )?;
+        let mut fields = vec![
+            ("pid", pid.to_string()),
+            ("command", command.clone()),
+            ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
+            ("log", "append".to_string()),
+            ("log_path", log_path),
+            ("detach", "true".to_string()),
+            ("new_session", "false".to_string()),
+            ("ignore_hup", "true".to_string()),
+            ("notify_fd", notify_fd.to_string()),
+        ];
+        fields.extend(fake_credentials(&plan));
+        self.unix_fake_log("spawn_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
             (Arc::from("command"), Value::Str(command.into())),
@@ -1101,24 +1107,19 @@ impl Evaluator {
             .chain(plan.argv.iter().map(Vec::as_slice))
             .map(|item| Value::Str(String::from_utf8_lossy(item).into_owned().into()))
             .collect::<Vec<_>>();
-        self.unix_fake_log(
-            "spawn_logged_process_group",
-            &[
-                ("pid", pid.to_string()),
-                ("log_pid", log_pid.to_string()),
-                ("command", command.clone()),
-                ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
-                ("logger", logger),
-                (
-                    "logger_argv",
-                    display_spawn_argv(&logger_plan.argv0, &logger_plan.argv),
-                ),
-                ("detach", "true".to_string()),
-                ("new_session", "false".to_string()),
-                ("ignore_hup", "true".to_string()),
-            ],
-            span,
-        )?;
+        let mut fields = vec![
+            ("pid", pid.to_string()),
+            ("log_pid", log_pid.to_string()),
+            ("command", command.clone()),
+            ("argv", display_spawn_argv(&plan.argv0, &plan.argv)),
+            ("logger", logger),
+            ("logger_argv", display_spawn_argv(&logger_plan.argv0, &logger_plan.argv)),
+            ("detach", "true".to_string()),
+            ("new_session", "false".to_string()),
+            ("ignore_hup", "true".to_string()),
+        ];
+        fields.extend(fake_credentials(&plan));
+        self.unix_fake_log("spawn_logged_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
             (Arc::from("log_pid"), Value::Int(log_pid)),

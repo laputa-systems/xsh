@@ -261,7 +261,7 @@ pub(crate) fn spawn_process_group_with_stdio_native(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
     if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
@@ -304,7 +304,7 @@ pub(crate) fn spawn_logged_process_group_native(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
 
@@ -320,7 +320,7 @@ pub(crate) fn spawn_logged_process_group_native(
     let mut logger_child = match logger_command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let error = RuntimeError::host("unix-spawn-logger", &error).with_span(span);
+            let error = launch_error("unix-spawn-logger", error, span);
             return Err(cleanup_spawn_failure(error, &mut [&mut child], span));
         }
     };
@@ -504,8 +504,10 @@ pub(crate) fn exec(
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
-    let error = command.exec();
-    Ok(io_error("unix-exec", error, span))
+    if let Err(error) = take_credentials(&mut command, invocation) {
+        return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", error, span)))));
+    }
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", command.exec(), span)))))
 }
 
 pub(crate) fn exec_env(
@@ -534,7 +536,30 @@ pub(crate) fn exec_env(
     }
     keep_script_sigpipe_disposition(&mut command);
     block_signals_in_child(&mut command, block_signals);
-    Ok(io_error("unix-exec-env", command.exec(), span))
+    if let Err(error) = take_credentials(&mut command, invocation) {
+        return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", error, span)))));
+    }
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", command.exec(), span)))))
+}
+
+fn take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io::Result<()> {
+    if let Some(credentials) = &invocation.credentials {
+        let hook = crate::runtime::credentials::child_hook(credentials)?;
+        // SAFETY: the hook only calls async-signal-safe functions.
+        unsafe {
+            command.pre_exec(hook);
+        }
+    }
+    Ok(())
+}
+
+fn launch_error(kind: &str, error: io::Error, span: Span) -> RuntimeError {
+    match crate::runtime::credentials::change_failure(&error) {
+        Some(cause) => RuntimeError::new("unix-credentials", format!("cannot apply the child credentials: {cause}"))
+            .with_host_facet(&cause),
+        None => RuntimeError::host(kind, &error),
+    }
+    .with_span(span)
 }
 
 // std empties the signal mask of a command it starts; the hook runs after that
@@ -1129,7 +1154,7 @@ fn spawn_child(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            return Err(RuntimeError::host("unix-spawn", &error).with_span(span));
+            return Err(launch_error("unix-spawn", error, span));
         }
     };
     if let Err(error) = assign_cgroup_pid(&cgroup, child.id() as i64, span) {
@@ -1174,6 +1199,9 @@ fn spawn_command_from_invocation_cwd(
     }
     for (name, value) in &invocation.env {
         command.env(os_string_from_bytes(name), os_string_from_bytes(value));
+    }
+    if let Some(credentials) = &invocation.credentials {
+        command.credentials(credentials).map_err(|error| launch_error("unix-spawn", error, span))?;
     }
     Ok(command)
 }
@@ -2179,6 +2207,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -2227,6 +2256,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
