@@ -1644,6 +1644,67 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::SharedMap,
+            methods: method_map(vec![
+                method(
+                    "len",
+                    Vec::new(),
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLen,
+                ),
+                method(
+                    "read_at",
+                    vec![param("offset", Type::UInt), param("length", Type::UInt)],
+                    result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::FsMapReadAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Bytes)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapWriteAt,
+                ),
+                method(
+                    "load_u32",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::UInt),
+                    Effectful,
+                    RuntimeOp::FsMapLoadU32,
+                ),
+                method(
+                    "store_u32",
+                    vec![
+                        param("offset", Type::UInt),
+                        param("value", Type::UInt),
+                        param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER)),
+                    ],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapStoreU32,
+                ),
+                method(
+                    "fence",
+                    vec![param("order", Type::Enum(crate::enums::FS_MEMORY_ORDER))],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapFence,
+                ),
+                method(
+                    "close",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsMapClose,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::TcpListener,
             methods: method_map(vec![
                 method(
@@ -2154,6 +2215,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::NetJob => Some(Type::NetJob),
                     MethodReceiver::FsRoot => Some(Type::FsRoot),
                     MethodReceiver::FsFile => Some(Type::FsFile),
+                    MethodReceiver::SharedMap => Some(Type::SharedMap),
                     MethodReceiver::SqliteDb => Some(Type::SqliteDb),
                     MethodReceiver::TcpListener => Some(Type::TcpListener),
                     MethodReceiver::TcpConnection => Some(Type::TcpConnection),

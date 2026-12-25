@@ -128,6 +128,7 @@ fn keywords(ty: &Type, enums: &PreparedWireEnums) -> Result<Keywords, NoJsonForm
         | Type::NetJob
         | Type::FsRoot
         | Type::FsFile
+        | Type::SharedMap
         | Type::FsLock
         | Type::FsTree
         | Type::SshSession

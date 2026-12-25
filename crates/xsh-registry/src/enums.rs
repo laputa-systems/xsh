@@ -47,6 +47,7 @@ pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
 pub const FS_RANGE_MODE: &str = "fs.RangeMode";
+pub const FS_MEMORY_ORDER: &str = "fs.MemoryOrder";
 pub const NET_SHUTDOWN: &str = "net.Shutdown";
 pub const NET_TLS_VERSION: &str = "net.TlsVersion";
 pub const NET_HTTP2_EVENT: &str = "net.Http2Event";
@@ -67,6 +68,17 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
             variant("Shared", "A read lock: other handles may hold shared locks on the range, not an exclusive lock."),
             variant("Exclusive", "A write lock: no other handle may hold a shared or exclusive lock on the range."),
             variant("Unlocked", "Release this handle's lock on the range."),
+        ],
+    },
+    BuiltinEnum {
+        name: FS_MEMORY_ORDER,
+        summary: "The ordering an atomic access or fence gives its memory operations.",
+        variants: &[
+            variant("Relaxed", "No ordering or synchronization with other operations; valid for load and store."),
+            variant("Acquire", "An acquire order: no later read or write is reordered before it, and it synchronizes with a release store that wrote the value it read. Valid for load and fence."),
+            variant("Release", "A release order: no earlier read or write is reordered after it, and it synchronizes with an acquire load that reads the value it stored. Valid for store and fence."),
+            variant("AcqRel", "An acquire and a release together. Valid for fence; loads take Acquire and stores take Release."),
+            variant("SeqCst", "Sequentially consistent with every other SeqCst operation and fence in the program. Valid for load, store and fence."),
         ],
     },
     BuiltinEnum {

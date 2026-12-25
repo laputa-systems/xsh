@@ -8,7 +8,7 @@ use super::{
     ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
-    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_shared_map_type, fs_mount_type, fs_remove_manifest_result_type,
     fs_root_type, group_record_type, hash_check_line_type, linux_blkid_type,
     linux_block_device_type, linux_disk_usage_type, linux_file_attrs_type, linux_fsck_type,
     linux_loop_device_type, linux_meminfo_type, linux_modinfo_type,
@@ -2318,6 +2318,15 @@ fn fs_module() -> ModuleSig {
                 result(fs_file_type()),
                 false,
                 RuntimeOp::FsOpenFile,
+            ),
+        ),
+        (
+            "map_shared",
+            sig(
+                vec![param("file", fs_file_type()), param("length", Type::UInt)],
+                result(fs_shared_map_type()),
+                false,
+                RuntimeOp::FsMapShared,
             ),
         ),
         (

@@ -28,6 +28,7 @@ pub fn associated_module_functions(
             ("fs", "user_root"),
         ],
         MethodReceiver::FsFile => &[("fs", "open_file")],
+        MethodReceiver::SharedMap => &[("fs", "map_shared")],
         _ => &[],
     }
 }
@@ -54,6 +55,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::FsFile => "FsFile",
+        MethodReceiver::SharedMap => "SharedMap",
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
@@ -423,6 +425,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Opens an existing regular file, or creates one, and returns an opaque FsFile.",
             "The descriptor backs positioned I/O, size, identity, resize, sync and advisory byte-range locks without reopening the path. writable defaults to true and opens read-write; false opens read-only. create creates a missing file with mode 0666 under the process umask; existing files keep their mode. exclusive requires create and fails if the path exists. A final symlink fails with ELOOP and a non-regular file fails with fs-file. No flock is taken on the descriptor. Methods read_at, write_at, size, identity, resize, sync, sync_data and close operate on the handle; fs.set_range and fs.range_blocked take FsFile. The owning scope closes the handle after its defers; close releases it early and every close releases all ranges. Renaming or unlinking the path after open does not change the open file. Range locks belong to the open file description and conflict with POSIX fcntl record locks held by other processes; do not combine range locks with fs.lock on the same file, because on macOS flock and fcntl locks conflict with each other.",
             &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "map_shared") => Some((
+            "Maps length bytes of an open regular file shared for reading and writing, returning an opaque SharedMap.",
+            "The handle must come from fs.open_file and be open for writing; length is a positive byte count no larger than the file's current size, and the mapping starts at offset zero with MAP_SHARED so stores reach the file and other mappings of it. A read-only handle, zero length, a length past the file end or a host refusal fails with errno and facets under fs-map. The owning scope unmaps the mapping after its defers; close unmaps it early. Atomic and byte operations check their ranges against the mapped length and fail with fs-map instead of touching memory outside it. Another process that truncates the file below the mapped length can make a mapped page fault with SIGBUS; the caller must hold a lock that keeps every process from truncating the file while a mapping is live. Within this process, FsFile.resize and Path.truncate refuse a truncation below a live mapping of that file.",
+            &["filesystem", "memory", "mapping"],
         )),
         ("fs", "set_range") => Some((
             "Sets, changes or clears one byte range's mode on a handle from fs.open_file.",
@@ -2361,6 +2368,47 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
                 "Syncs the open file's data without requiring metadata durability.",
                 "Calls fdatasync on the open descriptor and retries EINTR. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
                 &["filesystem", "durability"],
+            ),
+            _ => return None,
+        };
+        return Some(DocRow { summary, contract, tags });
+    }
+    if receiver == "SharedMap" {
+        let (summary, contract, tags): (&'static str, &'static str, &'static [&'static str]) = match method {
+            "close" => (
+                "Unmaps the shared mapping and releases its live-map registration.",
+                "Close consumes the handle's live slot and removes the mapping from the process's live-map registry. A second close, a released handle or a handle from another evaluator fails with fs-map; a with scope's release tolerates an already closed handle. Host failures keep errno and the host facet under fs-map.",
+                &["filesystem", "memory", "mapping"],
+            ),
+            "len" => (
+                "Returns the mapped byte length.",
+                "The length is the one bound at fs.map_shared and does not change; a closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping"],
+            ),
+            "read_at" => (
+                "Copies bytes from the mapping into Bytes.",
+                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed len(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "read"],
+            ),
+            "write_at" => (
+                "Copies all bytes into the mapping.",
+                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed len(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "write"],
+            ),
+            "load_u32" => (
+                "Atomically loads a 32-bit word at an aligned offset with the given memory order.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed len(); otherwise the call fails with fs-map without touching memory. order is fs.MemoryOrder: Relaxed, Acquire or SeqCst; Release and AcqRel fail with fs-map. The word is read with a 32-bit atomic load and returned as UInt in 0..4294967295. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
+            ),
+            "store_u32" => (
+                "Atomically stores a 32-bit word at an aligned offset with the given memory order.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed len(); otherwise the call fails with fs-map without touching memory. value must be at most 4294967295. order is fs.MemoryOrder: Relaxed, Release or SeqCst; Acquire and AcqRel fail with fs-map. The word is written with a 32-bit atomic store. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
+            ),
+            "fence" => (
+                "Issues a memory fence with the given memory order.",
+                "order is fs.MemoryOrder: Acquire, Release, AcqRel or SeqCst; Relaxed is rejected because a relaxed fence is no barrier. The fence orders this process's loads and stores as the chosen order specifies; a closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
             ),
             _ => return None,
         };

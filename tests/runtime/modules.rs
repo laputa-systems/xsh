@@ -2438,6 +2438,52 @@ fn local_https_config_with_protocol_versions(
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn fs_shared_map_external_truncation_kills_touching_process_with_sigbus() {
+    use std::os::unix::process::ExitStatusExt;
+
+    let root = temp_path("fs-shared-map-sigbus");
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let file = root.join("data");
+    std::fs::write(&file, vec![0u8; 4096]).unwrap();
+    let ready = root.join("ready");
+    let go = root.join("go");
+    let script = write_temp_script(
+        "fs-shared-map-sigbus",
+        &format!(
+            "let path = Path({path})\n\
+             let map = fs.map_shared(fs.open_file(path)?, 4096)?\n\
+             assert map.load_u32(0, .Acquire)? == 0\n\
+             Path({ready}).write(\"ready\")\n\
+             while ! Path({go}).exists() {{ time.sleep(5ms) }}\n\
+             print f\"{{map.load_u32(0, .Acquire)?}}\"\n",
+            path = xsh_string_literal(&file.display().to_string()),
+            ready = xsh_string_literal(&ready.display().to_string()),
+            go = xsh_string_literal(&go.display().to_string()),
+        ),
+    );
+    let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn mapped reader");
+    wait_for_path(&ready, Duration::from_secs(10), &mut child);
+    let handle = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
+    handle.set_len(0).unwrap();
+    std::fs::write(&go, b"go").unwrap();
+    let status = wait_child_status(&mut child, Duration::from_secs(10));
+    assert_eq!(
+        status.signal(),
+        Some(libc::SIGBUS),
+        "the process touching a mapping truncated by another process must die of SIGBUS: {status}"
+    );
+    let _ = std::fs::remove_file(&script);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn fs_range_locks_conflict_with_posix_record_locks_and_survive_other_closes() {
     use std::os::fd::AsRawFd;
 

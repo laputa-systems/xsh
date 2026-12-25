@@ -2398,6 +2398,24 @@ fn lowered_range_mode_arg(
     })
 }
 
+fn lowered_memory_order_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::MemoryOrder, RuntimeError> {
+    let order = match value {
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_MEMORY_ORDER) =>
+        {
+            fs_module::MemoryOrder::from_variant(&tag.name)
+        }
+        _ => None,
+    };
+    order.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.MemoryOrder")).with_span(span)
+    })
+}
+
 fn lowered_int_arg_or(
     value: Option<LoweredValue>,
     default: i64,
@@ -4171,7 +4189,7 @@ fn lowered_fs_root_dir<'a>(
     };
     match &slot.value {
         super::HostCapability::Root(root) => Ok(root.root()),
-        super::HostCapability::File(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+        super::HostCapability::File(_) | super::HostCapability::Map(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
             Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
         }
     }
@@ -6744,6 +6762,12 @@ impl Evaluator {
             callable; RuntimeOp::FsRewriteLocked if values.len() == 2 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsMapShared if values.len() == 2 => return self.eval_lowered_fs_map_shared_values(values, span),
+            callable; RuntimeOp::FsMapClose | RuntimeOp::FsMapCloseIfOpen | RuntimeOp::FsMapLen if values.len() == 1 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapFence if values.len() == 2 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapLoadU32 if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapReadAt | RuntimeOp::FsMapWriteAt if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapStoreU32 if values.len() == 4 => return self.eval_lowered_fs_map_values(op, values, span),
             callable; RuntimeOp::FsFileClose | RuntimeOp::FsFileCloseIfOpen if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::FsFileReadAt | RuntimeOp::FsFileWriteAt if values.len() == 3 => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::FsFileSize | RuntimeOp::FsFileIdentity | RuntimeOp::FsFileSyncData if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),

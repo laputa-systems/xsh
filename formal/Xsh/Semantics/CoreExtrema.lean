@@ -45,6 +45,7 @@ def valueType {D I S : Type} : Value D I S → String
   | .filesystemRoot _ => "FsRoot"
   | .filesystemLock _ => "FsLock"
   | .filesystemFile _ => "FsFile"
+  | .filesystemSharedMap _ => "SharedMap"
   | .sshSession _ => "SshSession"
   | .tagged _ _ _ => "Tag"
   | .nominal _ value => valueType value

@@ -13,8 +13,11 @@ use rustix::fs::{
     self as rfs, AtFlags, CWD, FlockOperation, Gid, StatVfs, StatVfsMountFlags, Timespec,
     Timestamps, UTIME_NOW,
 };
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::{Arc, LazyLock, Mutex};
 use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
@@ -779,6 +782,7 @@ fn write_path_with_mode_unnamed(
     // replaces an existing file's bits.
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|error| RuntimeError::host("fs-chmod", &error).with_span(span))?;
+    refuse_truncation_below_map(&file, data.len() as u64, "fs-write", span)?;
     file.set_len(0)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     file.write_all(data)
@@ -2719,6 +2723,7 @@ fn truncate_path_unnamed(path: PathBuf, size: i64, span: Span) -> Result<(), Run
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))?;
+    refuse_truncation_below_map(&file, size as u64, "fs-truncate", span)?;
     file.set_len(size as u64)
         .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))
 }
@@ -2970,6 +2975,7 @@ pub(crate) fn rewrite_locked_file(
         )
         .with_span(span));
     }
+    refuse_truncation_below_map(file, data.len() as u64, "fs-lock", span)?;
     file.write_all_at(data, 0).map_err(host_error)?;
     file.set_len(data.len() as u64).map_err(host_error)?;
     file.sync_all().map_err(host_error)
@@ -3139,6 +3145,7 @@ pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value
 
 pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
     let size = byte_count(size, "size", span)?;
+    refuse_truncation_below_map(file, size as u64, "fs-file", span)?;
     loop {
         match rustix::fs::ftruncate(file, size as u64) {
             Ok(()) => return Ok(()),
@@ -3190,6 +3197,294 @@ pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeE
         Ok(()) => Ok(()),
         Err(error) => Err(file_error(&std::io::Error::from(error), span)),
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+impl MemoryOrder {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Relaxed" => Some(Self::Relaxed),
+            "Acquire" => Some(Self::Acquire),
+            "Release" => Some(Self::Release),
+            "AcqRel" => Some(Self::AcqRel),
+            "SeqCst" => Some(Self::SeqCst),
+            _ => None,
+        }
+    }
+
+    fn load_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Release | Self::AcqRel => None,
+        }
+    }
+
+    fn store_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Acquire | Self::AcqRel => None,
+        }
+    }
+
+    fn fence_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => None,
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::AcqRel => Some(AtomicOrdering::AcqRel),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct LiveMapKey {
+    dev: u64,
+    ino: u64,
+}
+
+static LIVE_MAPS: LazyLock<Mutex<BTreeMap<LiveMapKey, Vec<u64>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn map_error(message: impl Into<String>, span: Span) -> RuntimeError {
+    RuntimeError::new("fs-map", message).with_span(span)
+}
+
+fn register_live_map(key: LiveMapKey, length: u64) {
+    LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .entry(key)
+        .or_default()
+        .push(length);
+}
+
+fn unregister_live_map(key: LiveMapKey, length: u64) {
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lengths) = live.get_mut(&key) {
+        if let Some(position) = lengths.iter().position(|&candidate| candidate == length) {
+            lengths.swap_remove(position);
+        }
+        if lengths.is_empty() {
+            live.remove(&key);
+        }
+    }
+}
+
+fn refuse_truncation_below_map(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let blocked = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&key)
+        .is_some_and(|lengths| lengths.iter().any(|&length| length > size));
+    if blocked {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) struct SharedMapping {
+    address: usize,
+    length: usize,
+    key: LiveMapKey,
+    live: bool,
+}
+
+impl SharedMapping {
+    fn bytes(&self) -> *mut u8 {
+        self.address as *mut u8
+    }
+
+    fn range(&self, offset: u64, length: u64, span: Span) -> Result<(usize, usize), RuntimeError> {
+        let Some(end) = offset.checked_add(length) else {
+            return Err(map_error("offset and length overflow the map range", span));
+        };
+        if end > self.length as u64 {
+            return Err(map_error("range exceeds the mapped length", span));
+        }
+        let start = usize::try_from(offset).map_err(|_| map_error("offset exceeds the map range", span))?;
+        let count = usize::try_from(length).map_err(|_| map_error("length exceeds the map range", span))?;
+        Ok((start, count))
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.length as u64
+    }
+
+    pub(crate) fn read_bytes(&self, offset: u64, length: u64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+        let (start, count) = self.range(offset, length, span)?;
+        let mut output = vec![0u8; count];
+        if count > 0 {
+            // SAFETY: the mapping is live, the range was checked against its
+            // length, and copying into a fresh Vec reads only the mapped bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.bytes().add(start), output.as_mut_ptr(), count);
+            }
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn write_bytes(&self, offset: u64, data: &[u8], span: Span) -> Result<(), RuntimeError> {
+        let (start, count) = self.range(offset, data.len() as u64, span)?;
+        if count > 0 {
+            // SAFETY: the mapping is live, the range was checked against its
+            // length, and copying from `data` writes only mapped bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(data.as_ptr(), self.bytes().add(start), count);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_u32(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u32, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u32 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 4 != 0 {
+            return Err(map_error("load_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let word = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        Ok(word.load(ordering))
+    }
+
+    pub(crate) fn store_u32(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u32 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let word = u32::try_from(value)
+            .map_err(|_| map_error("store_u32 value must fit in 32 bits", span))?;
+        if offset % 4 != 0 {
+            return Err(map_error("store_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let target = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        target.store(word, ordering);
+        Ok(())
+    }
+
+    fn release(&mut self, span: Span) -> Result<(), RuntimeError> {
+        if !self.live {
+            return Ok(());
+        }
+        // SAFETY: address and length are the ones returned by mmap and are
+        // unmapped once, after which `live` is cleared.
+        match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
+            Ok(()) => {
+                self.live = false;
+                unregister_live_map(self.key, self.length as u64);
+                Ok(())
+            }
+            Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
+        }
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        if self.live {
+            let _ = self.release(Span::new(crate::source::SourceId::new(0), 0, 0));
+        }
+    }
+}
+
+pub(crate) fn fence_map(order: MemoryOrder, span: Span) -> Result<(), RuntimeError> {
+    let ordering = order
+        .fence_ordering()
+        .ok_or_else(|| map_error("fence requires Acquire, Release, AcqRel or SeqCst memory order", span))?;
+    std::sync::atomic::fence(ordering);
+    Ok(())
+}
+
+pub(crate) fn map_shared(
+    file: &std::fs::File,
+    length: u64,
+    span: Span,
+) -> Result<SharedMapping, RuntimeError> {
+    if length == 0 {
+        return Err(map_error("mapping length must be greater than zero", span));
+    }
+    let flags = rustix::fs::fcntl_getfl(file)
+        .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) {
+        return Err(map_error("mapping requires a writable file handle", span));
+    }
+    let metadata = file
+        .metadata()
+        .map_err(|error| RuntimeError::host("fs-map", &error).with_span(span))?;
+    if !metadata.is_file() {
+        return Err(map_error("mapping requires a regular file", span));
+    }
+    if length > metadata.len() {
+        return Err(map_error("mapping length exceeds the current file size", span));
+    }
+    let len = usize::try_from(length).map_err(|_| map_error("mapping length exceeds the address space", span))?;
+    // SAFETY: a null address lets the kernel choose the address; the mapping is
+    // private to this process until unmapped, and the handle is live for the call.
+    let address = unsafe {
+        rustix::mm::mmap(
+            std::ptr::null_mut(),
+            len,
+            rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
+            rustix::mm::MapFlags::SHARED,
+            file,
+            0,
+        )
+    }
+    .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    register_live_map(key, length);
+    Ok(SharedMapping {
+        address: address as usize,
+        length: len,
+        key,
+        live: true,
+    })
+}
+
+pub(crate) fn close_map(mapping: SharedMapping, span: Span) -> Result<(), RuntimeError> {
+    let mut mapping = mapping;
+    mapping.release(span)
 }
 
 fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {

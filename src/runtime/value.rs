@@ -988,6 +988,7 @@ pub enum Value {
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
     FsFile(FsFileValue),
+    SharedMap(SharedMapValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -1230,6 +1231,21 @@ impl PartialEq for FsFileValue {
     }
 }
 impl Eq for FsFileValue {}
+
+/// Opaque shared-mapping capability identity, with the same aliasing and
+/// owner-token rules as FsFile.
+#[derive(Clone, Debug)]
+pub struct SharedMapValue {
+    pub(crate) id: i64,
+    pub(crate) owner: Arc<()>,
+}
+
+impl PartialEq for SharedMapValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+impl Eq for SharedMapValue {}
 
 #[derive(Clone, Debug)]
 pub struct SqliteDbValue {

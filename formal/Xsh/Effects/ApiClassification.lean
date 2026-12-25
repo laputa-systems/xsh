@@ -75,6 +75,7 @@ inductive MethodReceiver where
   | netJob
   | fsRoot
   | fsFile
+  | sharedMap
   | nonEmpty
   | relPath
   | set
@@ -156,7 +157,7 @@ def methodRows : List MethodRow := [
   { receivers := [.envPathList], impureOnly := false, effects := [.env] },
   { receivers := [.processHandle], impureOnly := false, effects := [.process] },
   { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket, .httpStream, .http2Connection], impureOnly := false, effects := [.net] },
-  { receivers := [.fsRoot, .fsFile, .sqliteDb], impureOnly := false, effects := [.fs] }
+  { receivers := [.fsRoot, .fsFile, .sharedMap, .sqliteDb], impureOnly := false, effects := [.fs] }
 ]
 
 /-- Whether a row's function list covers `function`. -/
@@ -286,7 +287,8 @@ theorem method_effects_follow_the_receiver :
     methodEffects .path false = some [.fs] ∧ methodEffects .path true = some [] ∧
       methodEffects .relPath true = some [] ∧ methodEffects .envPathList true = some [.env] ∧
       methodEffects .processHandle true = some [.process] ∧ methodEffects .netJob false = some [.net] ∧
-      methodEffects .fsRoot true = some [.fs] ∧ methodEffects .fsFile false = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
+      methodEffects .fsRoot true = some [.fs] ∧ methodEffects .fsFile false = some [.fs] ∧
+      methodEffects .sharedMap false = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
       methodEffects .tcpListener true = some [.net] ∧ methodEffects .tcpConnection true = some [.net] ∧
       methodEffects .udpSocket true = some [.net] ∧ methodEffects .httpStream true = some [.net] ∧
       methodEffects .http2Connection true = some [.net] ∧
