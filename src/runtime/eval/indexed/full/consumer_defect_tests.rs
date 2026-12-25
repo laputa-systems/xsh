@@ -1239,6 +1239,41 @@ fn a_type_test_does_not_prove_a_generic_read_after_a_write() {
     assert_eq!(refusal(&moved), "generic body expression disagrees with its checked type");
 }
 
+const TESTED_READ_IN_A_COMPREHENSION: &str = "proc ground(start: Any) [] -> Int {\n\
+  var kept = start\n\
+  if kept is Int { [{ let read: Int = if kept is Int { kept } else { 0 }; kept = \"text\"; read } for _ in range(2)].len() } else { 0 }\n}\n\
+proc generic(start: Any, w) [] -> Int {\n\
+  let _ = w\n  var kept = start\n\
+  if kept is Int { [{ let read: Int = if kept is Int { kept } else { 0 }; kept = \"text\"; read } for _ in range(2)].len() } else { 0 }\n}\n\
+assert ground(1) == 2\n\
+assert generic(1, 1) == 2\n";
+
+#[test]
+fn a_type_test_does_not_prove_a_read_the_comprehension_overwrites() {
+    let program = checked_program("tested-read-in-a-comprehension.xsh", TESTED_READ_IN_A_COMPREHENSION);
+    FullVerifier::verify(&program).unwrap();
+    for (function, message) in [
+        ("ground", "ground producer value disagrees with its checked contract"),
+        ("generic", "generic body expression disagrees with its checked type"),
+    ] {
+        let owner = function_index(&program, function);
+        let decoder = function_view_decoder(&program.store, owner);
+        let tests = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| {
+            let Ok(schema::ExprView::MatchExpr { mut arms, .. }) = decoder.expression_view(instruction) else { return None };
+            let (_, _, accepted) = arms.next()?.unwrap();
+            let (_, _, rejected) = arms.next()?.unwrap();
+            Some((accepted.raw() as usize, rejected.raw() as usize))
+        }).collect::<Vec<_>>();
+        let verdicts = tests.into_iter().map(|(accepted, rejected)| {
+            let mut forged = program.clone();
+            forged.store.data.swap(accepted, rejected);
+            FullVerifier::verify(&forged).err().map(|error| error.message.clone())
+        }).collect::<Vec<_>>();
+        assert_eq!(verdicts.len(), 2, "{function} tests the value outside and inside the comprehension");
+        assert_eq!(verdicts.iter().flatten().collect::<Vec<_>>(), [message], "{function}: only the inner test proves the read");
+    }
+}
+
 const TWO_TESTS_IN_A_CONDITION: &str = "pure both(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }\n\
 pure neither(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }\n\
 assert both(1) == 1\n\
