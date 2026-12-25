@@ -17,6 +17,8 @@ test redact_hides_each_shape_and_keeps_its_context {
     ["Authorization: opaque x", "Authorization: [redacted] x"],
     ["Fix it. token=ghp_abcdefghijklmnop", "Fix it. token=[redacted]"],
     ["saw ghp_abcdefghijklmnop, sk-abcdefghijkl and xoxb-123456789012", "saw [redacted], [redacted] and [redacted]"],
+    ["ghp_abcdefghijkltoken=hidden x", "[redacted]=[redacted] x"],
+    ["password: Bearer abc123 x", "password: [redacted] [redacted] x"],
     ["key AKIAABCDEFGHIJKLMNOP.", "key [redacted]."],
     ["AWS_SECRET_ACCESS_KEY=a/b x", "AWS_SECRET_ACCESS_KEY=[redacted] x"],
     ["authorized_keys: ssh-rsa AAAA= x", "authorized_keys: [redacted] [redacted] x"],

@@ -7,12 +7,15 @@
 ##! It hides too much rather than too little, so its result is for people to read, not to parse.
 
 const MARKER = "[redacted]"
-const PRIVATE_KEY = rx"(?s)-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z)"
-const SSH_KEY = rx"(?i)(ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp[0-9]+)\s+[A-Za-z0-9+/=]+"
-const URL_USER = rx"([A-Za-z][A-Za-z0-9+.-]*://)[^\s/]*@"
-const AUTHORIZATION = rx"""(?i)(\bbearer\s+|authorization["']?\s*[:=]\s*["']?(?:(?:basic|bearer|token)\s+)?)\S+"""
-const TOKEN = rx"\b(?:(?:sk|pk|gh[oprsu]|github_pat|xox[abp])[-_][A-Za-z0-9_-]{12,}|A[KS]IA[0-9A-Z]{16}|AGE-SECRET-KEY-1[0-9A-Z]+)"
-const ASSIGNMENT = rx"""(?i)((?:passwd|password|passphrase|secret(?:[_-]?access)?(?:[_-]?key)?|token|api[_-]?key|private[_-]?key|master[_-]?key|authorized[_-]?keys?|tskey|credentials?)["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"\S*|'[^']*'\S*|\S+)"""
+# Each shape has two groups: the text before a secret, and the secret.
+const SHAPES = [
+  rx"(?s)()(-----BEGIN [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY[A-Z ]*-----|\z))",
+  rx"(?i)((?:ssh-(?:rsa|ed25519|dss)|ecdsa-sha2-nistp[0-9]+)\s+)([A-Za-z0-9+/=]+)",
+  rx"([A-Za-z][A-Za-z0-9+.-]*://)([^\s/]*)@",
+  rx"""(?i)(\bbearer\s+|authorization["']?\s*[:=]\s*["']?(?:(?:basic|bearer|token)\s+)?)(\S+)""",
+  rx"()\b((?:sk|pk|gh[oprsu]|github_pat|xox[abp])[-_][A-Za-z0-9_-]{12,}|A[KS]IA[0-9A-Z]{16}|AGE-SECRET-KEY-1[0-9A-Z]+)",
+  rx"""(?i)((?:passwd|password|passphrase|secret(?:[_-]?access)?(?:[_-]?key)?|token|api[_-]?key|private[_-]?key|master[_-]?key|authorized[_-]?keys?|tskey|credentials?)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"\S*|'[^']*'\S*|\S+)""",
+]
 const URL = rx"""(?u)([A-Za-z][A-Za-z0-9+.-]*://)(?:[^\s"'<>/?#]*@)?([^\s"'<>?#]*)(?:[?#][^\s"'<>]*)?"""
 
 ## The text with `[redacted]` in place of every exact occurrence of `secrets`, the user information of
@@ -23,12 +26,26 @@ export pure text(value: Str, secrets: List[Str] = []) -> Str {
   for secret in secrets |> where { . != "" } |> sort-by(desc: true) { .byte_len() } {
     shown = shown.replace(secret, with: MARKER)
   }
-  shown = PRIVATE_KEY.replace(shown, with: MARKER)
-  shown = SSH_KEY.replace(shown, with: f"$1 {MARKER}")
-  shown = URL_USER.replace(shown, with: f"$1{MARKER}@")
-  shown = AUTHORIZATION.replace(shown, with: f"$1{MARKER}")
-  shown = TOKEN.replace(shown, with: MARKER)
-  ASSIGNMENT.replace(shown, with: f"$1{MARKER}")
+
+  let spans = collect {
+    for shape in SHAPES {
+      for found in shape.find(shown) {
+        let groups = shape.captures(found.text)
+        let start = found.start + groups[1].byte_len()
+        yield {start, end: start + groups[2].byte_len()}
+      }
+    }
+  } |> sort-by .start
+
+  let source = bytes.from_text(shown)
+  var pieces = []
+  var end = 0
+  for span in spans {
+    pieces += [source[end..span.start] as Str, MARKER] when pieces.is_empty() or span.start > end
+    end = span.end when span.end > end
+  }
+
+  pieces.join("") + source[end..] as Str
 }
 
 ## The text with every URL in it reduced to its scheme, host, port and path, for reports that say where
