@@ -95,6 +95,7 @@ pub(super) enum IndexedItemPredicate {
 pub(super) enum IndexedScalarExpr {
     Int(IndexedIntExpr),
     Compare { op: BinaryOp, left: IndexedIntExpr, right: IndexedIntExpr },
+    RemPow2IsZero { expr: IndexedIntExpr, mask: i64, negate: bool },
     CoveredBlock(IndexedCoveredBlock<Self>),
 }
 
@@ -185,7 +186,7 @@ impl IndexedScalarExpr {
     pub(super) fn returns_bool(&self) -> bool {
         match self {
             Self::Int(_) => false,
-            Self::Compare { .. } => true,
+            Self::Compare { .. } | Self::RemPow2IsZero { .. } => true,
             Self::CoveredBlock(block) => block.value.returns_bool(),
         }
     }
@@ -194,6 +195,10 @@ impl IndexedScalarExpr {
     pub(super) fn eval<const N: usize>(&self, bindings: &[i64; N], coverage: Option<&CoverageCounts>) -> Result<IndexedScalarResult, RuntimeError> {
         match self {
             Self::Int(expr) => expr.eval(bindings, coverage).map(IndexedScalarResult::Int),
+            Self::RemPow2IsZero { expr, mask, negate } => {
+                let value = expr.eval(bindings, coverage)?;
+                Ok(IndexedScalarResult::Bool(crate::arith::eval_rem_pow2_zero(value, *mask, *negate)))
+            }
             Self::Compare { op, left, right } => {
                 let left = left.eval(bindings, coverage)?;
                 let right = right.eval(bindings, coverage)?;
@@ -349,7 +354,29 @@ impl Evaluator {
         };
         Ok(Some(match op {
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                IndexedScalarExpr::Compare { op, left, right }
+                if let Some(negate) = crate::arith::rem_pow2_zero_negate(op) {
+                    match (left, right) {
+                        (
+                            IndexedIntExpr::Binary { op: BinaryOp::Rem, left: inner, right: div, .. },
+                            IndexedIntExpr::Const(0),
+                        ) if let IndexedIntExpr::Const(divisor) = *div
+                            && let Some(mask) = crate::arith::pow2_rem_zero_mask(divisor) =>
+                        {
+                            return Ok(Some(IndexedScalarExpr::RemPow2IsZero { expr: *inner, mask, negate }));
+                        }
+                        (
+                            IndexedIntExpr::Const(0),
+                            IndexedIntExpr::Binary { op: BinaryOp::Rem, left: inner, right: div, .. },
+                        ) if let IndexedIntExpr::Const(divisor) = *div
+                            && let Some(mask) = crate::arith::pow2_rem_zero_mask(divisor) =>
+                        {
+                            return Ok(Some(IndexedScalarExpr::RemPow2IsZero { expr: *inner, mask, negate }));
+                        }
+                        (left, right) => IndexedScalarExpr::Compare { op, left, right },
+                    }
+                } else {
+                    IndexedScalarExpr::Compare { op, left, right }
+                }
             }
             _ => IndexedScalarExpr::Int(IndexedIntExpr::Binary { op, left: Box::new(left), right: Box::new(right), span }),
         }))
