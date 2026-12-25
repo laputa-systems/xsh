@@ -127,11 +127,11 @@ The buildlib gates 1, 2, 3 and 5 stay unmet. XSH stays about 1.8-2.2x mise on re
    - Drive the walk from the existing declarative shape table: `payload_shape()`/`PayloadShape`/`WordRole` (`schema.rs:359,653,2078`; `full.rs:63032-63048`). The image decoder already walks it for symbol positions (`program_image/shapes.rs:356,387`), so new tags cannot silently escape.
    - Acceptance budget: at most 10% of today's full-verify instructions on the same image.
 2. **Proof section, verified once (semantics).**
-   - Append `ProofTables { in_place bitset, ImmediateRows }` with its own magic and `PROOF_FORMAT_VERSION`, plus the BLAKE3 of the image payload it proves. It goes in the same sealed file, so one rename publishes the image and its proof together.
+   - Append `ProofTables { in_place bitset, ImmediateRows }` with its own magic and `PROOF_FORMAT_VERSION`, plus the BLAKE3 of the image payload it proves. It goes in a sealed file of its own beside the image.
    - Field spellings are recomputed, not stored.
 3. **Proof provenance: promote on first hit.**
    - The store path is unchanged, so cold cost is unchanged. It writes the image without a proof.
-   - The first hit runs today's full verify on `decode(bytes)`. On success it atomically rewrites the entry with the proof derived from that exact decoded program. That removes the encoder-asymmetry risk, because the proof is of the bytes that later hits decode.
+   - The first hit runs today's full verify on `decode(bytes)`. On success it atomically stores the proof derived from that exact decoded program. That removes the encoder-asymmetry risk, because the proof is of the bytes that later hits decode.
    - Later hits run: unseal, decode, `verify_structure`, decode the proof, bounds-check the proof against the store (lengths, row and block indices, slot < slot_count, string ranges in the pool), then install it with `in_place.set`.
    - A proof that fails these checks falls back to full verify, not to running.
 4. **Trust conditions.**
@@ -169,7 +169,7 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
 
 ## Tests that prove it safe
 
-1. **Corruption (every entry kind: whole, command-N, cli, module, unit, provisional and promoted).** Flip every bit in sampled windows of the header, image, proof and checksum; truncate at 64 cut points; append bytes; empty file. Each must be `Refused`, and the run must fall back to fresh preparation with identical stdout, stderr and status. The receipt must say rejected.
+1. **Corruption (every entry kind: whole, command-N, cli, module, unit, provisional and promoted).** Flip every bit in sampled windows of the header, image, proof and checksum; truncate at 64 cut points; append bytes; empty file. Each must be `Refused`, with identical stdout, stderr and status: a damaged image falls back to fresh preparation (receipt `rejected`), a damaged proof to the full verifier (receipt `refused`).
 2. **Re-sealed structural forgeries** (simulating an attacker or an encoder bug). Mutate ids, ranges, payload widths, string-pool UTF-8, zero block ids, location ids. `verify_structure` must refuse every one.
    - Property test: for every mutation it *accepts*, running all runtime decoders in checked mode (`verified: false`) over every owner must never hit a bounds or shape error, i.e. every unchecked access would have been in bounds.
    - Run the fuzz target under ASan, and the small fixture set under Miri.
@@ -200,14 +200,14 @@ Native Linux musl proof is required. macOS arm64 qualification stays pending unt
   - trusted-hit instructions on `buildlib.xsh` at most 45% of the current warm hit;
   - structural pass at most 10% of full verify;
   - cold and off within ±0.3%;
-  - first hit within +3% (one extra write). Measured +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
+  - first hit within +3% (one extra write). Measured when that write repeated the image, +5.6% on `buildlib.xsh` (47.26M to 49.93M `instructions:u`), +5.3% on the `tool_cache` import and +6.3% on `core/awk.xsh`: about 3.6 points of structural pass and 2.2 points of proof encoding and rewrite. Accepted 2026-12-14 as a one-time cost per entry, because trusted hits then run at 31.9% (`buildlib.xsh`), 38.8% and 30.8% of today's warm hit; promote on first hit stays.
 - **End to end:** buildlib `make campaign` gates 1, 2, 3 and 5 with paired ratios and 95% CIs, against master with #250 and #257. Report honestly whether parity or 0.5x is reached.
 
 ## Implementation notes (stages 0-3)
 
 - **Source fingerprint.** A proof binds the BLAKE3 of the running executable, memoized by the executable's stat stamp in the cache directory, instead of a git commit and dirty flag from `build.rs`. It tells two dirty builds of one commit apart and needs no build script. Only Linux computes it today; other platforms keep the full verifier on every hit until their qualification.
-- **File layout.** A promoted entry, module or unit image is one sealed file with header magic `XSHPREP2`, payload `u64 image length || image || proof section`. Provisional entries keep `XSHPREP1`. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
-- **Refusal.** A proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier, and the receipt says `refused`. The hit stores the proof it derived, except over a proof of another format or executable: two executables with one ELF build-id and different bytes (stripped or re-signed copies) share entries, and replacing each other's proofs would rewrite the entry on every alternating hit. A hit that cannot write the proof it derived reports `promote_failed`.
+- **File layout.** The image `KEY.TAG.xshprep` and its proof `KEY.proof-TAG.xshprep` are sealed files whose headers bind the build identity, the key and their own tag. Eviction removes a proof before its image. The proof section is `XSHPRF01 || PROOF_FORMAT_VERSION || executable fingerprint || BLAKE3(image) || symbol table || in-place marks || ImmediateRows`.
+- **Refusal.** A proof file that is torn, unsafe or another entry's, a proof of another format, executable or image, or one that names an index outside the program, makes the hit run the full verifier, and the receipt says `refused`. The hit stores the proof it derived, except over a proof of another format or executable: two executables with one ELF build-id and different bytes (stripped or re-signed copies) share entries, and would otherwise replace each other's proofs on every alternating hit. A hit that cannot write the proof it derived reports `promote_failed`.
 - **Bounds.** The proof check bounds every slot by the largest slot count of any function or driver step, not by the slot count of the function that owns the row; a slot past its own frame reaches only a checked read. It does not check node or row references for cycles, so a forged proof can also overflow the stack or loop; both stay in safe Rust.
 - **Type-state.** Installing a prepared image accepts only a `VerifiedProgram`, which only `FullVerifier::verify_image` (structure, then full verify) or `FullVerifier::trust_image` (structure, then a bounds-checked proof) mint. Programs the builder installs directly still pass as `FullProgram`.
 - **Module and unit images.** Their proofs name sources through the image's module layout, as the image does, so a proof stays valid wherever the workspace loaded the modules. A hit promotes an image only after its links and interface were accepted. Links are installed by comparing contracts on every load, trusted or not. The receipt's `phases` say what ran: a trusted hit counts in `proof` and not in `full`.
