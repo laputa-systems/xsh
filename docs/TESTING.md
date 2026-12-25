@@ -450,13 +450,13 @@ lookahead code), the runtime-codes test (`test-formal-runtime-codes`:
 tables), the connected conformance tests that read
 the Lean documents (`test-formal-connected`) and the inventory check. The Lean
 build runs outside the gate, in the Test workflow's `formal` job. It installs
-the release that `formal/lean-toolchain` names, pinned by checksum in the job,
-builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
+the release that `formal/lean-toolchain` names, pinned by size and checksum in
+`formal/lean-sources.lock.json`, builds every module under `formal/` with `formal/scripts/audit-axioms.sh`,
 runs the axiom audit and its self-test, and then runs the inventory check
 (`formal/scripts/check-inventory.xsh`, through the pinned XSH bootstrap) on the
 full history, because the check requires the frozen source
 commit in `formal/coverage.json` to be in the history of `HEAD`. A change to
-`formal/lean-toolchain` must update that job's version and checksum. Files under
+`formal/lean-toolchain` must update that lock. Files under
 `.github/workflows/`, `.github/forge.env` and `.github/tools.lock.json` select
 `dev/tests/test-check-workflows.xsh`, which decodes each workflow and checks that
 every `cargo dev` command, Makefile target, script and unittest module it names

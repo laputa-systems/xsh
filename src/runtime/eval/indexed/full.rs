@@ -12299,12 +12299,11 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
-                    if let Some(writer) = writes.and_then(|writes| writes.for_writer) {
-                        if let Some(inputs) = self.driver_module_for_scope(owner, writer)?
-                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, &inputs)?
-                        {
-                            continue;
-                        }
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
+                        && let Some(inputs) = self.driver_module_for_scope(owner, writer)?
+                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, &inputs)?
+                    {
+                        continue;
                     }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
@@ -17921,7 +17920,9 @@ impl<'a> FullDecoder<'a> {
                 let payload = FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data[condition].range())?) };
                 match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                     schema::BoolView::Slot(slot) => {
-                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                            return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                        };
                         (condition, is_boolean) = initializer;
                         continue;
                     }
@@ -17941,7 +17942,9 @@ impl<'a> FullDecoder<'a> {
             }
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
-                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                        return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                    };
                     (condition, is_boolean) = initializer;
                 }
                 schema::ExprView::ValueBlock { .. } => {
@@ -42089,10 +42092,10 @@ assert pairs([RECORDS]) == 1952\n".replace("RECORDS", &(0..64).map(|a| format!("
                 evaluator.force_frames = force_frames;
                 evaluator.indexed_program = Some(Arc::clone(&program));
                 ready[route] = evaluator.scalar_fast_path_ready();
-                for step in 0..steps {
+                for (step, opened) in opened[route].iter_mut().enumerate() {
                     let before = evaluator.next_runtime_scope_id;
                     evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
-                    opened[route][step] = evaluator.next_runtime_scope_id - before;
+                    *opened = evaluator.next_runtime_scope_id - before;
                 }
             }
             let asserted = (0..steps).filter(|&step| opened[1][step] >= 64).collect::<Vec<_>>();
@@ -42444,7 +42447,7 @@ var total = straight(1, \"a\")\nif total > 2 { total += 2 }\nassert total == 7\n
             let outcomes = |program: &Arc<FullProgram>, args: &[Value]| [false, true].map(|force_frames| {
                 let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
                 evaluator.force_frames = force_frames;
-                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.indexed_program = Some(Arc::clone(program));
                 let result = evaluator.call_indexed_direct(
                     LoweredFunctionKey::Name(program_name(program, "g")), CallableKind::Proc,
                     args, Span::at(program.store.source_id, 0),
@@ -60178,8 +60181,8 @@ if args.len() == 2 {{
                         assert_eq!(program.store.extra[payload] as usize, slot);
                         words.push((payload, slot, held));
                     }
-                    Ok(schema::StmtView::Match { mut arms, .. }) => {
-                        while let Some(arm) = arms.next() {
+                    Ok(schema::StmtView::Match { arms, .. }) => {
+                        for arm in arms {
                             let (pattern, _, _) = arm.unwrap();
                             if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) {
                                 let payload = program.store.pattern_data[pattern.raw() as usize].range().start as usize;

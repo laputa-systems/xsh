@@ -562,7 +562,7 @@ impl ScalarBodyPlan {
             return None;
         }
         let header = view.header().ok()?;
-        if !header_eligible(&header, false) {
+        if !header_eligible(header, false) {
             return None;
         }
         let param_layouts: Vec<ScalarParamLayout> = header.param_kinds.iter().map(|kind| match kind {
@@ -1464,7 +1464,7 @@ impl<'a> BodyCompiler<'a> {
                 }
                 let target_header = target_view.header().ok()?;
                 if args.len() != target_header.param_kinds.len()
-                    || !header_eligible(&target_header, false)
+                    || !header_eligible(target_header, false)
                     || !target_header.param_kinds.iter().all(|k| matches!(k, LoweredParamKind::Typed(LoweredType::Int | LoweredType::Bool)))
                     || !matches!(target_header.return_kind, LoweredReturnKind::Plain(LoweredType::Int | LoweredType::Bool))
                 {
@@ -1542,10 +1542,10 @@ impl<'a> BodyCompiler<'a> {
                 StmtView::LetBool { slot, value } => (slot, value.raw()),
                 _ => return None,
             };
-            if self.scalar_bool_coverage {
-                if let Some(span) = execution.statement_span(stmt) {
-                    ops.push(IntBoolOp::HitStatement(span));
-                }
+            if self.scalar_bool_coverage
+                && let Some(span) = execution.statement_span(stmt)
+            {
+                ops.push(IntBoolOp::HitStatement(span));
             }
             let kind = self.compile_expr(execution, value, ops, remaining)?;
             let local = self.alloc_local()?;
@@ -1560,17 +1560,17 @@ impl<'a> BodyCompiler<'a> {
             StmtView::Return { value } | StmtView::Value { value } => value.raw(),
             _ => return None,
         };
-        if self.scalar_bool_coverage {
-            if let Some(span) = execution.statement_span(last) {
-                ops.push(IntBoolOp::HitStatement(span));
-            }
+        if self.scalar_bool_coverage
+            && let Some(span) = execution.statement_span(last)
+        {
+            ops.push(IntBoolOp::HitStatement(span));
         }
         self.compile_expr(execution, value, ops, remaining)
     }
 }
 
-fn unwrap_record_literal_expr<'e>(
-    execution: &'e FullExecution<'_>,
+fn unwrap_record_literal_expr(
+    execution: &FullExecution<'_>,
     instruction: u32,
 ) -> Option<(u32, Option<Type>)> {
     let (tag, payload) = execution.instruction_id(instruction).ok()?;
@@ -1843,12 +1843,11 @@ fn compile_body(
             }
             fields.push((field_name, field_ops.into_boxed_slice()));
         }
-        if let Some(Type::Record(expected)) = checked_ty {
-            if expected.len() != fields.len()
-                || !fields.iter().all(|(name, _)| expected.get(name) == Some(&Type::Int))
-            {
-                return None;
-            }
+        if let Some(Type::Record(expected)) = checked_ty
+            && (expected.len() != fields.len()
+                || !fields.iter().all(|(name, _)| expected.get(name) == Some(&Type::Int)))
+        {
+            return None;
         }
         if let Some(check) = return_check {
             let expected = plain_int_record_check(check)?;
@@ -2091,7 +2090,7 @@ impl ScalarCall {
             _ => return None,
         };
         let header = view.header().ok()?;
-        if args.len() != header.param_kinds.len() || !header_eligible(&header, scheme.is_some()) {
+        if args.len() != header.param_kinds.len() || !header_eligible(header, scheme.is_some()) {
             return None;
         }
         let (applications, param_layouts, scheme_param_types, scheme_return_type) = if let Some(scheme) = scheme {
@@ -2209,12 +2208,11 @@ impl ScalarCall {
                             let target_local = needed.iter().find(|rf| rf.field == field_name).map(|rf| rf.local_slot);
                             arg_sources.push(ArgBinding { target_local, source });
                         }
-                        if let Some(Type::Record(expected)) = checked_ty {
-                            if expected.len() != seen_fields.len()
-                                || !seen_fields.iter().all(|name| expected.get(name) == Some(&Type::Int))
-                            {
-                                return None;
-                            }
+                        if let Some(Type::Record(expected)) = checked_ty
+                            && (expected.len() != seen_fields.len()
+                                || !seen_fields.iter().all(|name| expected.get(name) == Some(&Type::Int)))
+                        {
+                            return None;
                         }
                         if let Some(check) = header.param_checks.get(param_idx).and_then(Option::as_ref) {
                             let expected = plain_int_record_check(check)?;
@@ -2513,13 +2511,12 @@ impl ScalarCall {
         }
         match &self.body {
             ScalarBodyKind::StrTrim { .. } if trim_receiver.is_none() => return Ok(None),
-            ScalarBodyKind::ForwardPureCall { arg_ops, .. } => {
+            ScalarBodyKind::ForwardPureCall { arg_ops, .. }
                 if !forward_target
                     .and_then(|target| program.scalar_function_plan(target.index()))
-                    .is_some_and(|plan| plan.accepts_int_args(arg_ops.len()))
-                {
-                    return Ok(None);
-                }
+                    .is_some_and(|plan| plan.accepts_int_args(arg_ops.len())) =>
+            {
+                return Ok(None);
             }
             _ => {}
         }
@@ -3054,7 +3051,7 @@ pure nonint(value: Str) -> Str { generic(value) }
                                     .map(|i| callee.instruction_id(i as u32).unwrap().0)
                                     .collect();
                                 let scheme_info = match program.store.functions[idx].contract {
-                                    FullCallableContract::Scheme(id) => Some(program.store.scheme(id).unwrap().clone()),
+                                    FullCallableContract::Scheme(id) => Some(*program.store.scheme(id).unwrap()),
                                     _ => None,
                                 };
                                 diag.push(format!("tag={tag:?} has_inv={} header={:?} scheme={:?} callee_tags={:?}",
@@ -4501,7 +4498,7 @@ assert total == 15561
     fn profiled_scalar_calls_keep_the_unprofiled_route_and_frame_attribution() {
         use crate::runtime::eval::profile::ProfileState;
         use crate::runtime::eval::SiteKind;
-        use std::collections::HashMap;
+        use rustc_hash::FxHashMap;
         run_with_large_stack(|| {
             let program = Arc::new(checked_program("scalar-call-profile.xsh", OBSERVED_CALLS));
             let run = |force_frames: bool| {
@@ -4524,9 +4521,9 @@ assert total == 15561
             let attribution = |profile: &ProfileState| {
                 let key = |site: u32| profile.sites[site as usize].key.clone();
                 let sites = profile.sites.iter().map(|site| {
-                    let children = site.children.iter().map(|(&callee, &calls)| (key(callee), calls)).collect::<HashMap<_, _>>();
+                    let children = site.children.iter().map(|(&callee, &calls)| (key(callee), calls)).collect::<FxHashMap<_, _>>();
                     (site.key.clone(), (site.calls, children))
-                }).collect::<HashMap<_, _>>();
+                }).collect::<FxHashMap<_, _>>();
                 let paths = profile.paths.iter().map(|path| {
                     let mut stack = vec![key(path.site)];
                     let mut parent = path.parent;
@@ -4535,7 +4532,7 @@ assert total == 15561
                         parent = profile.paths[id as usize].parent;
                     }
                     ((stack, path.worker), path.calls)
-                }).collect::<HashMap<_, _>>();
+                }).collect::<FxHashMap<_, _>>();
                 (sites, paths, profile.dropped)
             };
             let frames = run(true);

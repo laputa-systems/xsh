@@ -1151,6 +1151,7 @@ fn clear_function_scratch(scratch: &mut BuildScratch) {
         non_int_binary_expressions,
         int_record_slot_field_reads,
         int_list_slot_index_reads,
+        narrowed_slot_reads,
         statements,
         statement_spans,
         resource_transfers,
@@ -1183,6 +1184,7 @@ fn clear_function_scratch(scratch: &mut BuildScratch) {
     non_int_binary_expressions.clear();
     int_record_slot_field_reads.clear();
     int_list_slot_index_reads.clear();
+    narrowed_slot_reads.clear();
     statements.clear();
     statement_spans.clear();
     resource_transfers.clear();
@@ -9120,6 +9122,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         checked.map(|ty| LoweredContract::Checked(std::borrow::Cow::Borrowed(ty)))
     }
 
+    fn type_test_narrows_read(&self, id: ExprId, slots: &SlotScope) -> bool {
+        matches!(self.stored_expression_type(id, slots), Some(stored @ (Type::Any | Type::Union(_)))
+            if self.bodies.expr_types.get(&id).is_some_and(|checked| checked != stored))
+    }
+
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
         if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. })
             || !matches!(self.stored_expression_type(id, slots)?, Type::Optional(_))
@@ -9553,7 +9560,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let value = self.lower_bare_ident(id, name, slots)?;
                 if let Some(check) = self.narrowed_optional_payload_check(id, slots) {
                     Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }))
-                } else { Some(value) }
+                } else {
+                    if self.type_test_narrows_read(id, slots) {
+                        self.scratch.borrow_mut().narrowed_slot_reads.insert(value.index());
+                    }
+                    Some(value)
+                }
             }
             ArenaExprKind::Item => {
                 item_slot.map(|slot| push_build_row!(self, expr, BuildExprRow::Param(slot)))
@@ -9723,6 +9735,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         let inputs = lowered_stage.producer_input_slots();
                         let candidates = self.scratch.borrow().expressions[start..].iter().enumerate().filter_map(|(offset, row)| {
                             let BuildExprRow::Param(slot) = row else { return None };
+                            if self.scratch.borrow().narrowed_slot_reads.contains(&(start + offset)) { return None; }
                             let (_, role) = inputs.iter().find(|(input, _)| input == slot)?;
                             let ty = match role {
                                 super::indexed::full::PipelineStageSlotRole::Item => stream_item_type(&input_ty)?.clone(),
@@ -10150,9 +10163,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 };
                 let value = push_build_row!(self, expr, BuildExprRow::Field { base: lowered_base, name, span });
                 if check.is_none()
+                    && !self.type_test_narrows_read(id, slots)
                     && matches!(self.checked_expr_type(id), Some(Type::Int))
                     && matches!(self.checked_expr_type(base), Some(ref record @ Type::Record(ref fields)) if fields.get(&name) == Some(&Type::Int) && !record.contains_any())
-                    && matches!(self.scratch.borrow().expressions[lowered_base.index()], BuildExprRow::Param(_))
+                    && self.stored_slot_read(&lowered_base).is_some()
                 {
                     self.scratch.borrow_mut().int_record_slot_field_reads.insert(value.index());
                 }
@@ -10231,10 +10245,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         key_span: self.program.arena.expr_span(index),
                     }
                 );
-                let slot_base = matches!(
-                    self.scratch.borrow().expressions[lowered_base.index()],
-                    BuildExprRow::Param(_)
-                );
+                let slot_base = self.stored_slot_read(&lowered_base).is_some();
                 if !guarded
                     && slot_base
                     && matches!(self.checked_expr_type(id), Some(Type::Int))

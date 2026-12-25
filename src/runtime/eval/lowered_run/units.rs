@@ -674,7 +674,7 @@ pub(super) fn forge_shared_contracts(roots: &Arc<[PathBuf]>) {
         let mut slot = slot.lock().unwrap_or_else(PoisonError::into_inner);
         let UnitSlot::Ready(unit) = &mut *slot else { continue };
         let mut names = unit.exports.keys().copied().collect::<Vec<_>>();
-        names.sort_by(|left, right| left.member.as_str().cmp(&right.member.as_str()));
+        names.sort_by_key(|name| name.member.as_str());
         assert!(names.len() > 1, "the unit offers two exports");
         let exports = names.iter().enumerate().map(|(position, name)| {
             let export = &unit.exports[name];

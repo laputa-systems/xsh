@@ -91,7 +91,7 @@ fn write_symbols(symbols: &[String], root: &Path) {
         "pub(crate) static PRELOADED_SYMBOL_STR: &str = match std::str::from_utf8(&PRELOADED_SYMBOL_TEXT.0) {\n    Ok(text) => text,\n    Err(_) => panic!(\"preloaded symbol text is not UTF-8\"),\n};\n\n",
     );
     output.push_str(&format!(
-        "pub(crate) const PRELOADED_SYMBOL_RANGES: [(u32, u16); {}] = [\n",
+        "pub(crate) static PRELOADED_SYMBOL_RANGES: [(u32, u16); {}] = [\n",
         ranges.len()
     ));
     for (symbol, (start, len)) in symbols.iter().zip(ranges) {

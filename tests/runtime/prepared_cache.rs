@@ -835,7 +835,7 @@ fn prepared_cache_refuses_a_directory_open_to_group_or_others() {
         assert_eq!(watch.touched_names(), Vec::<String>::new(), "a {mode:o} cache directory was used");
         assert_eq!(stored_entries(&cache), stored, "a {mode:o} cache directory changed");
     }
-    for (name, _) in &stored {
+    for name in stored.keys() {
         std::fs::remove_file(cache.join(name)).expect("remove entry");
     }
     let (output, line) = xsh_with_receipt(&greet, &[], Some(&cache), &receipt);

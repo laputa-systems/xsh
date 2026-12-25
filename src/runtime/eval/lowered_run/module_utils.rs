@@ -366,8 +366,10 @@ impl Evaluator {
     }
 
     fn retain_callable_logical_owner(&self, callable: &mut crate::runtime::value::CallableValue, program: &Arc<FullProgram>, function: LoweredFunctionKey, span: Span) -> Result<(), RuntimeError> {
-        if let Some(identity) = program.dynamic_callable_identity(function, callable.kind()).map_err(|error| super::indexed_run::indexed_error(error, span))? {
-            if let Some(declaration) = identity.declaration() { callable.retain_declaration(declaration); }
+        if let Some(identity) = program.dynamic_callable_identity(function, callable.kind()).map_err(|error| super::indexed_run::indexed_error(error, span))?
+            && let Some(declaration) = identity.declaration()
+        {
+            callable.retain_declaration(declaration);
         }
         Ok(())
     }
@@ -1001,7 +1003,7 @@ impl Evaluator {
             .map_err(|error| super::indexed_run::indexed_error(error, span))?;
         let header = program.function_view_at(target).ok_or_else(|| RuntimeError::new("indexed-ir", "prepared target is absent").with_span(span))?
             .header().map_err(|error| super::indexed_run::indexed_error(error, span))?;
-        let slots = self.bind_lowered_values_owned(&header, values, span)?;
+        let slots = self.bind_lowered_values_owned(header, values, span)?;
         let empty = std::collections::BTreeMap::new();
         let result = contracts.types.iter().zip(&slots).enumerate().try_for_each(|(slot, (ty, value))| {
             let contracts = contracts.schemas.get(&slot).unwrap_or(&empty);

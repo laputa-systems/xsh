@@ -190,14 +190,18 @@ fn has_repository_marker(directory: &Path) -> Result<bool, String> {
     Ok(false)
 }
 
-fn inside_repository(root: &Path) -> Result<bool, String> {
-    let absolute = root.canonicalize().map_err(|error| format!("{}: {error}", root.display()))?;
-    for directory in absolute.ancestors() {
-        if has_repository_marker(directory)? {
-            return Ok(true);
+/// The root of the repository that holds `directory`, if one does.
+pub(crate) fn repository_root(directory: &Path) -> Result<Option<PathBuf>, String> {
+    let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
+    let absolute = directory
+        .canonicalize()
+        .map_err(|error| format!("{}: {error}", directory.display()))?;
+    for ancestor in absolute.ancestors() {
+        if has_repository_marker(ancestor)? {
+            return Ok(Some(ancestor.to_path_buf()));
         }
     }
-    Ok(false)
+    Ok(None)
 }
 
 #[allow(clippy::single_call_fn)]
@@ -210,7 +214,7 @@ fn collect_xsh_files_parallel(root: &Path) -> Result<Vec<PathBuf>, String> {
     let mut results = Vec::new();
     while let Some(root) = roots.pop() {
         check_cancellation()?;
-        let require_git = inside_repository(&root)?;
+        let require_git = repository_root(&root)?.is_some();
         let (tx, rx) = crossbeam_channel::unbounded();
         let mut builder = ignore::WalkBuilder::new(&root);
         builder

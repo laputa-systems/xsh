@@ -1537,7 +1537,7 @@ fn run_managed_with_policy(
     };
     let pid = Some(child.pid);
     let group = child.process_group();
-    let _foreground = ForegroundTerminal::take(group);
+    let _foreground = ForegroundTerminal::take_for_started(group);
     let (outcome, cancellation) = wait_managed(&mut child, WaitMode::Script, policy)?;
     let status = match outcome {
         ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => status,
@@ -1570,7 +1570,7 @@ pub fn run_pipeline_inherit_with_policy(
     policy.before_shared_stdio();
     let mut started = start_pipeline(invocations, false, None, StageFailure::Halt, policy)?;
     let cancellation = if let Some(group) = started.group {
-        let _foreground = ForegroundTerminal::take(group);
+        let _foreground = ForegroundTerminal::take_for_started(group);
         wait_children(
             &mut started.children,
             group,
@@ -1854,7 +1854,7 @@ pub fn run_pipeline_capture_with_policy(
     let mut capture_limit_hit = false;
     let mut buf = [0u8; 8192];
     if let Some(group) = started.group {
-        let _foreground = ForegroundTerminal::take(group);
+        let _foreground = ForegroundTerminal::take_for_started(group);
         let deadline = pipeline_deadline(invocations);
         loop {
             let remaining = match advance_pipeline(
@@ -2027,7 +2027,7 @@ fn run_capture_stdio(
     if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
         return Err(abandon(map_cgroup_error(error)));
     }
-    let _foreground = ForegroundTerminal::take(group);
+    let _foreground = ForegroundTerminal::take_for_started(group);
     let mut input = InputDelivery::start(&mut child, invocation).map_err(abandon)?;
     let stdout = child.stdout.take();
     let stderr = if capture_stderr {
@@ -3223,7 +3223,7 @@ impl ProcessStream {
                 &mut timeout_watch,
             ));
         }
-        let foreground = ForegroundTerminal::take(child.process_group());
+        let foreground = ForegroundTerminal::take_for_started(child.process_group());
         Ok(Self {
             child,
             identity,
@@ -3617,6 +3617,11 @@ pub fn wait_managed(
         match outcome {
             ChildWaitOutcome::StillRunning => {}
             ChildWaitOutcome::Stopped { .. } if mode == WaitMode::Script => {}
+            ChildWaitOutcome::Stopped { signal }
+                if ForegroundTerminal::stopped_before_handover(child.process_group(), signal) =>
+            {
+                child.process_group().signal(libc::SIGCONT);
+            }
             outcome => {
                 if matches!(
                     outcome,
@@ -4187,6 +4192,24 @@ pub struct ForegroundTerminal {
 }
 
 impl ForegroundTerminal {
+    /// Hands the terminal to a group this process just started and whose
+    /// stops its wait does not report. The kernel stops a member that used
+    /// the terminal before this call, so the group is continued.
+    fn take_for_started(group: ProcessGroup) -> Option<Self> {
+        let terminal = Self::take(group)?;
+        group.signal(libc::SIGCONT);
+        Some(terminal)
+    }
+
+    /// Whether `signal` stopped a member of `group` for using the terminal
+    /// before the group had it. The kernel never sends these signals to the
+    /// group that holds the terminal.
+    fn stopped_before_handover(group: ProcessGroup, signal: i32) -> bool {
+        matches!(signal, libc::SIGTTIN | libc::SIGTTOU)
+            && !group.pid_only
+            && termios::tcgetpgrp(stdio::stdin()).is_ok_and(|holder| holder.as_raw_pid() == group.pgid)
+    }
+
     pub fn take(group: ProcessGroup) -> Option<Self> {
         let fd = libc::STDIN_FILENO;
         if !termios::isatty(stdio::stdin()) {
@@ -4350,6 +4373,10 @@ impl PipelineJob {
         let mut observed_stop = false;
         loop {
             observed_stop |= self.collect_ready_events()?;
+            if observed_stop && !stopping && self.stopped_before_handover() {
+                self.resume();
+                observed_stop = false;
+            }
             if observed_stop && !stopping {
                 signal_process_group_checked(self.group, libc::SIGSTOP)?;
                 stopping = true;
@@ -4367,6 +4394,19 @@ impl PipelineJob {
             }
             observed_stop |= self.wait_group_event()?;
         }
+    }
+
+    fn stopped_before_handover(&self) -> bool {
+        let mut stops = self
+            .stages
+            .iter()
+            .filter_map(|stage| match stage.outcome {
+                ChildWaitOutcome::Stopped { signal } => Some(signal),
+                _ => None,
+            })
+            .peekable();
+        stops.peek().is_some()
+            && stops.all(|signal| ForegroundTerminal::stopped_before_handover(self.group, signal))
     }
 
     /// Collects the stages that ended while the job was suspended, without
@@ -5912,12 +5952,12 @@ mod tests {
 
     #[test]
     fn preparation_ends_on_every_path_out_of_it() {
-        let failed: Result<(), &str> = (|| {
+        fn failing_preparation() -> Result<(), &'static str> {
             let _preparing = Preparation::begin();
             assert!(PREPARING.load(Ordering::SeqCst));
             Err("check failed")
-        })();
-        assert!(failed.is_err());
+        }
+        assert!(failing_preparation().is_err());
         assert!(!PREPARING.load(Ordering::SeqCst), "a failed preparation left the process preparing");
         let unwound = std::panic::catch_unwind(|| {
             let _preparing = Preparation::begin();

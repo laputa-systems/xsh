@@ -100,18 +100,38 @@ pub(crate) fn split_text<T>(text: &str, separator: &str, maxsplit: Option<i64>, 
         return output;
     }
 
-    let Some(maxsplit) = maxsplit.filter(|value| *value >= 0) else {
-        return text.split(separator).map(make).collect();
-    };
-    let limit = maxsplit.saturating_add(1) as usize;
-    text.splitn(limit, separator).map(make).collect()
+    let limit = maxsplit.and_then(|value| usize::try_from(value).ok()).unwrap_or(usize::MAX);
+    let mut output = Vec::new();
+    split_literal(text, separator, limit, |piece| output.push(make(piece)));
+    output
 }
 
-pub(crate) fn fields_text<T>(text: &str, delimiter: &str, make: impl FnMut(&str) -> T) -> Vec<T> {
+/// Gives `visit` the pieces of `text` that `str::split` would yield, after at
+/// most `limit` splits. `separator` is not empty.
+fn split_literal<'a>(text: &'a str, separator: &str, limit: usize, mut visit: impl FnMut(&'a str)) {
+    let mut cursor = 0;
+    let mut cut = |at: usize| {
+        visit(&text[cursor..at]);
+        cursor = at + separator.len();
+    };
+    match separator.as_bytes() {
+        [byte] => memchr::memchr_iter(*byte, text.as_bytes()).take(limit).for_each(&mut cut),
+        bytes => memchr::memmem::find_iter(text.as_bytes(), bytes).take(limit).for_each(&mut cut),
+    }
+    visit(&text[cursor..]);
+}
+
+pub(crate) fn fields_text<T>(text: &str, delimiter: &str, mut make: impl FnMut(&str) -> T) -> Vec<T> {
     if delimiter.is_empty() {
         text.split_whitespace().map(make).collect()
     } else {
-        text.split(delimiter).filter(|field| !field.is_empty()).map(make).collect()
+        let mut output = Vec::new();
+        split_literal(text, delimiter, usize::MAX, |field| {
+            if !field.is_empty() {
+                output.push(make(field));
+            }
+        });
+        output
     }
 }
 

@@ -18721,7 +18721,7 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
+          "sha256": "9633aa15830843d7058a3f2ea82c3358f24141b5b6808f95f43cf84c70a92bf3"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
@@ -18761,19 +18761,19 @@
         },
         {
           "path": "dev/verify/aeneas/lean/lake-manifest.json",
-          "sha256": "237428ce237cba3b0abd22c6b8963f1e7298a230b5fc1baaf89da39138f6d24b"
+          "sha256": "14693584313460c9a6aaa61f47ba1815f62507fe92829fbbddf74e65eb05700c"
         },
         {
           "path": "dev/verify/aeneas/lean/lakefile.toml",
-          "sha256": "b2925f6e23da0f83133a6ec5ed9ae57251529ab775685c535f362ad0cbd2d123"
+          "sha256": "a9029e255fcf6fd99cb869041b30fea7a9b90676088ddb68a16646fce9288d4e"
         },
         {
           "path": "dev/verify/aeneas/lean/lean-toolchain",
-          "sha256": "ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c"
+          "sha256": "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205"
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
+          "sha256": "9473e0c3ca9562bcc5cbd57b4a064dfe0084667b43867acaf84beec1d1c5d7f4"
         },
         {
           "path": "dev/verify/aeneas/mutate.xsh",
@@ -18825,10 +18825,10 @@
         "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
         "aeneas_release": "nightly-2026.11.09-5a392f4",
         "aeneas_archive_sha256": "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a",
-        "aeneas_library": "6d7c51a5bcaafd876542afa5804f53b4173abaff",
+        "aeneas_library": "f2df0c27cf7542eeed3607dd199ce212a267b377",
         "aeneas_library_repository": "https://github.com/laputa-systems/aeneas.git",
-        "mathlib": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-        "lean": "4.35.0"
+        "mathlib": "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf",
+        "lean": "4.37.1"
       },
       "proof": {
         "project": "dev/verify/aeneas/lean",
@@ -18857,8 +18857,8 @@
       "assumptions": [
         "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
-        "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
-        "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice"
+        "the Aeneas Lean library at the laputa-systems fork commit that toolchain.aeneas_library names (upstream 5a392f4b80a4 plus a fix of the signed remainder model, models of core's panic functions and the changes that Lean 4.37.1 needs) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
+        "the kernel and the bundled leanchecker of the Lean release that toolchain.lean names, and the axioms propext, Quot.sound and Classical.choice"
       ],
       "reproduction": [
         {
@@ -18872,13 +18872,13 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
             "dev/verify/aeneas/mutant.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH and Docker, after extract.sh and check.sh"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH and Docker, after extract.sh and check.sh"
         },
         {
           "command": [
@@ -18908,28 +18908,13 @@
         }
       ],
       "resources": {
-        "extraction_check_wall_seconds": 5,
-        "harness_check_wall_seconds": [
-          184,
-          228,
-          288
-        ],
-        "fresh_kernel_check_wall_seconds": [
-          172,
-          204,
-          264,
-          232
-        ],
-        "fresh_kernel_check_user_seconds": [
-          164,
-          194,
-          250,
-          219
-        ],
-        "fresh_kernel_check_peak_rss_mib": 2609,
-        "shared_with": "one dev/verify/aeneas/check.sh run checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports",
-        "source_mutants_wall_seconds": 23,
-        "cold_harness_check_wall_seconds": 902
+        "extraction_check_wall_seconds": 3,
+        "harness_check_wall_seconds": 167,
+        "fresh_kernel_check_wall_seconds": 160,
+        "fresh_kernel_check_user_seconds": 150,
+        "fresh_kernel_check_peak_rss_mib": 2752,
+        "source_mutants_wall_seconds": 64,
+        "shared_with": "one replay checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports"
       },
       "boundary": "A Lean-checked refinement of the Aeneas translation of the identified source, conditional on the extraction pipeline and the audited library models; it is not a proof of the shipping binary, of LLVM code generation, or of the production rustc. It proves the shared decision only. Its adapters are checked by finite Rust conformance, not proved: the route tests in src/runtime/eval/indexed/full/arith_route_tests.rs run the five operators over all 144 pairs of the arith_conformance grid in eight source forms, in both execution modes, and require the decision's value or error code and message reported at the operator span, or a declined constant; FullVerifier::verify rejects an IntBinary operator other than + - * / % (XSH-155), so a verified program cannot reach the execution adapter's expect. Not shown: pass-through and the blamed span off the grid and on routes outside the matrix. IMPL-REFINE stays planned."
     },
@@ -18973,7 +18958,7 @@
       "proof_sources": [
         {
           "path": "dev/verify/aeneas/check.sh",
-          "sha256": "d943b31f39c67820a2f1d06ee3316e1fc12db17d9f7a4299c056c7efb9e88697"
+          "sha256": "9633aa15830843d7058a3f2ea82c3358f24141b5b6808f95f43cf84c70a92bf3"
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
@@ -19013,19 +18998,19 @@
         },
         {
           "path": "dev/verify/aeneas/lean/lake-manifest.json",
-          "sha256": "237428ce237cba3b0abd22c6b8963f1e7298a230b5fc1baaf89da39138f6d24b"
+          "sha256": "14693584313460c9a6aaa61f47ba1815f62507fe92829fbbddf74e65eb05700c"
         },
         {
           "path": "dev/verify/aeneas/lean/lakefile.toml",
-          "sha256": "b2925f6e23da0f83133a6ec5ed9ae57251529ab775685c535f362ad0cbd2d123"
+          "sha256": "a9029e255fcf6fd99cb869041b30fea7a9b90676088ddb68a16646fce9288d4e"
         },
         {
           "path": "dev/verify/aeneas/lean/lean-toolchain",
-          "sha256": "ca5f1f601d34c49079e38d7e7041eb0f2a9c227fbc1df0f404820069a052330c"
+          "sha256": "8fb7c58358b1b6d48fcc33c9b1346e0b3e1e0fca517e1e3c0f8d36860b75c205"
         },
         {
           "path": "dev/verify/aeneas/mutant.sh",
-          "sha256": "9abc4b4ee45dd446cc8148c6a27d16c2b10796ea3dbd4d7fdfa64761e545f60a"
+          "sha256": "9473e0c3ca9562bcc5cbd57b4a064dfe0084667b43867acaf84beec1d1c5d7f4"
         },
         {
           "path": "dev/verify/aeneas/mutate.xsh",
@@ -19077,10 +19062,10 @@
         "charon": "0.1.315 (454586e9b770231e66d2062993e632dfc06463e2)",
         "aeneas_release": "nightly-2026.11.09-5a392f4",
         "aeneas_archive_sha256": "54982f0f6bb8ec7080ef9d2a23932aebe6e3c032f32015963bbccc43103f723a",
-        "aeneas_library": "6d7c51a5bcaafd876542afa5804f53b4173abaff",
+        "aeneas_library": "f2df0c27cf7542eeed3607dd199ce212a267b377",
         "aeneas_library_repository": "https://github.com/laputa-systems/aeneas.git",
-        "mathlib": "56a005855ea17e0b0958f73ec801ae140b0a1679",
-        "lean": "4.35.0"
+        "mathlib": "58f6e1abecd1dd1ec62c854c5c1d0aa266502bcf",
+        "lean": "4.37.1"
       },
       "proof": {
         "project": "dev/verify/aeneas/lean",
@@ -19109,8 +19094,8 @@
       "assumptions": [
         "rustc nightly-2026-09-17 (1.100.0-nightly 923c95cdf, host x86_64-unknown-linux-musl, Alpine 3.24 extraction image) lowers the slice to MIR with the same meaning that the production compiler nightly-2026-11-09 gives the same source; the slice compiles src/arith.rs and src/duration.rs verbatim and a build-checked verbatim copy of the BinaryOp declaration",
         "Charon 0.1.315 at 454586e9 translates that MIR to LLBC, and Aeneas nightly-2026.11.09-5a392f4 translates the LLBC to the Lean definitions, without changing their meaning",
-        "the Aeneas Lean library at the laputa-systems fork commit 6d7c51a5 (upstream 5a392f4b80a4 plus a fix of the signed remainder model) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
-        "the Lean 4.35.0 kernel, the bundled leanchecker, and the axioms propext, Quot.sound and Classical.choice",
+        "the Aeneas Lean library at the laputa-systems fork commit that toolchain.aeneas_library names (upstream 5a392f4b80a4 plus a fix of the signed remainder model, models of core's panic functions and the changes that Lean 4.37.1 needs) models the Rust operations the translation calls: I64 checked_add, checked_sub, checked_mul, checked_div and checked_rem, U64 checked_add, checked_sub and checked_mul, unsigned /, Option::ok_or, Result::map_err, the ? operator (Try::branch and FromResidual) and the as casts between i64 and u64; upstream's IScalar.rem answered 0 for MIN % -1, where Rust panics and checked_rem returns None, and the fork makes it fail with integerOverflow as IScalar.div does",
+        "the kernel and the bundled leanchecker of the Lean release that toolchain.lean names, and the axioms propext, Quot.sound and Classical.choice",
         "the extraction erases the IntErrorKind payload of TryFromIntError to the Aeneas library's unit model; checked_duration_binary discards that payload through map_err closures that ignore their argument",
         "the TryFrom<i64> for u64 and TryFrom<u64> for i64 bodies in the translation are core's at the extraction nightly-2026-09-17, not at the production nightly-2026-11-09; the slice witness tests run the production toolchain's bodies on the same cases"
       ],
@@ -19126,13 +19111,13 @@
           "command": [
             "dev/verify/aeneas/check.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH, xsh on PATH or the executable named by XSH, and network access for the Mathlib cache and the pinned Lake packages"
         },
         {
           "command": [
             "dev/verify/aeneas/mutant.sh"
           ],
-          "requires": "Lean 4.35.0 (elan toolchain v4.35.0) on PATH and Docker, after extract.sh and check.sh"
+          "requires": "the Lean that dev/verify/aeneas/lean/lean-toolchain names on PATH and Docker, after extract.sh and check.sh"
         },
         {
           "command": [
@@ -19162,28 +19147,13 @@
         }
       ],
       "resources": {
-        "extraction_check_wall_seconds": 5,
-        "harness_check_wall_seconds": [
-          184,
-          228,
-          288
-        ],
-        "fresh_kernel_check_wall_seconds": [
-          172,
-          204,
-          264,
-          232
-        ],
-        "fresh_kernel_check_user_seconds": [
-          164,
-          194,
-          250,
-          219
-        ],
-        "fresh_kernel_check_peak_rss_mib": 2609,
-        "shared_with": "one dev/verify/aeneas/check.sh run checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports",
-        "source_mutants_wall_seconds": 23,
-        "cold_harness_check_wall_seconds": 902
+        "extraction_check_wall_seconds": 3,
+        "harness_check_wall_seconds": 167,
+        "fresh_kernel_check_wall_seconds": 160,
+        "fresh_kernel_check_user_seconds": 150,
+        "fresh_kernel_check_peak_rss_mib": 2752,
+        "source_mutants_wall_seconds": 64,
+        "shared_with": "one replay checks both implementation proofs; the fresh kernel check replays the whole XshImpl import closure, including the Mathlib and Aeneas modules it imports"
       },
       "boundary": "A Lean-checked refinement of the Aeneas translation of the identified source, including the translated core TryFrom<i64> for u64 and TryFrom<u64> for i64 bodies, conditional on the extraction pipeline and the audited library models; it is not a proof of the shipping binary. It proves the shared decision only. Its adapters are checked by finite Rust conformance, not proved: the route tests in src/runtime/eval/indexed/full/arith_route_tests.rs run the six SPEC 4.3 dimension forms over a grid of eight millisecond values and eight counts in five source forms and both compound assignment forms, in both execution modes, and require the decision's value or error code and message reported at the operator span, or a declined constant. Not shown: pass-through and the blamed span off the grid and on routes outside the matrix. IMPL-REFINE stays planned."
     }

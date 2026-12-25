@@ -2259,6 +2259,17 @@ proc main(checkout: Path, ...argv: List[Str]) [fs, process, env, time, error, io
   assert retained.exists()?
   assert hash.sha256(harness)? == hash.sha256(retained)?
 
+  # Kache's collection obeys its switch: the first step of a run collects, and
+  # no later step removes a harness the run prepared.
+  cargo_calls.write("")
+  cargo.write(cargo.read_text()?.replace(f"    p\"{harness}\".remove()",
+    with: f"    p\"{harness}\".remove() when env.get_or(\"KACHE_CARGO_GC\", \"1\")? != \"0\""), mode: 0o755)
+  test.expect(ctx, invocation, status: 0, args: [root, @scope, "--case", "test-route-witness-inherited-env"], env: environment)?
+  assert (cargo_calls.read_lines()? |> where .starts_with("test ")).len() == 2
+  test.expect(ctx, invocation, status: 0, args: [root, "--case", "test-ambient-fs-policy"], env: environment)?
+  assert ! harness.exists()?
+  harness.write(first_program, mode: 0o755)
+
   cargo.write(usual_cargo, mode: 0o755)
   let second = test.temp_dir(ctx, name: "gate-second-checkout")?
   for name in ["Cargo.toml", "rust-toolchain.toml", "xsht-config.ini"] { fp"{second}/{name}".write("") }

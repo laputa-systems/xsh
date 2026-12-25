@@ -396,6 +396,36 @@ print ${repeated(failed)?} ${ranged(failed)?} ${narrowed(failed)?} ${zipped(fail
 """, "false false false true true true true\ntrue true true true true true true\n")
 }
 
+test a_generic_try_counts_the_errors_of_a_comprehension_in_the_order_it_runs { |ctx|
+  check_replay(ctx, r"""
+error Narrow = Small(n: Int)
+error Other = Low(n: Int)
+pure nar(n: Int) -> Result[Int, Narrow] { if n > 5 { Err(Narrow.Small(n)) } else { Ok(n) } }
+pure oth(n: Int) -> Result[Int, Other] { if n > 5 { Err(Other.Low(n)) } else { Ok(n) } }
+stream few() [error] -> Stream[Int] { yield 1 }
+proc ranged(x) { let r = try { let _ = x?; [nar(n)? for n in range(2)].len() }; r is Err(_) }
+proc streamed(x) { let r = try { let _ = x?; [nar(n)? for n in few()].len() }; r is Err(_) }
+proc filtered(x) { let r = try { let _ = x?; [nar(n)? for n in [1] if oth(n)? == 1].len() }; r is Err(_) }
+proc nested(x) { let r = try { let _ = x?; [[nar(n)? for n in [oth(m)?]] for m in few()].len() }; r is Err(_) }
+proc source(x) { let r = try { let _ = x?; [nar(n)? for n in [oth(m)? for m in few()]].len() }; r is Err(_) }
+proc propagated(x) { let r = try { [x? for n in [oth(1)?]].len() }; r is Err(_) }
+proc mapped(x) { let r = try { let _ = x?; {[f"{nar(n)?}"]: oth(n)? for n in few()}.len() }; r is Err(_) }
+proc keyed(x) { let r = try { {[x?]: nar(n)? for n in [oth(1)?]}.len() }; r is Err(_) }
+proc asserted(x) {
+  let r = try {
+    let _ = x?
+    assert nar(1)? == 1, f"{oth(1)?}"
+    1
+  }
+  r is Err(_)
+}
+let good: Result[Int] = Ok(1)
+let failed: Result[Int] = Err(error.failure("refused"))
+print ${ranged(good)?} ${streamed(good)?} ${filtered(good)?} ${nested(good)?} ${source(good)?} ${propagated(good)?} ${mapped(good)?} ${keyed(good)?} ${asserted(good)?}
+print ${ranged(failed)?} ${streamed(failed)?} ${filtered(failed)?} ${nested(failed)?} ${source(failed)?} ${propagated(failed)?} ${mapped(failed)?} ${keyed(failed)?} ${asserted(failed)?}
+""", "false false false false false false false false false\ntrue true true true true true true true true\n")
+}
+
 test a_generic_body_binds_a_stream_of_unsigned_items { |ctx|
   check_replay(ctx, r"""
 type Row = {size: UInt}

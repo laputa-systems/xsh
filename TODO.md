@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 694
+Next: 715
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -11,15 +11,15 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-623 · P1 · The formal project is still on Lean 4.35
+### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
 
 - **Area:** Formal, build
-- **Where:** branch `dot/xsh-lean-4-37-1` (closed #855); [aeneas #8](https://github.com/laputa-systems/aeneas/pull/8); `formal/`, `dev/verify/aeneas/lean/`, `experiments/millipede-arith/`
-- **Problem:** The owner asked for Lean 4.37 on 2026-12-18, for faster proofs and CI. The branch locks Lean 4.37.1 with Buildlib and its installer works on both architectures. Three things are missing. aeneas #8 builds but fails its Lean check on a generated file that differs, and its check that the Charon pin only moves forward. Two checked-in receipts (`impl.arith.checked_int_binary`, `impl.duration.checked_duration_binary`) are bound to 4.35.0. Some proofs need changes for the new Lean API, and lint follows the pinned Buildlib module and reports 142 warnings. No speed gain has been measured.
-- **Recommendation:** Qualify and merge the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then move the branch work onto master and run the full Formal gate. Keep every theorem statement, the axiom policy and all required checks.
-- **Acceptance:** `formal/lean-toolchain` names 4.37.1 from the Buildlib lock, the full Formal gate passes on x86-64 and arm64, and the commit gives cold and warm proof build times against 4.35.0 on the same machine.
-- **Fix with:** upgrade-the-world
-- **Effort:** M
+- **Where:** `formal/`, `formal/scripts/check-fresh.xsh`
+- **Problem:** `formal/` and `dev/verify/aeneas/` are on Lean 4.37.1 (#1630). The owner asked for the move for faster proofs and CI, and no comparison on one machine exists: an attempt at a 4 GiB limit with four Lean threads was killed for memory in the 4.35.0 cold build. `formal/scripts/check-fresh.xsh` has not run on 4.37.1.
+- **Recommendation:** Build a checkout of `ba7e3f2ce` (4.35.0) and one of the current tree alternately, at least five pairs, with the same thread count and at least 6 GiB. Compare CPU time per pair for a cold build, a build with nothing to do, and `audit-axioms.sh`. Run `check-fresh.xsh` once.
+- **Acceptance:** A commit gives cold and warm proof build times for both versions on the same machine, losses included, and `check-fresh.xsh` passes on 4.37.1.
+- **Fix with:** make-it-fast
+- **Effort:** S
 
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
@@ -38,16 +38,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Start with a body that only calls leaves, the `ident_part` shape. Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
-
-### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
-
-- **Area:** Checker, IR verifier
-- **Where:** the parameter and value checks in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` ("ground producer parameter disagrees with its signature", "ground producer value disagrees with its checked contract")
-- **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
-- **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
-- **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-688 · P2 · cli.commands rejects separated short option value like -n 4 while -n4 works
 
@@ -69,7 +59,36 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-693 · P2 · Expose the resolved module graph to tooling as typed JSON
+### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
+
+- **Area:** Lowering, IR verifier
+- **Where:** "implicit discard has no executable value contract" in `full_ir_verification`
+- **Problem:** `proc may(x: Int) -> Result[Unit, E] { fail .Bad("no") when x < 0 }` and then, in a function that returns `Result[Unit, E]`, the statement `may(x) ?? { |lost| return Err(lost) }` passes `xsht check` and is refused at load. It runs as `let _ = may(x) ?? { … }`. Seen on `93f6b993` and `5ea434df` (big-pile-of-xsh FB-64).
+- **Recommendation:** Give the dropped value the contract the `let _` form has.
+- **Acceptance:** The program runs, with a regression test.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-697 · P2 · Compressed bytes cannot be decompressed in memory with a limit
+
+- **Area:** Standard library · compression
+- **Where:** `archive.decompress_bytes`, `compression.transform`
+- **Problem:** `decompress_bytes` reads only a file and has no zlib or raw DEFLATE. `compression.transform` goes from file to file without an output limit: 291,170 bytes of gzip became 300,000,000. gRPC messages and Automerge documents with compression stay out of big-pile-of-xsh for this reason (FB-63; reproducer in `projects/xgrpc/FEEDBACK.md` F-19).
+- **Recommendation:** Compress and decompress from `Bytes` to `Bytes` for gzip, zlib and raw DEFLATE, with a required `max_bytes` when decompressing.
+- **Acceptance:** Round trips match zlib, and output over the limit is a typed error that allocates no more than the limit.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-711 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
+
+- **Area:** Checker, IR verifier
+- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
+- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-712 · P2 · Expose the resolved module graph to tooling as typed JSON
 
 - **Area:** Tooling, module loading
 - **Where:** `src/loader.rs` (`UserModuleResolution`, `resolve_user_module`, `CompactModuleGraph`), `crates/xsht/src/cli/` (`check`, `ast`), Buildlib `scripts/package_xsh.xsh`
@@ -79,13 +98,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
+### XSH-713 · P2 · A confined command without network can still open UDP and other sockets
 
-- **Area:** Build tooling
-- **Where:** product observation in dev/gates.xsh (`ExecutionError.ProductUnavailable`); kache cargo-gc collection, which runs after each gate cargo step (`Collected N stale units ... in target/aarch64-apple-darwin/debug`)
-- **Problem:** On macOS arm64 (2026-12-05, branch feat/callback-completion at d392ddcd8, worktree target dir), `cargo dev gate <changed paths> --status` after a full selected run reports cases that passed in that run as `stale (product unavailable: target/aarch64-apple-darwin/debug/build/<crate>/<hash>/out/<binary>: ExecutionError.ProductUnavailable)`, for example test-core-unit, test-ambient-fs-policy and test-ssh-unit, while their neighbours stay current. The gate's cargo steps print kache collections; one removed 427 units (870 MiB). A large change scope therefore cannot finish green in one run; the lane reran the stale cases separately. Landed: PR #555 retains a checkout-scoped hard link to each passed Cargo harness so status can verify its digest and mode after collection. Qualified on macOS arm64 with Kache collection on (2026-12-24, `kache/shims` first on `PATH`; without the shim no collection runs). After more than eight later generations Kache removed both original executables (`Collected 198 stale units, 872.7MiB`). `test-ambient-fs-policy` stayed current. `test-core-unit` stayed current through every collection that left its executable, but became `stale (product changed: ...)`: a later case that uses the same `xsh` library harness (between `test-registry` and `test-signatures`) relinked it at the original path, and the new file is 233,556,224 bytes where the executed one is 233,532,720, with the same sources. So cases that share a harness can still go stale in one large run. Decided 2026-12-24: `evidence_state` keeps refusing a harness that was relinked at the original path. Accepting it on the source digest alone would hide a change that the digest does not cover, such as a toolchain or a flag. Cause, found 2026-12-25: One source gives two harnesses, because rustc splits a crate into other codegen units when it compiles incrementally. Cargo asks for incremental compilation of workspace crates in the gate's debug builds. Kache removes that request on a normal compile and keeps it, in `incremental.kache-auto`, while a crate is being edited (`src/incremental_policy.rs` in Kache), so a harness first built after an edit and linked again later can change without a source change. Shown with a 30-module test crate on Linux and the pinned compiler: two builds of each kind are identical, and the incremental harness is 3,217,240 bytes against 3,208,544. That the relink of 2026-12-24 crossed from one kind to the other is inferred; Kache's build events on macOS would show it.
-- **Recommendation:** Compile the harnesses in one mode: set `CARGO_INCREMENTAL=0` where `dev/gate_case.xsh` prepares one, as hosted CI already does. That needs no change to the rule, but a local gate then compiles the whole `xsh` crate after every edit and may no longer share artifacts with a plain `cargo test`, so measure that cost first. To reproduce on macOS, edit a source file, pass `test-core-unit`, run cases that build more than eight new harnesses until its executable is gone, run `test-signatures`, then ask for `--status`.
-- **Fix with:** root-cause
+- **Area:** Runtime, confinement
+- **Where:** `linux.run_confined`
+- **Problem:** The Landlock rules refuse TCP, but UDP, raw and netlink sockets stay open. A confined build action can still send data out or ask a DNS server. Buildlib's confined actions and Laputa's kernel build are the consumers. It is step 2 of [Stuff's order of work](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#system-operations-in-xsh-order-of-work).
+- **Recommendation:** Add one policy that refuses every socket except Unix ones. It must hold for the whole descendant tree and be refused on a kernel that can't enforce it. This doesn't make it a boundary for an agent.
+- **Acceptance:** A UDP, a raw and a netlink attempt each fail in a test, a Unix socket pair still works, and Laputa's kernel build passes under the policy.
+- **Fix with:** none
 - **Effort:** M
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
@@ -116,42 +136,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
-
-- **Area:** xshi · tests
-- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
-- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
-- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
-- **Fix with:** root-cause
-- **Effort:** M
-
-### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
-
-- **Area:** IR verifier, checker
-- **Where:** `captured_loop_source_errors` and the "capture contributions disagree with its actual body" check in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `check_comp_qualifiers_arena` in `src/sema/check`
-- **Problem:** In a `try` of a generic function, `[nar(n)? for n in range(2)]` or `[nar(n)? for n in bad()]`, where `nar` has another typed error than the source, passes `xsht check` and is refused at load. A map comprehension does the same. The checker records the source's error first; the IR holds the element before the qualifiers, so the verifier derives the errors in the other order. Older than #1613.
-- **Recommendation:** Order a comprehension's errors by evaluation, qualifiers before the element, in the verifier. Do not compare the lists as sets: the forged-order tests `wrapper_capture_*_order` need the order.
-- **Acceptance:** List and map comprehensions with two different errors run, and the forged-order tests still pass.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
+### XSH-686 · P3 · A list that holds an item of an empty list is refused at load
 
 - **Area:** Checker, IR verifier
-- **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. A loop over the same list has the same cause and a worse message: `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` reports `ground producer writer has no authenticated transfer contract` at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
-- **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
+- **Where:** "ground producer writer has no authenticated transfer contract" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `enter_untyped_items` in `src/sema/check/local_inference.rs`
+- **Problem:** `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` passes `xsht check` and is refused at load, with a message at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. The check now reports an operation on such an item, but not one that is only stored in a list. Nobody writes this on purpose, but the check should give the answer.
+- **Recommendation:** Report the empty list without an item type in the check, as for an operation on its item.
 - **Fix with:** none
-- **Effort:** S
-
-### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
-
-- **Area:** Checker, diagnostics
-- **Where:** `untyped_empty_lists` and "callable generalization failed" in `src/sema/check/decl.rs`
-- **Problem:** In a generic body, `map.empty().len()`, `for k in map.empty()` or a returned `map.empty()` reports `callable generalization failed: Build(UnresolvedType)` over the whole body. The message names an internal state and not the expression that needs a type.
-- **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
-- **Acceptance:** Each form reports the position of the constructor and says to declare its type.
-- **Fix with:** error-model
 - **Effort:** S
 
 ### XSH-690 · P3 · An optional value is refused where an optional union holds its type
@@ -174,6 +165,34 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-693 · P3 · A bounded literal in a generic body or call is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** "generic body expression disagrees with its checked type" and "generic call argument does not match its checked parameter slot" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** With `type Port = Int range 1..=65535`, `var w: Port = 5` in a body with an inferred parameter, and `f(3, 1)` for `proc f(v: Port, g)`, pass `xsht check` and are refused at load. Both run when every parameter has a type.
+- **Recommendation:** Accept an integer literal inside the bounds where the verifier compares the literal with its slot.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-694 · P3 · A few checked forms in generic code have no proof at load
+
+- **Area:** IR verifier, lowering
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/` and `src/runtime/eval/lower.rs`
+- **Problem:** Each of these passes `xsht check` and is refused at load. (1) `let v: Any = [1]` and then `same(v)`, with `pure same(v) { v }`: "local initializer disagrees with its declaration annotation". (2) `pure f(k) { {[k]: 1} }`: "generic expression could not be lowered"; the map comprehension runs. (3) A `tempdir d { … }` in a `try` that also propagates an error of an inferred parameter (`let _ = x?`): "capture contributions disagree with its actual body". (4) `try { for n in [thru(w)?] { … } }` with an inferred `thru` that returns `Ok(x)` or a declared error: "generic call result has no checked instantiation fact"; it runs when the item is bound first.
+- **Recommendation:** Fix each on its own; they share no cause.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-714 · P3 · Export a program's `cli main` signature as data
+
+- **Area:** Tooling, CLI
+- **Where:** `cli main` and its generated help
+- **Problem:** The checker knows a program's parameters, their types, defaults and descriptions, but a caller can only get them as help text. An agent has to read prose to call the program.
+- **Recommendation:** Print the same signature as JSON from one owner, beside the help text, without running the program. Keep the result type and errors out until a consumer needs them.
+- **Acceptance:** The export of a program with positional, optional, repeated and Boolean parameters is enough to build a valid call, and help and export can't disagree.
+- **Fix with:** none
+- **Effort:** S
+
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
@@ -192,21 +211,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
-
-- **Area:** Tests
-- **Where:** `group-leak` in `xsh-test-helper` and the pipeline cancellation tests that start it
-- **Problem:** The helpers ignore TERM on purpose and wait without a limit. When the test run itself was killed on 2026-12-25, four of them stayed for 90 minutes and held an 8 GB build reservation on the shared host.
-- **Recommendation:** Let the helper exit when its test process is gone, or after a few minutes.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### XSH-683 · P4 · `cargo dev check` stops at Clippy
 
 - **Area:** Developer tools · CI
-- **Where:** the `check-clippy` step in `dev/build.xsh`; `.github/workflows`
-- **Problem:** With the current toolchain, Clippy reports about 55 findings on master, so `cargo dev check` fails before it reaches the steps after it. No hosted job runs Clippy, so nothing shows this. None of the findings is a defect: most are nested `if`s, needless borrows and items after a test module.
-- **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
+- **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
+- **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
+- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules. The owner decides whether the hosted Lint job then runs the same Clippy command: its image has no Clippy component by its Dockerfiles, so `rustup` would fetch it in each run unless the image gains it.
 - **Fix with:** none
 - **Effort:** S
 
@@ -220,3 +230,20 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-695 · P4 · Items partly typed by an empty list are refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** `enter_untyped_items` in `src/sema/check/local_inference.rs`
+- **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
+- **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-710 · P4 · The Millipede arithmetic experiment is still on Lean 4.35.0
+
+- **Area:** Formal, experiments
+- **Where:** `experiments/millipede-arith/`; the `lean-toolchain` of [laputa-systems/millipede](https://github.com/laputa-systems/millipede)
+- **Problem:** `formal/` is on Lean 4.37.1. The experiment imports `Xsh.Core.Arith` from it but builds with 4.35.0, because the Millipede revision it requires, and Millipede's main branch, are on 4.35.0. A change to `formal/` that needs a newer Lean breaks it, and no CI job builds it.
+- **Recommendation:** Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.
+- **Fix with:** upgrade-the-world
+- **Effort:** S

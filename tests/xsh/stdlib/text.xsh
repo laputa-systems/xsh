@@ -367,3 +367,22 @@ test test_text_line_pipeline_matches_crlf_unicode_and_optional_captures { |ctx|
   assert names.join("\n") == "{\"cap_a\",1},\n{\"cap_net_admin\",0007},\n{\"cap_q_x\",8},\n{\"cap_z\",9},"
   assert extras == ["CAP_A||1", "CAP_Q|_X|8", "CAP_Z||9"]
 }
+
+test test_split_cuts_at_each_leftmost_separator {
+  assert "".split(",") == [""]
+  assert ",".split(",") == ["", ""]
+  assert "a,,b,".split(",") == ["a", "", "b", ""]
+  assert "aaaaa".split("aa") == ["", "", "a"]
+  assert "abab-ab".split("ab") == ["", "", "-", ""]
+  assert "αβγβ".split("β") == ["α", "γ", ""]
+  assert "éè".split("è") == ["é", ""]
+  assert "a, b, c".split(", ", maxsplit: 1) == ["a", "b, c"]
+  assert "a, b, c".split(", ", maxsplit: 0) == ["a, b, c"]
+  assert "a, b, c".split(", ", maxsplit: 9) == ["a", "b", "c"]
+  assert "a, b, c".split(", ", maxsplit: -1) == ["a", "b", "c"]
+  assert "a::b::::c".fields("::") == ["a", "b", "c"]
+  assert "::".fields("::") == []
+  let text = "alpha beta ".repeat(4000)? + "beta"
+  assert text.split("beta").len() == 4002
+  assert text.split("beta").join("beta") == text
+}

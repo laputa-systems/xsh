@@ -539,7 +539,7 @@ jobs:
       - name: Hash the formal inputs
         id: inputs
         env:
-          KEY: formal-pass-${{ runner.arch }}-${{ hashFiles('formal/**', 'src/syntax/effects/table.rs', 'tests/xsh/spec/**', '.github/workflows/ci.yml', '.github/tools.lock.json') }}
+          KEY: formal-pass-${{ runner.arch }}-${{ hashFiles('formal/**', 'src/syntax/effects/table.rs', 'tests/xsh/spec/**', '.github/workflows/ci.yml', '.github/tools.lock.json', 'dev/lean_toolchain.xsh', 'dev/bootstrap/xsh-run', 'dev/bootstrap/xsh-runtime.lock') }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
 
       - name: Look for a pass of these formal inputs
@@ -557,24 +557,12 @@ jobs:
           tools: rg jaq
           lock: .github/tools.lock.json
 
-      # The release is pinned by checksum; bump it together with formal/lean-toolchain.
       - name: Install the pinned Lean toolchain
         if: steps.pass.outputs.cache-hit != 'true'
-        env:
-          LEAN_VERSION: 4.35.0
-          LEAN_SHA256: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
         run: |
-          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION" ||
-            { echo "::error::formal/lean-toolchain changed: update LEAN_VERSION and LEAN_SHA256 in this job"; exit 1; }
-          command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd >/dev/null; }
-          name="lean-$LEAN_VERSION-linux_aarch64"
-          archive="$RUNNER_TEMP/$name.tar.zst"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$name.tar.zst"
-          echo "$LEAN_SHA256  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
-          rm "$archive"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/$name/bin/lean" --version
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/lean_toolchain.xsh -- \
+            aarch64-unknown-linux-gnu "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >>"$GITHUB_PATH"
 
       # Lake rebuilds a module only when its traced inputs change, so a restored
       # build from an earlier formal/ tree costs only the changed modules.
@@ -586,8 +574,8 @@ jobs:
           path: |
             .work/formal-build
             .work/lake-cache
-          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
-          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-
 
       # Builds every module under formal/ (a superset of `lake build`), then rejects project
       # axioms, sorry, native_decide and closed coverage roots that are not project theorems.
@@ -630,7 +618,7 @@ jobs:
           path: |
             .work/formal-build
             .work/lake-cache
-          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
 
       # The checker's native tests (formal/tests/scripts) run in the Formal gate of the native suite.
       - name: Check the formal coverage inventory
@@ -679,7 +667,7 @@ jobs:
       - name: Hash the corpora and the Lean definitions
         id: inputs
         env:
-          KEY: lean-corpora-pass-${{ runner.arch }}-${{ hashFiles('.work/lexer-corpus.jsonl', '.work/grammar-corpus.jsonl', 'formal/**', '.github/workflows/ci.yml') }}
+          KEY: lean-corpora-pass-${{ runner.arch }}-${{ hashFiles('.work/lexer-corpus.jsonl', '.work/grammar-corpus.jsonl', 'formal/**', '.github/workflows/ci.yml', 'dev/lean_toolchain.xsh', 'dev/bootstrap/xsh-run', 'dev/bootstrap/xsh-runtime.lock') }}
         run: echo "key=$KEY" >>"$GITHUB_OUTPUT"
 
       - name: Look for a pass of these corpora
@@ -690,24 +678,12 @@ jobs:
           key: ${{ steps.inputs.outputs.key }}
           lookup-only: true
 
-      # Same pinned release as the formal job; bump both with formal/lean-toolchain.
       - name: Install the pinned Lean toolchain
         if: steps.pass.outputs.cache-hit != 'true'
-        env:
-          LEAN_VERSION: 4.35.0
-          LEAN_SHA256: c8f0f8a3920e839718b1343e6781fd80a3e9b1024fbcd7078eb30f54e806b028
         run: |
-          test "$(cat formal/lean-toolchain)" = "leanprover/lean4:v$LEAN_VERSION" ||
-            { echo "::error::formal/lean-toolchain changed: update LEAN_VERSION and LEAN_SHA256 in this job"; exit 1; }
-          command -v zstd >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y --no-install-recommends zstd >/dev/null; }
-          name="lean-$LEAN_VERSION-linux_aarch64"
-          archive="$RUNNER_TEMP/$name.tar.zst"
-          curl -sSfL --retry 3 -o "$archive" "https://github.com/leanprover/lean4/releases/download/v$LEAN_VERSION/$name.tar.zst"
-          echo "$LEAN_SHA256  $archive" | sha256sum -c -
-          tar --zstd -xf "$archive" -C "$RUNNER_TEMP"
-          rm "$archive"
-          echo "$RUNNER_TEMP/$name/bin" >> "$GITHUB_PATH"
-          "$RUNNER_TEMP/$name/bin/lean" --version
+          dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/lean_toolchain.xsh -- \
+            aarch64-unknown-linux-gnu "$RUNNER_TEMP/lean"
+          echo "$RUNNER_TEMP/lean/bin" >>"$GITHUB_PATH"
 
       - name: Restore the Lean build
         if: steps.pass.outputs.cache-hit != 'true'
@@ -716,8 +692,8 @@ jobs:
           path: |
             .work/formal-build
             .work/lake-cache
-          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
-          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lakefile.toml') }}-
+          key: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-${{ hashFiles('formal/**/*.lean') }}
+          restore-keys: lean-build-${{ runner.arch }}-${{ hashFiles('formal/lean-toolchain', 'formal/lean-sources.lock.json', 'formal/lakefile.toml') }}-
 
       - name: Build the Lean lexer and grammar corpus checkers
         if: steps.pass.outputs.cache-hit != 'true'
