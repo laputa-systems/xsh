@@ -11,15 +11,15 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-623 · P1 · The formal project is still on Lean 4.35
+### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
 
 - **Area:** Formal, build
-- **Where:** branch `dot/xsh-lean-4-37-1` (closed #855); [aeneas #8](https://github.com/laputa-systems/aeneas/pull/8); `formal/`, `dev/verify/aeneas/lean/`, `experiments/millipede-arith/`
-- **Problem:** The owner asked for Lean 4.37 on 2026-12-18, for faster proofs and CI. The branch locks Lean 4.37.1 with Buildlib and its installer works on both architectures. Three things are missing. aeneas #8 builds but fails its Lean check on a generated file that differs, and its check that the Charon pin only moves forward. Two checked-in receipts (`impl.arith.checked_int_binary`, `impl.duration.checked_duration_binary`) are bound to 4.35.0. Some proofs need changes for the new Lean API, and lint follows the pinned Buildlib module and reports 142 warnings. No speed gain has been measured.
-- **Recommendation:** Qualify and merge the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then move the branch work onto master and run the full Formal gate. Keep every theorem statement, the axiom policy and all required checks.
-- **Acceptance:** `formal/lean-toolchain` names 4.37.1 from the Buildlib lock, the full Formal gate passes on x86-64 and arm64, and the commit gives cold and warm proof build times against 4.35.0 on the same machine.
-- **Fix with:** upgrade-the-world
-- **Effort:** M
+- **Where:** `formal/`, `formal/scripts/check-fresh.xsh`
+- **Problem:** `formal/` and `dev/verify/aeneas/` are on Lean 4.37.1 (#1630). The owner asked for the move for faster proofs and CI, and no comparison on one machine exists: an attempt at a 4 GiB limit with four Lean threads was killed for memory in the 4.35.0 cold build. `formal/scripts/check-fresh.xsh` has not run on 4.37.1.
+- **Recommendation:** Build a checkout of `ba7e3f2ce` (4.35.0) and one of the current tree alternately, at least five pairs, with the same thread count and at least 6 GiB. Compare CPU time per pair for a cold build, a build with nothing to do, and `audit-axioms.sh`. Run `check-fresh.xsh` once.
+- **Acceptance:** A commit gives cold and warm proof build times for both versions on the same machine, losses included, and `check-fresh.xsh` passes on 4.37.1.
+- **Fix with:** make-it-fast
+- **Effort:** S
 
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
@@ -122,6 +122,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
 - **Acceptance:** Each form reports the position of the constructor and says to declare its type.
 - **Fix with:** error-model
+- **Effort:** S
+
+### XSH-710 · P4 · The Millipede arithmetic experiment is still on Lean 4.35.0
+
+- **Area:** Formal, experiments
+- **Where:** `experiments/millipede-arith/`; the `lean-toolchain` of [laputa-systems/millipede](https://github.com/laputa-systems/millipede)
+- **Problem:** `formal/` is on Lean 4.37.1. The experiment imports `Xsh.Core.Arith` from it but builds with 4.35.0, because the Millipede revision it requires, and Millipede's main branch, are on 4.35.0. A change to `formal/` that needs a newer Lean breaks it, and no CI job builds it.
+- **Recommendation:** Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.
+- **Fix with:** upgrade-the-world
 - **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
