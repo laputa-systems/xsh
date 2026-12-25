@@ -801,6 +801,45 @@ if count == 0 or listener_count == 0 or pid_listener_count == 0 {{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn a_test_helper_that_no_test_signals_ends_by_itself() {
+    for mode in ["group-leak", "fork-new-session-leak", "ready-sleep", "trap-and-wait"] {
+        let root = tempfile::tempdir().expect("private helper fixture");
+        let ready = root.path().join("ready");
+        let mut helper = ScriptChild(
+            Command::new(test_helper())
+                .arg(mode)
+                .args([&ready, &root.path().join("second")])
+                .arg("USR1")
+                .env("XSH_TEST_HELPER_SIGNAL_WAIT_MS", "100")
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start the helper"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = helper.child().try_wait().expect("poll the helper") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{mode} waits forever");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(2), "{mode}");
+        if mode == "fork-new-session-leak" {
+            let pid = loop {
+                match std::fs::read_to_string(&ready) {
+                    Ok(pid) => break pid.trim().parse::<libc::pid_t>().expect("the leaked child's pid"),
+                    Err(_) => assert!(Instant::now() < deadline, "the leaked child did not start"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _group = ProcessGroupGuard(Some(pid));
+            assert!(wait_for_process_group_exit(pid, Duration::from_secs(10)), "the leaked child waits forever");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn sigterm_cancels_scoped_run_and_process_tree_without_losing_cwd_trace() {
     let root = temp_path("cancel-run-root");
     std::fs::create_dir_all(&root).unwrap();

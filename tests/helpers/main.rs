@@ -34,6 +34,12 @@ use std::time::Duration;
 
 static TRAPPED: AtomicBool = AtomicBool::new(false);
 
+/// How long a mode waits for the signal its test sends. A killed test run
+/// sends none, and a helper that waited forever would outlive it.
+const SIGNAL_WAIT: Duration = Duration::from_secs(120);
+/// Replaces `SIGNAL_WAIT`, in milliseconds.
+const SIGNAL_WAIT_VARIABLE: &str = "XSH_TEST_HELPER_SIGNAL_WAIT_MS";
+
 fn main() {
     let mut args = std::env::args_os().skip(1);
     let Some(mode) = args.next().and_then(|arg| arg.into_string().ok()) else {
@@ -133,16 +139,12 @@ fn fork_new_session_leak(mut args: impl Iterator<Item = OsString>) -> Result<(),
         write_file(&ready, format!("{pid}\n").as_bytes()).unwrap_or_else(|error| fatal(&error));
         std::thread::sleep(Duration::from_millis(700));
         write_file(&leak, b"leaked").unwrap_or_else(|error| fatal(&error));
-        loop {
-            std::thread::sleep(Duration::from_secs(1));
-        }
+        fatal(&wait_for_signal().unwrap_or_else(|error| error));
     }
 
     ignore_signal(libc::SIGTERM)?;
     ignore_signal(libc::SIGINT)?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    Err(wait_for_signal()?)
 }
 
 fn group_leak(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -163,17 +165,30 @@ fn group_leak(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     write_file(&ready, b"ready")?;
     ignore_signal(libc::SIGTERM)?;
     ignore_signal(libc::SIGINT)?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
-    }
+    Err(wait_for_signal()?)
 }
 
 fn ready_sleep(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
     let marker = required_path(&mut args, "marker")?;
     write_file(&marker, b"ready")?;
-    loop {
-        std::thread::sleep(Duration::from_secs(1));
+    Err(wait_for_signal()?)
+}
+
+fn signal_wait() -> Result<Duration, String> {
+    match std::env::var(SIGNAL_WAIT_VARIABLE) {
+        Ok(value) => value
+            .parse()
+            .map(Duration::from_millis)
+            .map_err(|error| format!("invalid {SIGNAL_WAIT_VARIABLE}: {error}")),
+        Err(_) => Ok(SIGNAL_WAIT),
     }
+}
+
+/// Waits for a signal to end this process and returns the failure to report
+/// when none did.
+fn wait_for_signal() -> Result<String, String> {
+    std::thread::sleep(signal_wait()?);
+    Ok("no signal ended the helper".to_owned())
 }
 
 fn foreground_ready(mut args: impl Iterator<Item = OsString>) -> Result<(), String> {
@@ -279,11 +294,15 @@ fn trap_and_wait(mut args: impl Iterator<Item = OsString>) -> Result<(), String>
     let caught = required_path(&mut args, "caught")?;
     let signal = required_signal(&mut args)?;
     install_trap(signal)?;
+    let deadline = std::time::Instant::now() + signal_wait()?;
     write_file(&ready, b"ready")?;
     loop {
         if TRAPPED.load(Ordering::SeqCst) {
             write_file(&caught, b"caught")?;
             return Ok(());
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("the trapped signal did not arrive".to_owned());
         }
         std::thread::sleep(Duration::from_millis(10));
     }

@@ -133,15 +133,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
-
-- **Area:** Tests
-- **Where:** `group-leak` in `xsh-test-helper` and the pipeline cancellation tests that start it
-- **Problem:** The helpers ignore TERM on purpose and wait without a limit. When the test run itself was killed on 2026-12-25, four of them stayed for 90 minutes and held an 8 GB build reservation on the shared host.
-- **Recommendation:** Let the helper exit when its test process is gone, or after a few minutes.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
 ### XSH-683 · P4 · `cargo dev check` stops at Clippy
 
 - **Area:** Developer tools · CI
