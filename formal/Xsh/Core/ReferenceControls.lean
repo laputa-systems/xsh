@@ -47,7 +47,7 @@ private def processError (state : Option (ProcessStatus Nat)) (cause : Option Te
 private def direct : List TestValue := [
   .stream ⟨0⟩, .filesystemEntry ⟨0⟩, .module ⟨0⟩ [], .callable ⟨0⟩ .pure,
   .command ⟨0⟩, .processHandle ⟨0⟩, .networkJob ⟨0⟩, .filesystemRoot ⟨0⟩,
-  .filesystemLock ⟨0⟩, .sshSession ⟨0⟩
+  .filesystemLock ⟨0⟩, .filesystemFile ⟨0⟩, .sshSession ⟨0⟩
 ]
 
 private def nested : List TestValue := [
@@ -59,9 +59,9 @@ private def nested : List TestValue := [
 ]
 
 theorem reference_controls :
-    (direct.map (Store.check (world zero) zeroDecisions (.primitive .any)) = List.replicate 10 true) ∧
+    (direct.map (Store.check (world zero) zeroDecisions (.primitive .any)) = List.replicate 11 true) ∧
     (direct.map (Store.check (world processOnly) processDecisions (.primitive .any)) =
-      [false, false, false, false, false, true, false, false, false, false]) ∧
+      [false, false, false, false, false, true, false, false, false, false, false]) ∧
     (nested.map (Store.check (world zero) zeroDecisions (.primitive .any)) = List.replicate 14 false) ∧
     (Store.check (world zero) zeroDecisions (.primitive .any)
       (processError (some (status 0)) (some (error [("x", .processHandle ⟨0⟩)] none))) = true) := by
