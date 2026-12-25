@@ -700,15 +700,18 @@ pub(crate) fn rooted_write(
     data: &[u8],
     span: Span,
 ) -> Result<(), RuntimeError> {
-    let mut file = rooted_open_file(
+    use std::os::unix::fs::FileExt;
+    let file = rooted_open_file(
         root,
         path,
         RootedOpenMode::WriteTruncate,
         "fs-root-write",
         span,
     )?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))
+    refuse_truncation_below_map(&file, data.len() as u64, "fs-root-write", span)?;
+    file.write_all_at(data, 0)
+        .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))?;
+    truncate_checked(&file, data.len() as u64, "fs-root-write", span)
 }
 
 /// Names the path an I/O failure happened at; `std::io::Error` messages do not.
@@ -736,14 +739,16 @@ pub(crate) fn create_path(path: PathBuf, data: &[u8], span: Span) -> Result<(), 
 }
 
 fn write_path_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
-    let mut file = std::fs::OpenOptions::new()
+    use std::os::unix::fs::FileExt;
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))
+    refuse_truncation_below_map(&file, data.len() as u64, "fs-write", span)?;
+    file.write_all_at(data, 0)
+        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
+    truncate_checked(&file, data.len() as u64, "fs-write", span)
 }
 
 /// Writes `data` to a file whose permission bits are exactly `mode` before
@@ -771,7 +776,7 @@ fn write_path_with_mode_unnamed(
     // never wider than asked. The open does not truncate: an existing file
     // keeps its contents until its bits are set, so a failure to set them
     // changes nothing.
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .mode(mode)
@@ -783,10 +788,12 @@ fn write_path_with_mode_unnamed(
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|error| RuntimeError::host("fs-chmod", &error).with_span(span))?;
     refuse_truncation_below_map(&file, data.len() as u64, "fs-write", span)?;
-    file.set_len(0)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
+    {
+        use std::os::unix::fs::FileExt;
+        file.write_all_at(data, 0)
+            .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
+    }
+    truncate_checked(&file, data.len() as u64, "fs-write", span)?;
     // Truncating or writing a file as an unprivileged process clears its
     // set-user-ID and set-group-ID bits, so a mode that has either is set a
     // second time once the data is in. The first set stays: it is what keeps
@@ -1427,7 +1434,7 @@ fn rooted_open_file(
             options.read(true).non_blocking(true);
         }
         RootedOpenMode::WriteTruncate => {
-            options.write(true).create(true).truncate(true);
+            options.write(true).create(true);
         }
     }
     root.open_with(path, &options)
@@ -2253,10 +2260,10 @@ fn copy_file_unnamed(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
+    truncate_checked(&output, 0, "fs-copy", span)?;
     std::io::copy(&mut input, &mut output)
         .map(|_| ())
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))
@@ -2723,9 +2730,7 @@ fn truncate_path_unnamed(path: PathBuf, size: i64, span: Span) -> Result<(), Run
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))?;
-    refuse_truncation_below_map(&file, size as u64, "fs-truncate", span)?;
-    file.set_len(size as u64)
-        .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))
+    truncate_checked(&file, size as u64, "fs-truncate", span)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2977,7 +2982,7 @@ pub(crate) fn rewrite_locked_file(
     }
     refuse_truncation_below_map(file, data.len() as u64, "fs-lock", span)?;
     file.write_all_at(data, 0).map_err(host_error)?;
-    file.set_len(data.len() as u64).map_err(host_error)?;
+    truncate_checked(file, data.len() as u64, "fs-lock", span)?;
     file.sync_all().map_err(host_error)
 }
 
@@ -3145,14 +3150,7 @@ pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value
 
 pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
     let size = byte_count(size, "size", span)?;
-    refuse_truncation_below_map(file, size as u64, "fs-file", span)?;
-    loop {
-        match rustix::fs::ftruncate(file, size as u64) {
-            Ok(()) => return Ok(()),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
-        }
-    }
+    truncate_checked(file, size as u64, "fs-file", span)
 }
 
 pub(crate) fn sync_file(
@@ -3258,17 +3256,8 @@ struct LiveMapKey {
 static LIVE_MAPS: LazyLock<Mutex<BTreeMap<LiveMapKey, Vec<u64>>>> =
     LazyLock::new(|| Mutex::new(BTreeMap::new()));
 
-fn map_error(message: impl Into<String>, span: Span) -> RuntimeError {
+fn map_error(message: &'static str, span: Span) -> RuntimeError {
     RuntimeError::new("fs-map", message).with_span(span)
-}
-
-fn register_live_map(key: LiveMapKey, length: u64) {
-    LIVE_MAPS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .entry(key)
-        .or_default()
-        .push(length);
 }
 
 fn unregister_live_map(key: LiveMapKey, length: u64) {
@@ -3285,6 +3274,11 @@ fn unregister_live_map(key: LiveMapKey, length: u64) {
     }
 }
 
+fn truncation_blocked_by(live: &BTreeMap<LiveMapKey, Vec<u64>>, key: LiveMapKey, size: u64) -> bool {
+    live.get(&key)
+        .is_some_and(|lengths| lengths.iter().any(|&length| length > size))
+}
+
 fn refuse_truncation_below_map(
     file: &std::fs::File,
     size: u64,
@@ -3296,18 +3290,47 @@ fn refuse_truncation_below_map(
         dev: metadata.dev(),
         ino: metadata.ino(),
     };
-    let blocked = LIVE_MAPS
+    let live = LIVE_MAPS
         .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&key)
-        .is_some_and(|lengths| lengths.iter().any(|&length| length > size));
-    if blocked {
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
         return Err(map_error(
             "cannot truncate a file below a live shared mapping of it",
             span,
         ));
     }
     Ok(())
+}
+
+pub(crate) fn truncate_checked(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    loop {
+        match rustix::fs::ftruncate(file, size) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => {
+                return Err(RuntimeError::host(kind, &std::io::Error::from(error)).with_span(span));
+            }
+        }
+    }
 }
 
 pub(crate) struct SharedMapping {
@@ -3354,10 +3377,10 @@ impl SharedMapping {
     pub(crate) fn write_bytes(&self, offset: u64, data: &[u8], span: Span) -> Result<(), RuntimeError> {
         let (start, count) = self.range(offset, data.len() as u64, span)?;
         if count > 0 {
-            // SAFETY: the mapping is live, the range was checked against its
-            // length, and copying from `data` writes only mapped bytes.
+            // SAFETY: the mapping is live and the checked range lies within it;
+            // `copy` permits overlap, so `data` may be any valid byte slice.
             unsafe {
-                std::ptr::copy_nonoverlapping(data.as_ptr(), self.bytes().add(start), count);
+                std::ptr::copy(data.as_ptr(), self.bytes().add(start), count);
             }
         }
         Ok(())
@@ -3446,6 +3469,10 @@ pub(crate) fn map_shared(
     if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) {
         return Err(map_error("mapping requires a writable file handle", span));
     }
+    let len = usize::try_from(length).map_err(|_| map_error("mapping length exceeds the address space", span))?;
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let metadata = file
         .metadata()
         .map_err(|error| RuntimeError::host("fs-map", &error).with_span(span))?;
@@ -3455,9 +3482,10 @@ pub(crate) fn map_shared(
     if length > metadata.len() {
         return Err(map_error("mapping length exceeds the current file size", span));
     }
-    let len = usize::try_from(length).map_err(|_| map_error("mapping length exceeds the address space", span))?;
-    // SAFETY: a null address lets the kernel choose the address; the mapping is
-    // private to this process until unmapped, and the handle is live for the call.
+    // SAFETY: a null address lets the kernel choose the address; `len` is a
+    // non-zero length within the address space; `file` is an open regular-file
+    // descriptor valid for the call; READ|WRITE with MAP_SHARED at offset 0 is
+    // valid for that open handle.
     let address = unsafe {
         rustix::mm::mmap(
             std::ptr::null_mut(),
@@ -3473,7 +3501,7 @@ pub(crate) fn map_shared(
         dev: metadata.dev(),
         ino: metadata.ino(),
     };
-    register_live_map(key, length);
+    live.entry(key).or_default().push(length);
     Ok(SharedMapping {
         address: address as usize,
         length: len,
@@ -3786,9 +3814,9 @@ fn copy_regular_file(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .open(dest)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
+    truncate_checked(&output, 0, "fs-copy-tree", span)?;
     std::io::copy(&mut input, &mut output)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     output

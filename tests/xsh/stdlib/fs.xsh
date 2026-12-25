@@ -1677,6 +1677,11 @@ test test_fs_shared_map_rejects_bad_mappings_and_guards_truncation { |ctx|
   let map = fs.map_shared(file, 16)?
   test.error_kind(file.resize(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
   test.error_kind(path.truncate(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  test.error_kind(path.write("short"), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  let source = fp"{dir}/source"
+  source.write("x")
+  test.error_kind(fs.copy_file(source, path, overwrite: true), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  assert path.read_text()? == "0123456789abcdef"
   file.resize(16)
   assert map.len()? == 16
   file.resize(32)

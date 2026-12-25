@@ -748,14 +748,14 @@ impl Evaluator {
                     }
                 }
             } else if op == RuntimeOp::FsFileReadAt {
-                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, span)?;
-                let length = lowered_byte_count_arg(values.get(2).cloned(), "length", operation, span)?;
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, "fs-file", span)?;
+                let length = lowered_byte_count_arg(values.get(2).cloned(), "length", operation, "fs-file", span)?;
                 match fs_module::read_at(file, offset, length, span) {
                     Ok(bytes) => lowered_result_ok(LoweredValue::Bytes(bytes.into())),
                     Err(error) => lowered_result_err_value(error),
                 }
             } else if op == RuntimeOp::FsFileWriteAt {
-                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, span)?;
+                let offset = lowered_byte_count_arg(values.get(1).cloned(), "offset", operation, "fs-file", span)?;
                 let data: Vec<u8> = match values.get(2) {
                     Some(LoweredValue::Bytes(bytes)) => bytes.to_vec(),
                     Some(LoweredValue::BytesView(view)) => view.as_slice().to_vec(),
@@ -779,7 +779,7 @@ impl Evaluator {
             } else if op == RuntimeOp::FsFileIdentity {
                 return Ok(ControlFlow::Continue(lowered_runtime_result(fs_module::fs_file_identity(file, span), span)?));
             } else if op == RuntimeOp::FsFileResize {
-                let size = lowered_byte_count_arg(values.get(1).cloned(), "size", operation, span)?;
+                let size = lowered_byte_count_arg(values.get(1).cloned(), "size", operation, "fs-file", span)?;
                 lowered_unit_result(fs_module::resize(file, size, span))
             } else if op == RuntimeOp::FsFileSync {
                 let durability = lowered_durability_arg(values.get(1), operation, span)?;
@@ -795,10 +795,11 @@ impl Evaluator {
         &mut self, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let value = {
-            let length = lowered_map_byte_count_arg(
+            let length = lowered_byte_count_arg(
                 values.get(1).cloned(),
                 "length",
                 "fs.map_shared",
+                "fs-map",
                 span,
             )?;
             let Some(LoweredValue::FsFile(file_handle)) = values.first() else {
@@ -914,16 +915,18 @@ impl Evaluator {
                     ),
                 }
             } else if op == RuntimeOp::FsMapReadAt {
-                let offset = lowered_map_byte_count_arg(
+                let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),
                     "offset",
                     operation,
+                    "fs-map",
                     span,
                 )?;
-                let length = lowered_map_byte_count_arg(
+                let length = lowered_byte_count_arg(
                     values.get(2).cloned(),
                     "length",
                     operation,
+                    "fs-map",
                     span,
                 )?;
                 match mapping.read_bytes(offset, length, span) {
@@ -931,10 +934,11 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             } else if op == RuntimeOp::FsMapWriteAt {
-                let offset = lowered_map_byte_count_arg(
+                let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),
                     "offset",
                     operation,
+                    "fs-map",
                     span,
                 )?;
                 let data: Vec<u8> = match values.get(2) {
@@ -955,10 +959,11 @@ impl Evaluator {
                 };
                 lowered_unit_result(mapping.write_bytes(offset, &data, span))
             } else if op == RuntimeOp::FsMapLoadU32 {
-                let offset = lowered_map_byte_count_arg(
+                let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),
                     "offset",
                     operation,
+                    "fs-map",
                     span,
                 )?;
                 let order = lowered_memory_order_arg(values.get(2), operation, span)?;
@@ -967,16 +972,18 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             } else if op == RuntimeOp::FsMapStoreU32 {
-                let offset = lowered_map_byte_count_arg(
+                let offset = lowered_byte_count_arg(
                     values.get(1).cloned(),
                     "offset",
                     operation,
+                    "fs-map",
                     span,
                 )?;
-                let stored = lowered_map_byte_count_arg(
+                let stored = lowered_byte_count_arg(
                     values.get(2).cloned(),
                     "value",
                     operation,
+                    "fs-map",
                     span,
                 )?;
                 let order = lowered_memory_order_arg(values.get(3), operation, span)?;
@@ -990,26 +997,15 @@ impl Evaluator {
     }
 }
 
-fn lowered_map_byte_count_arg(
-    value: Option<LoweredValue>,
-    name: &str,
-    operation: &str,
-    span: Span,
-) -> Result<u64, RuntimeError> {
-    let value = lowered_int_arg(value, operation, span)?;
-    u64::try_from(value).map_err(|_| {
-        RuntimeError::new("fs-map", format!("{name} must not be negative")).with_span(span)
-    })
-}
-
 fn lowered_byte_count_arg(
     value: Option<LoweredValue>,
     name: &str,
     operation: &str,
+    kind: &'static str,
     span: Span,
 ) -> Result<u64, RuntimeError> {
     let value = lowered_int_arg(value, operation, span)?;
     u64::try_from(value).map_err(|_| {
-        RuntimeError::new("fs-file", format!("{name} must not be negative")).with_span(span)
+        RuntimeError::new(kind, format!("{name} must not be negative")).with_span(span)
     })
 }

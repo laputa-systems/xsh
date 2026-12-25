@@ -2447,7 +2447,6 @@ fn fs_shared_map_external_truncation_kills_touching_process_with_sigbus() {
     let file = root.join("data");
     std::fs::write(&file, vec![0u8; 4096]).unwrap();
     let ready = root.join("ready");
-    let go = root.join("go");
     let script = write_temp_script(
         "fs-shared-map-sigbus",
         &format!(
@@ -2455,23 +2454,26 @@ fn fs_shared_map_external_truncation_kills_touching_process_with_sigbus() {
              let map = fs.map_shared(fs.open_file(path)?, 4096)?\n\
              assert map.load_u32(0, .Acquire)? == 0\n\
              Path({ready}).write(\"ready\")\n\
-             while ! Path({go}).exists() {{ time.sleep(5ms) }}\n\
+             let _ = io.stdin_line()?\n\
              print f\"{{map.load_u32(0, .Acquire)?}}\"\n",
             path = xsh_string_literal(&file.display().to_string()),
             ready = xsh_string_literal(&ready.display().to_string()),
-            go = xsh_string_literal(&go.display().to_string()),
         ),
     );
     let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
         .arg(&script)
+        .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn mapped reader");
+    let mut stdin = child.stdin.take().expect("mapped reader stdin");
     wait_for_path(&ready, Duration::from_secs(10), &mut child);
     let handle = std::fs::OpenOptions::new().write(true).open(&file).unwrap();
     handle.set_len(0).unwrap();
-    std::fs::write(&go, b"go").unwrap();
+    stdin.write_all(b"\n").expect("release mapped reader");
+    stdin.flush().expect("flush mapped reader input");
+    drop(stdin);
     let status = wait_child_status(&mut child, Duration::from_secs(10));
     assert_eq!(
         status.signal(),

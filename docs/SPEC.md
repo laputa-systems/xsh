@@ -1704,8 +1704,9 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   truncates the file below
   the mapped length can make the process fault with `SIGBUS`; the caller
   must serialize truncation against live mappings. Within this process,
-  `FsFile.resize` and `Path.truncate` refuse to truncate below a live mapping
-  of the same file.
+  `FsFile.resize` and every in-process truncating write or copy (`Path.truncate`,
+  `Path.write`, `FsRoot.write`, `fs.copy_file`, `fs.copy_tree`,
+  `fs.rewrite_locked`) refuse to truncate below a live mapping of the same file.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
 - `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
@@ -5225,8 +5226,7 @@ opaque in the same way with no fields: it owns one shared mapping of an open
 file until `close` or scope release unmaps it; an unmapped or foreign handle
 fails with `fs-map`. Truncating the file below a live mapping through another
 process can raise `SIGBUS`; the caller must serialize truncation, while this
-process's own `FsFile.resize` and `Path.truncate` refuse truncation below a live
-mapping.
+process's own truncating operations refuse truncation below a live mapping.
 `SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
