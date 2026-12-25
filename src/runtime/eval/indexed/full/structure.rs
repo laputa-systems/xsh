@@ -426,6 +426,7 @@ impl ProofBounds<'_> {
     }
 
     fn check_nodes(&self) -> Result<(), IrVerifyError> {
+        use super::BinaryOp;
         use in_place::ImmediateNode as N;
         let nodes = &self.table.nodes;
         let mut heights = vec![0u16; nodes.len()];
@@ -622,6 +623,7 @@ impl ProofBounds<'_> {
     }
 
     fn check(&self, in_place: &[bool]) -> Result<(), IrVerifyError> {
+        use super::FullTag;
         let store = self.store;
         let table = self.table;
         if in_place.len() != store.tags.len() || table.blocks.len() != store.blocks.len() || table.statements.len() != table.rows.len()
