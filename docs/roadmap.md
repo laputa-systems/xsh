@@ -1828,11 +1828,11 @@ time, and `perf record -e instructions:u -c 2000003` with `perf report --sort co
 
 ### Native `lex`
 
-The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh` runs as native
-code on Linux x86-64, translated from its verified IR to Rust by `experiments/native-lex`. No product
-contains that code: it sits behind the `native-lex` Cargo feature, which is off by default. The
-results equal the interpreter's on every Rust file in `src` and `crates` and on texts that reach every
-error of `lex`, spans included.
+The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh`, which is
+`lex_scalars` there now, runs as native code on Linux x86-64, translated from its verified IR to Rust by
+`experiments/native-lex`. No product contains that code: it sits behind the `native-lex` Cargo feature,
+which is off by default. The results equal the interpreter's on every Rust file in `src` and `crates`
+and on texts that reach every error of `lex`, spans included.
 
 | `lex` on `crates/xsh-fs/src`, `release` profile | Interpreter | Native |
 | --- | ---: | ---: |
@@ -2007,6 +2007,58 @@ million, and it would never be cold. So the hook needs two more steps:
 
 Running the executable without the launcher could save more, up to 2.8 ms, and so could one `git` command fewer.
 Neither needs native code. Those numbers decide whether the hook is worth compiling.
+
+**State on 2026-12-25: designed, not built.** `cargo dev native` does not exist yet. The inventory stays the
+end-to-end test, and is dropped as a product if native code makes the whole run less than about twice as
+fast. A bound from its profile is 2.5 to 3 times.
+
+**The first program to ship: `dev/ratchets.xsh check`.** It was approved from this table, on the conditions
+below it:
+
+| Program, x86-64, pinned release | User instructions, billions | What limits a gain |
+| --- | ---: | --- |
+| `dev/ratchets.xsh check`, before the fix below | 1,355 | 94% runs in XSH code; the translator covers 67% |
+| repomod lint of xsh, Laputa and Stuff | 1,353, 464 and 415 | Repeated scans in the lint's own source come first |
+| Dashboard render of one repository | 11 | Already short |
+| XTS on its external corpus | 8.4 | 98% runs in XSH code, 44% of it in recursive functions |
+| XTS check | 0.24 | Already short |
+| Current dependency inventory of Stuff | 0.51 | Already about 60 ms |
+
+1. Wasteful source is fixed first, and the fixed source is the interpreted baseline. One pass is done:
+   `lex` now splits a file with one regex, and `lex_scalars`, the old lexer, reads what the regex does not cover
+   and reports every lexical error. The check went from 1,353 to 541 billion user instructions, 181 to 76 s of CPU, with the same report.
+   Seven files of `src` still need `lex_scalars`.
+2. The gate's total decides: native build and run against the interpreted run, for a cold build and for a
+   rerun with unchanged source. Under twice as fast, stop and report instead of widening the translator.
+   Building the runtime takes about 11 minutes of CPU and the interpreted check now 76 s, so a build
+   that compiles the runtime loses. The runtime has to come prebuilt.
+3. A stale binary never judges new source. The binary's key is the hash of the program's sources and of the
+   revision of its builder and runtime. That runtime is pinned: `src` changes in most pull requests, and a key over
+   the checkout would make every build cold.
+4. Output, exit status and error text are identical on the real tree and on a planted failure of each kind of
+   ratchet.
+5. The translator gains five constructs and no more: indexing a map by integer, constant records, paths with
+   interpolation, integer division, and the optional joins and pipelines of small functions.
+
+**Decisions for the implementation.**
+
+- The table of native functions belongs to the loaded program, so the workers of a parallel map share it. An
+  entry has the function's index and name, the depth of the calls below it and whether it can fail.
+- The interpreter enters native code in `push_resolved_target` of `explicit_run.rs`, before it tries a leaf call.
+  It does so only when no signal, deadline or coverage needs the slower path, the calls fit the limit
+  on open calls, and the function captures nothing.
+- The interpreter keeps the traceback of a caught error until the next call. Native code has to record
+  one where it catches an error, and only functions that catch need to follow their calls for that.
+- The program that starts the image prepares it with every entry lowered and refuses a program that loads
+  modules at run time.
+
+**Next.** Give `experiments/native-lex/read.rs` functions by program index instead of by name, so that one
+translation covers a whole program. The branch `wip/native-program` has that file and does not compile. Its
+callers in `runtime.rs`, `translate.rs` and `main.rs` follow, then the five constructs, the entry in the
+interpreter, the program that starts the image, and `cargo dev native`.
+
+**Later: XTS.** It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000 open
+calls, and a native stack reserved for that depth. The larger part is enum values and `match` patterns.
 
 ### Sequence
 
