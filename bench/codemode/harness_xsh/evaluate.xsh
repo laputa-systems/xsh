@@ -248,7 +248,8 @@ proc fixture_host(judge: Judge, command: Str, task: Task, variant: Str, work: Pa
   }
   let ran = boundary.run_fixture(command, directory, variant, work, extra, judge.harness, host)?
   guard ran.exit == 0 else {
-    fail f"fixture {command} for {task.id} {variant} failed:\n{ran.stderr}"
+    let ending = if ran.timed_out { "timed out" } else { "failed" }
+    return Err(boundary.BoundaryError.FixtureFailed(f"fixture {command} for {task.id} {variant} {ending}:\n{ran.stderr}"))
   }
   json.decode(ran.stdout)
 }
