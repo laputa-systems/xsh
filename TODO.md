@@ -11,6 +11,16 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
+### XSH-623 · P1 · The formal project is still on Lean 4.35
+
+- **Area:** Formal, build
+- **Where:** branch `dot/xsh-lean-4-37-1` (closed #855); [aeneas #8](https://github.com/laputa-systems/aeneas/pull/8); `formal/`, `dev/verify/aeneas/lean/`, `experiments/millipede-arith/`
+- **Problem:** The owner asked for Lean 4.37 on 2026-12-18, for faster proofs and CI. The branch locks Lean 4.37.1 with Buildlib and its installer works on both architectures. Three things are missing. aeneas #8 builds but fails its Lean check on a generated file that differs, and its check that the Charon pin only moves forward. Two checked-in receipts (`impl.arith.checked_int_binary`, `impl.duration.checked_duration_binary`) are bound to 4.35.0. Some proofs need changes for the new Lean API, and lint follows the pinned Buildlib module and reports 142 warnings. No speed gain has been measured.
+- **Recommendation:** Qualify and merge the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then move the branch work onto master and run the full Formal gate. Keep every theorem statement, the axiom policy and all required checks.
+- **Acceptance:** `formal/lean-toolchain` names 4.37.1 from the Buildlib lock, the full Formal gate passes on x86-64 and arm64, and the commit gives cold and warm proof build times against 4.35.0 on the same machine.
+- **Fix with:** upgrade-the-world
+- **Effort:** M
+
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
@@ -113,16 +123,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Each form reports the position of the constructor and says to declare its type.
 - **Fix with:** error-model
 - **Effort:** S
-
-### XSH-623 · P4 · The formal project is still on Lean 4.35
-
-- **Area:** Formal, build
-- **Where:** branch `dot/xsh-lean-4-37-1` (closed #855); [aeneas #8](https://github.com/laputa-systems/aeneas/pull/8)
-- **Problem:** The branch locks Lean 4.37.1 with Buildlib and its installer works on both architectures. Two checked-in receipts (`impl.arith.checked_int_binary`, `impl.duration.checked_duration_binary`) are bound to 4.35.0, some proofs need changes for the new Lean API, and lint follows the pinned Buildlib module and reports 142 warnings.
-- **Blocked by:** laputa-systems/aeneas#8
-- **Recommendation:** Qualify the Aeneas fork on 4.37.1, regenerate both receipts by replaying the proofs, then rebase the branch work onto master and run the full Formal gate.
-- **Fix with:** none
-- **Effort:** M
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
