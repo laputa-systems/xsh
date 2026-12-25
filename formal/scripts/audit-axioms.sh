@@ -115,15 +115,22 @@ expect_rejected() {
 }
 
 self_test() {
-  local custom_control native_control sorry_control unsafe_control tag_control index_control
+  local custom_control native_control sorry_control unsafe_control
+  local pair tag_control index_control unfold_control override_control extern_control single_control
   custom_control=$'namespace OutsideXsh\naxiom forbidden : True\ntheorem customRoot : True := forbidden\nend OutsideXsh'
   native_control=$'namespace OutsideXsh\ntheorem nativeRoot : 7 = 7 := by native_decide\nend OutsideXsh'
   sorry_control=$'namespace OutsideXsh\ntheorem sorryRoot : True := by sorry\nend OutsideXsh'
 
   unsafe_control=$'namespace OutsideXsh\nunsafe def forbidden : Nat := 0\nend OutsideXsh'
-  tag_control=$'set_option genCtorIdx false\nnamespace OutsideXsh\ninductive Pair where | left | right\ndef Pair.ctorIdx (x : Pair) : Nat := Pair.casesOn x 0 1\nunsafe def Pair.ctorIdx._impl (_ : Pair) : Nat := 0\nattribute [implemented_by Pair.ctorIdx._impl] Pair.ctorIdx\nend OutsideXsh'
-  index_control=${tag_control/'casesOn x 0 1'/'casesOn x 1 0'}
-  index_control=${index_control/'(_ : Pair) : Nat := 0'/'(x : Pair) : Nat := getObjTagNat x'}
+  # The audit accepts this pair, so each control below fails for its one change.
+  pair=$'set_option genCtorIdx false\nnamespace OutsideXsh\ninductive Pair where | left | right\ndef Pair.ctorIdx (x : Pair) : Nat := Pair.casesOn x 0 1\nunsafe def Pair.ctorIdx._impl (x : Pair) : Nat := getObjTagNat x\nattribute [implemented_by Pair.ctorIdx._impl] Pair.ctorIdx\nend OutsideXsh'
+  tag_control=${pair/'getObjTagNat x'/0}
+  index_control=${pair/'casesOn x 0 1'/'casesOn x 1 0'}
+  unfold_control=${index_control/'unsafe def'/$'def Pair.ctorIdx._sunfold (x : Pair) : Nat := Pair.casesOn x 0 1\nunsafe def'}
+  override_control=${pair/'unsafe def'/$'def Pair.other (_ : Pair) : Nat := 7\n@[implemented_by Pair.other] unsafe def'}
+  extern_control=${pair/'unsafe def'/'@[extern "other_symbol"] unsafe def'}
+  single_control=${pair/'| left | right'/'| left'}
+  single_control=${single_control/'casesOn x 0 1'/'casesOn x 0'}
 
   expect_rejected custom 'project axiom declaration rejected: OutsideXsh.forbidden' "$custom_control"
   expect_rejected native 'project axiom declaration rejected: OutsideXsh.nativeRoot._native.native_decide.' "$native_control"
@@ -131,6 +138,10 @@ self_test() {
   expect_rejected unsafe 'unsafe project declaration rejected: OutsideXsh.forbidden' "$unsafe_control"
   expect_rejected constructor-tag 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$tag_control"
   expect_rejected constructor-index 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$index_control"
+  expect_rejected constructor-unfold 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$unfold_control"
+  expect_rejected constructor-override 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$override_control"
+  expect_rejected constructor-extern 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$extern_control"
+  expect_rejected single-constructor 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$single_control"
   expect_rejected missing-root 'closed proof root is not a declaration: Xsh.Absent.root' '' 'Xsh.Absent.root'
   expect_rejected non-theorem-root 'closed proof root is not a theorem: Xsh.Foundation.Word32.decode?' '' 'Xsh.Foundation.Word32.decode?'
   expect_rejected outside-root 'closed proof root is outside the project modules: Nat.add_comm' '' 'Nat.add_comm'

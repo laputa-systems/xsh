@@ -14,8 +14,9 @@ open Lean
 /-- Lean compiles `T.ctorIdx` to a read of the constructor tag, through an
 unsafe definition `T.ctorIdx._impl` that it generates for each inductive type
 with several constructors. True only for a definition that is exactly that
-one: it implements `T.ctorIdx`, has its type, and reads the tag of its last
-argument, a `T`, and `T.ctorIdx` gives each constructor its own index. -/
+one: it implements `T.ctorIdx`, has its type, reads the tag of its last
+argument, a `T`, and has no other compiled code, and the kernel evaluates
+`T.ctorIdx` of each constructor to that constructor's index. -/
 private def isConstructorTagRead (env : Environment) (name : Name) (info : ConstantInfo) :
     MetaM Bool := do
   let .str (.str inductiveName "ctorIdx") "_impl" := name | return false
@@ -23,7 +24,9 @@ private def isConstructorTagRead (env : Environment) (name : Name) (info : Const
   let some (.inductInfo family) := env.find? inductiveName | return false
   let some indexInfo := env.find? index | return false
   let .defnInfo implementation := info | return false
+  unless family.numCtors != 1 do return false
   unless Compiler.getImplementedBy? env index == some name do return false
+  unless (Compiler.getImplementedBy? env name).isNone && !isExtern env name do return false
   unless !indexInfo.isUnsafe && implementation.type == indexInfo.type do return false
   let read ← Meta.forallTelescope implementation.type fun arguments _ => do
     let some value := arguments.back? | return none
@@ -38,7 +41,8 @@ private def isConstructorTagRead (env : Environment) (name : Name) (info : Const
     Meta.forallTelescope constructor.type fun arguments type => do
       let value := mkAppN (.const constructorName levels) arguments
       let found := mkApp (mkAppN (.const index levels) type.getAppArgs) value
-      Meta.isDefEq found (mkRawNatLit constructor.cidx)
+      let agrees := Kernel.isDefEq env (← getLCtx) found (mkRawNatLit constructor.cidx)
+      return agrees.toOption.getD false
 
 run_cmd do
   let env ← getEnv
