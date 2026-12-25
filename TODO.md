@@ -29,16 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
-
-- **Area:** Checker, IR verifier
-- **Where:** the parameter and value checks in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` ("ground producer parameter disagrees with its signature", "ground producer value disagrees with its checked contract")
-- **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
-- **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
-- **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling

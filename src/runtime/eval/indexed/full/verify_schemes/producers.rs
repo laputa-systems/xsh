@@ -608,7 +608,9 @@ impl<'a> ProducerPrefixContext<'a> {
     /// a field also narrows a read of the record that holds it, together with
     /// null tests on its other fields.
     fn type_tests_prove_field(&self, decoder: &FullDecoder<'_>, instruction: usize, fields: &mut Vec<Name>, declared: &Type, required: &Type) -> Result<bool, IrVerifyError> {
-        let reaches = |tested: Type| tested == *required || matches!(required, Type::Optional(payload) if **payload == tested);
+        let is_a = |tested: &Type, required: &Type| tested == required || tested.unvalidated() == required
+            || (*required == Type::Int && *tested.unvalidated() == Type::UInt);
+        let reaches = |tested: Type| is_a(&tested, required) || matches!(required, Type::Optional(payload) if is_a(&tested, payload));
         Ok(match declared.unvalidated() {
             Type::Any => self.tested_field_type(decoder, instruction, fields, &Type::Any)?
                 .is_some_and(|tested| if is_nominal_error_type(&tested) { tested.matches_expected(required) } else { reaches(tested) }),
@@ -646,22 +648,46 @@ impl<'a> ProducerPrefixContext<'a> {
 
     /// Proves `target` non-null from a condition read of an immutable binding
     /// that an earlier step of the same driver program declared, by proving the
-    /// declaring step's initializer against the same immutable target binding.
+    /// declaring step's initializer against the same target, which no step may
+    /// write from that step to the read.
     pub(in crate::runtime::eval::indexed::full) fn driver_condition_proves_nonnull(&self, decoder: &FullDecoder<'_>,
         condition: usize, slot: usize, when_true: bool, use_site: usize, target: &(usize, Vec<Name>),
         expected_payload: super::super::GuardedReadContract<'_>,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
+        self.driver_condition(decoder, condition, slot, use_site, target, charge, |writer, initializer, writer_target, charge| {
+            writer.checked_condition_proves_nonnull_with_prefix(initializer, when_true, false, initializer, writer_target, expected_payload,
+                super::super::GuardPathStability::ImmutableSnapshot, writer.producer_prefix.as_ref(), None, charge)
+        }).map(Option::unwrap_or_default)
+    }
+
+    /// The type tests on `target` in the initializer of a condition that an
+    /// earlier step of the same driver program declared.
+    pub(in crate::runtime::eval::indexed::full) fn driver_condition_type_tests(&self, decoder: &FullDecoder<'_>,
+        condition: usize, slot: usize, when_true: bool, use_site: usize, target: &(usize, Vec<Name>),
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<Vec<(Vec<super::super::TestedType>, super::super::TypeTestOutcome)>, IrVerifyError> {
+        self.driver_condition(decoder, condition, slot, use_site, target, charge, |writer, initializer, writer_target, charge| {
+            let Some(prefix) = &writer.producer_prefix else { return Ok(Vec::new()) };
+            writer.checked_type_tests(initializer, when_true, false, initializer, writer_target, prefix, charge)
+        }).map(Option::unwrap_or_default)
+    }
+
+    fn driver_condition<T>(&self, decoder: &FullDecoder<'_>, condition: usize, slot: usize, use_site: usize, target: &(usize, Vec<Name>),
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+        query: impl FnOnce(&FullDecoder<'_>, usize, &(usize, Vec<Name>), &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<T, IrVerifyError>,
+    ) -> Result<Option<T>, IrVerifyError> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
             || !self.evidence.range.contains(&condition) || !self.evidence.range.contains(&use_site)
         { return Err(IrVerifyError::new("driver condition context disagrees with its owner")); }
-        if super::super::driver_owner_index(decoder.owner).is_none() { return Ok(false); }
+        if super::super::driver_owner_index(decoder.owner).is_none() { return Ok(None); }
         charge(1)?;
         let condition_binding = self.evidence.binding(decoder.store, decoder.owner, condition, slot)?;
-        let target_binding = self.evidence.binding(decoder.store, decoder.owner, use_site, target.0)?;
-        if !self.immutable_driver_definition(decoder, condition_binding)? || !self.immutable_driver_definition(decoder, target_binding)? { return Ok(false); }
-        let (Some(condition_storage), Some(target_storage)) = (self.evidence.storage_bindings.get(&condition_binding), self.evidence.storage_bindings.get(&target_binding)) else { return Ok(false) };
-        let Some((_, step, _)) = self.index.binding_writers.get(condition_storage.identity as usize).copied().flatten() else { return Ok(false) };
+        if !self.immutable_driver_definition(decoder, condition_binding)? { return Ok(None); }
+        let Some(condition_storage) = self.evidence.storage_bindings.get(&condition_binding) else { return Ok(None) };
+        let Some((_, step, _)) = self.index.binding_writers.get(condition_storage.identity as usize).copied().flatten() else { return Ok(None) };
+        let Some((target_storage, first, last_write)) = self.driver_storage_writes_before(decoder, use_site, target, charge)? else { return Ok(None) };
+        if step < first || last_write.is_some_and(|write| step <= write) { return Ok(None); }
         let (writer, writer_evidence) = self.driver_step_decoder(decoder.store, step)?;
         let writer_owner = writer.owner;
         let mut payload = super::super::FullCursor::new(decoder.store.payload(decoder.store.driver_steps[step].data.range())?);
@@ -670,7 +696,7 @@ impl<'a> ProducerPrefixContext<'a> {
         let _: Option<super::super::LoweredTypeCheck> = super::super::FullCodec::decode(&writer, &mut payload)?;
         let _: Option<Type> = super::super::FullCodec::decode(&writer, &mut payload)?;
         let mutable: bool = super::super::FullCodec::decode(&writer, &mut payload)?;
-        if mutable { return Ok(false); }
+        if mutable { return Ok(None); }
         let initializer = payload.raw()? as usize;
         if !writer_evidence.range.contains(&initializer) { return Err(IrVerifyError::new("driver condition initializer belongs to another owner")); }
         let driver = decoder.store.driver_steps[step];
@@ -679,11 +705,10 @@ impl<'a> ProducerPrefixContext<'a> {
             charge(1)?;
             if candidate.binding_identity == target_storage.identity { writer_slot = Some(candidate.slot as usize); break; }
         }
-        let Some(writer_slot) = writer_slot else { return Ok(false) };
-        if writer_evidence.visible_binding(decoder.store, writer_owner, initializer, writer_slot)? != Some(ProducerBinding::DriverBinding(writer_slot)) { return Ok(false); }
+        let Some(writer_slot) = writer_slot else { return Ok(None) };
+        if writer_evidence.visible_binding(decoder.store, writer_owner, initializer, writer_slot)? != Some(ProducerBinding::DriverBinding(writer_slot)) { return Ok(None); }
         let writer_target = (writer_slot, target.1.clone());
-        writer.checked_condition_proves_nonnull_with_prefix(initializer, when_true, false, initializer, &writer_target, expected_payload,
-            super::super::GuardPathStability::ImmutableSnapshot, writer.producer_prefix.as_ref(), None, charge)
+        query(&writer, initializer, &writer_target, charge).map(Some)
     }
 
     fn driver_step_decoder<'s>(&'s self, store: &'s FullStore, step: usize) -> Result<(FullDecoder<'s>, &'s ProducerOwner), IrVerifyError> {
@@ -709,45 +734,61 @@ impl<'a> ProducerPrefixContext<'a> {
         target: &(usize, Vec<Name>), payload: super::super::GuardedReadContract<'_>, source: Option<&GuardedRecordSource<'_>>,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<bool, IrVerifyError> {
+        self.earlier_driver_guard_proves(decoder, instruction, target, charge, |guard, (condition, when_true, is_boolean), guard_target, mutable, charge| {
+            let guard_source = source.filter(|source| source.owner == decoder.owner && source.path == *target)
+                .map(|source| GuardedRecordSource { owner: guard.owner, path: guard_target.clone(), actual: source.actual });
+            let stability = if mutable { super::super::GuardPathStability::MayChange } else { super::super::GuardPathStability::ImmutableSnapshot };
+            guard.checked_condition_proves_nonnull_with_prefix(condition, when_true, is_boolean, condition, guard_target, payload, stability,
+                guard.producer_prefix.as_ref(), guard_source.as_ref(), charge)
+        })
+    }
+
+    /// The storage that `target` reads at `instruction`, the first step after
+    /// its definition, and the last earlier step that can write it. None when
+    /// something other than an earlier step can write it before the read.
+    fn driver_storage_writes_before(&self, decoder: &FullDecoder<'_>, instruction: usize, target: &(usize, Vec<Name>),
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<Option<(StorageBinding, usize, Option<usize>)>, IrVerifyError> {
         if decoder.owner != self.owner || decoder.instruction_range != self.evidence.range
             || !self.evidence.range.contains(&instruction) || target.1.len() > 128
         { return Err(IrVerifyError::new("driver guard context disagrees with its owner")); }
-        let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(false) };
+        let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(None) };
         charge(1)?;
-        if !matches!(decoder.store.driver_steps[current].tag,
-            super::super::FullDriverTag::Let | super::super::FullDriverTag::LetRecord | super::super::FullDriverTag::Assign
-            | super::super::FullDriverTag::Discard | super::super::FullDriverTag::Expr | super::super::FullDriverTag::Stmt)
-        { return Ok(false); }
         let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
-        let ProducerBinding::DriverBinding(_) = binding else { return Ok(false) };
-        let Some(storage) = self.evidence.storage_bindings.get(&binding).copied() else { return Ok(false) };
-        if storage.identity == IR_NONE { return Ok(false); }
+        let ProducerBinding::DriverBinding(_) = binding else { return Ok(None) };
+        let Some(storage) = self.evidence.storage_bindings.get(&binding).copied() else { return Ok(None) };
+        if storage.identity == IR_NONE { return Ok(None); }
         let origin = decoder.store.binding_identities.get(storage.identity as usize).ok_or_else(|| IrVerifyError::new("driver guard binding identity is invalid"))?;
-        if origin.flags != 0 { return Ok(false); }
-        let Some((_, definition, program_owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten() else { return Ok(false) };
-        if program_owner != origin.owner || definition >= current { return Ok(false); }
-        let mut lower = None;
+        if origin.flags != 0 { return Ok(None); }
+        let Some((_, definition, program_owner)) = self.index.binding_writers.get(storage.identity as usize).copied().flatten() else { return Ok(None) };
+        if program_owner != origin.owner || definition >= current { return Ok(None); }
+        let mut first = None;
         for program in &decoder.store.driver_programs {
             charge(1)?;
             let steps = program.steps.bounds(decoder.store.driver_steps.len()).ok_or_else(|| IrVerifyError::new("driver guard program range is invalid"))?;
             if steps.contains(&current) {
-                if program.owner == origin.owner && steps.contains(&definition) { lower = Some(definition + 1); }
+                if program.owner == origin.owner && steps.contains(&definition) { first = Some(definition + 1); }
                 break;
             }
         }
-        let Some(mut lower) = lower else { return Ok(false) };
+        let Some(first) = first else { return Ok(None) };
+        let mut last_write = None;
         if storage.mutable {
+            if !matches!(decoder.store.driver_steps[current].tag,
+                super::super::FullDriverTag::Let | super::super::FullDriverTag::LetRecord | super::super::FullDriverTag::Assign
+                | super::super::FullDriverTag::Discard | super::super::FullDriverTag::Expr | super::super::FullDriverTag::Stmt)
+            { return Ok(None); }
             for writer in self.index.storage_writers.get(&storage.identity).map(Vec::as_slice).unwrap_or(&[]) {
                 charge(1)?;
                 let step = match writer {
                     StorageWriter::DriverAssign { step } => *step,
                     StorageWriter::Statement { owner, .. } => match super::super::driver_owner_index(*owner) {
                         Some(step) => step,
-                        None => return Ok(false),
+                        None => return Ok(None),
                     },
                 };
-                if decoder.store.driver_steps[step].tag == super::super::FullDriverTag::SignalHook { return Ok(false); }
-                if step < current { lower = lower.max(step); }
+                if decoder.store.driver_steps[step].tag == super::super::FullDriverTag::SignalHook { return Ok(None); }
+                if step < current { last_write = last_write.max(Some(step)); }
             }
             let mut root = instruction;
             while let Some(parent) = decoder.instruction_parent_of(root)? { charge(1)?; root = parent; }
@@ -764,10 +805,19 @@ impl<'a> ProducerPrefixContext<'a> {
                 }
                 if decoder.checked_path_crosses_overwriting_loop_through(instruction, root, target, charge)?
                     || !decoder.checked_anchored_prefix_preserves_binding_path(root, prefix_roots, instruction, target, charge)?
-                { return Ok(false); }
+                { return Ok(None); }
             }
         }
-        for step_index in (lower..current).rev() {
+        Ok(Some((storage, first, last_write)))
+    }
+
+    fn earlier_driver_guard_proves(&self, decoder: &FullDecoder<'_>, instruction: usize, target: &(usize, Vec<Name>),
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+        mut proves: impl FnMut(&FullDecoder<'_>, (usize, bool, bool), &(usize, Vec<Name>), bool, &mut dyn FnMut(usize) -> Result<(), IrVerifyError>) -> Result<bool, IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        let Some((storage, first, last_write)) = self.driver_storage_writes_before(decoder, instruction, target, charge)? else { return Ok(false) };
+        let Some(current) = super::super::driver_owner_index(decoder.owner) else { return Ok(false) };
+        for step_index in (first.max(last_write.unwrap_or(0))..current).rev() {
             charge(1)?;
             let step = decoder.store.driver_steps[step_index];
             if step.tag != super::super::FullDriverTag::Stmt { continue; }
@@ -781,15 +831,11 @@ impl<'a> ProducerPrefixContext<'a> {
             let statement = super::super::FullCursor::new(decoder.store.payload(step.data.range())?).raw()? as usize;
             if !guard_evidence.range.contains(&statement) { return Err(IrVerifyError::new("driver guard statement belongs to another owner")); }
             let guard_target = (guard_slot, target.1.clone());
-            let guard_source = source.filter(|source| source.owner == decoder.owner && source.path == *target)
-                .map(|source| GuardedRecordSource { owner: guard.owner, path: guard_target.clone(), actual: source.actual });
-            let stability = if storage.mutable { super::super::GuardPathStability::MayChange } else { super::super::GuardPathStability::ImmutableSnapshot };
             for (condition, when_true, is_boolean, branch_index) in guard_evidence.guard_fallthrough_conditions(&guard, statement, charge)? {
                 charge(1)?;
                 if guard_evidence.visible_binding(guard.store, guard.owner, condition, guard_slot)? != Some(ProducerBinding::DriverBinding(guard_slot))
-                    || !guard.checked_condition_proves_nonnull_with_prefix(condition, when_true, is_boolean, condition, &guard_target, payload, stability,
-                        guard.producer_prefix.as_ref(), guard_source.as_ref(), charge)?
                     || (storage.mutable && !guard_evidence.guard_fallthrough_preserves_binding_path(&guard, statement, branch_index, &guard_target, charge)?)
+                    || !proves(&guard, (condition, when_true, is_boolean), &guard_target, storage.mutable, charge)?
                 { continue; }
                 return Ok(true);
             }
@@ -898,7 +944,7 @@ impl<'a> ProducerPrefixContext<'a> {
             }
             Ok(false)
         };
-        let proven = self.evidence.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
+        let mut proven = self.evidence.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
             |guard, charge| {
                 let BindingReadGuard::Condition { condition, when_true, is_boolean, preceding } = guard else { return Ok(false) };
                 if !accepts(condition, when_true, is_boolean, charge)? { return Ok(false); }
@@ -908,6 +954,13 @@ impl<'a> ProducerPrefixContext<'a> {
                     && !decoder.checked_path_crosses_overwriting_loop_through(instruction, anchor, &target, charge)?
                     && decoder.checked_anchored_prefix_preserves_binding_path(anchor, roots.to_vec(), instruction, &target, charge)?)
             }, if snapshot { None } else { Some(&mut enclosing) }, &mut charge)?;
+        if !proven {
+            proven = self.earlier_driver_guard_proves(decoder, instruction, &target, &mut charge, |guard, (condition, when_true, is_boolean), guard_target, _, charge| {
+                let Some(prefix) = &guard.producer_prefix else { return Ok(false) };
+                *matched.borrow_mut() = guard.checked_type_test_contract(condition, when_true, is_boolean, condition, guard_target, prefix, charge)?;
+                Ok(matched.borrow().is_some())
+            })?;
+        }
         let matched = matched.into_inner();
         if !proven { return Ok(None); }
         let Some(ty) = matched else { return Ok(None) };
@@ -967,7 +1020,7 @@ impl<'a> ProducerPrefixContext<'a> {
             return Self::narrowed_union(members, survivors, &mut self.evidence.work.borrow_mut()).map(Some);
         }
         let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
-        if !self.evidence.binding_path_is_snapshot(decoder, binding, target.0, &mut charge)? { return Ok(None); }
+        let snapshot = self.evidence.binding_path_is_snapshot(decoder, binding, target.0, &mut charge)? || self.immutable_driver_definition(decoder, binding)?;
         let mut kinds = Vec::new();
         for member in members {
             let mut work = self.evidence.work.borrow_mut();
@@ -976,39 +1029,76 @@ impl<'a> ProducerPrefixContext<'a> {
             if kinds.contains(&kind) { return Ok(None); }
             kinds.push(kind);
         }
-        let mut remaining = vec![true; members.len()];
+        let remaining = RefCell::new(vec![true; members.len()]);
+        let decided = || remaining.borrow().iter().filter(|survives| **survives).count() == 1;
+        let refine = |tests: Vec<(Vec<super::super::TestedType>, super::super::TypeTestOutcome)>| -> Result<(), IrVerifyError> {
+            let mut work = self.evidence.work.borrow_mut();
+            let mut remaining = remaining.borrow_mut();
+            'tests: for (alternatives, outcome) in tests {
+                let mut tested = Vec::with_capacity(alternatives.len());
+                for alternative in alternatives {
+                    let super::super::TestedType::Semantic(alternative) = alternative else { continue 'tests };
+                    let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
+                    let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { continue 'tests };
+                    tested.push((alternative, kind));
+                }
+                let mut surviving = remaining.clone();
+                for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
+                    let mut accepted = false;
+                    for (alternative, tested_kind) in &tested {
+                        work.charge(1)?;
+                        let fits = member.matches_expected(alternative);
+                        if fits != (*kind == *tested_kind) { continue 'tests; }
+                        accepted |= fits;
+                    }
+                    *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
+                }
+                *remaining = surviving;
+            }
+            Ok(())
+        };
+        let tests_of = |condition: usize, when_true: bool, is_boolean: bool, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>| {
+            let tests = decoder.checked_type_tests(condition, when_true, is_boolean, instruction, &target, self, charge)?;
+            if tests.is_empty() || self.evidence.visible_binding(decoder.store, decoder.owner, condition, target.0)? != Some(binding) { return Ok(None); }
+            Ok::<_, IrVerifyError>(Some(tests))
+        };
+        let mut enclosing = |parent: usize, child: usize, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>| -> Result<bool, IrVerifyError> {
+            let (conditions, roots) = if let Some((left, when_true, is_boolean, right)) = decoder.checked_short_circuit_path_for_child(parent, child, charge)? {
+                (vec![(left, when_true, is_boolean)], vec![right])
+            } else if matches!(decoder.store.tags[parent], FullTag::StmtIf | FullTag::StmtIfBool | FullTag::ExprIf | FullTag::StmtPatternIf | FullTag::ExprPatternIf | FullTag::StmtWhile | FullTag::StmtWhileBool)
+                && let Some(branch) = decoder.checked_branch_conditions_for_child(parent, child, charge)?
+            { branch } else { return Ok(false) };
+            for (condition, when_true, is_boolean) in conditions {
+                charge(1)?;
+                if let Some(tests) = tests_of(condition, when_true, is_boolean, charge)?
+                    && !decoder.checked_parent_path_crosses_overwriting_loop(instruction, parent, &target, charge)?
+                    && decoder.checked_branch_preserves_binding_path(parent, &roots, instruction, &target, charge)?
+                { refine(tests)?; }
+            }
+            Ok(decided())
+        };
         let proven = self.evidence.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
             |guard, charge| {
-                let BindingReadGuard::Condition { condition, when_true, is_boolean, .. } = guard else { return Ok(false) };
-                let tests = decoder.checked_type_tests(condition, when_true, is_boolean, instruction, &target, self, charge)?;
-                if tests.is_empty() { return Ok(false); }
-                if self.evidence.visible_binding(decoder.store, decoder.owner, condition, target.0)? != Some(binding) { return Ok(false); }
-                let mut work = self.evidence.work.borrow_mut();
-                'tests: for (alternatives, outcome) in tests {
-                    let mut tested = Vec::with_capacity(alternatives.len());
-                    for alternative in alternatives {
-                        let super::super::TestedType::Semantic(alternative) = alternative else { continue 'tests };
-                        let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
-                        let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { continue 'tests };
-                        tested.push((alternative, kind));
-                    }
-                    let mut surviving = remaining.clone();
-                    for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
-                        let mut accepted = false;
-                        for (alternative, tested_kind) in &tested {
-                            work.charge(1)?;
-                            let fits = member.matches_expected(alternative);
-                            if fits != (*kind == *tested_kind) { continue 'tests; }
-                            accepted |= fits;
-                        }
-                        *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
-                    }
-                    remaining = surviving;
+                let BindingReadGuard::Condition { condition, when_true, is_boolean, preceding } = guard else { return Ok(false) };
+                let Some(tests) = tests_of(condition, when_true, is_boolean, charge)? else { return Ok(false) };
+                if !snapshot {
+                    let Some((guard, branch_index, anchor, roots)) = preceding else { return Ok(false) };
+                    if !self.evidence.guard_fallthrough_preserves_binding_path(decoder, guard, branch_index, &target, charge)?
+                        || decoder.checked_path_crosses_overwriting_loop_through(instruction, anchor, &target, charge)?
+                        || !decoder.checked_anchored_prefix_preserves_binding_path(anchor, roots.to_vec(), instruction, &target, charge)?
+                    { return Ok(false); }
                 }
-                Ok(remaining.iter().filter(|survives| **survives).count() == 1)
-            }, None, &mut charge)?;
-        let survivors = remaining.iter().enumerate().filter(|(_, survives)| **survives).map(|(index, _)| index).collect::<Vec<_>>();
-        let _ = proven;
+                refine(tests)?;
+                Ok(decided())
+            }, if snapshot { None } else { Some(&mut enclosing) }, &mut charge)?;
+        if !proven {
+            self.earlier_driver_guard_proves(decoder, instruction, &target, &mut charge, |guard, (condition, when_true, is_boolean), guard_target, _, charge| {
+                let Some(prefix) = &guard.producer_prefix else { return Ok(false) };
+                refine(guard.checked_type_tests(condition, when_true, is_boolean, condition, guard_target, prefix, charge)?)?;
+                Ok(decided())
+            })?;
+        }
+        let survivors = remaining.borrow().iter().enumerate().filter(|(_, survives)| **survives).map(|(index, _)| index).collect::<Vec<_>>();
         if !survivors.is_empty() && survivors.len() < members.len() {
             let narrowed = Self::narrowed_union(members, &survivors, &mut self.evidence.work.borrow_mut())?;
             self.evidence.work.borrow_mut().charge(1)?;
@@ -4008,34 +4098,46 @@ impl<'a> ProducerProof<'a> {
         prefix.static_module_binding_export(&decoder, instruction, field, expected)
     }
 
-    pub(super) fn guarded_record_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
-        if !matches!(expected, Type::Record(_)) { return Ok(false); }
+    /// Whether the null tests and type tests that hold at an argument prove
+    /// that it is an `expected`. A record literal is proven field by field.
+    pub(super) fn narrowed_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
         let decoder = self.owner(owner)?;
-        if self.index.guarded_record_read_matches_type(&decoder, instruction, actual, expected, &mut self.budget)? { return Ok(true); }
+        self.argument_is_narrowed(&decoder, instruction, actual, expected)
+    }
+
+    fn argument_is_narrowed(&mut self, decoder: &FullDecoder<'a>, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
+        if self.index.guarded_record_read_matches_type(decoder, instruction, actual, expected, &mut self.budget)? { return Ok(true); }
+        if let Some(prefix) = &decoder.producer_prefix {
+            if matches!(expected, Type::Validated(_)) && prefix.validated_read_type(decoder, instruction, actual)?.as_ref() == Some(expected) { return Ok(true); }
+            if matches!(self.store.tags[instruction], FullTag::ExprParam | FullTag::ExprField)
+                && prefix.type_tests_prove_read(decoder, instruction, actual, expected)?
+            { return Ok(true); }
+        }
+        if let (Type::List(_), Type::List(expected)) = (actual, expected)
+            && let schema::ExprView::List(items) = decoder.expression_view(instruction)?
+        {
+            for item in items {
+                let item = item?.raw() as usize;
+                let Some(actual) = self.need_context(decoder, item)? else { return Ok(false) };
+                if *actual != **expected && !self.argument_is_narrowed(decoder, item, &actual, expected)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
         let (Type::Record(actual_fields), Type::Record(expected_fields)) = (actual, expected) else { return Ok(false); };
-        if !matches!(decoder.expression_view(instruction)?, schema::ExprView::Record(_))
-            || !crate::runtime::eval::lower::only_optional_read_narrowing(actual, expected)
-        { return Ok(false); }
-        let writers = self.record_field_writers(&decoder, instruction)?.writers;
+        if !matches!(decoder.expression_view(instruction)?, schema::ExprView::Record(_)) { return Ok(false); }
+        let writers = self.record_field_writers(decoder, instruction)?.writers;
         for (name, expected) in expected_fields.iter() {
             self.budget.charge(1)?;
             let Some(actual) = actual_fields.get(name) else { return Ok(false); };
             if decoder.checked_type_fits(actual, expected) { continue; }
             let proven = match writers.get(name) {
-                Some(super::super::CheckedRecordFieldWriter::Value(value)) => self.index.guarded_record_read_matches_type(&decoder, *value, actual, expected, &mut self.budget)?,
-                Some(super::super::CheckedRecordFieldWriter::Spread { instruction, fields }) => self.record_spread_field_view(&decoder, *instruction, fields, *name, expected)?.is_some(),
+                Some(super::super::CheckedRecordFieldWriter::Value(value)) => self.argument_is_narrowed(decoder, *value, actual, expected)?,
+                Some(super::super::CheckedRecordFieldWriter::Spread { instruction, fields }) => self.record_spread_field_view(decoder, *instruction, fields, *name, expected)?.is_some(),
                 None => false,
             };
             if !proven { return Ok(false); }
         }
         Ok(true)
-    }
-
-    pub(super) fn validated_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
-        if !matches!(expected, Type::Validated(_)) { return Ok(false); }
-        let decoder = self.owner(owner)?;
-        let Some(prefix) = &decoder.producer_prefix else { return Ok(false) };
-        Ok(prefix.validated_read_type(&decoder, instruction, actual)?.as_ref() == Some(expected))
     }
 
     pub(super) fn fresh_collection_argument(&mut self, owner: u32, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
@@ -7206,6 +7308,9 @@ impl<'a> ProducerProof<'a> {
                         && let Some(stored) = self.slot_context_type_for_binding(&decoder, instruction, slot, binding)?
                         && !same_type(&stored, &expected)
                     {
+                        if matches!(stored.as_ref(), Type::Any | Type::Union(_))
+                            && self.declared_read_type(&decoder, instruction, Arc::clone(&stored))?.matches_expected(&expected)
+                        { return self.binding_slot(owner, binding, slot, stored); }
                         let index = &self.index;
                         if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
                             &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
@@ -7463,6 +7568,7 @@ impl<'a> ProducerProof<'a> {
                     M::Expected(required) => {
                         self.budget.charge(1)?;
                         let actual = self.derive_unannotated_type(&decoder, left.raw() as usize)?.ok_or_else(|| IrVerifyError::new("membership key has no independent producer contract"))?;
+                        let actual = self.declared_read_type(&decoder, left.raw() as usize, actual)?;
                         if !container.membership_needle_type(&needle).accepts_producer(&actual) { return Err(IrVerifyError::new("membership key producer does not preserve its checked domain")); }
                         self.budget.charge_clone(required)?;
                         Arc::new(required.clone())
@@ -10135,7 +10241,7 @@ impl<'a> ProducerProof<'a> {
                 self.fold_accumulator_type(decoder, pipeline, position, *acc_slot, initial.raw() as usize)?
             } else {
                 FullDecoder::checked_pipeline_stage_output_type(&stage, item, &mut |value| {
-                    let Some(ty) = self.need_context(decoder, value)? else { return Ok(None) };
+                    let Some(ty) = self.yielded_value_type(decoder, value)? else { return Ok(None) };
                     self.budget.charge_clone(&ty)?;
                     Ok(Some((*ty).clone()))
                 })?.map(Arc::new)

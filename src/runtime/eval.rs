@@ -1101,6 +1101,9 @@ struct BuildScratch {
     non_int_binary_expressions: FxHashSet<usize>,
     int_record_slot_field_reads: FxHashSet<usize>,
     int_list_slot_index_reads: FxHashSet<usize>,
+    /// Slot reads whose checked type differs from the type of the storage.
+    /// Integer, Boolean and container slot rows require the storage type.
+    narrowed_slot_reads: FxHashSet<usize>,
     statements: Vec<BuildStmtRow>,
     statement_spans: Vec<Option<Span>>,
     resource_transfers: Vec<bool>,

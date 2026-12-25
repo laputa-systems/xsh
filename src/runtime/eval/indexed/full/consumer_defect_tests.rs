@@ -1370,3 +1370,89 @@ fn a_capture_answers_for_every_stream_it_pulls() {
         assert_eq!(refusal(&forged), "captured error producer disagrees with its nominal error contract", "{function}");
     }
 }
+
+const TESTED_OPERANDS: &str = "pure text() -> Any { \"text\" }\n\
+pure either() -> Union[Int, Str] { \"text\" }\n\
+pure any(v: Any) -> Int { let w = 1\n if v is Int { w + v } else { 0 } }\n\
+pure member(v: Union[Int, Str]) -> Int { let w = 1\n if v is Int { w + v } else { 0 } }\n\
+pure any_var(start: Any) -> Int {\n\
+  var v = start\n  var w = 1\n\
+  if v is Int {\n    w = w + v\n    v = text()\n  }\n  w\n}\n\
+pure member_var(start: Union[Int, Str]) -> Int {\n\
+  var v = start\n  var w = 1\n\
+  if v is Int {\n    w = w + v\n    v = either()\n  }\n  w\n}\n\
+assert any(1) == 2\n\
+assert member(1) == 2\n\
+assert any_var(1) == 2\n\
+assert member_var(1) == 2\n";
+
+fn answers_swapped(program: &FullProgram, instructions: impl Iterator<Item = usize>) -> FullProgram {
+    let answers = instructions.filter(|&instruction| program.store.tags[instruction] == FullTag::ExprBool).collect::<Vec<_>>();
+    let mut forged = program.clone();
+    forged.store.data.swap(answers[0], answers[1]);
+    forged
+}
+
+fn assert_operand_refused(forged: &FullProgram, context: &str) {
+    let message = refusal(forged);
+    assert!(message.starts_with("ground producer form has no executable type proof: ExprBinary"), "{context}: {message}");
+}
+
+fn block_writing_first(program: &FullProgram, write: usize) -> FullProgram {
+    let words = program.store.blocks.iter().filter_map(|block| {
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (block.flags & BLOCK_STATEMENTS != 0 && words.len() == 3 && program.store.extra[words.end - 1] == write as u32).then_some(words)
+    }).next().expect("the branch reads the var and then rewrites it");
+    let mut moved = program.clone();
+    moved.store.extra.swap(words.start + 1, words.start + 2);
+    moved
+}
+
+#[test]
+fn a_type_test_proves_an_operand_only_where_it_holds() {
+    let program = checked_program("tested-operands.xsh", TESTED_OPERANDS);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["any", "member", "any_var", "member_var"] {
+        let range = program.store.function_instruction_range(function_index(&program, function)).unwrap();
+        assert_operand_refused(&answers_swapped(&program, range), function);
+    }
+}
+
+#[test]
+fn a_type_test_does_not_prove_an_operand_after_a_write() {
+    let program = checked_program("tested-operands-moved.xsh", TESTED_OPERANDS);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["any_var", "member_var"] {
+        let range = program.store.function_instruction_range(function_index(&program, function)).unwrap();
+        let write = range.filter(|&instruction| format!("{:?}", program.store.tags[instruction]).starts_with("StmtAssign")).last().expect("the branch rewrites the var");
+        assert_operand_refused(&block_writing_first(&program, write), function);
+    }
+}
+
+#[test]
+fn a_driver_type_test_proves_an_operand_only_where_it_holds_and_before_a_write() {
+    for stored in ["Any", "Union[Int, Str]"] {
+        for (form, steps) in [
+            ("guard", "if !(v is Int) { exit 1 }\nif w == 1 { other = held() }\nw = w + v\n"),
+            ("condition", "let ok = v is Int\nif w == 1 { other = held() }\nif ok { w = w + v }\n"),
+            ("block", "if v is Int {\n  if w == 1 { other = held() }\n  w = w + v\n}\n"),
+        ] {
+            let program = checked_program(
+                &format!("tested-driver-operand-{form}.xsh"),
+                &format!("pure held() -> {stored} {{ 1 }}\npure same(x) {{ x }}\nvar v = held()\nvar other = held()\nvar w = same(1)\n{steps}v = other\nprint $w\n"),
+            );
+            FullVerifier::verify(&program).unwrap();
+            let context = format!("{form} over {stored}");
+            assert_operand_refused(&answers_swapped(&program, 0..program.store.tags.len()), &context);
+            let word = |instruction: usize| program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap().start;
+            let test = program.store.tags.iter().position(|&tag| tag == FullTag::ExprMatch).expect("the program tests the var");
+            let tested = word(program.store.tags[..test].iter().rposition(|&tag| tag == FullTag::ExprParam).expect("the test reads the var"));
+            let between = word(program.store.tags.iter().position(|&tag| tag == FullTag::StmtAssign).expect("the program writes the other var"));
+            assert_ne!(program.store.extra[between], program.store.extra[tested]);
+            let mut rewritten = program.clone();
+            rewritten.store.in_place.take();
+            rewritten.store.extra[between] = program.store.extra[tested];
+            assert_operand_refused(&rewritten, &context);
+        }
+    }
+}

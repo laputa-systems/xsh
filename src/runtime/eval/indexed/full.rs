@@ -17919,7 +17919,9 @@ impl<'a> FullDecoder<'a> {
                 let payload = FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data[condition].range())?) };
                 match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                     schema::BoolView::Slot(slot) => {
-                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                            return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                        };
                         (condition, is_boolean) = initializer;
                         continue;
                     }
@@ -17939,7 +17941,9 @@ impl<'a> FullDecoder<'a> {
             }
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
-                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                        return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                    };
                     (condition, is_boolean) = initializer;
                 }
                 schema::ExprView::ValueBlock { .. } => {
