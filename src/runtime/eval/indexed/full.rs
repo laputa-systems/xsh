@@ -40657,7 +40657,17 @@ if true {
   print ${opaque.len()}
 }
 ";
+            let widened_literal = "type Row = {id: Int, extra: Map[Any]}
+if true {
+  let number = 5
+  let word = \"a\"
+  let _ = word.byte_len()
+  let rows: List[Row] = []
+  print ${rows.push({id: number, extra: {a: 1}}).len()}
+}
+";
             for (label, source, tag, nth, from, to, expected) in [
+                ("widened literal field", widened_literal, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
                 ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
                 ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),

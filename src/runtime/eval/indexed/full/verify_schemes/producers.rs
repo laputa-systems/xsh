@@ -10118,7 +10118,12 @@ impl<'a> ProducerProof<'a> {
             { continue; }
             let mut fits = true;
             for (&argument, parameter) in arguments.iter().zip(&signature.params[first_parameter..]) {
-                if let Some(actual) = self.need_context(decoder, argument)? && !actual.matches_expected(&parameter.ty) { fits = false; break; }
+                if let Some(actual) = self.need_context(decoder, argument)? && !actual.matches_expected(&parameter.ty)
+                    // Nothing else holds a literal, so its items may widen to the `Any` of the
+                    // parameter. Each item is verified against the parameter below.
+                    && !(parameter.ty.contains_any() && matches!((self.store.tags[argument], parameter.ty.unvalidated()),
+                        (FullTag::ExprList, Type::List(_)) | (FullTag::ExprMapLiteral, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_))))
+                { fits = false; break; }
             }
             if !fits { continue; }
             if selected.replace((signature, first_parameter)).is_some() { return Err(IrVerifyError::new("ground method parameter contract is ambiguous")); }
