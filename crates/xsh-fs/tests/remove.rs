@@ -71,12 +71,12 @@ fn concurrent_walks_of_deep_trees_share_the_default_descriptor_limit() {
     const ROOT: &str = "XSH_FS_CONCURRENT_WALKS";
     let Some(root) = std::env::var_os(ROOT) else {
         let temp = tempfile::tempdir().unwrap();
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "concurrent_walks_of_deep_trees_share_the_default_descriptor_limit"])
             .env(ROOT, temp.path())
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         assert!(is_empty(temp.path()));
         return;
     };
@@ -103,6 +103,17 @@ fn concurrent_walks_of_deep_trees_share_the_default_descriptor_limit() {
     };
     together(&|tree| assert!(is_stale(tree, requirements, NonZeroUsize::new(4).unwrap(), || false, |_| false).unwrap()));
     together(&|tree| remove_tree(tree).unwrap());
+}
+
+#[test]
+fn the_report_of_the_descriptor_child_stays_out_of_this_harness() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "concurrent_walks_of_deep_trees_share_the_default_descriptor_limit"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report.matches("running 1 test").count(), 1, "{report}");
 }
 
 #[test]
