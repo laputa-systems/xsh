@@ -19,6 +19,25 @@ fn private_home() -> tempfile::TempDir {
     tempfile::tempdir_in("/tmp").expect("temporary HOME")
 }
 
+/// Runs a freshly written executable, retrying while Linux refuses it as busy.
+/// A sibling test thread that forks while the copy is open for writing hands
+/// its writable descriptor to its child until that child execs, so the exec
+/// fails with ETXTBSY for a few milliseconds after the copy closed.
+fn output_of_fresh_executable(command: &mut Command) -> std::io::Result<Output> {
+    const RETRIES: u32 = 20;
+    let mut delay = std::time::Duration::from_millis(1);
+    for _ in 0..RETRIES {
+        match command.output() {
+            Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
+                std::thread::sleep(delay);
+                delay = (delay * 2).min(std::time::Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+    command.output()
+}
+
 /// Runs `xshi` against a private HOME so no test reads or writes the
 /// developer's history, trust, or configuration.
 fn xshi(args: &[&str]) -> (Output, tempfile::TempDir) {
@@ -259,12 +278,13 @@ fn fdu_runs_from_an_unpacked_core_archive() {
 
     let home = private_home();
     std::fs::create_dir(home.path().join("folder")).unwrap();
-    let output = Command::new(&installed)
-        .args(["--no-config", "-c", "fdu --summary ."])
-        .env("HOME", home.path())
-        .current_dir(home.path())
-        .output()
-        .expect("run the installed xshi");
+    let output = output_of_fresh_executable(
+        Command::new(&installed)
+            .args(["--no-config", "-c", "fdu --summary ."])
+            .env("HOME", home.path())
+            .current_dir(home.path()),
+    )
+    .expect("run the installed xshi");
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
