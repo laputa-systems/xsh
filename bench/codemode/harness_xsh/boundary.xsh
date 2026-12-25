@@ -9,6 +9,7 @@ const TS_IMAGE_TAG = config.TS_IMAGE_TAG
 const PATH_VALUE = "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
 const CHECK_TIMEOUT = 300s
 const DOCKER_TIMEOUT = 120s
+const FIXTURE_TIMEOUT = 60s
 const START_ATTEMPTS = 3
 const SERVICE_READY_NS = 60000000000
 const SERVICE_POLL = 50ms
@@ -176,6 +177,17 @@ export proc check_ts(program: Path) [fs, process, time, error] -> Result[Executi
   let name = container_name("check")?
   let command = [@base_flags(name, "none")?, "-v", f"{program}:/task:ro", "-w", "/task", TS_IMAGE_TAG, "/opt/ts/node_modules/.bin/tsc", "-p", "/task/tsconfig.json", "--pretty", "false"]
   execute(command, name, CHECK_TIMEOUT, null)
+}
+
+## A task fixture's setup or judge, with no network and no view of the host beyond the task, `work` and `extra`'s directory.
+export proc run_fixture(command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("fixture")?
+  let argv = [
+    @base_flags(name, "none")?, "-v", f"{harness}:/codemode/harness:ro", "-v", f"{host}:/codemode/harness_xsh/fixture_host.py:ro",
+    "-v", f"{task}:/task:ro", "-v", f"{work}:/fixture/work", "-v", f"{extra.parent()}:/fixture/extra", XSH_IMAGE,
+    "python3", "-I", "-B", "/codemode/harness_xsh/fixture_host.py", command, "/task", variant, "/fixture/work", f"/fixture/extra/{extra.name()}",
+  ]
+  execute(argv, name, FIXTURE_TIMEOUT, null)
 }
 
 proc ledger(file: Path) [fs, error] -> Result[List[Str]] {

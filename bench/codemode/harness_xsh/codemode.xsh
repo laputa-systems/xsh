@@ -44,7 +44,7 @@ const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
 const KEY_NAME = "CODEX_API_KEY"
 const VAULT_UNLOCK_S = 20
-const SPLITS = "'dev', 'held', 'session', 'pre', 'pre2', 'pre3', 'pre4'"
+const SPLITS = "'dev', 'held', 'session', 'pre', 'pre2', 'pre3', 'pre4', 'pre5'"
 
 type TrialOptions = {
   out: Str?,

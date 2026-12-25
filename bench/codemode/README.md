@@ -397,9 +397,9 @@ CODEMODE_TOOLCHAIN=DIR bench/codemode/codemode guide-trials --guides GUIDES --sp
   --out .work/codemode-runs/NAME [--task ID] [--samples 2] [--jobs 4] [--repair]
 ```
 
-`guide-trials` compares XSH guides with each other, without a TypeScript arm. `GUIDES` holds one `NAME.md`
-per guide; every task runs with every guide, and the guide that goes first alternates by task and sample. The
-author is `muse-ember-1.1` on the route above and the ordinary trial judges each program. The toolchain may be
+`guide-trials` compares XSH guides with each other. `GUIDES` holds one `NAME.md` per guide; every task runs with
+every guide, and the guide that goes first alternates by task and sample. A guide named `ts.md` is the aid of a
+TypeScript arm. The author is `gpt-6-luna` through `pi`, with the key that `luna-trials` reads, and the ordinary trial judges each program. The toolchain may be
 any revision, because the question is often how a new checker and a new guide work together: `inputs.json`
 records its digests with those of the guides, tasks, images and harness files. The same command resumes a run,
 and refuses to when any input changed. The held split is refused.
@@ -511,5 +511,9 @@ failure exits 3 where Python exited 1 with a traceback.
 
 A task is a directory `tasks/SPLIT/ID/` with `task.json`, `fixture.py` (`setup` and
 `judge`), `reference.xsh`, `reference.mts`, and `wrong/` programs its judge must reject.
-Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows), and `pre`, `pre2`, `pre3` and
-`pre4` (24 tasks each, written before any model saw them). `guide-trials` runs `pre4`; no Luna plan is registered for it.
+Splits: `dev` (12 development tasks), `held` (held-out), `session` (session workflows), and `pre`, `pre2`, `pre3`, `pre4` and
+`pre5` (24 tasks each, written before any model was measured on them). `guide-trials` runs `pre4` and `pre5`; no Luna plan is registered for them.
+
+GPT-6.2 Sol wrote `pre5`, so its fixtures are generated code. Fixtures of `pre5` and of any later split run in the offline
+container, as programs do. The reviewed fixtures of the earlier splits still run on the host, because the container's file
+share drops the setuid bit that `pre4-mode-audit` needs.
