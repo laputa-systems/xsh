@@ -75,14 +75,14 @@ test test_host_classification {
 
 test test_target_flags_native_selection_and_coverage_backend_policy {
   let x86_env = target_policy.distribution_env(
-    "x86_64-unknown-linux-musl",
+    target_policy.resolve("x86_64-unknown-linux-musl")?,
     "-C debuginfo=1",
     "-O2",
     "26.0",
   )?
-  let arm_env = target_policy.distribution_env("aarch64-unknown-linux-musl", "", "", "26.0")?
+  let arm_env = target_policy.distribution_env(target_policy.resolve("aarch64-unknown-linux-musl")?, "", "", "26.0")?
   let darwin_env = target_policy.distribution_env(
-    "aarch64-apple-darwin",
+    target_policy.resolve("aarch64-apple-darwin")?,
     "-C debuginfo=1",
     "",
     "27.0",
@@ -107,6 +107,37 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert coverage_workflow.docker_target_triple(target_policy.Aarch64, "") == "aarch64-unknown-linux-musl"
   assert coverage_workflow.docker_target_triple(target_policy.X86_64, "") == "x86_64-unknown-linux-musl"
   assert coverage_workflow.docker_target_triple(target_policy.Aarch64, "x86_64-unknown-linux-musl") == "x86_64-unknown-linux-musl"
+}
+
+test test_portable_build_changes_only_the_processor_flags_and_the_cargo_target_directory {
+  let standard = target_policy.resolve("x86_64-unknown-linux-musl")?
+  let portable = target_policy.portable(standard)?
+  assert {...portable, cpu_rustflags: standard.cpu_rustflags, cpu_cflags: standard.cpu_cflags} == standard
+  let standard_env = target_policy.distribution_env(standard, "", "", "")?.require(Map[Str])?
+  let portable_env = target_policy.distribution_env(portable, "", "", "")?.require(Map[Str])?
+  assert portable_env == {
+    CFLAGS_x86_64_unknown_linux_musl: "-march=x86-64",
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: standard_env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"]
+      .replace("target-cpu=x86-64-v3", with: "target-cpu=x86-64"),
+  }.require(Map[Str])?
+  match target_policy.portable(target_policy.resolve("aarch64-unknown-linux-musl")?) {
+    Ok(_) => test.fail("an ARM target has a portable x86-64 build")
+    Err(cause) => assert cause.message == "TargetError.Unsupported"
+  }
+
+  let root = fs.cwd()?
+  env ({TARGET: standard.triple, CARGO_TARGET_DIR: "", XSH_PORTABLE: ""}) {
+    let selected = lifecycle.create()?
+    assert selected.target == standard and selected.target_dir == fp"{root}/target"
+    let argv = docker_workflows.internal_argv(selected, "xsh-test", "linux/amd64", "dist", false, 501, 20, "", [])?
+    assert [word for word in argv if "XSH_PORTABLE" in word] == []
+  }
+  env ({TARGET: standard.triple, CARGO_TARGET_DIR: "", XSH_PORTABLE: "1"}) {
+    let selected = lifecycle.create()?
+    assert selected.target == portable and selected.target_dir == fp"{root}/target/portable"
+    let argv = docker_workflows.internal_argv(selected, "xsh-test", "linux/amd64", "dist", false, 501, 20, "", [])?
+    assert "XSH_PORTABLE=1" in argv and f"{root}/target/portable:/work/target" in argv
+  }
 }
 
 test test_musl_c_compiler_selection_covers_the_native_linux_targets {
