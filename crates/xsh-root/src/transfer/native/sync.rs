@@ -401,15 +401,12 @@ impl SyncSession<'_> {
         let failure = Mutex::new(None::<io::Error>);
         let stop = AtomicBool::new(false);
         let streamed = Mutex::new(0_u64);
+        let durable = self.options.engine.durable;
+        let cancellation = self.cancellation;
         std::thread::scope(|scope| {
-            for _ in 0..jobs {
-                let queue = &queue;
-                let failure = &failure;
-                let stop = &stop;
-                let streamed = &streamed;
-                let durable = self.options.engine.durable;
-                let cancellation = self.cancellation;
-                scope.spawn(move || {
+            let (queue, failure, stop, streamed) = (&queue, &failure, &stop, &streamed);
+            super::start_workers(jobs, || {
+                std::thread::Builder::new().spawn_scoped(scope, move || {
                     let mut buffer = vec![0; TRANSFER_BUFFER_BYTES];
                     loop {
                         if cancellation.is_cancelled() || stop.load(Ordering::Acquire) {
@@ -438,9 +435,10 @@ impl SyncSession<'_> {
                             }
                         }
                     }
-                });
-            }
-        });
+                })
+            })
+            .map(drop)
+        })?;
         self.progress.streamed_bytes += streamed.into_inner().unwrap();
         if let Some(error) = failure.into_inner().unwrap() {
             return Err(error);
