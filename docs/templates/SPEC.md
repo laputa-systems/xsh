@@ -1630,7 +1630,10 @@ type. These expressions and their record wrappers still evaluate in source order
 list literals keep their declared or inferred domains. Parameter defaults and
 signal hook bodies use the same local inference rules. An unannotated mutable
 local initialized to `set.empty()` follows the same rule for its element type. Resolve these
-types before a concrete operation uses them; otherwise add an annotation. A
+types before a concrete operation uses them; otherwise add an annotation. An
+empty list literal that is the source of a pipeline or a comprehension has no
+later use to resolve it, so a stage or a clause that computes with its items is
+a check error. A
 `var` initialized to `null` becomes `T?` once a non-null assignment determines
 `T`; `let x = null` stays `Null`. If all non-null contributions to that `var`
 have one validated type, it keeps that validation in `T?`. If another
