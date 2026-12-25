@@ -630,7 +630,7 @@ proc launch(words: List[Str], environment: Map[Str, Str]?) [fs, process, env, er
         }
       }
       Err(failure) => {
-        let missing = (failure.errno ?? gnu.errno(failure)) == 2
+        let missing = gnu.errno(failure) == 2
         gnu.error(f"failed to execute {command}: {gnu.strerror(failure)}")
         exit if missing { 127 } else { 126 }
       }
@@ -644,7 +644,7 @@ proc launch(words: List[Str], environment: Map[Str, Str]?) [fs, process, env, er
   let replaced = if let variables = environment { unix.exec_env(plan, variables) } else { unix.exec(plan) }
   if let Err(failure) = replaced {
     gnu.error(f"failed to execute {command}: {gnu.strerror(failure)}")
-    exit if (failure.errno ?? gnu.errno(failure)) == 2 { 127 } else { 126 }
+    exit if gnu.errno(failure) == 2 { 127 } else { 126 }
   }
 }
 
