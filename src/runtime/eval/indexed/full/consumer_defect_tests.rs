@@ -1161,3 +1161,32 @@ fn a_type_tested_read_reaches_the_optional_only_where_the_test_holds() {
     moved.store.extra.swap(words.start + 1, words.start + 2);
     assert_eq!(refusal(&moved), "ground producer value disagrees with its checked contract");
 }
+
+const COMPREHENSION_TO_A_NATIVE: &str = "proc inline(db: SqliteDb, item: Union[Int, Float, Str, Bytes, Bool]?, wrong: Path) -> Int {\n\
+  let _ = wrong\n\
+  db.query(\"SELECT ?\", [if n == 0 { null } else { item } for n in range(2)])?.rows.len()\n}\n\
+proc named(db: SqliteDb, item: Union[Int, Float, Str, Bytes, Bool]?, wrong: Path) -> Int {\n\
+  let _ = wrong\n\
+  db.query(params: [if n == 0 { null } else { item } for n in range(2)], sql: \"SELECT ?\")?.rows.len()\n}\n\
+proc nulls(db: SqliteDb) -> Int {\n\
+  db.query(params: [null for _ in range(1)], sql: \"SELECT ?\")?.rows.len()\n}\n\
+let db = sqlite.memory()?\n\
+assert nulls(db) == 1\n";
+
+#[test]
+fn a_comprehension_passed_to_a_native_call_answers_for_every_item() {
+    let program = checked_program("comprehension-to-native.xsh", COMPREHENSION_TO_A_NATIVE);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["inline", "named"] {
+        let owner = function_index(&program, function);
+        let decoder = function_view_decoder(&program.store, owner);
+        let read = |slot: usize| program.store.function_instruction_range(owner).unwrap().filter(|&instruction| {
+            matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Param(read)) if read == slot)
+        }).collect::<Vec<_>>();
+        let (items, wrong) = (read(1), read(2));
+        assert_eq!((items.len(), wrong.len()), (1, 1));
+        let mut forged = program.clone();
+        forged.store.data[items[0]] = program.store.data[wrong[0]];
+        assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{function}");
+    }
+}

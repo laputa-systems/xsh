@@ -288,3 +288,13 @@ print ${fault(Fault.Bad("bad"))} ${fault(1)}
 print ${other(3)} ${other("x")}
 """, "1 0\na none\n2 0\nbad none\n3 0\n")
 }
+
+test a_comprehension_reaches_a_native_list_parameter { |ctx|
+  check_replay(ctx, r"""
+let db = sqlite.memory()?
+print ${db.query("SELECT ? AS a", [null for _ in range(1)])?.rows.len()}
+print ${db.query("SELECT ? AS a, ? AS b", [if n == 0 { null } else { n } for n in range(2)])?.rows[0][1] == 1}
+print ${db.query(params: ["x" for _ in range(1)], sql: "SELECT ? AS a")?.rows[0][0] == "x"}
+db.close()?
+""", "1\ntrue\ntrue\n")
+}

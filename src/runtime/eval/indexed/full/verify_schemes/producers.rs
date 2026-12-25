@@ -8773,6 +8773,7 @@ impl<'a> ProducerProof<'a> {
                                 && !actual.matches_expected(&parameter.ty)
                                 && !NativeParameterDomain::for_operation(op, &original.params[position].ty).accepts(&parameter.ty, actual)
                                 && !self.contextual_list_argument(decoder, argument, &parameter.ty)?
+                                && self.fresh_comprehension_argument(decoder, argument, &parameter.ty)?.is_none()
                                 && !self.relative_path_literal_argument(decoder, argument, &parameter.ty)?
                                 && !self.guarded_optional_argument(decoder, argument, actual, &parameter.ty)?
                             {
@@ -8826,6 +8827,9 @@ impl<'a> ProducerProof<'a> {
                             actual
                         } else if self.contextual_list_argument(decoder, argument, &parameter)? {
                             Arc::new(parameter)
+                        } else if let Some(comprehension) = self.fresh_comprehension_argument(decoder, argument, &parameter)? {
+                            self.expression(decoder.owner, comprehension, Arc::new(parameter), false);
+                            continue;
                         } else if self.guarded_optional_argument(decoder, argument, &actual, &parameter)? {
                             fact = None;
                             Arc::new(parameter)
@@ -9219,6 +9223,11 @@ impl<'a> ProducerProof<'a> {
     fn contextual_list_argument(&mut self, decoder: &FullDecoder<'a>, argument: usize, expected: &Type) -> Result<bool, IrVerifyError> {
         if !matches!(expected, Type::List(_)) { return Ok(false); }
         Ok(self.fresh_contextual_list_source(decoder, argument)?.is_some())
+    }
+
+    fn fresh_comprehension_argument(&mut self, decoder: &FullDecoder<'a>, argument: usize, expected: &Type) -> Result<Option<usize>, IrVerifyError> {
+        if !matches!(expected, Type::List(_)) { return Ok(None); }
+        Ok(self.fresh_contextual_argument_source(decoder, argument)?.filter(|&source| self.store.tags[source] == FullTag::ExprListComp))
     }
 
     fn relative_path_literal_argument(&mut self, decoder: &FullDecoder<'a>, mut argument: usize, expected: &Type) -> Result<bool, IrVerifyError> {

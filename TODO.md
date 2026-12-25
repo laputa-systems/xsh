@@ -133,15 +133,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-650 · P3 · A null list comprehension passed straight to a native call is refused at load
-
-- **Area:** Runtime, IR verifier
-- **Where:** the ground native argument proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `db.query("SELECT ?", [null for _ in range(1)])` passes the checker and is refused at load with `ground native operation arguments have no matching contract`. With the list first bound to a `let` of the declared parameter type it works, and `check` in `stdlib/sqlite.xsh` does that. XSH-635 was the same defect for `extend` and stream arguments.
-- **Recommendation:** Prove a comprehension's items against the parameter's item type, as the verifier does for a list literal and for a declared return. Then pass the list directly in `stdlib/sqlite.xsh`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-651 · P4 · The grammar refuses a trailing comma that the parser accepts in a `fail .Variant(...)` over several lines
 
 - **Area:** Grammar, formal
