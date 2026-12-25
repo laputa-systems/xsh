@@ -1301,11 +1301,13 @@ stream chunks() [error] -> Stream[Bytes] {\n  yield b\"\"\n  let _ = \"late\".pa
 proc collected() -> Result[List[Int], Error] { try { late().collect() } }\n\
 proc flattened() -> Result[List[Int], Error] { try { [1] |> flat-map { |value| late() } |> collect() } }\n\
 proc listed() -> Result[Int, Error] { try { let _ = archive.list(chunks(), .Tar)?\n1 } }\n\
+proc either(empty: Bool) -> Result[Int, Error] { try { let _ = archive.list(if empty { b\"\" } else { chunks() }, .Tar)?\n1 } }\n\
 proc narrow() -> Result[Int, Narrow] { Ok(1) }\n\
 proc archived() -> Result[Int, ArchiveError] { Ok(1) }\n\
 assert collected() is Err(_)\n\
 assert flattened() is Err(_)\n\
 assert listed() is Err(_)\n\
+assert either(false) is Err(_)\n\
 assert narrow() == Ok(1)\n\
 assert archived() == Ok(1)\n";
 
@@ -1314,7 +1316,7 @@ fn a_capture_answers_for_every_stream_it_pulls() {
     let program = checked_program("captured-pulls.xsh", CAPTURED_PULLS);
     FullVerifier::verify(&program).unwrap();
     let _symbols = program.symbol_owner().enter();
-    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived")] {
+    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived"), ("either", "archived")] {
         let Type::Result(_, error) = *ground_signature(&program, function_index(&program, declared)).return_ty else { panic!("a declared result") };
         let owner = function_index(&program, function);
         let range = program.store.function_instruction_range(owner).unwrap();

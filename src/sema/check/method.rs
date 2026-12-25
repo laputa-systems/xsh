@@ -1026,7 +1026,7 @@ impl Checker {
         let params = crate::sema::builtin_templates::callable_parameters(sig);
         if let Some(argument) = checked_argument {
             if sig.pull_fails_beyond_result(0)
-                && matches!(argument.ty.unvalidated(), Type::Stream(_))
+                && argument.ty.admits_stream()
             {
                 self.check_stream_pull_failure(argument.span);
             }
@@ -1048,7 +1048,7 @@ impl Checker {
                 crate::sema::arguments::ArgumentValueSource::Expression(expression) => {
                     self.check_stream_pull_arena(arena, expression, &argument.ty);
                 }
-                _ if matches!(argument.ty.unvalidated(), Type::Stream(_)) => {
+                _ if argument.ty.admits_stream() => {
                     self.check_stream_pull_failure(argument.span);
                 }
                 _ => {}

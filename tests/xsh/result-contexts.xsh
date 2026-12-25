@@ -703,6 +703,7 @@ test test_every_pull_is_held_to_the_declared_capture_error { |ctx|
     {pull: "[1] |> flat-map { |value| bad_input() } |> collect()", ok: "List[Int]", err: "Narrow"},
     {pull: "[1] |> flat-map(relayed) |> collect()", ok: "List[Int]", err: "Narrow"},
     {pull: "archive.list(bad_chunks(), .Tar)?; 1", ok: "Int", err: "ArchiveError"},
+    {pull: "archive.list(if [1].is_empty() { b\"\" } else { bad_chunks() }, .Tar)?; 1", ok: "Int", err: "ArchiveError"},
     {pull: "range(3).collect().len()", ok: "Int", err: "Narrow"},
   ] {
     let refused = test.expect(
@@ -719,6 +720,7 @@ proc collected() -> Result[List[Int]] { try { bad_input().collect() } }
 proc chained() -> Result[List[Int]] { try { held()?.collect() } }
 proc flattened() -> Result[List[Int]] { try { [1] |> flat-map { |value| bad_input() } |> collect() } }
 proc listed() -> Result[Int] { try { archive.list(bad_chunks(), .Tar)?.collect().len() } }
+proc listed_either() -> Result[Int] { try { archive.list(if [1].is_empty() { b"" } else { bad_chunks() }, .Tar)?.collect().len() } }
 proc steady() -> Result[List[Int], Narrow] { try { steady_input().collect() } }
 proc steady_chained() -> Result[List[Int], Narrow] { try { held_steady()?.collect() } }
 proc steady_flattened() -> Result[List[Int], Narrow] { try { [1, 2] |> flat-map { |value| steady_input() } |> collect() } }
@@ -729,12 +731,23 @@ proc inferred(source) {
   }
   outcome is Err(_)
 }
+stream steady_chunks() [] -> Stream[Bytes] { yield b"" }
+proc inferred_either(source, empty: Bool) {
+  let outcome = try {
+    let _ = source?
+    let _ = archive.list(if empty { b"" } else { steady_chunks() }, .Tar)?
+    1
+  }
+  outcome is Err(_)
+}
 for outcome in [collected(), chained(), flattened()] { assert outcome is Err(OtherInput.Unreadable) }
 assert listed() is Err(OtherInput.Unreadable)
+assert listed_either() is Err(OtherInput.Unreadable)
 assert steady() == Ok([1])
 assert steady_flattened() == Ok([1, 1])
 let opened: Result[Int] = Ok(1)
 assert inferred(opened)?
+assert inferred_either(opened, false)?
 print "accepted"
 """, status: 0, stdout: ["accepted\n"])?
   assert accepted.stderr == "", accepted.stderr

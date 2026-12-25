@@ -115,15 +115,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
-
-- **Area:** Checker, verifier
-- **Where:** `src/sema/check/method.rs` (the native stream arguments); `captured_drain_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both sides look for exactly `Stream`. In `proc f() -> Result[Int, ArchiveError] { let c = true; try { let _ = archive.list(if c { badb() } else { b"" }, .Tar)?; 1 } }`, with `badb()` a byte stream that fails with another family after one item, `f` returns that error typed as `ArchiveError`.
-- **Recommendation:** Count a union that has a stream member as a stream in the one rule that checker and verifier share since XSH-636.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-658 · P3 · Two `xsh-fs` gate cases never complete because a child test prints into their results
 
 - **Area:** Build tooling

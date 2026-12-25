@@ -1055,6 +1055,15 @@ impl Type {
         }
     }
 
+    /// Whether a value of this type can be a stream.
+    pub(crate) fn admits_stream(&self) -> bool {
+        match self.unvalidated() {
+            Self::Stream(_) => true,
+            Self::Union(members) => members.iter().any(Self::admits_stream),
+            _ => false,
+        }
+    }
+
     /// Whether iteration over this result can propagate before yielding items.
     pub(crate) fn is_result_iteration_source(&self) -> bool {
         matches!(self.unvalidated(), Self::Result(_, _)) && self.iteration_item_type().is_some()

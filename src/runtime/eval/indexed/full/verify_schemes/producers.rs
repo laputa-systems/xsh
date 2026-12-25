@@ -4886,27 +4886,37 @@ impl<'a> ProducerProof<'a> {
         }
     }
 
+    /// Adds each expression that can become the value of the branch or block
+    /// expression at `instruction`, and returns whether it is one.
+    fn push_selected_results(decoder: &FullDecoder<'a>, instruction: usize, pending: &mut Vec<usize>) -> Result<bool, IrVerifyError> {
+        match decoder.expression_view(instruction)? {
+            schema::ExprView::IfExpr { branches, else_value, .. } => {
+                for branch in branches { pending.push(branch?.1.raw() as usize); }
+                pending.push(else_value.raw() as usize);
+            }
+            schema::ExprView::PatternIf { branches, else_value, .. } => {
+                for branch in branches { pending.push(branch?.1.raw() as usize); }
+                pending.push(else_value.raw() as usize);
+            }
+            schema::ExprView::MatchExpr { arms, .. } => for arm in arms { pending.push(arm?.2.raw() as usize); },
+            schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
+                for arm in arms { pending.push(arm?.1.raw() as usize); }
+                if let Some(fallback) = fallback { pending.push(fallback.raw() as usize); }
+            }
+            schema::ExprView::ValueBlock { mut body, .. } | schema::ExprView::ErrorContext { mut body, .. } => {
+                if let Some(tail) = decoder.derive_checked_block_tail_expression(&mut body)? { pending.push(tail); }
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
     fn has_underivable_result(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
         let mut pending = vec![root];
         while let Some(instruction) = pending.pop() {
             self.budget.charge(1)?;
+            if Self::push_selected_results(decoder, instruction, &mut pending)? { continue; }
             match decoder.expression_view(instruction)? {
-                schema::ExprView::IfExpr { branches, else_value, .. } => {
-                    for branch in branches { pending.push(branch?.1.raw() as usize); }
-                    pending.push(else_value.raw() as usize);
-                }
-                schema::ExprView::PatternIf { branches, else_value, .. } => {
-                    for branch in branches { pending.push(branch?.1.raw() as usize); }
-                    pending.push(else_value.raw() as usize);
-                }
-                schema::ExprView::MatchExpr { arms, .. } => for arm in arms { pending.push(arm?.2.raw() as usize); },
-                schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
-                    for arm in arms { pending.push(arm?.1.raw() as usize); }
-                    if let Some(fallback) = fallback { pending.push(fallback.raw() as usize); }
-                }
-                schema::ExprView::ValueBlock { mut body, .. } | schema::ExprView::ErrorContext { mut body, .. } => {
-                    if let Some(tail) = decoder.derive_checked_block_tail_expression(&mut body)? { pending.push(tail); }
-                }
                 schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap =>
                     if self.declared_type(decoder, instruction)?.is_none() { return Ok(true); },
                 schema::ExprView::ModuleCall { .. } if decoder.is_empty_map_module_call(instruction)? => return Ok(true),
@@ -8394,14 +8404,46 @@ impl<'a> ProducerProof<'a> {
         Ok(())
     }
 
+    /// The initializer of the binding read at `instruction`, if nothing else
+    /// writes the binding.
+    fn only_initializer(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<Option<usize>, IrVerifyError> {
+        let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { return Ok(None) };
+        let binding = self.binding(decoder.owner, instruction, slot)?;
+        let ProducerBinding::ScopedDeclaration(declaration, _) = binding else { return Ok(None) };
+        let owner = &self.index.owners[&decoder.owner];
+        if owner.storage_bindings.contains_key(&binding) || owner.writers.get(&binding).is_none_or(|writers| writers.as_slice() != [declaration]) { return Ok(None); }
+        Ok(match decoder.statement_view(declaration)? {
+            schema::StmtView::Let { value, .. } => Some(value.raw() as usize),
+            _ => None,
+        })
+    }
+
     /// A stream that `collect`, `flat-map` or a native call pulls.
     fn captured_drain_errors(&mut self, decoder: &FullDecoder<'a>, value: usize, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
-        self.budget.charge(1)?;
-        let stream = match self.need_context(decoder, value)? {
-            Some(ty) => matches!(ty.unvalidated(), Type::Stream(_)),
-            None => matches!(self.scoped_expression_type(decoder, value)?, Some(super::SchemeType::Stream(_) | super::SchemeType::Ground(Type::Stream(_)))),
-        };
-        if stream && self.stream_may_propagate_error(decoder, StreamProducer::Value(value))? { errors.push(Type::Error); }
+        let mut pending = vec![value];
+        while let Some(value) = pending.pop() {
+            self.budget.charge(1)?;
+            let context = match self.need_context(decoder, value)? {
+                Some(ty) => {
+                    self.budget.charge_clone(&ty)?;
+                    Some(super::SchemeType::Ground(ty.as_ref().clone()))
+                }
+                None => self.scoped_expression_type(decoder, value)?,
+            };
+            let fails = match context {
+                Some(super::SchemeType::Stream(_) | super::SchemeType::Ground(Type::Stream(_))) => self.stream_may_propagate_error(decoder, StreamProducer::Value(value))?,
+                Some(ty) if ty.closed_ground_type().is_none_or(|ty| !ty.admits_stream()) => false,
+                // The arms of a branch that joins a stream with bytes answer for it one by one.
+                joined => if let Some(initializer) = self.only_initializer(decoder, value)? {
+                    pending.push(initializer);
+                    false
+                } else { !Self::push_selected_results(decoder, value, &mut pending)? && joined.is_some() },
+            };
+            if fails {
+                errors.push(Type::Error);
+                return Ok(());
+            }
+        }
         Ok(())
     }
 
