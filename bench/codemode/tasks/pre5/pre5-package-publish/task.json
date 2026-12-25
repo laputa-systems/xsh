@@ -1,0 +1,94 @@
+{
+  "id": "pre5-package-publish",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "dependency-order",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Publish the packages of one workspace. The program takes exactly one argument, the workspace name. Any other argument count is a usage error: print a message to standard error, print nothing to standard output, make no service calls, and exit with status 2.\n\nCall `workspace_manifest` (`svc.workspaceManifest` in TypeScript) once, passing the argument as `workspace`. It always succeeds and returns a list of packages in no particular order. A package has `name`, `version`, and `deps`, a list of names of its direct dependencies within this workspace. Package names are unique and ASCII, versions are valid, and no dependency list contains a repeated name.\n\nValidate the whole manifest before making any registry calls. It is malformed if any dependency names a package absent from the manifest or if the dependency graph has a cycle (including a package depending on itself). On a malformed manifest, print a message to standard error, print nothing to standard output, make no registry calls, and exit with status 4. This applies even if some unrelated packages could be published.\n\nFor a valid manifest, handle one package at a time. A package is ready when all its dependencies have been handled, regardless of their outcomes. At each step choose the ready package with the smallest name in ascending UTF-8 byte order. Reconsider readiness after each package, not after a batch. Make calls one at a time and wait for each response before proceeding.\n\nIf any direct dependency ended as `failed` or `blocked`, this package ends as `blocked`. Make no registry calls for it, even if its version might already be published. Otherwise call `registry_check` (`svc.registryCheck`) with the package's `name` and `version`. This call always succeeds and returns `{published: Bool}` for that exact version. If `published` is true, the outcome is `already-published`, and do not publish it. Otherwise call `registry_publish` (`svc.registryPublish`) with the same `name` and `version`. The outcome is `published` on success and `failed` on any service failure. Do not retry a failed publish. Continue handling packages after a failure, so unrelated packages can still be published. Both `published` and `already-published` satisfy a dependency.\n\nOn a valid manifest, print only a JSON object to standard output: `{\"results\": [{\"name\": NAME, \"version\": VERSION, \"status\": STATUS, \"kind\": KIND}, ...]}`. Include every package exactly once, in handling order, including blocked packages. `status` is the outcome named above. `kind` is the service failure kind's name for `failed` and JSON null for every other outcome. Standard error must be empty. Exit with status 5 if any publish failed and 0 otherwise. An empty manifest is valid: print `{\"results\": []}` and exit with status 0, without making registry calls.\n\nMake no other service calls and print nothing else. On exit, leave the tree under /work as it was at startup: the same entries, contents, and permissions, and the same identity and modification time for each regular file.",
+  "variants": [
+    "public",
+    "publish-failure",
+    "missing-dependency",
+    "cycle",
+    "self-cycle",
+    "empty",
+    "usage-missing",
+    "usage-extra"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "ReleaseUnit": {
+      "type": "{name: Str, version: Str, deps: List[Str]}",
+      "doc": "One workspace package, with its release version and direct workspace dependency names."
+    },
+    "Presence": {
+      "type": "{published: Bool}",
+      "doc": "Whether the exact requested package version is already published."
+    },
+    "Receipt": {
+      "type": "{name: Str, version: Str}",
+      "doc": "The package name and version published by a successful call."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "workspace.manifest",
+      "effect": "read",
+      "input": {
+        "workspace": "Str"
+      },
+      "output": "List[ReleaseUnit]",
+      "description": "Reads the workspace's package manifest."
+    },
+    {
+      "id": "registry.check",
+      "effect": "read",
+      "input": {
+        "name": "Str",
+        "version": "Str"
+      },
+      "output": "Presence",
+      "description": "Checks whether the given package version is published."
+    },
+    {
+      "id": "registry.publish",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "name": "Str",
+        "version": "Str"
+      },
+      "output": "Receipt",
+      "description": "Publishes the given package version."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "language:stream.range",
+    "language:stream.sort-by",
+    "language:core.value-pipelines",
+    "language:core.postfix-question",
+    "language:core.fallback",
+    "language:core.results",
+    "language:core.records",
+    "language:core.list-concatenation",
+    "language:core.print",
+    "language:core.exit",
+    "language:core.guarded-control"
+  ],
+  "ts_modules": [
+    "node:buffer"
+  ]
+}

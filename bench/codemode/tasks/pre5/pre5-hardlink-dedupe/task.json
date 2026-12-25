@@ -1,0 +1,46 @@
+{
+  "id": "pre5-hardlink-dedupe",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "filesystem",
+    "file-update",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Reclaim space in `/work/tree` by replacing duplicate regular files with hard links. The program takes no arguments. If given any arguments, print a diagnostic to standard error, print nothing to standard output, make no changes, and exit with status 2.\n\nRecursively scan `/work/tree`, including hidden entries. The tree contains only directories, regular files, and symbolic links. Do not follow symbolic links. Only regular files whose hard-link count is exactly 1 at the start of the run are eligible. The tree exists on a single filesystem, can be scanned and read in full, and does not change concurrently. Names are valid UTF-8 and may contain quotes. No entries have setuid, setgid, or sticky bits set.\n\nGroup eligible files by exact content bytes and permission mode. Within each group, keep the file whose path relative to `/work/tree` sorts first by UTF-8 bytes. Plan one replacement for each other file in the group, using the kept file as its source. Use `/` as the path separator in these relative paths, with no leading `./`.\n\nAttempt every planned replacement; the order of filesystem operations is not specified. A successful replacement leaves the destination as a hard link to the kept file. The only failures you need to handle are destinations in directories where the program cannot create, remove, or rename entries. Leave such destinations unchanged and do not skip or undo other replacements because of a failure. Leave no temporary entries behind. Apart from successful replacements, preserve all paths and entry kinds, directory modes, symlink targets, and regular-file contents, modes, inodes, and modification times. Link counts and other timestamps may change as a consequence of the operation.\n\nFor a valid invocation, print a single JSON object to standard output: `{\"bytes_saved\": N, \"results\": [...]}`. Include one row per planned replacement: `{\"path\": DESTINATION, \"source\": KEPT_PATH, \"status\": STATUS}`, where `STATUS` is `linked` for success or `failed` for failure. Both paths are relative to `/work/tree`. Sort the rows by ascending UTF-8 byte order of `path`. `bytes_saved` is the sum of the original logical sizes in bytes of the successfully replaced files, not a count of allocated disk blocks. A successful replacement of an empty file still gets a row. If there were no replacements, report zero and an empty array.\n\nIf any replacement failed, print a diagnostic to standard error and exit with status 4. Otherwise, print nothing to standard error and exit with status 0. The wording of diagnostics is not prescribed. Print nothing else and make no other changes.",
+  "variants": [
+    "public",
+    "order",
+    "mode",
+    "partial",
+    "arguments",
+    "empty",
+    "already-linked"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.walk",
+    "api:json.encode",
+    "method:Bytes.hex",
+    "method:Bytes.len",
+    "method:Bytes.sha256",
+    "method:Digest.hex",
+    "method:Map.get",
+    "method:Path.read_bytes",
+    "method:Path.relative_to",
+    "method:Path.remove",
+    "method:Str.fields",
+    "language:run.capture---text",
+    "language:run.text",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

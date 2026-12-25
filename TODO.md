@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 715
+Next: 716
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -107,6 +107,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A UDP, a raw and a netlink attempt each fail in a test, a Unix socket pair still works, and Laputa's kernel build passes under the policy.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-715 · P2 · A root `guard let` over a type with `List[Any]` or `Map[Any]` is refused at load
+
+- **Area:** IR verifier
+- **Where:** "driver slot type differs from its defining binding writer" in `src/runtime/eval/indexed/full.rs` (the driver slot check that calls `checked_binding_identity_type`)
+- **Problem:** A valid program fails `xsht check` with the internal error `compact.indexed-build`, whose span is line 1 and which names nothing the author wrote. `guard let s = json.read(p"/x")?.require(List[Any]) else { exit 2 }` followed by `print (s.len())` is enough. A record type with a `List[Any]` or `Map[Any]` field fails too; a record with a plain `Any` field passes. The same read with `?` in place of `guard let`, or inside a `proc`, passes, and so does a later step that reads the value only through an annotated `let`. Seen in a Code Mode program that parses a list of records from JSON. Reproduced on release `ba7e3f2ce` and on `aefac4c66`, macOS arm64.
+- **Recommendation:** Find where the slot of a guarded root binding gets a type ID other than its writer's when the type holds a container of `Any`, and give both the same type. Keep the check that refuses a forged slot.
+- **Acceptance:** A native test checks and runs the `List[Any]`, `Map[Any]` and record forms above, and the forged slot test in `full.rs` still passes.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
@@ -247,3 +257,4 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.
 - **Fix with:** upgrade-the-world
 - **Effort:** S
+

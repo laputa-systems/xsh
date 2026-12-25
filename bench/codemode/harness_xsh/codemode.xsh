@@ -12,6 +12,7 @@
 ##!                            [--route ROUTE] [--limit N] [--resume] [--retry-infra]
 ##!        xsh codemode.xsh -- feedback-replay --cases DIR --variant NAME... --out DIR [--samples N] [--jobs N]
 ##!        xsh codemode.xsh -- guide-trials --guides DIR --split SPLIT --out DIR [--task ID]... [--samples N] [--jobs N] [--repair]
+##! guide-trials needs the vault entry CODEX_API_KEY and ~/.local/bin/pi.
 ##! --route muse-ember asks muse-ember-1.1 through muse exec instead of Luna through pi; only --split explore takes it.
 ##! luna-report is luna_report.xsh.
 
@@ -44,7 +45,7 @@ const BACKOFF_BUDGET_S = 7200
 const VAULT_TIMEOUT = 120s
 const KEY_NAME = "CODEX_API_KEY"
 const VAULT_UNLOCK_S = 20
-const SPLITS = "'dev', 'held', 'session', 'pre', 'pre2', 'pre3', 'pre4'"
+const SPLITS = "'dev', 'held', 'session', 'pre', 'pre2', 'pre3', 'pre4', 'pre5'"
 
 type TrialOptions = {
   out: Str?,
@@ -617,7 +618,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
         samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
         repair: {form: "--repair", default: false}, out: {form: "--out DIR"},
       })?
-      guide_trials.run_guides(paths, guide_request(options)?, fp"{env.get("HOME")?}/.config/muse")
+      guide_trials.run_guides(paths, guide_request(options)?, fp"{env.get("HOME")?}/.local/bin/pi", luna_key(command)?)
     }
     "taxonomy-draft" => {
       let options: DraftOptions = cli.parse(argv[1..], {out: {form: "OUT"}})?

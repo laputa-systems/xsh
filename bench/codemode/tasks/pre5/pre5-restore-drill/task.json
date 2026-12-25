@@ -1,0 +1,80 @@
+{
+  "id": "pre5-restore-drill",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "bounded-polling",
+    "file-replacement"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Run a restore drill for each database in a backup catalog. The program takes no arguments. Any argument is a usage error: exit with status 2, write a diagnostic to standard error, make no service calls, and leave all files unchanged.\n\nRead `/work/catalog.json`, which is provided as a readable UTF-8 file. When the file parses as JSON, its top-level value is guaranteed to be an array of objects. Every object has string fields `database` and `backup` and an integer timestamp `created` in the range 0 through 9007199254740991, inclusive. The names and backup IDs are ASCII. Every object also has a `complete` field, but its value may not be a boolean. Ignore extra fields. If the JSON is malformed or any record's `complete` value is not a boolean, exit with status 4 and write a diagnostic to standard error. Check the entire catalog, including records you would not select, before making any service calls or changing any files.\n\nHandle the distinct databases in ascending UTF-8 byte order of `database`. For each database, consider only backups with `complete` set to true. Choose the one with the greatest `created`; on a tie, choose the smallest `backup` in UTF-8 byte order. For a database without a complete backup, make no calls and record outcome `no-backup`.\n\nFor a chosen backup, call `restore_start` (`svc.restoreStart` in TypeScript) with `{database, backup}`. It returns `{job}`. If it fails, record `start-error` and the service error kind. Otherwise call `restore_poll` (`svc.restorePoll`) with `{job}`. Its result is `{state}`, where `state` is `running` or `passed`. A `passed` result ends this database with outcome `passed`, including on the third poll. A poll call that fails ends this database with outcome `poll-error` and the service error kind. If the first three polls all return `running`, end this database with outcome `budget-exhausted`. The budget is three poll calls per job, not an elapsed time limit. Do not retry failed calls or try another backup. Await each call before making another, and finish each database before starting the next. Continue to later databases regardless of earlier outcomes.\n\nAfter processing the catalog, replace the existing `/work/restore-report.json` with a new regular file, even if the report contents are unchanged. Do not rewrite the old file in place. The recommended way to publish the replacement atomically is to write the complete report to a temporary file in `/work` and rename it over the existing report. The report is one JSON object `{\"results\":[...]}`. There is one result per distinct database in processing order, with exactly the fields `database`, `backup`, `outcome`, and `kind`. `backup` is the chosen id or null for `no-backup`. `kind` is the service error kind's name for `start-error` and `poll-error`, and null otherwise. An empty catalog produces `{\"results\":[]}`. Leave no temporary files behind and change no other files.\n\nExit with status 0 if every result is `passed` (also for an empty catalog), or 5 if any result has another outcome. Standard output is always empty. Standard error is empty except for the diagnostic on a usage or catalog error. Make no other service calls.",
+  "variants": [
+    "public",
+    "start-failure",
+    "poll-failure",
+    "budget",
+    "malformed-json",
+    "malformed-record",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "RestoreJob": {
+      "type": "{job: Str}",
+      "doc": "The id of a newly started restore test."
+    },
+    "RestoreStatus": {
+      "type": "{state: Str}",
+      "doc": "The current state of the test: running or passed."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "restore.start",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "database": "Str",
+        "backup": "Str"
+      },
+      "output": "RestoreJob",
+      "description": "Starts an isolated restore test of the selected backup."
+    },
+    {
+      "id": "restore.poll",
+      "effect": "read",
+      "input": {
+        "job": "Str"
+      },
+      "output": "RestoreStatus",
+      "description": "Reads the current state of a restore test."
+    }
+  ],
+  "xsh_api": [
+    "api:json.decode",
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Path.read_text",
+    "method:Path.write_atomic",
+    "language:core.guarded-control",
+    "language:core.postfix-question",
+    "language:core.results",
+    "language:core.schema-validation",
+    "language:core.try",
+    "language:stream.range",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

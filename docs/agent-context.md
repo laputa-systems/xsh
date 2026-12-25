@@ -35,6 +35,8 @@ For ports, start with the [shell](shell-porting-guide.md), [Python](python-porti
   but then hides that module: `path.absolute(p)` after `let path = ...` is an error.
 - Nothing converts implicitly: `"8" + 1` is an error, `"8" as Int` converts or fails,
   `text.parse_int() ?? 0` falls back.
+- Negate with prefix `!`: `if !done`, `!line.starts_with("#") and ok`. `not` appears
+  only in `x not in xs`; `not done` does not parse.
 - Parentheses that change nothing are accepted (`lint.redundant-parens`): write
   `x += a + "\n"` and `if ok and id not in seen`, not `(a + "\n")` or `(id not in seen)`.
   `()` is the Unit value: `Ok(_) => ()`.
