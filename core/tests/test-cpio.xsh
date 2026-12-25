@@ -625,6 +625,9 @@ test test_cpio_extraction_stays_below_the_destination { |ctx|
     [{name: "link/planted", mode: 0o100644, ino: 3, nlink: 2, body: ""}, link],
     [{name: "link", mode: 0o100644, ino: 3, nlink: 2, body: ""}, {...link, body: f"{outside}/secret"}],
     [{...directory, mode: 0o040577}, link],
+    [{...link, body: "missing"}, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
+    [{...link, name: "s", body: "."}, {...link, body: f"s/../{outside.name()}"}, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
+    [link, {...link, name: "again", body: "link"}, {...directory, name: "again/planted"}],
   ]
   for index in range(attacks.len()) {
     for replace in [false, true] {
@@ -661,5 +664,31 @@ test test_cpio_extracts_ordinary_links_modes_and_times { |ctx|
     assert fs.stat(fp"{out}/d")?.mode.bit_and(0o7777) == 0o555
     assert fs.stat(fp"{out}/d")?.mtime_ns == MTIME_NS
     fp"{out}/d".chmod(0o755)
+  }
+}
+
+test test_cpio_follows_directory_links_inside_the_destination { |ctx|
+  let members: List[Member] = [
+    {name: "lib/foo", mode: 0o100640, ino: 3, nlink: 2, body: ""},
+    {name: "lib/sub", mode: 0o040550, ino: 4, nlink: 2, body: ""},
+    {name: "lib/sub/hard", mode: 0o100640, ino: 3, nlink: 2, body: "data"},
+  ]
+  for existing in ["", "usr/lib", "s/../usr/lib", "absolute"] {
+    let out = test.temp_dir(ctx, name: "cpio-merged")?
+    var packed = members
+    if existing == "" {
+      packed = [{name: "usr/lib", mode: 0o040755, ino: 1, nlink: 2, body: ""}, {name: "lib", mode: 0o120777, ino: 2, nlink: 1, body: "usr/lib"}, @members]
+    } else {
+      fp"{out}/usr/lib".mkdir()
+      fp"{out}/s".symlink(to: p"usr")
+      fp"{out}/lib".symlink(to: if existing == "absolute" { fp"{out}/usr/lib" } else { fp"{existing}" })
+    }
+    let ran = cpio(ctx, out, ["-id", "--quiet"], crafted(packed)?)?
+    assert ran.status == 0, f"{existing}: {ran.stderr}"
+    assert fp"{out}/lib".is_symlink()?, existing
+    assert fp"{out}/usr/lib/foo".read_text()? == "data", existing
+    assert fs.stat(fp"{out}/usr/lib/sub")?.mode.bit_and(0o7777) == 0o550, existing
+    assert fs.stat(fp"{out}/usr/lib/sub/hard")?.ino == fs.stat(fp"{out}/usr/lib/foo")?.ino, existing
+    fp"{out}/usr/lib/sub".chmod(0o750)
   }
 }

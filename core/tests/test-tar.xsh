@@ -202,6 +202,11 @@ test test_tar_extraction_stays_below_the_destination { |ctx|
     [link, {...directory, name: "link/."}],
     [link, {name: "stolen", flag: "1", mode: "0000644", link: "link/secret", body: ""}],
     [directory, link],
+    [{...link, link: "missing"}, {name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}],
+    [{...link, link: "link"}, {name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}],
+    [{...link, name: "s", link: "."}, {...link, link: "s/../outside"}, {name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}],
+    [{...link, name: "s", link: "."}, {...link, link: "s/../outside"}, {...directory, name: "s/link"}],
+    [link, {...link, name: "again", link: "link"}, {...directory, name: "again/planted"}],
   ]
   for index in range(attacks.len()) {
     let tarball = test.temp_path(ctx, name: "attack.tar")
@@ -211,7 +216,7 @@ test test_tar_extraction_stays_below_the_destination { |ctx|
     let err = test.temp_path(ctx, name: "attack.err")
     let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- --overwrite -xf $tarball -C $out 2> $err
     assert status.exited_with(1), f"attack {index}"
-    assert "link is a symbolic link" in err.read_text()?, f"attack {index}"
+    assert " is a symbolic link" in err.read_text()?, f"attack {index}"
     assert [entry.path.name() for entry in fs.children(outside)?] == ["secret"], f"attack {index}"
     assert fs.stat(outside)?.mode.bit_and(0o7777) == 0o700, f"attack {index}"
     assert ! fp"{out}/stolen".exists()?
@@ -235,4 +240,42 @@ test test_tar_extracts_ordinary_links_modes_and_times { |ctx|
   assert fs.stat(fp"{out}/d")?.mode.bit_and(0o7777) == 0o555
   assert fs.stat(fp"{out}/d")?.mtime_ns == 981173106000000000
   fp"{out}/d".chmod(0o755)
+}
+
+test test_tar_follows_directory_links_inside_the_destination { |ctx|
+  let link: Entry = {name: "lib", flag: "2", mode: "0000777", link: "usr/lib", body: ""}
+  let members: List[Entry] = [
+    {name: "lib/foo", flag: "0", mode: "0000640", link: "", body: "data"},
+    {name: "lib/sub", flag: "5", mode: "0000750", link: "", body: ""},
+    {name: "lib/sub/hard", flag: "1", mode: "0000640", link: "lib/foo", body: ""},
+  ]
+  for existing in ["", "usr/lib", "s/../usr/lib", "absolute"] {
+    let out = test.temp_dir(ctx, name: "tar-merged")?
+    let tarball = test.temp_path(ctx, name: "merged.tar")
+    if existing == "" {
+      crafted(tarball, [{name: "usr/lib", flag: "5", mode: "0000755", link: "", body: ""}, link, @members])
+    } else {
+      fp"{out}/usr/lib".mkdir()
+      fp"{out}/s".symlink(to: p"usr")
+      fp"{out}/lib".symlink(to: if existing == "absolute" { fp"{out}/usr/lib" } else { fp"{existing}" })
+      crafted(tarball, members)
+    }
+    run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- -xf $tarball -C $out
+    assert fp"{out}/lib".is_symlink()?, existing
+    assert fp"{out}/usr/lib/foo".read_text()? == "data", existing
+    assert fs.stat(fp"{out}/usr/lib/sub")?.mode.bit_and(0o7777) == 0o750, existing
+    assert fs.stat(fp"{out}/usr/lib/sub/hard")?.ino == fs.stat(fp"{out}/usr/lib/foo")?.ino, existing
+  }
+}
+
+test test_tar_refuses_an_absolute_link_out_of_the_destination { |ctx|
+  let base = test.temp_dir(ctx, name: "tar-absolute")?
+  fp"{base}/out".mkdir()
+  fp"{base}/out-side".mkdir()
+  fp"{base}/out/link".symlink(to: fp"{base}/out-side")
+  let tarball = test.temp_path(ctx, name: "absolute.tar")
+  crafted(tarball, [{name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}])
+  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- -xf $tarball -C fp"{base}/out" 2> /dev/null
+  assert status.exited_with(1)
+  assert ! fp"{base}/out-side/planted".exists()?
 }
