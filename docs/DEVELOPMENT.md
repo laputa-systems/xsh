@@ -150,9 +150,9 @@ interleaved rounds, except the cold build, which ran once:
 | | LLVM wall | Forge wall | LLVM CPU | Forge CPU |
 | --- | --- | --- | --- | --- |
 | Cold build | 79.2 s | 55.8 s | 338 s | 417 s |
-| Edit `process.rs` | 15.4 s | 16.1 s | 28.4 s | 69.7 s |
-| Edit `lower.rs` | 12.9 s | 15.3 s | 20.4 s | 52.8 s |
-| Edit `lint.rs` in `xsht` | 2.6 s | 2.7 s | 5.0 s | 8.5 s |
+| Edit `src/runtime/process.rs` | 15.4 s | 16.1 s | 28.4 s | 69.7 s |
+| Edit `src/runtime/eval/lower.rs` | 12.9 s | 15.3 s | 20.4 s | 52.8 s |
+| Edit `crates/xsht/src/lint.rs` | 2.6 s | 2.7 s | 5.0 s | 8.5 s |
 
 Forge wins a cold build. After an edit it takes as long as LLVM and uses 1.7 to 2.6 times
 the CPU, and 0.2.4 is no faster than 0.2.3. CI builds cold or from the store, which is
