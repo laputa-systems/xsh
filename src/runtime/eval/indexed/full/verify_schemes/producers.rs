@@ -6974,7 +6974,9 @@ impl<'a> ProducerProof<'a> {
                 } else { match actual.unvalidated() {
                     Type::Any | Type::Union(_) => self.declared_read_type(&decoder, instruction, Arc::clone(actual))?.as_ref() == container
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {
-                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.as_ref() == Some(container),
+                            Some(prefix) => prefix.runtime_tested_read_type(&decoder, instruction, actual.unvalidated())?.is_some_and(|tested| {
+                                tested == *container || matches!(container, Type::Optional(payload) if **payload == tested)
+                            }),
                             None => false,
                         }
                         || actual.unvalidated() == &Type::Any && match &decoder.producer_prefix {

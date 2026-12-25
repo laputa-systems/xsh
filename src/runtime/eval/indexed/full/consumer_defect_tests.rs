@@ -1,13 +1,17 @@
 use super::noncompletion_tests::{checked_program, function_index};
 use super::*;
 
-fn reissued(program: &FullProgram, owner: usize, edit: impl FnOnce(&mut crate::sema::types::CallableType)) -> FullProgram {
+fn ground_signature(program: &FullProgram, owner: usize) -> crate::sema::types::CallableType {
     let FullCallableContract::Ground(signature) = program.store.functions[owner].contract else { panic!("ground function") };
-    let mut callable = program.store.semantic.to_signature_with_budget(
+    program.store.semantic.to_signature_with_budget(
         signature,
         0,
         &mut crate::runtime::eval::indexed::semantic::TypeMaterializationBudget::default(),
-    ).unwrap();
+    ).unwrap()
+}
+
+fn reissued(program: &FullProgram, owner: usize, edit: impl FnOnce(&mut crate::sema::types::CallableType)) -> FullProgram {
+    let mut callable = ground_signature(program, owner);
     edit(&mut callable);
     let mut forged = program.clone();
     let mut pool = SemanticPoolBuilder::default();
@@ -1102,4 +1106,58 @@ fn a_driver_local_is_written_only_inside_its_declaring_block() {
     forged.store.in_place.take();
     forged.store.extra[site] = inner;
     assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
+}
+
+const TESTED_READ_AS_OPTIONAL: &str = "type Port = Int range 1..=65535\n\
+pure port() -> Port { 80 }\n\
+pure returned(v: Any) -> Int? { if v is Int { v } else { null } }\n\
+pure nothing(v: Any) -> Any { if v is null { v } else { 1 } }\n\
+pure wanted(v: Int?) -> Int { v ?? 0 }\n\
+pure rewritten(start: Any) -> Int {\n\
+  var v = start\n\
+  if v is Int {\n    assert wanted(v) == 1\n    v = \"text\"\n  }\n  0\n}\n\
+assert rewritten(1) == 0\n\
+assert port() == 80\n";
+
+#[test]
+fn a_type_tested_read_reaches_the_optional_of_the_tested_type_only() {
+    let program = checked_program("tested-read-as-optional.xsh", TESTED_READ_AS_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let optional = |ty: Type| Type::Optional(Box::new(ty));
+    let port = *ground_signature(&program, function_index(&program, "port")).return_ty;
+    assert!(matches!(port, Type::Validated(_)));
+    for (function, forged) in [
+        ("returned", optional(Type::Str)),
+        ("returned", optional(Type::UInt)),
+        ("returned", optional(port)),
+        ("returned", optional(optional(Type::Int))),
+        ("nothing", optional(Type::Int)),
+    ] {
+        let forged_program = reissued(&program, function_index(&program, function), |callable| *callable.return_ty = forged.clone());
+        assert_eq!(refusal(&forged_program), "ground producer value disagrees with its checked contract", "{function} as {forged:?}");
+    }
+}
+
+#[test]
+fn a_type_tested_read_reaches_the_optional_only_where_the_test_holds() {
+    let program = checked_program("tested-read-as-optional-moved.xsh", TESTED_READ_AS_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+
+    let returned = program.store.function_instruction_range(function_index(&program, "returned")).unwrap();
+    let answers = returned.filter(|&instruction| program.store.tags[instruction] == FullTag::ExprBool).collect::<Vec<_>>();
+    assert_eq!(answers.len(), 2, "one arm accepts the type and the other refuses it");
+    let mut outside = program.clone();
+    outside.store.data.swap(answers[0], answers[1]);
+    assert_eq!(refusal(&outside), "ground producer value disagrees with its checked contract");
+
+    let rewritten = program.store.function_instruction_range(function_index(&program, "rewritten")).unwrap();
+    let write = rewritten.clone().find(|&instruction| format!("{:?}", program.store.tags[instruction]).starts_with("StmtAssign")).expect("the branch rewrites the var");
+    let words = program.store.blocks.iter().filter_map(|block| {
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (block.flags & BLOCK_STATEMENTS != 0 && words.len() == 3 && program.store.extra[words.end - 1] == write as u32).then_some(words)
+    }).next().expect("the branch reads the var and then rewrites it");
+    let mut moved = program.clone();
+    moved.store.extra.swap(words.start + 1, words.start + 2);
+    assert_eq!(refusal(&moved), "ground producer value disagrees with its checked contract");
 }

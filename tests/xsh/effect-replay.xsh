@@ -236,3 +236,34 @@ let values = nested(30) |> collect()
 print (values[0])
 """, "0\n")
 }
+
+test a_type_tested_value_is_used_as_an_optional { |ctx|
+  check_replay(ctx, r"""
+type Row = {n: Int}
+pure int(v: Any) -> Int? { if v is Int { v } else { null } }
+pure text(v: Any) -> Str? { if v is Str { v } else { null } }
+pure row(v: Any) -> Row? { if v is Row { v } else { null } }
+pure ints(v: Any) -> List[Int]? { if v is List[Int] { v } else { null } }
+pure matched(v: Any) -> Int? { match v { x is Int => x, else => null } }
+pure returned(v: Any) -> Int? {
+  if v is Int { return v }
+  null
+}
+proc annotated(v: Any) [] -> Int {
+  let found: Int? = if v is Int { v } else { null }
+  found ?? 0
+}
+pure wanted(v: Int?) -> Int { v ?? 0 }
+pure passed(v: Any) -> Int { if v is Int { wanted(v) } else { 0 } }
+let dynamic: List[Any] = [7, "x"]
+print ${int(1) ?? 0} ${int("x") ?? 0}
+print ${text("a") ?? "none"} ${text(1) ?? "none"}
+print ${(row({n: 4}) ?? {n: 0}).n} ${(row(1) ?? {n: 0}).n}
+print ${(ints([1, 2]) ?? []).len()} ${(ints(1) ?? []).len()}
+print ${matched(3) ?? 0} ${matched("x") ?? 0}
+print ${returned(5) ?? 0} ${returned("x") ?? 0}
+print ${annotated(6)} ${annotated("x")}
+print ${passed(8)} ${passed("x")}
+for found in dynamic |> map { |v| let found: Int? = if v is Int { v } else { null }; found } { print ${found ?? 0} }
+""", "1 0\na none\n4 0\n2 0\n3 0\n5 0\n6 0\n8 0\n7\n0\n")
+}
