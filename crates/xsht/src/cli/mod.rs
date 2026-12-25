@@ -115,7 +115,7 @@ pub use files::{
 };
 pub(crate) use files::{
     ConfigCache, DiscoveryFor, collect_xsh_files, discover_scripts, is_path_excluded,
-    nearest_config_for_file,
+    nearest_config_for_file, repository_root,
 };
 pub use fmt::format_files;
 pub use grep::grep_scripts;
