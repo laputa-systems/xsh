@@ -7615,12 +7615,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             } => {
                 let optional = self.bodies.optional_binding_guards.contains(&id);
                 let checked = match initializer {
-                    ArenaExprOrRun::Expr(value) => self.concrete_checked_type(value).or_else(|| {
-                        self.bodies.expr_types.get(&value)
-                            .filter(|ty| matches!(guard_bound_type(ty, optional), Some(Type::Module(_)))
-                                && !ty.contains_inference() && !ty.contains_recovery())
-                            .cloned()
-                    }),
+                    ArenaExprOrRun::Expr(value) => self.bodies.expr_types.get(&value)
+                        .filter(|ty| !ty.contains_inference() && !ty.contains_recovery())
+                        .cloned()
+                        .or_else(|| self.concrete_checked_type(value)),
                     ArenaExprOrRun::Run(_) => None,
                 };
                 for (name, checked) in record_binding_types(
