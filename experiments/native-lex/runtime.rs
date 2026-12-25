@@ -20,6 +20,7 @@ use crate::source::{SourceId, SourceMap, Span};
 use crate::symbol::Name;
 use crate::syntax::node::BinaryOp;
 use crate::syntax::parser::Parser;
+use crate::trace::{TracebackFrame, TracebackRenderer};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -40,9 +41,22 @@ pub struct At(pub u32, pub u32);
 #[derive(Debug)]
 pub enum Exit {
     /// A checked `Err` that the enclosing function returns.
-    Raised(Box<Value>),
+    Raised(Box<Raised>),
     /// A runtime fault, which no `Result` catches.
     Fault(RuntimeError),
+}
+
+/// An error on its way out of compiled code.
+#[derive(Debug)]
+pub struct Raised {
+    error: Value,
+    /// Where a `?` first propagated the error, and the calls it has left since, innermost first.
+    path: Option<(Span, Vec<TracebackFrame>)>,
+}
+
+impl Exit {
+    #[cold]
+    fn raised(error: Value) -> Self { Self::Raised(Box::new(Raised { error, path: None })) }
 }
 
 /// The type that a `require` checks.
@@ -115,6 +129,24 @@ impl Runtime<'_> {
     #[cold]
     fn fault(&self, kind: &str, message: &str, at: At) -> Exit {
         Exit::Fault(RuntimeError::new(kind, message).with_span(self.span(at)))
+    }
+
+    /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
+    #[cold]
+    pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
+        if let Exit::Raised(raised) = &mut exit {
+            raised.path.get_or_insert_with(|| (self.span(at), Vec::new()));
+        }
+        exit
+    }
+
+    /// Records that a propagated error leaves the call of `function` at `at`.
+    #[cold]
+    pub fn left(&self, mut exit: Exit, function: &str, at: At) -> Exit {
+        if let Exit::Raised(raised) = &mut exit && let Some((_, frames)) = &mut raised.path {
+            frames.push(read::frame(self.program, function, self.span(at)));
+        }
+        exit
     }
 
     /// Answers signals, deadlines and cancellation at a loop's back edge.
@@ -350,18 +382,18 @@ pub fn raise(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>
         Some(Value::Str(message)) => message.to_string(),
         _ => format!("{family}.{variant}"),
     };
-    Exit::Raised(Box::new(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message)))
+    Exit::raised(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message))
 }
 
 /// `Err(error)` of `fail message`.
 #[cold]
-pub fn failure(message: &str) -> Exit { Exit::Raised(Box::new(error_constructor("validation", message))) }
+pub fn failure(message: &str) -> Exit { Exit::raised(error_constructor("validation", message)) }
 
 /// What a `Result` value holds.
 pub fn unwrap(result: V) -> Result<V, Exit> {
     match result.0 {
         LoweredValue::ResultOk(value) => Ok(V(*value)),
-        LoweredValue::ResultErr(error) => Err(Exit::Raised(error)),
+        LoweredValue::ResultErr(error) => Err(Exit::raised(*error)),
         other => unreachable!("a checked Result, not {}", other.type_name()),
     }
 }
@@ -370,7 +402,7 @@ pub fn unwrap(result: V) -> Result<V, Exit> {
 pub fn settle(result: Result<V, Exit>) -> Result<V, Exit> {
     match result {
         Ok(value) => Ok(V::ok(value)),
-        Err(Exit::Raised(error)) => Ok(V(LoweredValue::ResultErr(error))),
+        Err(Exit::Raised(raised)) => Ok(V(LoweredValue::ResultErr(Box::new(raised.error)))),
         Err(fault) => Err(fault),
     }
 }
@@ -464,13 +496,28 @@ impl Program {
         ).map(V)
     }
 
-    /// Whether a run failed, and all of its result as text. How a list is shared does not show.
-    pub fn shown(&self, outcome: &Result<V, RuntimeError>) -> (bool, String) {
+    /// Whether the last run failed, and all of its result as text, with the traceback that a script
+    /// whose `main` it was would print. How a list is shared does not show.
+    pub fn shown(&mut self, outcome: &Result<V, RuntimeError>) -> (bool, String) {
         let _symbols = self.program.symbol_owner().enter();
-        match outcome {
-            Ok(value) => (matches!(value.0, LoweredValue::ResultErr(_)), format!("{:?}", value.0.clone().into_value())),
-            Err(error) => (true, format!("{error:?}")),
-        }
+        let shown = match outcome {
+            Ok(value) => format!("{:?}", value.0.clone().into_value()),
+            Err(error) => format!("{error:?}"),
+        };
+        let start = Span::new(self.source, 0, 0);
+        let evaluator = &mut self.evaluator;
+        let traceback = match outcome {
+            Ok(V(LoweredValue::ResultErr(error))) => evaluator.pending_traceback.take()
+                .unwrap_or_else(|| evaluator.traceback_for_value(start, "main", error)),
+            Ok(_) => return (false, shown),
+            Err(error) if error.abort.is_some() => return (true, shown),
+            Err(error) => evaluator.take_traceback_for_runtime_error(error).unwrap_or_else(|| {
+                let value = Value::Error(Box::new(error.clone()));
+                evaluator.traceback_for_value(error.span.unwrap_or(start), "runtime.error", &value)
+            }),
+        };
+        let text = TracebackRenderer::new().render(&traceback, &evaluator.sources);
+        (true, format!("{shown}\n{text}{traceback:?}"))
     }
 
     /// Lends the runtime that compiled code and its constants need.
@@ -479,12 +526,23 @@ impl Program {
         body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, source: self.source })
     }
 
-    /// Runs compiled code as the body of a function, which returns a `Result` if it is `fallible`.
-    pub fn native(&mut self, fallible: bool, body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>) -> Result<V, RuntimeError> {
-        match self.with_runtime(body) {
-            Ok(value) => Ok(if fallible { V::ok(value) } else { value }),
-            Err(Exit::Raised(error)) => Ok(V(LoweredValue::ResultErr(error))),
-            Err(Exit::Fault(error)) => Err(error),
+    /// Runs compiled code as the body of `function`, which returns a `Result` if it is `fallible`.
+    pub fn native(
+        &mut self,
+        function: &str,
+        fallible: bool,
+        body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>,
+    ) -> Result<V, RuntimeError> {
+        self.evaluator.pending_traceback = None;
+        let raised = match self.with_runtime(|runtime| body(runtime).map_err(|exit| runtime.left(exit, function, At(0, 0)))) {
+            Ok(value) => return Ok(if fallible { V::ok(value) } else { value }),
+            Err(Exit::Raised(raised)) => raised,
+            Err(Exit::Fault(error)) => return Err(error),
+        };
+        if let Some((span, mut frames)) = raised.path {
+            frames.reverse();
+            self.evaluator.record_returned_failure(&raised.error, span, frames);
         }
+        Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
     }
 }

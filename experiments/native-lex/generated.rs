@@ -60,7 +60,7 @@ s8 = { let value = (2_i64); rt.add(s8, value, At(5768, 5779))? };
 s8 = { let value = (1_i64); rt.add(s8, value, At(5841, 5852))? };
  }
  }
-if (s14 != (0_i64)) { { let a0 = s0; let a1 = s13; let a2 = "unterminated block comment"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s14 != (0_i64)) { match { let a0 = s0; let a1 = s13; let a2 = "unterminated block comment"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(5889, 5951))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(5889, 5951))) };
  }
 continue;
  }
@@ -84,9 +84,9 @@ if (match s3.borrow().get(s20) { Some(value) => value.text(), None => "" } == "\
  }
  }
 let mut s22 = match s3.borrow().get(s20) { Some(value) => value.to_owned(), None => image.constant0.clone() };
-if (((s11.text() == "c") && (s20 > s8)) && (s22.text() == "'")) { { let a0 = s0; let a1 = s9; let a2 = "C character literal is unsupported"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (((s11.text() == "c") && (s20 > s8)) && (s22.text() == "'")) { match { let a0 = s0; let a1 = s9; let a2 = "C character literal is unsupported"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(6917, 6981))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(6917, 6981))) };
  }
-if (s21 && (rt.sub(rt.sub(s20, s15, At(7001, 7014))?, (if (s11.text() == "r") { { (1_i64) } } else { { (2_i64) } }), At(7001, 7053))? > (255_i64))) { { let a0 = s0; let a1 = s9; let a2 = "too many raw literal delimiters"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s21 && (rt.sub(rt.sub(s20, s15, At(7001, 7014))?, (if (s11.text() == "r") { { (1_i64) } } else { { (2_i64) } }), At(7001, 7053))? > (255_i64))) { match { let a0 = s0; let a1 = s9; let a2 = "too many raw literal delimiters"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(7062, 7123))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(7062, 7123))) };
  }
 let mut s23 = ((s22.text() == "\"") || ((s20 > s8) && (s22.text() == "'")));
 if ((s22.text() == "'") && (s20 == s8)) { if { let a0 = s12.text(); xsh_ident_start(rt, image, a0) }? { let mut s24 = rt.add(s8, (2_i64), At(7393, 7403))?;
@@ -96,7 +96,7 @@ if (match s3.borrow().get(s24) { Some(value) => value.text(), None => "" } != "'
 { let item = { let f0 = rt.byte_slice(s1, rt.list_at(s7.borrow(), s15, At(7579, 7593))?.int(), rt.sub(rt.list_at(s7.borrow(), s8, At(7603, 7618))?.int(), rt.list_at(s7.borrow(), s15, At(7621, 7635))?.int(), At(7603, 7635))?, At(7561, 7636))?; let f1 = V::int(s15); let f2 = V::int(s8); let f3 = V::int(s16); let f4 = V::int(s9); let f5 = V::bool(false); image.shape0.record([f2, f4, f3, f5, f1, f0]) }; rt.list_push(&mut s10, item); }
 continue;
  }
-if (s24 != rt.add(s8, (2_i64), At(7769, 7779))?) { { let a0 = s0; let a1 = s9; let a2 = "multi-character Rust character literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s24 != rt.add(s8, (2_i64), At(7769, 7779))?) { match { let a0 = s0; let a1 = s9; let a2 = "multi-character Rust character literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(7782, 7850))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(7782, 7850))) };
  }
  }
 s23 = true;
@@ -123,36 +123,36 @@ if ((s30.text() == "\\") && !(s21)) { s8 = { let value = (1_i64); rt.add(s8, val
 if (s8 >= s3.borrow().count()) { break;
  }
 let mut s34 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
-if !(matches!(s34.text(), "\\" | "\"" | "'" | "n" | "r" | "t" | "0" | "x" | "u" | "\n" | "\r")) { { let a0 = s0; let a1 = s9; let a2 = "unsupported Rust escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if !(matches!(s34.text(), "\\" | "\"" | "'" | "n" | "r" | "t" | "0" | "x" | "u" | "\n" | "\r")) { match { let a0 = s0; let a1 = s9; let a2 = "unsupported Rust escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(8766, 8819))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(8766, 8819))) };
  }
 if (s34.text() == "\n") { s9 = { let value = (1_i64); rt.add(s9, value, At(8854, 8863))? };
  }
-if ((s22.text() == "'") && matches!(s34.text(), "\n" | "\r")) { { let a0 = s0; let a1 = s16; let a2 = "newline in character escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if ((s22.text() == "'") && matches!(s34.text(), "\n" | "\r")) { match { let a0 = s0; let a1 = s16; let a2 = "newline in character escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(8927, 8990))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(8927, 8990))) };
  }
-if (s34.text() == "u") { if (s11.text() == "b") { { let a0 = s0; let a1 = s9; let a2 = "Unicode escape in byte literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s34.text() == "u") { if (s11.text() == "b") { match { let a0 = s0; let a1 = s9; let a2 = "Unicode escape in byte literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(9058, 9118))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(9058, 9118))) };
  }
-if (match s3.borrow().get(rt.add(s8, (1_i64), At(9149, 9159))?) { Some(value) => value.text(), None => "" } != "{") { { let a0 = s0; let a1 = s9; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (match s3.borrow().get(rt.add(s8, (1_i64), At(9149, 9159))?) { Some(value) => value.text(), None => "" } != "{") { match { let a0 = s0; let a1 = s9; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(9177, 9231))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(9177, 9231))) };
  }
 s8 = { let value = (2_i64); rt.add(s8, value, At(9248, 9260))? };
 let mut s35 = (0_i64);
 let mut s36 = (0_i64);
 while ((s8 < s3.borrow().count()) && (match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "}")) { rt.poll(At(9332, 9780))?; let mut s37 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
-if (s37.text() != "_") { if !(text_in(s37.text(), "0123456789abcdefABCDEF")) { { let a0 = s0; let a1 = s9; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s37.text() != "_") { if !(text_in(s37.text(), "0123456789abcdefABCDEF")) { match { let a0 = s0; let a1 = s9; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(9545, 9599))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(9545, 9599))) };
  }
 s35 = { let value = (1_i64); rt.add(s35, value, At(9620, 9632))? };
 s36 = rt.add(rt.mul(s36, (16_i64), At(9659, 9670))?, match find("0123456789abcdef", (rt.lower(s37.text(), At(9698, 9711))?).borrow().text()) { None => (0_i64), Some(value) => { let s38 = value; s38 } }, At(9659, 9718))?;
  }
 s8 = { let value = (1_i64); rt.add(s8, value, At(9753, 9765))? };
  }
-if (((match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "}") || (s35 == (0_i64))) || (s35 > (6_i64))) { { let a0 = s0; let a1 = s16; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (((match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "}") || (s35 == (0_i64))) || (s35 > (6_i64))) { match { let a0 = s0; let a1 = s16; let a2 = "malformed Unicode escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(9862, 9922))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(9862, 9922))) };
  }
-if ((s36 > (1114111_i64)) || ((s36 >= (55296_i64)) && (s36 <= (57343_i64)))) { { let a0 = s0; let a1 = s9; let a2 = "invalid Unicode scalar escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if ((s36 > (1114111_i64)) || ((s36 >= (55296_i64)) && (s36 <= (57343_i64)))) { match { let a0 = s0; let a1 = s9; let a2 = "invalid Unicode scalar escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10002, 10061))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10002, 10061))) };
  }
  } else if (s34.text() == "x") { for mut s39 in [(1_i64), (2_i64)] { rt.poll(At(10116, 10350))?; let mut s40 = match s3.borrow().get(rt.add(s8, s39, At(10177, 10192))?) { Some(value) => value.to_owned(), None => image.constant0.clone() };
-if ((s40.text() == "") || !(text_in(s40.text(), "0123456789abcdefABCDEF"))) { { let a0 = s0; let a1 = s9; let a2 = "malformed hexadecimal escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if ((s40.text() == "") || !(text_in(s40.text(), "0123456789abcdefABCDEF"))) { match { let a0 = s0; let a1 = s9; let a2 = "malformed hexadecimal escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10274, 10332))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10274, 10332))) };
  }
  }
-if (((s11.text() != "b") && (s11.text() != "c")) && text_in((rt.lower(match s3.borrow().get(rt.add(s8, (1_i64), At(10417, 10427))?) { Some(value) => value.text(), None => "" }, At(10406, 10443))?).borrow().text(), "89abcdef")) { { let a0 = s0; let a1 = s9; let a2 = "non-ASCII hexadecimal escape"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (((s11.text() != "b") && (s11.text() != "c")) && text_in((rt.lower(match s3.borrow().get(rt.add(s8, (1_i64), At(10417, 10427))?) { Some(value) => value.text(), None => "" }, At(10406, 10443))?).borrow().text(), "89abcdef")) { match { let a0 = s0; let a1 = s9; let a2 = "non-ASCII hexadecimal escape"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10460, 10518))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10460, 10518))) };
  }
 s8 = { let value = (2_i64); rt.add(s8, value, At(10535, 10547))? };
  }
@@ -160,18 +160,18 @@ s8 = { let value = (1_i64); rt.add(s8, value, At(10573, 10585))? };
 s29 = { let value = (1_i64); rt.add(s29, value, At(10597, 10610))? };
 continue;
  }
-if ((s11.text() == "b") && ((s30.text().len() as i64) > (1_i64))) { { let a0 = s0; let a1 = s9; let a2 = "non-ASCII byte literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if ((s11.text() == "b") && ((s30.text().len() as i64) > (1_i64))) { match { let a0 = s0; let a1 = s9; let a2 = "non-ASCII byte literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10698, 10750))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10698, 10750))) };
  }
-if (s30.text() == "\n") { if (s22.text() == "'") { { let a0 = s0; let a1 = s16; let a2 = "newline in character literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s30.text() == "\n") { if (s22.text() == "'") { match { let a0 = s0; let a1 = s16; let a2 = "newline in character literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10816, 10880))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10816, 10880))) };
  }
 s9 = { let value = (1_i64); rt.add(s9, value, At(10895, 10905))? };
  }
 s29 = { let value = (1_i64); rt.add(s29, value, At(10927, 10940))? };
 s8 = { let value = (1_i64); rt.add(s8, value, At(10950, 10962))? };
  }
-if !(s28) { { let a0 = s0; let a1 = s16; let a2 = "unterminated Rust literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if !(s28) { match { let a0 = s0; let a1 = s16; let a2 = "unterminated Rust literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(10994, 11055))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(10994, 11055))) };
  }
-if ((s22.text() == "'") && (s29 != (1_i64))) { { let a0 = s0; let a1 = s16; let a2 = "invalid character literal"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if ((s22.text() == "'") && (s29 != (1_i64))) { match { let a0 = s0; let a1 = s16; let a2 = "invalid character literal"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(11105, 11166))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(11105, 11166))) };
  }
  } else { s8 = { let value = (1_i64); rt.add(s8, value, At(11192, 11204))? };
 if { let a0 = s11.text(); xsh_ident_start(rt, image, a0) }? { while { let a0 = match s3.borrow().get(s8) { Some(value) => value.text(), None => "" }; xsh_ident_part(rt, image, a0) }? { rt.poll(At(11248, 11305))?; s8 = { let value = (1_i64); rt.add(s8, value, At(11292, 11303))? };
@@ -191,11 +191,11 @@ let mut s48 = (0_i64);
  }
 s46 = { let value = (1_i64); rt.add(s46, value, At(11757, 11768))? };
  }
-if (!(image.shape0.field(s49, 3, At(11783, 11795), rt)?.bool()) && matches!(image.shape0.field(s49, 5, At(11800, 11809), rt)?.text(), ")" | "]" | "}")) { if (s46 == (0_i64)) { { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(11874, 11883), rt)?.int(); let a2 = "unmatched closing delimiter"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (!(image.shape0.field(s49, 3, At(11783, 11795), rt)?.bool()) && matches!(image.shape0.field(s49, 5, At(11800, 11809), rt)?.text(), ")" | "]" | "}")) { if (s46 == (0_i64)) { match { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(11874, 11883), rt)?.int(); let a2 = "unmatched closing delimiter"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(11853, 11915))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(11853, 11915))) };
  }
 let mut s50 = rt.list_at(s45.borrow(), rt.sub(s46, (1_i64), At(11944, 11953))?, At(11938, 11954))?.int();
 let mut s51 = (if (image.shape0.field(s49, 5, At(11979, 11988), rt)?.text() == ")") { { image.constant1.clone() } } else if (image.shape0.field(s49, 5, At(12012, 12021), rt)?.text() == "]") { { image.constant2.clone() } } else { { image.constant3.clone() } });
-if (image.shape0.field(rt.list_at(s44.borrow(), s50, At(12059, 12074))?, 5, At(12059, 12079), rt)?.text() != s51.text()) { { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(12115, 12124), rt)?.int(); let a2 = "mismatched Rust delimiters"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (image.shape0.field(rt.list_at(s44.borrow(), s50, At(12059, 12074))?, 5, At(12059, 12079), rt)?.text() != s51.text()) { match { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(12115, 12124), rt)?.int(); let a2 = "mismatched Rust delimiters"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(12094, 12155))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(12094, 12155))) };
  }
 { let key = s50; let value = V::int(s48); rt.int_map_store(&mut s47, key, value); }
 { let key = s48; let value = V::int(s50); rt.int_map_store(&mut s47, key, value); }
@@ -203,7 +203,7 @@ s46 = { let value = (1_i64); rt.sub(s46, value, At(12222, 12233))? };
  }
 s48 = { let value = (1_i64); rt.add(s48, value, At(12243, 12254))? };
  } }
-if (s46 > (0_i64)) { { let a0 = s0; let a1 = image.shape0.field(rt.list_at(s44.borrow(), rt.list_at(s45.borrow(), (0_i64), At(12303, 12311))?.int(), At(12296, 12312))?, 2, At(12296, 12317), rt)?.int(); let a2 = "unclosed Rust delimiter"; xsh_invalid(rt, image, a0, a1, a2) }?;
+if (s46 > (0_i64)) { match { let a0 = s0; let a1 = image.shape0.field(rt.list_at(s44.borrow(), rt.list_at(s45.borrow(), (0_i64), At(12303, 12311))?.int(), At(12296, 12312))?, 2, At(12296, 12317), rt)?.int(); let a2 = "unclosed Rust delimiter"; xsh_invalid(rt, image, a0, a1, a2).map_err(|exit| rt.left(exit, "invalid", At(12275, 12345))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(12275, 12345))) };
  }
 let mut s52 = (if (s1 == "") { { (0_i64) } } else { { rt.sub(s9, (if s1.ends_with("\n") { { (1_i64) } } else { { (0_i64) } }), At(12394, 12445))? } });
 return Ok({ let f0 = s44; let f1 = s47; let f2 = V::int(s3.borrow().count()); let f3 = V::int(s52); image.shape1.record([f3, f1, f2, f0]) });
