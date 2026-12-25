@@ -1087,7 +1087,8 @@ image_structs! {
     schemes::FullSchemeCallableParameter { name, ty, schema, flags, reserved }
     schemes::FullSchemeField { name, ty }
     schemes::FullSchemeValidation { name, low, high, tag, reserved }
-    schemes::FullSchemeSchemaExpectation { instances, children, constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
+    schemes::FullSchemeSchemaExpectation { instances, children, owner }
+    schemes::FullSchemeSchemaOwner { constructor_instruction, ground_return_function, ground_parameter_function, ground_parameter_slot, scheme_owner, scheme_parameter, requirement_owner, constructor_template, constructor_defaults }
     schemes::FullSchemeSchemaChild { component, reserved, name, expectation }
     schemes::FullCallInstantiation { instruction, arguments }
     schemes::FullInstantiation {
@@ -2111,15 +2112,7 @@ fn scheme_schema_owner_image_round_trip() {
     let schema = schemes::FullSchemeSchemaExpectation {
         instances: IrRange::default(),
         children: IrRange::default(),
-        constructor_instruction: IR_NONE,
-        ground_return_function: None,
-        ground_parameter_function: None,
-        ground_parameter_slot: IR_NONE,
-        scheme_owner: 7,
-        scheme_parameter: 2,
-        requirement_owner: IR_NONE,
-        constructor_template: IR_NONE,
-        constructor_defaults: Arc::from([]),
+        owner: Some(Box::new(schemes::FullSchemeSchemaOwner { scheme_owner: 7, scheme_parameter: 2, ..Default::default() })),
     };
     let mut output = ImageWriter::default();
     schema.put(&mut output).unwrap();
