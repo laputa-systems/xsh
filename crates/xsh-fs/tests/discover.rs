@@ -113,12 +113,12 @@ fn a_deep_and_wide_tree_needs_few_descriptors() {
             fs::write(path.join("sibling/inner/wanted"), b"").unwrap();
         }
         let test = std::env::current_exe().unwrap();
-        let status = std::process::Command::new(test)
+        let output = std::process::Command::new(test)
             .args(["--exact", "a_deep_and_wide_tree_needs_few_descriptors"])
             .env(CHILD, temp.path())
-            .status()
+            .output()
             .unwrap();
-        assert!(status.success());
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
         return;
     };
     let limit = rustix::process::Rlimit { current: Some(192), maximum: Some(192) };
@@ -129,6 +129,17 @@ fn a_deep_and_wide_tree_needs_few_descriptors() {
     assert_eq!(found.len(), 6);
     assert_eq!(summary.directories, 1 + 6 + 6 * 80 * 3);
     assert!(summary.unread.is_empty());
+}
+
+#[test]
+fn the_report_of_the_descriptor_child_stays_out_of_this_harness() {
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_deep_and_wide_tree_needs_few_descriptors"])
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{report}");
+    assert_eq!(report.matches("running 1 test").count(), 1, "{report}");
 }
 
 #[test]

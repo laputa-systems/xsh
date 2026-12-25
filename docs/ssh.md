@@ -309,7 +309,7 @@ below remain part of the client contract.
 
 ## Remote execution contract
 
-XSH-55 implements this contract directly with the native Graviola/OxiSH-backed
+`src/modules/ssh.rs` implements this contract with the native Graviola/OxiSH-backed
 client; the runtime never invokes `ssh`, `scp` or `sftp`. The OpenSSL-less
 OpenSSH client in [ssh-build](https://github.com/laputa-systems/ssh-build) is a
 test oracle against the same servers, never a production fallback, and not an

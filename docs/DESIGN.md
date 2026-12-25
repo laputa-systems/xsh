@@ -337,7 +337,25 @@ reason it was left out:
   Inferred rank-1 callables support direct calls and checked values with a
   finite family of actual targets ([Inference evidence](PERFORMANCE-INFERENCE.md));
 - first-class command blocks and script-level job control;
-- tagged JSON.
+- tagged JSON;
+- one `$` interpolation for every string. Shell, Dockerfile or GraphQL text
+  without a raw prefix would insert an XSH value silently, and a plain string
+  could no longer stand for a `Path`, whose bytes the author wrote. Reopen if
+  failed programs often confuse `$name` with `{name}`; 12 of 409 did;
+- an optional-returning map lookup. An optional has one layer, so a missing key
+  and a stored `null` would look the same. Write `m.get(k) ?? null`, which drops
+  the reason for every failure, not only a missing key. Reopen if optionals gain
+  a second layer or that form is found hiding failures that mattered;
+- trailing blocks passed to library functions. Five real programs got little or
+  no shorter with them, and a `return Ok(x)` inside a transaction block would
+  roll back silently. Export a function that takes a named callback, or use
+  `defer` and `with`. Reopen for a fleet library whose items form a real tree
+  without names;
+- scoped handlers for the built-in host effects. Rewritten with them, three real
+  Stuff programs lost no machinery; `test.mock` and functions passed in a record
+  already cover tests. A dry run by handler is unsafe, because an operation
+  without a clause still reaches the host. Reopen with a consumer that handlers
+  make smaller at the same coverage.
 
 Spellings borrowed from shells and Python that have an XSH equivalent
 (`elif`, `function`/`def`, `local x=1`, `x++`, `c ? a : b`, `[ -f x ]`,

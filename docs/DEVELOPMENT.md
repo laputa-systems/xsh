@@ -24,7 +24,7 @@ The script installs these packages:
 | musl-tools | Host C compiler for the product target's C boundary |
 | pkg-config | Native dependency discovery |
 | python3 | Development and test helpers |
-| ripgrep | Repository checks |
+| ripgrep (pinned `laputa-systems/rg` release, not apt) | Repository checks |
 | sudo | Package administration |
 | xz-utils | Unpacking the pinned ripgrep release |
 | zip | Native archive tests |
@@ -155,7 +155,7 @@ Measured on 2026-12-12 with the fork's release `release-aaf861b4` (Forge
 | `xsht` size | 67.39 MB | 49.75 MB |
 
 - Rebuilds with Forge give byte-identical binaries.
-- `dev/performance/core_bench` (15 workloads, 7 interleaved runs): geometric
+- `dev/performance/core_bench.xsh` (15 workloads, 7 interleaved runs): geometric
   mean of Forge over LLVM run time is 0.98, inside this VM's noise. awk is 3 to
   6% slower with Forge at every size. Memory in use is 2 to 3 MB lower.
 - The native suite fails the same tests under both backends on that VM (152
