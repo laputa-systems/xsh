@@ -1215,3 +1215,100 @@ fn honest_images_with_large_regexes_install() {
         }
     });
 }
+
+struct VerdictRandom(u64);
+
+impl VerdictRandom {
+    fn below(&mut self, limit: usize) -> usize {
+        self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        let mut mixed = self.0;
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        ((mixed ^ (mixed >> 31)) % limit as u64) as usize
+    }
+}
+
+fn forge_section(section: &mut [u8], random: &mut VerdictRandom) {
+    let words = section.len() / 4;
+    let at = random.below(section.len());
+    match random.below(if words < 2 { 2 } else { 6 }) {
+        0 => section[at] ^= 1 << random.below(8),
+        1 => section[at] = section[at].wrapping_add([1, 255][random.below(2)]),
+        choice => {
+            let (left, right) = (random.below(words) * 4, random.below(words) * 4);
+            let words = if choice == 5 { (section.len() - left.max(right)).min(16) } else { 4 };
+            let copied = section[left..left + words].to_vec();
+            if choice == 2 { section.copy_within(right..right + words, left); }
+            section[right..right + words].copy_from_slice(&copied);
+        }
+    }
+}
+
+fn image_verdict(image: &[u8], sources: &Arc<SourceMap>, digests: &SourceDigests) -> String {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match decode_image(image, Arc::clone(sources), digests) {
+        Err(_) => "undecodable".to_owned(),
+        Ok((program, _)) => match FullVerifier::verify_image(program, ImageKind::Entry) {
+            Ok(_) => "accepted".to_owned(),
+            Err(error) => format!("refused: {}", error.message.replace('\n', " ")),
+        },
+    }));
+    outcome.unwrap_or_else(|panic| format!("panicked: {}", panic.downcast_ref::<String>().map_or_else(|| panic.downcast_ref::<&str>().copied().unwrap_or(""), String::as_str)))
+}
+
+fn program_verdicts(path: &str, forgeries: usize) -> String {
+    use std::fmt::Write as _;
+    use std::hash::{Hash as _, Hasher as _};
+    let Ok((image, sources)) = std::panic::catch_unwind(|| {
+        let entry = prepare_checked(path, &[]);
+        (encode_checked(&entry), Arc::clone(&entry.evaluator.indexed_program.as_ref().unwrap().sources))
+    }) else {
+        return format!("{path}\tnot prepared\n");
+    };
+    let digests = source_digests(&sources);
+    let mut lines = format!("{path}\tstored\t{}\n", image_verdict(&image.bytes, &sources, &digests));
+    let mut start = image.bytes.len() - image.sizes.iter().map(|(_, size)| size).sum::<usize>();
+    for &(name, size) in &image.sizes {
+        let section = start..start + size;
+        start = section.end;
+        let mut hasher = rustc_hash::FxHasher::default();
+        image.bytes[section.clone()].hash(&mut hasher);
+        let hash = hasher.finish();
+        if name == "source digests" || size <= 4 { continue; }
+        let mut random = VerdictRandom(hash);
+        for index in 0..forgeries {
+            let mut forged = image.bytes.clone();
+            forge_section(&mut forged[section.clone()], &mut random);
+            if forged != image.bytes {
+                writeln!(lines, "{path}\t{name}\t{hash:016x}\t{index}\t{}", image_verdict(&forged, &sources, &digests)).unwrap();
+            }
+        }
+    }
+    lines
+}
+
+/// Two revisions whose verifiers refuse the same programs write the same file.
+#[test]
+#[ignore = "writes a verdict for each forged image to XSH_VERDICTS"]
+fn write_forged_image_verdicts() {
+    let output = std::env::var("XSH_VERDICTS").expect("XSH_VERDICTS names the output file");
+    let forgeries = std::env::var("XSH_VERDICT_FORGERIES").map_or(8, |count| count.parse().unwrap());
+    let mut paths = std::env::var("XSH_VERDICT_PROGRAMS").map_or_else(
+        |_| std::fs::read_dir("tests/xsh").unwrap().map(|entry| entry.unwrap().path().to_str().unwrap().to_owned()).filter(|path| path.ends_with(".xsh")).collect::<Vec<_>>(),
+        |list| list.split(':').map(str::to_owned).collect(),
+    );
+    paths.sort();
+    std::panic::set_hook(Box::new(|_| {}));
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let verdicts = paths.iter().map(|_| std::sync::Mutex::new(String::new())).collect::<Vec<_>>();
+    std::thread::scope(|scope| {
+        for _ in 0..std::thread::available_parallelism().map_or(1, usize::from).min(12) {
+            std::thread::Builder::new().stack_size(256 << 20).spawn_scoped(scope, || {
+                while let Some(index) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|&index| index < paths.len()) {
+                    *verdicts[index].lock().unwrap() = program_verdicts(&paths[index], forgeries);
+                }
+            }).unwrap();
+        }
+    });
+    drop(std::panic::take_hook());
+    std::fs::write(output, verdicts.into_iter().map(|lines| lines.into_inner().unwrap()).collect::<String>()).unwrap();
+}
