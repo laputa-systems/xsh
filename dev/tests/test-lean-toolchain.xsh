@@ -1,3 +1,4 @@
+use core.tests.support.http_fixture
 use lean_toolchain
 use stdlib.source_locks
 
@@ -73,6 +74,44 @@ test test_repository_lock_pins_the_formal_toolchain_for_both_linux_targets {
   }
   assert lean_toolchain.select(p"formal/lean-sources.lock.json", "leanprover/lean4:v1.2.3\n", target) is Err(_)
   assert lean_toolchain.select(p"formal/lean-sources.lock.json", pinned, "riscv64-unknown-linux-gnu") is Err(_)
+}
+
+# Fetches `good` from a server that gives each of `replies` to one connection.
+proc fetch_from(file: Path, replies: List[Bytes]) [fs, net, env, time, error] -> Result[Bool] {
+  let listener = net.listen("127.0.0.1", 0)?
+  let body = bytes.from_text(good)
+  let pinned = {...entry(), sha256: hash.sha256(body).hex(), size: body.len(), urls: [f"http://127.0.0.1:{listener.port}/lean"]}
+  let outcomes = ["serve", "fetch"] |> par-map(jobs: 2) { |role|
+    if role == "serve" {
+      for answer in replies {
+        let connection = listener.accept(timeout: 10s)?
+        let _ = http_fixture.read_head(connection)?
+        connection.send(answer)
+        connection.close()
+      }
+      true
+    } else {
+      lean_toolchain.fetch(pinned, file, pause: 1ms) is Ok(_)
+    }
+  } |> collect()
+  Ok(outcomes[1])
+}
+
+pure reply(status: Str, length: Int, body: Str) -> Bytes {
+  bytes.from_text(f"HTTP/1.1 {status}\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}")
+}
+
+test test_fetch_repeats_a_failed_download_twice_and_accepts_only_the_pinned_bytes { |ctx|
+  let root = test.temp_dir(ctx, name: "fetch")?
+  let file = fp"{root}/lean.tar.zst"
+  let whole = reply("200 OK", good.byte_len(), good)
+  let cut = reply("200 OK", good.byte_len(), good.byte_slice(0, 9))
+  let busy = reply("503 Service Unavailable", 0, "")
+  let other = reply("200 OK", good.byte_len(), good.replace("abc", with: "abd"))
+  assert fetch_from(file, [cut, busy, whole])?
+  assert file.read_text()? == good
+  assert !fetch_from(file, [other, cut, busy])?
+  assert !fetch_from(file, [busy, cut, other])?
 }
 
 test test_install_keeps_executable_bits_and_symlinks { |ctx|
