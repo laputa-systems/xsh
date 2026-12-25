@@ -4,6 +4,14 @@ const GROUPS = [12347, 12348]
 
 type Identity = {uids: List[Str], gids: List[Str], groups: List[Str]}
 
+const RECORD = r"""cat /proc/self/status >"$1.part"; [ -z "${NOTIFY_FD-}" ] || printf r >&"$NOTIFY_FD"; mv "$1.part" "$1";"""
+
+const EXPECTED = Identity(
+  uids: ["12345", "12345", "12345", "12345"],
+  gids: ["12346", "12346", "12346", "12346"],
+  groups: ["12347", "12348"],
+)
+
 # The IDs are real, effective, saved and filesystem, as /proc/PID/status lists them.
 pure identity(status: Str) -> Identity {
   var found = {uids: [], gids: [], groups: []}
@@ -18,12 +26,6 @@ pure identity(status: Str) -> Identity {
     }
   }
   found
-}
-
-const EXPECTED: Identity = {
-  uids: ["12345", "12345", "12345", "12345"],
-  gids: ["12346", "12346", "12346", "12346"],
-  groups: ["12347", "12348"],
 }
 
 proc require_linux_root() [env, process, error] {
@@ -70,14 +72,14 @@ test test_credentials_reach_every_owned_launch { |ctx|
   let before = own_identity()?
   let root = open_dir(ctx, "credentials-owned")?
   let plan = as_other(process.command_argv("cat", ["cat", "/proc/self/status"]))?
-  assert identity(process.capture(plan)?.stdout.utf8()?) == EXPECTED
+  assert identity(process.capture(plan)?.stdout as Str) == EXPECTED
 
   let out = fp"{root}/out"
   let filed = as_other(process.command_argv("cat", ["cat", "/proc/self/status"], stdout: out))?
   assert process.run(filed)?.ok
   assert identity(out.read_text()?) == EXPECTED
   let handle = spawn filed ?
-  assert (wait handle)?.ok
+  assert wait handle?.ok
   assert identity(out.read_text()?) == EXPECTED
 
   let duplex = process.spawn_duplex(plan, 20s)?
@@ -89,12 +91,10 @@ test test_credentials_reach_every_owned_launch { |ctx|
     }
   }
   let text = bytes.concat(chunks)
-  assert (wait duplex)?.ok
-  assert identity(text.utf8()?) == EXPECTED
+  assert wait duplex?.ok
+  assert identity(text as Str) == EXPECTED
   assert own_identity()? == before
 }
-
-const RECORD = r"""cat /proc/self/status >"$1.part"; [ -z "${NOTIFY_FD-}" ] || printf r >&"$NOTIFY_FD"; mv "$1.part" "$1";"""
 
 pure recorder(file: Path) -> Result[Command] {
   as_other(process.command_argv("sh", ["sh", "-c", RECORD, "sh", file]))
@@ -154,7 +154,7 @@ test test_credentials_combine_with_namespaces_and_a_held_program { |ctx|
   let script = test.temp_file(ctx, name: "status.xsh", contents: bytes.from_text(r"""let status = p"/proc/self/status".read_text()?
 print $status"""))?
   with bin = fs.open_root(ctx.xsh_bin.parent)? {
-    let held = as_other(bin.command(Path(ctx.xsh_bin.basename()).require(RelPath)?, ["xsh", script], stdout: out)?)?
+    let held = as_other(bin.command(fp"{ctx.xsh_bin.basename()}".require()?, ["xsh", script], stdout: out)?)?
     assert process.run(held)?.ok
     assert identity(out.read_text()?) == EXPECTED
   }
@@ -169,7 +169,7 @@ test test_credentials_keep_argv_environment_cwd_and_outcomes { |ctx|
   ))?
   let output = process.capture(plan)?
   assert output.status.exited_with(7)
-  assert output.stdout.utf8()? == f"two words|yes|none|{root.resolve()?}"
+  assert output.stdout as Str == f"two words|yes|none|{root.resolve()?}"
   let killed = process.run(as_other(process.command_argv("sh", ["sh", "-c", "kill -TERM $$"]))?)?
   assert killed.signaled() and killed.signal_number()? == 15
   let refused = as_other(process.command_argv("sh", ["sh", "-c", "exit 4"], accept: [3]))?
@@ -206,7 +206,7 @@ print "refused"
 """))?
   let caller = as_other(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, script, marker, fp"{root}/log"]))?
   let output = process.capture(caller)?
-  assert output.status.ok, output.stderr.utf8()?
+  assert output.status.ok, output.stderr as Str
   assert output.stdout == b"refused\n"
   assert ! marker.exists()?
 }
