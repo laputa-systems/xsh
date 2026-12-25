@@ -2112,11 +2112,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         (
             "unix",
-            "spawn_process_group" | "spawn_process_group_log" | "spawn_with_tty",
+            "spawn_process_group" | "spawn_with_tty",
         ) => Some((
             "Starts a Unix process group with explicit lifecycle and terminal options.",
             "A CPU-limited command requires retained child status: ignored SIGCHLD or SA_NOCLDWAIT is rejected before launch. Setup retains the exact child identity until success transfers PID ownership to the caller. A setup failure attempts to terminate and reap owned children. Cleanup failures accompany the primary error.",
             &["unix", "process", "ownership", "tty"],
+        )),
+        ("unix", "spawn_process_group_log") => Some((
+            "Starts a Unix process group whose output is appended to files.",
+            "Both paths are opened for appending before launch, with missing parent directories, and mode 0600 for a file it creates. Without stderr, or with null, both streams share the open log. With stderr, stdout goes to log and stderr to that path, so two FIFOs keep the streams apart. Opening a FIFO blocks until it has a reader. A path that cannot be opened is an Err with kind unix-spawn-log, and nothing starts. A CPU-limited command requires retained child status: ignored SIGCHLD or SA_NOCLDWAIT is rejected before launch. A setup failure attempts to terminate and reap owned children.",
+            &["unix", "process", "ownership", "logging"],
         )),
         ("unix", "spawn_logged_process_group") => Some((
             "Starts a Unix process group and a logger.",

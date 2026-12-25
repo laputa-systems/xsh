@@ -55,6 +55,7 @@ test test_unix_fake_covers_module_surface { |ctx|
   unix.notify_close(notify_child.notify_fd)
   assert ! unix.notify_ready(child.notify_fd)?
   let logged = unix.spawn_process_group_log(command, fp"{root}/child.log")?
+  assert "stderr_path" not in log.read_text()?
   let logged_pair = unix.spawn_logged_process_group(command, command)?
   let tty_child = unix.spawn_with_tty(command, tty: "tty1")?
   let session_child = unix.spawn_process_group(command, new_session: true)?
@@ -84,6 +85,14 @@ test test_unix_fake_covers_module_surface { |ctx|
   assert "\"op\":\"spawn_logged_process_group\"" in log_text
   assert "\"op\":\"exec\"" in log_text
   assert "\"uid\"" not in log_text
+}
+
+test test_unix_fake_records_a_separate_stderr_log { |ctx|
+  let log = fp"{test.temp_dir(ctx, name: "unix-stderr")?}/unix.jsonl"
+  test.unix_fake(ctx, {log: log})
+  let _ = unix.spawn_process_group_log(process.command_argv("demo", ["demo"]), p"child.out", stderr: p"child.err")?
+  let line = log.read_text()?
+  assert "\"log_path\":\"child.out\"" in line and "\"stderr_path\":\"child.err\"" in line, line
 }
 
 test test_unix_fake_records_the_identity_a_command_names { |ctx|
