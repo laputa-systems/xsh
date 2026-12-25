@@ -1,4 +1,5 @@
 use core.lib.http_transfer
+use core.tests.support.closed_stdout
 use core.tests.support.http_loopback
 use core.tests.support.http_tls
 
@@ -117,6 +118,17 @@ test test_curl_get_writes_the_body_to_stdout { |ctx|
   let result = curl(ctx, ["-s", f"{fixture.base}/ok"])?
   assert result.status == 0, result.stderr
   assert result.stdout == "hello\n"
+  assert result.stderr == ""
+}
+
+test test_curl_reports_a_closed_stdout { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let applet = fp"{ctx.core_dir}/curl.xsh".display()
+  let result = closed_stdout.run_closed(ctx, [ctx.xsh_bin.display(), applet, "-s", f"{fixture.base}/ok"])?
+  assert result.status == "23", result.stderr
   assert result.stderr == ""
 }
 

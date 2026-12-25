@@ -85,6 +85,9 @@ pub struct Report {
 
 type Components = Vec<Vec<u8>>;
 
+// Linux resolves at most 40 symbolic links in one path and macOS 32.
+const MAX_FOLLOWED_LINKS: usize = 40;
+
 pub fn normalize(name: &[u8]) -> Result<Components> {
     if name.first() == Some(&b'/') {
         return Err(Error::unsafe_entry(name, "member name is absolute"));
@@ -428,6 +431,7 @@ struct State<'a> {
     implicit_dirs: BTreeSet<Components>,
     seen: BTreeSet<Components>,
     files: BTreeSet<Components>,
+    links: BTreeMap<Components, Vec<u8>>,
     entries: u64,
     file_count: u64,
     bytes: u64,
@@ -450,6 +454,7 @@ fn run(
         implicit_dirs: BTreeSet::new(),
         seen: BTreeSet::new(),
         files: BTreeSet::new(),
+        links: BTreeMap::new(),
         entries: 0,
         file_count: 0,
         bytes: 0,
@@ -466,6 +471,7 @@ fn run(
         return Err(Error::truncated("archive did not reach its end"));
     }
     budget.checkpoint()?;
+    state.check_links(budget)?;
     let report = Report {
         entries: state.entries,
         files: state.file_count,
@@ -586,6 +592,7 @@ impl State<'_> {
                                 .remove_file(&path)
                                 .map_err(|error| io_error(&error, &meta.name))?;
                             self.files.remove(components);
+                            self.links.remove(components);
                             self.stage
                                 .root
                                 .mkdir(&path, 0o700)
@@ -654,6 +661,7 @@ impl State<'_> {
         match self.stage.root.remove_file(&path) {
             Ok(()) => {
                 self.files.remove(components);
+                self.links.remove(components);
                 Ok(())
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
@@ -753,6 +761,62 @@ impl State<'_> {
             .map_err(|error| io_error(&error, &meta.name))?;
         self.apply_owner(meta, &path)?;
         self.files.insert(components.clone());
+        self.links.insert(components.clone(), meta.name.clone());
+        Ok(())
+    }
+
+    fn check_links(&self, budget: &Arc<Budget>) -> Result<()> {
+        if self.policy.links != Links::Contained {
+            return Ok(());
+        }
+        for (link, entry) in &self.links {
+            budget.checkpoint()?;
+            self.check_link(link, entry)?;
+        }
+        Ok(())
+    }
+
+    fn check_link(&self, link: &Components, entry: &[u8]) -> Result<()> {
+        let mut pending: Components = link.iter().rev().cloned().collect();
+        let mut reached: Components = Vec::new();
+        let mut followed = 0;
+        while let Some(part) = pending.pop() {
+            match part.as_slice() {
+                b"" | b"." => {}
+                b".." => {
+                    if reached.pop().is_none() {
+                        return Err(Error::unsafe_entry(
+                            entry,
+                            "symbolic link target escapes the extraction root through another link",
+                        ));
+                    }
+                }
+                _ => {
+                    reached.push(part);
+                    let target = match self.stage.root.read_link(to_path(&reached)) {
+                        Ok(target) => target,
+                        Err(error)
+                            if matches!(
+                                error.kind(),
+                                io::ErrorKind::InvalidInput
+                                    | io::ErrorKind::NotFound
+                                    | io::ErrorKind::NotADirectory
+                                    | io::ErrorKind::InvalidFilename
+                            ) =>
+                        {
+                            continue;
+                        }
+                        Err(error) => return Err(io_error(&error, entry)),
+                    };
+                    followed += 1;
+                    if followed > MAX_FOLLOWED_LINKS {
+                        return Ok(());
+                    }
+                    reached.pop();
+                    pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
+                }
+            }
+        }
         Ok(())
     }
 

@@ -194,6 +194,46 @@ fn link_policy_decides_which_symbolic_links_are_created() {
 }
 
 #[test]
+fn a_symbolic_link_target_is_resolved_through_the_other_links() {
+    let sandbox = Sandbox::new();
+    let policy = Policy::default();
+    let dot = || symlink(b"s", b".");
+    for (index, specs) in [
+        [dot(), symlink(b"t", b"s/..")],
+        [symlink(b"t", b"s/.."), dot()],
+        [dot(), symlink(b"t", b"s/../outside")],
+        [symlink(b"t", b"s/../outside"), dot()],
+        [symlink(b"d/up", b".."), symlink(b"t", b"d/up/..")],
+        [symlink(b"d/up", b"../d/../d/t/.."), symlink(b"d/t", b"..")],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dest = sandbox.path(&format!("chain-{index}"));
+        let error = run(tar_of(&specs), &dest, &policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsafe, "case {index}: {error}");
+        assert!(!dest.exists(), "case {index}");
+    }
+
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let swapped = tar_of(&[file(b"s", b"1"), symlink(b"t", b"s/.."), dot()]);
+    assert_eq!(run(swapped, &sandbox.path("swapped"), &replace).unwrap_err().kind(), ErrorKind::Unsafe);
+    let withdrawn = tar_of(&[dot(), symlink(b"t", b"s/.."), dir(b"s")]);
+    run(withdrawn, &sandbox.path("withdrawn"), &replace).unwrap();
+
+    let ordinary = tar_of(&[
+        symlink(b"d/up", b".."),
+        symlink(b"d/file", b"up/d/data"),
+        file(b"d/data", b"1"),
+        symlink(b"dangling", b"no/such/entry"),
+        symlink(b"loop-a", b"loop-b"),
+        symlink(b"loop-b", b"loop-a"),
+    ]);
+    run(ordinary, &sandbox.path("ordinary"), &policy).unwrap();
+    assert_eq!(fs::read_to_string(sandbox.path("ordinary/d/file")).unwrap(), "1");
+}
+
+#[test]
 fn hard_links_need_an_earlier_regular_file_of_the_same_extraction() {
     let sandbox = Sandbox::new();
     let policy = Policy::default();

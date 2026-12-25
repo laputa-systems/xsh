@@ -1,4 +1,5 @@
 #!/bin/xsh
+use lib.extraction
 use lib.gnu
 
 # Every tar failure ends the applet with status 1.
@@ -71,7 +72,8 @@ type Member = {
 }
 
 type PaxOverrides = {path: Str?, linkpath: Str?}
-type Fixup = {path: Path, mode: Int, mtime: Int}
+type Destination = {path: Path, root: FsRoot}
+type Fixup = {name: Str, mode: Int, mtime: Int}
 type SplitName = {name: Str, prefix: Str}
 
 # A field ends at its first NUL, or at the end of the field when it fills it.
@@ -326,11 +328,22 @@ pure strip_components(name: Str, count: Int) -> Str {
   text
 }
 
-pure member_path(root: Path, name: Str) -> Result[Path] {
+proc open_destination(path: Path) [fs, error] -> Result[Destination] {
+  if ! is_directory(path) {
+    path.mkdir()
+  }
+  Ok({path: path, root: fs.open_root(path)?})
+}
+
+proc member_path(destination: Destination, name: Str, leaf: Bool) [fs, error] -> Result[Path] {
   for part in name.split("/") {
     if part == ".." { return Err(TarError.Invalid(f"{name}: refusing to extract a member with '..' in its name")) }
   }
-  if name == "" { Ok(root) } else { Ok(fp"{root}/{name}") }
+  return Ok(destination.path) when name == ""
+  if let Err(failure) = extraction.confine(destination.root, fp"{name}", leaf) {
+    return Err(TarError.Invalid(f"{name}: refusing to extract: {gnu.strerror(failure)}"))
+  }
+  Ok(fp"{destination.path}/{name}")
 }
 
 pure type_char(kind: Str) -> Str {
@@ -459,12 +472,13 @@ proc prepare_destination(target: Path, opts: Options) [fs, error] -> Result[Bool
 
 # Creates one member below the destination. A directory returns a fixup so its
 # mode and mtime are set after its contents, which a read-only mode would block.
-proc extract_one(member: Member, target: Path, root: Path, data: Bytes, opts: Options) [fs, io, error, process, env] -> Result[Fixup?] {
+proc extract_one(member: Member, name: Str, destination: Destination, data: Bytes, opts: Options) [fs, io, error, process, env] -> Result[Fixup?] {
+  let target = member_path(destination, name, member.kind == "dir")?
   if member.kind == "dir" {
     if ! is_directory(target) {
       target.mkdir()
     }
-    return Ok({path: target, mode: member.mode, mtime: member.mtime})
+    return Ok({name: name, mode: member.mode, mtime: member.mtime})
   }
   if member.kind == "chardev" or member.kind == "blockdev" or member.kind == "fifo" or member.kind == "unsupported" {
     gnu.error(f"skipping {member.kind} member {member.name}")
@@ -479,7 +493,7 @@ proc extract_one(member: Member, target: Path, root: Path, data: Bytes, opts: Op
       fs.set_times(target, mtime_ns: member.mtime * NANOS, follow_symlinks: false)
     }
     "symlink" => target.symlink(to: fp"{member.link}")
-    "hardlink" => fs.link(member_path(root, strip_components(canonical(member.link), opts.strip))?, target, follow_symlinks: false)
+    "hardlink" => fs.link(member_path(destination, strip_components(canonical(member.link), opts.strip), false)?, target, follow_symlinks: false)
     else => {}
   }
   Ok(null)
@@ -488,20 +502,19 @@ proc extract_one(member: Member, target: Path, root: Path, data: Bytes, opts: Op
 proc extract_members(opts: Options) [fs, io, error, process, env] {
   let data = archive_data(opts)?
   let members = read_members(data)?
-  let root = fp"{opts.root}"
+  let opened: Destination? = if opts.to_stdout { null } else { open_destination(fp"{opts.root}")? }
   let fixups: List[Fixup] = collect {
     for member in members {
       let name = canonical(member.name)
       continue unless selected(name, opts.members, opts.excludes)
       let stripped = strip_components(name, opts.strip)
       continue when stripped == ""
-      if opts.to_stdout {
+      guard let destination = opened else {
         if member.kind == "file" { gnu.write_bytes(data[member.data..member.data + member.size]) }
         continue
       }
       if opts.verbose { print $member.name }
-      let target = member_path(root, stripped)?
-      if let fixup = extract_one(member, target, root, data, opts)? {
+      if let fixup = extract_one(member, stripped, destination, data, opts)? {
         yield fixup
       }
     }
@@ -509,10 +522,12 @@ proc extract_members(opts: Options) [fs, io, error, process, env] {
   if let missing = first_missing(members, opts.members) {
     return Err(TarError.Invalid(f"{missing}: Not found in archive"))
   }
+  guard let destination = opened else { return }
   for index in range(fixups.len()) {
     let fixup = fixups[fixups.len() - 1 - index]
-    fixup.path.chmod(fixup.mode.bit_and(0o7777))
-    fs.set_times(fixup.path, mtime_ns: fixup.mtime * NANOS, follow_symlinks: false)
+    let target = member_path(destination, fixup.name, true)?
+    target.chmod(fixup.mode.bit_and(0o7777))
+    fs.set_times(target, mtime_ns: fixup.mtime * NANOS, follow_symlinks: false)
   }
   Ok()
 }

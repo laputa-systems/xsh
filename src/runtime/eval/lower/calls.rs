@@ -2198,8 +2198,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     },
                     _ => None,
                 };
-                if slots.postfix_receivers.contains_key(&base)
-                    && let Some(Type::Optional(payload) | Type::Result(payload, _)) = self.checked_expr_type(base)
+                if let Some(Type::Optional(payload) | Type::Result(payload, _)) = self.checked_expr_type(base)
                     && let Type::Module(exports) = payload.as_ref()
                     && let Some(ModuleExportType::Callable { sig, .. }) = exports.get(&name)
                 {

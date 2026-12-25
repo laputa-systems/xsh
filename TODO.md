@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 676
+Next: 680
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,26 +10,6 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
-
-### XSH-660 · P1 · rsync without --delete destroys a populated destination directory before the copy succeeds
-
-- **Area:** rsync · data loss
-- **Where:** `crates/xsh-root/src/transfer/native/sync.rs:211-216,265-274,778-811` (retire, then queue), `flush_files` at 369-427; contract in `crates/xsh-root/src/transfer.rs:1110-1112`
-- **Problem:** When a source file has the name of a non-empty destination directory, `rsync` removes the whole directory tree and only later copies the file, although `--delete` was not given. Reproduced on macOS with a verification `xshi` whose `sync.rs` equals `375bafb27`: with an unreadable source file the run prints `Permission denied`, exits 1 and leaves the destination without either the directory's files or the new file. `--dry-run` exits 0 and does not mention the removal.
-- **Recommendation:** Refuse to replace a non-empty directory unless `--delete` or force is given, as upstream rsync does. When it is allowed, stage the replacing file first and retire the directory only after the staged file is complete.
-- **Acceptance:** A native test syncs a file over a populated directory without `--delete` and finds the directory unchanged and a nonzero status; a second test allows the replacement with an unreadable source and finds the directory unchanged; `--dry-run` reports the conflict.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
-### XSH-661 · P1 · tar and cpio extraction follows a symlink the archive created and writes outside the destination
-
-- **Area:** Core commands · security
-- **Where:** `core/tar.xsh:329-334,434-440,463-482,512-516` (`member_path`, `ensure_parent`, `extract_one`, the mode fixup); `core/cpio.xsh:804-840,1375-1397,1879-1881,1950-1955`
-- **Problem:** Both commands reject `..` in member names but resolve parent directories by path, so an archive holding a symlink to an outside directory followed by a member below that link writes outside the destination. Reproduced on macOS with a verification `xsh` and the applets of `375bafb27`: `tar` and `cpio` each created a file outside the destination and exited 0, and `tar` also changed the mode of the outside directory from 700 to 777 through a directory member. bsdtar refuses the same archive.
-- **Recommendation:** Extract below an opened destination root and resolve every parent without following symlinks, with `fs.open_root` or the confined helpers the package manager uses. Apply the deferred modes and times through the same root. Give both applets one shared extraction helper.
-- **Acceptance:** Tests extract archives with a symlink then a file below it, a symlink then a directory of the same name, and a hardlink through a symlink, for both commands; each exits nonzero, writes nothing outside the destination and leaves outside modes unchanged. An archive with ordinary relative symlinks still extracts.
-- **Fix with:** os-boundaries
-- **Effort:** M
 
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
@@ -49,35 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-662 · P2 · wget and curl mishandle a failed write to stdout; wget reports success on lost data
-
-- **Area:** Core commands · errors
-- **Where:** `core/wget.xsh:635-637,668`; `core/curl.xsh:1086-1089` against `emit` at 522-527
-- **Problem:** `wget -O -` discards the results of `io.write_stdout_bytes` and `io.flush_stdout`. Reproduced against a loopback server with a reader that exits at once: `wget` prints `written to stdout [8388608/8388608]` and exits 0 although the data was lost, so a pipeline or a redirect to a full disk looks complete. In the same setup `curl` fails with an XSH traceback and exit 3 instead of its write error, 23.
-- **Recommendation:** Check both results in `wget` and return `EXIT_IO` with the `Cannot write` message the file path already uses. In `curl`, send the final flush through the same mapping as `emit`.
-- **Acceptance:** Tests run each command with stdout closed by its reader: `wget` exits 3 with no success line, `curl` exits 23 with no traceback.
-- **Fix with:** error-model
-- **Effort:** S
-
-### XSH-671 · P2 · archive.extract accepts a chain of symlinks that leads outside the destination
-
-- **Area:** Archive · security
-- **Where:** `contained` in `crates/xsh-archive/src/extract.rs:897-918`, called at 739; contract in `crates/xsh-registry/src/signature/docs.rs:399`
-- **Problem:** The default policy promises that symbolic links stay inside the destination, but the check counts `..` against the target's text and ignores links the archive already made. Reproduced with a verification `xsh`: an archive with `s -> .` and `t -> s/..` extracts without an error, and `t` then opens the parent of the destination. Extraction itself refuses to write through a link, so the harm comes when a later copy, install or cleanup follows `t`.
-- **Recommendation:** Resolve each target component against the links staged so far and refuse a target that leaves the root. Check again when a later member replaces a path that an earlier link target used.
-- **Acceptance:** Extraction tests refuse `s -> .` with `t -> s/..` and `t -> s/../outside`, in both member orders, with the `Unsafe` error; `d/up -> ..` still extracts.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
-### XSH-672 · P2 · fs.remove_manifest deletes files outside its root through a symlinked directory
-
-- **Area:** Filesystem API · security
-- **Where:** `remove_manifest` in `src/modules/fs.rs:2549-2581`; `clean_relative_manifest_path` at 3517-3539; contract in `crates/xsh-registry/src/signature/docs.rs:958-961`
-- **Problem:** The function rejects `..` and absolute entries but joins the rest to the root and removes them by path. Reproduced: with `root/link` pointing to a directory outside the root, the entry `link/victim` deletes the outside file, and the call then fails with `Not a directory` while it prunes directories. No program in XSH or Laputa calls it outside tests, but it is a public API whose documentation says entries are constrained.
-- **Recommendation:** Open the root once and remove each entry below that descriptor without following links in parent directories, as `FsRoot` already does. A final entry that is itself a link is still unlinked.
-- **Acceptance:** A test with a linked parent directory gets an error and the outside file remains; removal of a link entry and the existing `../escape` test still pass.
-- **Fix with:** os-boundaries
-- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -101,7 +52,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker, lowering, verifier
 - **Where:** the scheme body lowering in `src/runtime/eval/lower.rs` (`lower_scheme_*`); `body::verify_body` and `BindingAccess::StaticCallableNamespace` in `src/runtime/eval/indexed/full/verify_schemes`; `static_contract_instance` in `src/sema/check/callable_contract.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
+- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). A call on a propagated module, `pure g(y) -> Result[Int] { let _ = y; Ok(built()?.wrap(8)) }`, is refused like the first. The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
 - **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
@@ -123,33 +74,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Each release still builds the separate `xshi` program and publishes it as `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa no longer needs either: since its `ac5f30bb` it builds only `xsh`, installs `xshi` as a link and does not use the `laputa-asterinas` feature.
 - **Recommendation:** Remove the `xshi` Cargo target, the `laputa-asterinas` feature and the `xshi-TAG-TARGET` assets. Run the release smoke test through the `xshi` link instead.
 - **Fix with:** delete
-- **Effort:** S
-
-### XSH-654 · P3 · A type-tested union member cannot be used as its optional
-
-- **Area:** Verifier
-- **Where:** `declared_read_type` and the `Type::Any | Type::Union(_)` arm of `narrowed_read` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `pure f(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }` is refused at load with "ground producer value disagrees with its checked contract". The same function over `Any` loads, because a runtime-tested read also reaches the optional of the proven type. A union read must equal the required type.
-- **Recommendation:** When the members that survive the tests are one type, accept an optional whose payload equals it, one level deep, as the `Any` arm does. Prove with forged programs that another member, a wider integer, a nested optional and a read outside the branch stay refused.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-655 · P3 · A generic function cannot use a value after testing its type
-
-- **Area:** Verifier, generic bodies
-- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** `pure f(v: Any, w) -> Int { let _ = w; if v is Int { v } else { 0 } }` is refused at load. Without the inferred parameter `w` it loads. The body of a scheme is checked without the type-test evidence that a ground body has. `v.require(Int)` works in both.
-- **Recommendation:** Give the scheme body the evidence of `tested_read_type` for reads of a parameter with a closed type, with the same conditions on writes and scope. Do not accept the read because the checker typed it.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
-
-- **Area:** Checker, verifier
-- **Where:** `src/sema/check/method.rs` (the native stream arguments); `captured_drain_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** Both sides look for exactly `Stream`. In `proc f() -> Result[Int, ArchiveError] { let c = true; try { let _ = archive.list(if c { badb() } else { b"" }, .Tar)?; 1 } }`, with `badb()` a byte stream that fails with another family after one item, `f` returns that error typed as `ArchiveError`.
-- **Recommendation:** Count a union that has a stream member as a stream in the one rule that checker and verifier share since XSH-636.
-- **Fix with:** root-cause
 - **Effort:** S
 
 ### XSH-663 · P3 · A worker thread that cannot start aborts the process in par-map and file transfers
@@ -181,16 +105,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Crash-injection tests at each boundary of `mv --replace` recover to either the state before the move or the finished move, and never block the directory.
 - **Fix with:** durable-state
 - **Effort:** M
-
-### XSH-666 · P3 · cp --replace durably removes the old file before the new file's data is synced
-
-- **Area:** File transfers · durability
-- **Where:** `crates/xsh-root/src/transfer/native/stage.rs:131-200`; the sync at `crates/xsh-root/src/transfer/native.rs:897-900`
-- **Problem:** Unproven: no power-loss test was run. Without the durable option the staged file's data is not synced, but the journal syncs the directories around the exchange and unlinks the old file. After a power loss the old file can be gone while the new one is empty or partial. An ordinary overwrite by rename gives the filesystem a chance to keep the old data; this path syncs exactly the metadata that removes it.
-- **Recommendation:** Sync the staged file before the exchange when an existing file is replaced, whatever the durable option says. Measure the cost on a tree of small files first.
-- **Acceptance:** A test observes the data sync before the exchange for `Action::Replace` in both modes, and new files keep their current sync behavior.
-- **Fix with:** durable-state
-- **Effort:** S
 
 ### XSH-667 · P3 · gnu.errno reads the OS error number out of the message text
 
@@ -232,26 +146,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** test-audit
 - **Effort:** S
 
-### XSH-673 · P3 · fs.copy_tree fails on a read-only source directory and leaves a partial copy
-
-- **Area:** Filesystem API
-- **Where:** `copy_tree_inner` in `src/modules/fs.rs:3362-3420`
-- **Problem:** The function applies the source directory's mode to the new directory before it copies the children. Reproduced as an ordinary user: a tree with a `0555` directory that holds one file fails with `Permission denied` and leaves an empty read-only directory behind.
-- **Recommendation:** Create the directory writable for its owner, copy the children, and then apply the source mode.
-- **Acceptance:** A test copies a tree with a nested `0555` directory as a non-root user; every file arrives and the copied directory has mode `0555`.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
-### XSH-674 · P3 · FsRoot.read_result and read hang on a FIFO below the root
-
-- **Area:** Filesystem API · untrusted trees
-- **Where:** `rooted_read_result` at `src/modules/fs.rs:386`, `rooted_read` at 638, `rooted_open_file` at 1390-1400
-- **Problem:** These reads open the entry without the nonblocking flag, so a FIFO in the tree blocks the script until a writer appears. Reproduced for `read_result`: it hung until a 5 second timeout; `read` uses the same kind of open and was only read in source. `read_regular` and `read_chunks` beside them open nonblocking and reject anything but a regular file.
-- **Recommendation:** Open nonblocking in both functions and return the `not-regular-file` error the sibling functions return.
-- **Acceptance:** A test with a FIFO below a root gets the typed error from `read_result`, `read` and `read_text` within a deadline; reads of regular files are unchanged.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
 ### XSH-675 · P3 · HTTP response header values that are not ASCII are silently emptied or altered
 
 - **Area:** Network API
@@ -281,29 +175,38 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
+### XSH-676 · P3 · A `try` does not count the error of a `range` or `repeat` pipeline stage
 
-- **Area:** Lowering
-- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`; the receiver binding in `src/runtime/eval/lower/calls.rs`
-- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
-- **Recommendation:** Do not wrap the call in a value block, as befe87fdc did: leaving the block released the stream, database or root handle that an export returned, also for exports that are not generic. Bind the receiver only for a generic export whose result can hold no resource, and test exports that return a stream, a list of streams, a `SqliteDb` and an `FsRoot`.
+- **Area:** Checker, verifier
+- **Where:** `record_captured_failure` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** The stages `range` and `repeat` can fail, for example on a negative count, but neither the checker nor the verifier counts that error in a `try` around them. A `try` with a narrower declared error can then return another error under that type, as in XSH-659. The call `range(...)` is counted since XSH-656.
+- **Recommendation:** Count both stages where the call is counted, on both sides.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-656 · P4 · A generic `try` is refused when a callback in it is never called
+### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
 
-- **Area:** Checker, verifier, captures
-- **Where:** "capture contributions disagree with its actual body" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** In `proc f(x) { let r = try { let _ = x?; (range(0) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }` the checker counts the error of the `map` callback, but the verifier counts only what can run, and nothing is pulled from `range(0)`. A ground body may declare more errors than it has. A generic capture whose error is inferred must list exactly the same ones, so this program is refused at load.
-- **Recommendation:** Use one rule for a callback that cannot run on both sides. The checker cannot see every empty source, so let the verifier count the callback too rather than accept a longer list.
-- **Fix with:** single-source-of-truth
+- **Area:** Checker, generic bodies
+- **Where:** `check.local-inference` in `src/sema/check`
+- **Problem:** `[] |> map { ... }` in a function with an unannotated parameter fails with `check.local-inference` and names `RecoveryType`, an internal type.
+- **Recommendation:** Infer the empty list as in a ground body, or report that its item type is missing.
+- **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-657 · P4 · A generic function cannot bind a stream from a native call
+### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
 
-- **Area:** Verifier, generic bodies
-- **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
-- **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
+- **Area:** Verifier
+- **Where:** "callable index producer is missing its checked base type" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `let all = m.streams()` and then `all[0]` checks and is refused at load when the export returns a list of streams. With an annotation on `all` it loads.
+- **Recommendation:** Find why the base type is not recorded for an inferred binding, and record it.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
+
+- **Area:** Checker, generic bodies
+- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
+- **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
 - **Fix with:** root-cause
 - **Effort:** S

@@ -4598,8 +4598,8 @@ impl Checker {
     }
 
     fn fallible_stream_pull(&mut self, arena: &ArenaProgram, source: ExprId, source_ty: &Type) -> Option<Span> {
-        if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return None; }
-        let stream = matches!(source_ty.result_ok().unwrap_or(source_ty).unvalidated(), Type::Stream(_));
+        if !source_ty.is_result() && !source_ty.admits_stream() { return None; }
+        let stream = source_ty.result_ok().unwrap_or(source_ty).admits_stream();
         let span = arena.arena.expr_span(source);
         let origin = if source_ty.is_result() || self.expr_types.get_expr(arena, source).is_some_and(Type::is_result) {
             self.stream_expr_origin(arena, source).project(&[super::stream_origins::StreamProjection::Success])

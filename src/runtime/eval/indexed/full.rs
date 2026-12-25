@@ -17897,9 +17897,10 @@ impl<'a> FullDecoder<'a> {
         is_boolean: bool,
         use_site: usize,
         target: &(usize, Vec<Name>),
+        prefix: &verify_schemes::ProducerPrefixContext<'_>,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Option<TestedType>, IrVerifyError> {
-        for (tested, outcome) in self.checked_type_tests(condition, when_true, is_boolean, use_site, target, charge)? {
+        for (tested, outcome) in self.checked_type_tests(condition, when_true, is_boolean, use_site, target, prefix, charge)? {
             charge(1)?;
             if outcome == TypeTestOutcome::Accepted && tested.len() == 1 { return Ok(Some(tested[0])); }
         }
@@ -17913,6 +17914,7 @@ impl<'a> FullDecoder<'a> {
         mut is_boolean: bool,
         use_site: usize,
         target: &(usize, Vec<Name>),
+        prefix: &verify_schemes::ProducerPrefixContext<'_>,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Vec<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
         for _ in self.instruction_range.clone() {
@@ -17922,7 +17924,6 @@ impl<'a> FullDecoder<'a> {
                 let payload = FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data[condition].range())?) };
                 match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                     schema::BoolView::Slot(slot) => {
-                        let Some(prefix) = &self.producer_prefix else { return Ok(Vec::new()) };
                         let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
                         (condition, is_boolean) = initializer;
                         continue;
@@ -17933,25 +17934,28 @@ impl<'a> FullDecoder<'a> {
                         continue;
                     }
                     schema::BoolView::And(left, right) if when_true => {
-                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, prefix, charge);
                     }
                     schema::BoolView::Or(left, right) if !when_true => {
-                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, prefix, charge);
                     }
                     _ => return Ok(Vec::new()),
                 }
             }
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
-                    let Some(prefix) = &self.producer_prefix else { return Ok(Vec::new()) };
                     let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
                     (condition, is_boolean) = initializer;
                 }
+                schema::ExprView::ValueBlock { .. } => {
+                    let Some(value) = prefix.guard_value_expression(self, condition, use_site, target, charge)? else { return Ok(Vec::new()) };
+                    condition = value;
+                }
                 schema::ExprView::Binary { op: BinaryOp::And, left, right, .. } if when_true => {
-                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, prefix, charge);
                 }
                 schema::ExprView::Binary { op: BinaryOp::Or, left, right, .. } if !when_true => {
-                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, prefix, charge);
                 }
                 // `!test` encodes as `if test { false } else { true }`.
                 schema::ExprView::IfExpr { mut branches, else_value, .. } => {
@@ -17992,7 +17996,7 @@ impl<'a> FullDecoder<'a> {
                         _ => return Ok(Vec::new()),
                     }
                     if !matches!(self.checked_pattern_view(fallback.raw())?, schema::PatternView::Wildcard)
-                        || self.checked_binding_path(value.raw() as usize, charge)?.as_ref() != Some(target)
+                        || prefix.guard_value_binding_path(self, value.raw() as usize, use_site, target, charge)?.as_ref() != Some(target)
                     { return Ok(Vec::new()); }
                     let outcome = if yes == when_true { TypeTestOutcome::Accepted } else { TypeTestOutcome::Rejected };
                     return Ok(vec![(tested, outcome)]);
@@ -18010,13 +18014,14 @@ impl<'a> FullDecoder<'a> {
         when_true: bool,
         use_site: usize,
         target: &(usize, Vec<Name>),
+        prefix: &verify_schemes::ProducerPrefixContext<'_>,
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Vec<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
         let mut found = Vec::new();
         for operand in [left, right] {
             charge(1)?;
             let boolean = self.store.tags.get(operand).is_some_and(|tag| tag.kind() == schema::InstructionKind::Bool);
-            let tests = self.checked_type_tests(operand, when_true, boolean, use_site, target, charge)?;
+            let tests = self.checked_type_tests(operand, when_true, boolean, use_site, target, prefix, charge)?;
             charge(tests.len())?;
             found.extend(tests);
         }

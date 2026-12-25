@@ -974,6 +974,77 @@ test test_filesystem_package_policy_apis { |ctx|
   test.error_kind(fs.copy_tree(src, fp"{root}/copy"), "fs-copy-tree")
 }
 
+test test_remove_manifest_does_not_follow_linked_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "remove-manifest-links")?
+  let root = fp"{base}/root"
+  let outside = fp"{base}/outside"
+  root.mkdir()
+  outside.mkdir()
+  fp"{outside}/victim".write("kept")
+  fp"{root}/link".symlink(to: outside)
+  for prune_dirs in [true, false] {
+    test.error_kind(fs.remove_manifest(root, [p"link/victim"], missing_ok: true, prune_dirs:), "fs-remove-manifest")
+    assert fp"{outside}/victim".read_text()? == "kept"
+  }
+  assert fs.remove_manifest(root, [p"link"])?.removed == 1
+  test.error_kind(fp"{root}/link".is_symlink(), "fs-metadata")
+  assert fp"{outside}/victim".read_text()? == "kept"
+}
+
+test test_copy_tree_copies_read_only_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "copy-tree-read-only")?
+  let locked = fp"{base}/source/parent/locked"
+  locked.mkdir()
+  fp"{locked}/file".write("data")
+  locked.chmod(0o555)
+  defer locked.chmod(0o755)
+  let copied = fp"{base}/copy/parent/locked"
+  let counts = fs.copy_tree(fp"{base}/source", fp"{base}/copy")?
+  assert counts.files == 1 and counts.dirs == 3
+  assert fp"{copied}/file".read_text()? == "data"
+  assert copied.metadata()?.mode % 512 == 0o555
+  let _ = fs.copy_tree(fp"{base}/source", fp"{base}/copy", overwrite: true)?
+  assert copied.metadata()?.mode % 512 == 0o555
+  copied.chmod(0o755)
+}
+
+test test_rooted_operations_do_not_wait_on_a_fifo { |ctx|
+  let base = test.temp_dir(ctx, name: "rooted-fifo")?
+  fs.mkfifo(fp"{base}/pipe", 0o600)
+  fp"{base}/directory".mkdir()
+  let root = fs.open_root(base)?
+  let script = fp"{base}/operation.xsh"
+  script.write("""proc attempt(root: FsRoot, operation: Str) [fs, error] {
+  match operation {
+    "read_result" => { let _ = root.read_result(p"pipe")? }
+    "read_bytes" => { let _ = root.read_bytes(p"pipe")? }
+    "read_text" => { let _ = root.read_text(p"pipe")? }
+    "install" => { fs.root_install_file(root, p"pipe", root, p"copy", 0o600)? }
+    "metadata" => { let _ = root.metadata(p"pipe")? }
+    else => { root.chmod(p"pipe", 0o640)? }
+  }
+}
+
+proc main(base: Path, operation: Str) [fs, error] {
+  match attempt(fs.open_root(base)?, operation) {
+    Ok(_) => { print "done" }
+    Err(failure) => { print $failure.message }
+  }
+}
+""")
+  for operation in ["read_result", "read_bytes", "read_text", "install", "metadata", "chmod"] {
+    let expected = if operation in ["metadata", "chmod"] { "done\n" } else { "path must name a regular file\n" }
+    let shown = run.text --timeout=10s ${ctx.xsh_bin} $script $base $operation
+    assert shown.ends_with(expected), f"{operation}: {shown}"
+  }
+  test.error_kind(root.read_result(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_bytes(p"pipe"), "not-regular-file")
+  test.error_kind(root.read_text(p"pipe"), "not-regular-file")
+  test.error_kind(fs.root_install_file(root, p"pipe", root, p"copy", 0o600), "not-regular-file")
+  assert fs.stat(fp"{base}/pipe")?.mode % 512 == 0o640
+  assert root.read_result(p"directory")?.state == "read_failure"
+}
+
 test test_stable_tables_sort_files_and_process_records { |ctx|
   let root = test.temp_dir(ctx, name: "table-sort-process")?
   fp"{root}/small".write("a")

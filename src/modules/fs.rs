@@ -406,10 +406,11 @@ pub(crate) fn rooted_read_result(
         .with_span(span)
     })?;
 
-    let file = match root.open_file(path) {
+    let file = match root.open_with(path, RootOpenOptions::new().read(true).non_blocking(true)) {
         Ok(file) => file,
         Err(error) => return Ok(root_read_failure(error, None)),
     };
+    refuse_special_file(&file, "FsRoot.read_result", "fs-root-read-result", span)?;
     let read_limit = u64::try_from(max_bytes)
         .ok()
         .and_then(|limit| limit.checked_add(1))
@@ -637,6 +638,7 @@ fn root_read_failure(error: std::io::Error, data: Option<Vec<u8>>) -> RootReadRe
 
 pub(crate) fn rooted_read(root: &Root, path: &Path, span: Span) -> Result<Vec<u8>, RuntimeError> {
     let mut file = rooted_open_file(root, path, RootedOpenMode::Read, "fs-root-read", span)?;
+    refuse_special_file(&file, "FsRoot read", "fs-root-read", span)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes)
         .map_err(|error| RuntimeError::host("fs-root-read", &error).with_span(span))?;
@@ -1342,6 +1344,7 @@ fn rooted_install(
         "fs-root-install",
         span,
     )?;
+    refuse_special_file(&input, "fs.root_install_file source", "fs-root-install", span)?;
     let parent_path = rooted_parent_path(dest);
     if parents {
         rooted_create_dir_all(dest_root, parent_path, None, "fs-root-install", span)?;
@@ -1387,6 +1390,26 @@ enum RootedOpenMode {
     WriteTruncate,
 }
 
+fn refuse_special_file(
+    file: &std::fs::File,
+    operation: &str,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let file_type = file
+        .metadata()
+        .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?
+        .file_type();
+    if file_type.is_file() || file_type.is_dir() {
+        return Ok(());
+    }
+    Err(RuntimeError::new(
+        "not-regular-file",
+        format!("{operation} path must name a regular file"),
+    )
+    .with_span(span))
+}
+
 fn rooted_open_file(
     root: &Root,
     path: &Path,
@@ -1397,7 +1420,7 @@ fn rooted_open_file(
     let mut options = RootOpenOptions::new();
     match mode {
         RootedOpenMode::Read => {
-            options.read(true);
+            options.read(true).non_blocking(true);
         }
         RootedOpenMode::WriteTruncate => {
             options.write(true).create(true).truncate(true);
@@ -2560,21 +2583,22 @@ pub(crate) fn remove_manifest(
             RuntimeError::new("fs-remove-manifest", "root is not a directory").with_span(span),
         );
     }
+    let root = Root::open(&root)
+        .map_err(|error| RuntimeError::host("fs-remove-manifest", &error).with_span(span))?;
     let mut stats = RemoveManifestStats::default();
     let mut parent_dirs = Vec::new();
     for entry in manifest {
         let relative = clean_relative_manifest_path(&pathbuf_from_path_value(&entry), span)?;
-        let target = root.join(&relative);
-        match std::fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_dir() => {
-                std::fs::remove_dir(&target).map_err(|error| {
+        match root.metadata(&relative) {
+            Ok(metadata) if metadata.kind == xsh_root::FileKind::Directory => {
+                root.remove_dir(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
                 collect_manifest_parents(&relative, &mut parent_dirs);
             }
             Ok(_) => {
-                std::fs::remove_file(&target).map_err(|error| {
+                root.remove_file(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
@@ -2599,7 +2623,7 @@ pub(crate) fn remove_manifest(
         });
         parent_dirs.dedup();
         for relative in parent_dirs {
-            match std::fs::remove_dir(root.join(relative)) {
+            match root.remove_dir(relative) {
                 Ok(()) => stats.pruned_dirs += 1,
                 Err(error)
                     if matches!(
@@ -3397,7 +3421,7 @@ fn copy_tree_inner(
                 return Err(RuntimeError::host("fs-copy-tree", &error).with_span(span));
             }
         }
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode() | 0o700))
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
         let mut children = std::fs::read_dir(source)
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?
@@ -3418,6 +3442,8 @@ fn copy_tree_inner(
                 stats,
             )?;
         }
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+            .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     } else if metadata.file_type().is_file() {
         copy_regular_file(source, dest, &metadata, overwrite, span)?;
         stats.files += 1;

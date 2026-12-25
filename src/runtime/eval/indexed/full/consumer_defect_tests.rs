@@ -1162,6 +1162,83 @@ fn a_type_tested_read_reaches_the_optional_only_where_the_test_holds() {
     assert_eq!(refusal(&moved), "ground producer value disagrees with its checked contract");
 }
 
+const TESTED_UNION_AS_OPTIONAL: &str = "type Port = Int range 1..=65535\n\
+pure port() -> Port { 80 }\n\
+pure returned(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }\n\
+pure rest(v: Union[Int, Str, Bool]) -> Union[Int, Str]? { if v is Bool { null } else { v } }\n\
+pure either() -> Union[Int, Bool]? { null }\n\
+assert port() == 80\n";
+
+#[test]
+fn a_type_tested_union_read_reaches_the_optional_of_the_surviving_members_only() {
+    let program = checked_program("tested-union-as-optional.xsh", TESTED_UNION_AS_OPTIONAL);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let optional = |ty: Type| Type::Optional(Box::new(ty));
+    let returns = |function: &str| *ground_signature(&program, function_index(&program, function)).return_ty;
+    for (function, forged) in [
+        ("returned", optional(Type::Str)),
+        ("returned", optional(Type::UInt)),
+        ("returned", optional(returns("port"))),
+        ("returned", optional(optional(Type::Int))),
+        ("rest", returns("either")),
+    ] {
+        let forged_program = reissued(&program, function_index(&program, function), |callable| *callable.return_ty = forged.clone());
+        assert_eq!(refusal(&forged_program), "ground producer value disagrees with its checked contract", "{function} as {forged:?}");
+    }
+
+    let range = program.store.function_instruction_range(function_index(&program, "returned")).unwrap();
+    let answers = range.filter(|&instruction| program.store.tags[instruction] == FullTag::ExprBool).collect::<Vec<_>>();
+    assert_eq!(answers.len(), 2, "one arm accepts the type and the other refuses it");
+    let mut outside = program.clone();
+    outside.store.data.swap(answers[0], answers[1]);
+    assert_eq!(refusal(&outside), "ground producer value disagrees with its checked contract");
+}
+
+const TESTED_READS_IN_A_GENERIC_BODY: &str = "type Row = {field: Any, count: Int?}\n\
+pure any(v: Any, w) -> Int { let _ = w\n if v is Int { v } else { 0 } }\n\
+pure member(v: Union[Int, Str], w) -> Int { let _ = w\n if v is Int { v } else { 0 } }\n\
+pure field(r: Row, w) -> Int { let _ = w\n if r.field is Int and r.count != null { r.field + r.count } else { 0 } }\n\
+proc rewritten(start: Any, w) [error] -> Int {\n  let _ = w\n  var v = start\n  if v is Int {\n    assert v == 1\n    v = \"text\"\n  }\n  0\n}\n\
+assert any(1, 1) == 1\n\
+assert member(1, 1) == 1\n\
+assert field({field: 1, count: 1}, 1) == 2\n\
+assert rewritten(1, 1) == 0\n";
+
+#[test]
+fn a_type_test_proves_a_generic_read_only_where_it_holds() {
+    let program = checked_program("tested-reads-in-a-generic-body.xsh", TESTED_READS_IN_A_GENERIC_BODY);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["any", "member", "field", "rewritten"] {
+        let owner = function_index(&program, function);
+        assert!(matches!(program.store.functions[owner].contract, FullCallableContract::Scheme(_)));
+        let decoder = function_view_decoder(&program.store, owner);
+        let (accepted, rejected) = program.store.function_instruction_range(owner).unwrap().find_map(|instruction| {
+            let Ok(schema::ExprView::MatchExpr { mut arms, .. }) = decoder.expression_view(instruction) else { return None };
+            let (_, _, accepted) = arms.next()?.unwrap();
+            let (_, _, rejected) = arms.next()?.unwrap();
+            Some((accepted.raw() as usize, rejected.raw() as usize))
+        }).expect("the body tests a type");
+        let mut outside = program.clone();
+        outside.store.data.swap(accepted, rejected);
+        assert_eq!(refusal(&outside), "generic body expression disagrees with its checked type", "{function}");
+    }
+}
+
+#[test]
+fn a_type_test_does_not_prove_a_generic_read_after_a_write() {
+    let program = checked_program("tested-reads-in-a-generic-body-moved.xsh", TESTED_READS_IN_A_GENERIC_BODY);
+    let range = program.store.function_instruction_range(function_index(&program, "rewritten")).unwrap();
+    let write = range.clone().find(|&instruction| format!("{:?}", program.store.tags[instruction]).starts_with("StmtAssign")).expect("the branch rewrites the var");
+    let words = program.store.blocks.iter().filter_map(|block| {
+        let words = block.instructions.bounds(program.store.extra.len())?;
+        (block.flags & BLOCK_STATEMENTS != 0 && words.len() > 1 && program.store.extra[words.clone()].contains(&(write as u32))).then_some(words)
+    }).next().expect("the branch holds the write");
+    let mut moved = program.clone();
+    moved.store.extra[words.start + 1..words.end].sort_by_key(|&statement| statement != write as u32);
+    assert_eq!(refusal(&moved), "generic body expression disagrees with its checked type");
+}
+
 const TWO_TESTS_IN_A_CONDITION: &str = "pure both(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }\n\
 pure neither(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }\n\
 assert both(1) == 1\n\
@@ -1224,11 +1301,13 @@ stream chunks() [error] -> Stream[Bytes] {\n  yield b\"\"\n  let _ = \"late\".pa
 proc collected() -> Result[List[Int], Error] { try { late().collect() } }\n\
 proc flattened() -> Result[List[Int], Error] { try { [1] |> flat-map { |value| late() } |> collect() } }\n\
 proc listed() -> Result[Int, Error] { try { let _ = archive.list(chunks(), .Tar)?\n1 } }\n\
+proc either(empty: Bool) -> Result[Int, Error] { try { let _ = archive.list(if empty { b\"\" } else { chunks() }, .Tar)?\n1 } }\n\
 proc narrow() -> Result[Int, Narrow] { Ok(1) }\n\
 proc archived() -> Result[Int, ArchiveError] { Ok(1) }\n\
 assert collected() is Err(_)\n\
 assert flattened() is Err(_)\n\
 assert listed() is Err(_)\n\
+assert either(false) is Err(_)\n\
 assert narrow() == Ok(1)\n\
 assert archived() == Ok(1)\n";
 
@@ -1237,7 +1316,7 @@ fn a_capture_answers_for_every_stream_it_pulls() {
     let program = checked_program("captured-pulls.xsh", CAPTURED_PULLS);
     FullVerifier::verify(&program).unwrap();
     let _symbols = program.symbol_owner().enter();
-    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived")] {
+    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived"), ("either", "archived")] {
         let Type::Result(_, error) = *ground_signature(&program, function_index(&program, declared)).return_ty else { panic!("a declared result") };
         let owner = function_index(&program, function);
         let range = program.store.function_instruction_range(owner).unwrap();
