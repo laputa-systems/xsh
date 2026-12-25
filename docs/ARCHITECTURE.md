@@ -101,7 +101,10 @@ journal before `RENAME_EXCHANGE` and retires the displaced object only after
 capturing and revalidating it. The journal format is the versioned
 `.fdu-quarantine-v2-*` protocol (header, stage, retirement and replacement
 intent records) with a nonblocking root lock; recovery restores only verified
-captures and never replays a publication or deletion. Directories owned by the
+captures and never replays a publication. It finishes a deletion in one case: a
+`mv --replace` within one directory whose destination still holds the published
+object. When the destination is another directory, which the record names only by
+identity, recovery keeps both files and reports the swapped name. Directories owned by the
 journal are `fsync`ed at each record and namespace boundary, and a synchronous
 destination parent is available for durable callers. Linux only.
 

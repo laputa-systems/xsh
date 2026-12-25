@@ -1198,14 +1198,14 @@ mod tests {
 
     #[test]
     fn partial_path_complete_finds_entries() {
-        let (comp, groups) = complete_partial_path("./sr/m", false);
+        let (comp, groups) = complete_partial_path("./sr/l", false);
         let names: Vec<&str> = groups
             .iter()
             .flat_map(|(_, start, count)| (*start..*start + *count).map(|i| comp.name(i)))
             .collect();
         assert!(
-            names.iter().any(|n| n.starts_with("main")),
-            "expected main.rs in {names:?}"
+            names.contains(&"lib.rs"),
+            "expected lib.rs in {names:?}"
         );
     }
 

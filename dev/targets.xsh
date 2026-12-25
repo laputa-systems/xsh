@@ -1,10 +1,11 @@
 ##! Closed target policy for XSH's development lifecycle.
 ## Keep architecture, toolchain, Docker, and verification properties here.
-## The names that every distribution installs and every release publishes.
+## The names that every distribution installs.
 export const products = ["xsh", "xsht", "xshi"]
 
-## The products that Cargo builds. `xsh` is also the interactive shell when it is
-## started as `xshi`, so a distribution holds that name as a link.
+## The products that Cargo builds and that a release publishes as single files. `xsh`
+## is also the interactive shell when it is started as `xshi`, so a distribution
+## holds that name as a link.
 export const programs = ["xsh", "xsht"]
 
 ## Targets whose products make up a release, in the order release metadata lists them.

@@ -393,7 +393,7 @@ impl LiveStream for MacThreadStream {
 fn macos_all_pids(kind: &str, span: Span) -> Result<Vec<i32>, RuntimeError> {
     const PROC_ALL_PIDS: u32 = 1;
     crate::runtime::process::macos_list_pids(PROC_ALL_PIDS, 0)
-        .map_err(|error| RuntimeError::new(kind, error.to_string()).with_span(span))
+        .map_err(|error| RuntimeError::host(kind, &error).with_span(span))
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
@@ -2019,7 +2019,7 @@ fn macos_process_records(span: Span) -> Result<Vec<ProcessRecord>, RuntimeError>
             Ok(returned_size)
         },
     )
-    .map_err(|error| RuntimeError::new("process-list", error.to_string()).with_span(span))?;
+    .map_err(|error| RuntimeError::host("process-list", &error).with_span(span))?;
 
     let mut metadata = Vec::with_capacity(buffer.len() / KINFO_PROC_SIZE);
     for row in buffer.as_chunks::<KINFO_PROC_SIZE>().0 {

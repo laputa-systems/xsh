@@ -2261,6 +2261,12 @@ impl RunError {
         self
     }
 
+    pub fn host(kind: impl Into<String>, error: &(impl HostErrorFacet + fmt::Display)) -> Self {
+        let mut failure = Self::new(kind, error.to_string());
+        failure.errno = error.os_errno().and_then(|errno| i32::try_from(errno).ok());
+        failure
+    }
+
     pub fn canceled(signal: i32, status: Option<ProcessStatus>) -> Self {
         Self {
             kind: "canceled".to_string(),

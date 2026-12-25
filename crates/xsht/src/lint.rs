@@ -674,6 +674,7 @@ pub struct Linter<'a> {
     regex_recovery_context: bool,
     assertion_capture_depth: usize,
     duration_conversion_module_unshadowed: bool,
+    imported_modules: FxHashSet<Name>,
     list_any_bindings: lint_list_any_union::ListAnyBindings,
     set_like_bindings: lint_prefer_set::SetLikeBindings,
     empty_fallbacks: lint_empty_sentinel::EmptyFallbacks,
@@ -1034,6 +1035,16 @@ impl<'a> Linter<'a> {
                         .or_else(|| program.arena.names(import.path).last())
                         .is_some_and(|name| name == "time")
             }),
+            imported_modules: view
+                .statement_ids()
+                .filter_map(|statement| {
+                    let ArenaStmtKind::Use(id) = program.arena.stmt(statement).kind else {
+                        return None;
+                    };
+                    let import = program.arena.use_stmt(id);
+                    import.alias.or_else(|| program.arena.names(import.path).last())
+                })
+                .collect(),
             checked_output: checked_output.clone(),
             return_proof: options.return_proof,
             proc_return_candidates: Vec::new(),
@@ -1516,6 +1527,10 @@ impl<'a> Linter<'a> {
                 .iter()
                 .any(|assigned| assigned.as_str().as_str() == spelling)
         }
+    }
+
+    fn imports_module(&self, spelling: &str) -> bool {
+        self.imported_modules.iter().any(|module| module.as_str().as_str() == spelling)
     }
 
     fn in_scope(&self, spelling: &str) -> bool {
@@ -2340,17 +2355,23 @@ impl<'a> Linter<'a> {
         };
         let unresolved = names
             .iter()
-            .filter(|name| {
+            .filter(|(name, dotted)| {
                 !self.in_scope(name)
                     && !self.assignment_contains_spelling(name)
+                    && !(*dotted && self.imports_module(name))
             })
-            .cloned()
+            .map(|(name, _)| name.clone())
             .collect::<Vec<_>>();
         if self.checked_output.is_some() && !unresolved.is_empty() {
             return;
         }
         let span = self.arena.expr(expr).span;
         let path = replacement.starts_with("fp");
+        let named = if self.in_scope(&first) || !self.imports_module(&first) {
+            "a binding in scope"
+        } else {
+            "an imported module"
+        };
         let diagnostic = Diagnostic::new(
             Severity::Warning,
             format!("`{{{first}}}` is literal text without the `f` prefix"),
@@ -2358,7 +2379,7 @@ impl<'a> Linter<'a> {
         .with_code(DiagnosticCode::LintMissingFPrefix)
         .with_label(Label::primary(
             label,
-            format!("`{first}` is a binding in scope"),
+            format!("`{first}` is {named}"),
         ))
         .with_fix_hint(
             FixHint::replacement(
@@ -2383,9 +2404,13 @@ impl<'a> Linter<'a> {
         }
     }
 
-    /// The `{name}` label span, the name, and the prefixed literal for a
-    /// plain or path string literal that is missing its `f` prefix.
-    fn missing_f_prefix(&self, expr: ExprId) -> Option<(Span, String, String, Vec<String>)> {
+    /// The `{name}` label span, the name, the prefixed literal, and every
+    /// name with whether a field follows it, for a plain or path string
+    /// literal that is missing its `f` prefix.
+    fn missing_f_prefix(
+        &self,
+        expr: ExprId,
+    ) -> Option<(Span, String, String, Vec<(String, bool)>)> {
         let arena_expr = self.arena.expr(expr);
         let path = match arena_expr.kind {
             ArenaExprKind::Str(_) => false,
@@ -2417,7 +2442,7 @@ impl<'a> Linter<'a> {
             replacement,
             names
                 .into_iter()
-                .map(|(name, _)| name.to_owned())
+                .map(|(name, range)| (name.to_owned(), range.len() > name.len()))
                 .collect(),
         ))
     }

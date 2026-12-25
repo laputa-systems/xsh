@@ -16,8 +16,8 @@ export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error]
 """
 }
 
-## Packages `products`, by default all of them, for the selected target into stable release artifact names.
-export proc package_binaries(ctx: context.Context, tag: Str, products = targets.products) [fs, process, error, io] -> Result[Unit, Error] {
+## Packages `products`, by default every program, for the selected target into stable release artifact names.
+export proc package_binaries(ctx: context.Context, tag: Str, products = targets.programs) [fs, process, error, io] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
       stages.StageError.Failed(stage: "release-package", target: ctx.target.triple, detail: "missing release tag"),
@@ -243,7 +243,7 @@ export proc validate_artifacts(
     for triple in triples {
       let suffix = targets.release_suffix(triple)?
 
-      for product in targets.products {
+      for product in targets.programs {
         let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
         yield @[artifact.name, f"{artifact.name}.sha256"]
         if artifact.exists() {
@@ -301,8 +301,7 @@ export proc validate_artifacts(
 ## release target) into a deterministic platform archive and lists the
 ## archives in `SHA256SUMS` in lexical target order, in `sha256sum -c` format.
 ## `xsh` and `xsht` carry mode 0755, `xshi` is a link to `xsh`, and every entry
-## has zero owner and time. The per-product release assets are left unchanged:
-## `xshi` there is a full copy of the program.
+## has zero owner and time. The per-program release assets are left unchanged.
 export proc package_archives(
   artifact_dir: Path,
   tag: Str,

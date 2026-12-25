@@ -73,7 +73,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Component, Path, PathBuf};
 use xsh_fs::remove::{Access, empty_directory};
-use xsh_root::staging::{atomic_temp_builder, atomic_temp_prefix};
+use xsh_root::staging::{atomic_temp_builder, atomic_temp_file, atomic_temp_prefix, create_temp};
 use xsh_root::{OpenOptions as RootOpenOptions, Root};
 
 mod prims;
@@ -921,13 +921,13 @@ fn rooted_create_temp(
     prefix: &OsStr,
     options: &RootOpenOptions,
 ) -> std::io::Result<(std::fs::File, OsString)> {
-    let staged = atomic_temp_builder(prefix)
-        // The caller removes the file itself when its write fails.
-        .disable_cleanup(true)
-        .make_in(".", |candidate| {
-            let name = candidate.file_name().expect("a generated path has a final component");
-            parent.open_with(Path::new(name), options)
-        })?;
+    let mut builder = atomic_temp_builder(prefix);
+    // The caller removes the file itself when its write fails.
+    builder.disable_cleanup(true);
+    let staged = create_temp(&builder, Path::new("."), |candidate| {
+        let name = candidate.file_name().expect("a generated path has a final component");
+        parent.open_with(Path::new(name), options)
+    })?;
     let name = staged.path().file_name().expect("a generated path has a final component").to_os_string();
     Ok((staged.into_parts().0, name))
 }
@@ -2137,7 +2137,7 @@ fn mount_sources(span: Span) -> Result<Vec<MountSource>, RuntimeError> {
     let count = unsafe { libc::getmntinfo(&mut entries, libc::MNT_NOWAIT) };
     if count <= 0 {
         return Err(
-            RuntimeError::new("fs-mount", std::io::Error::last_os_error().to_string())
+            RuntimeError::host("fs-mount", &std::io::Error::last_os_error())
                 .with_span(span),
         );
     }
@@ -2398,8 +2398,7 @@ enum TempParent {
 }
 
 impl TempRoot {
-    pub(crate) fn adopt(temp: tempfile::TempDir) -> std::io::Result<Self> {
-        let path = temp.keep();
+    pub(crate) fn adopt(path: PathBuf) -> std::io::Result<Self> {
         let name = path
             .file_name()
             .ok_or_else(|| std::io::Error::other("temporary directory has no name"))?
@@ -2763,10 +2762,9 @@ pub(crate) fn install_file(
     let mut input = std::fs::File::open(&source)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
     let prefix = atomic_temp_prefix(dest.file_name().unwrap_or_default());
-    let mut temp = atomic_temp_builder(&prefix)
-        .tempfile_in(parent)
+    let mut temp = atomic_temp_file(&prefix, parent, 0o600)
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
-    std::io::copy(&mut input, &mut temp)
+    std::io::copy(&mut input, temp.as_file_mut())
         .map_err(|error| RuntimeError::host("fs-install", &error).with_span(span))?;
     temp.as_file()
         .set_permissions(std::fs::Permissions::from_mode(mode as u32))
@@ -2779,11 +2777,11 @@ pub(crate) fn install_file(
     }
     if overwrite {
         temp.persist(&dest).map(|_| ()).map_err(|error| {
-            RuntimeError::new("fs-install", error.error.to_string()).with_span(span)
+            RuntimeError::host("fs-install", &error.error).with_span(span)
         })
     } else {
         temp.persist_noclobber(&dest).map(|_| ()).map_err(|error| {
-            RuntimeError::new("fs-install", error.error.to_string()).with_span(span)
+            RuntimeError::host("fs-install", &error.error).with_span(span)
         })
     }
 }
@@ -3320,18 +3318,18 @@ pub(crate) fn temp_sibling_name(path: &Path, span: Span) -> Result<OsString, Run
         _ => Path::new("."),
     };
     let prefix = atomic_temp_prefix(name);
-    let unused = atomic_temp_builder(&prefix)
-        // Nothing is created, so there is nothing to remove when this drops.
-        .disable_cleanup(true)
-        .make_in(parent, |candidate| {
-            match std::fs::symlink_metadata(candidate) {
-                Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
-                // A missing directory is the rename's failure to report.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                Err(error) => Err(error),
-            }
-        })
-        .map_err(|error| failure(&error))?;
+    let mut builder = atomic_temp_builder(&prefix);
+    // Nothing is created, so there is nothing to remove when this drops.
+    builder.disable_cleanup(true);
+    let unused = create_temp(&builder, parent, |candidate| {
+        match std::fs::symlink_metadata(candidate) {
+            Ok(_) => Err(std::io::ErrorKind::AlreadyExists.into()),
+            // A missing directory is the rename's failure to report.
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    })
+    .map_err(|error| failure(&error))?;
     Ok(unused
         .path()
         .file_name()
@@ -3365,16 +3363,15 @@ fn write_atomic_unnamed(
         Err(error) => return Err(RuntimeError::host("fs-write", &error).with_span(span)),
     };
     let prefix = atomic_temp_prefix(path.file_name().unwrap_or_default());
-    let mut temp = atomic_temp_builder(&prefix)
-        .permissions(std::fs::Permissions::from_mode(0o666))
-        .tempfile_in(parent)
+    let mut temp = atomic_temp_file(&prefix, parent, 0o666)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     if let Some(mode) = existing_mode {
         temp.as_file()
             .set_permissions(std::fs::Permissions::from_mode(mode))
             .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     }
-    temp.write_all(data)
+    temp.as_file_mut()
+        .write_all(data)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
     durability
         .sync(temp.as_file())

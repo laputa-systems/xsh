@@ -1440,7 +1440,7 @@ impl InputDelivery {
             }
             Err(rustix::io::Errno::PIPE) => self.writer = None,
             Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
-            Err(error) => return Err(RunError::new("io", error.to_string())),
+            Err(error) => return Err(RunError::host("io", &error)),
         }
         Ok(())
     }
@@ -2302,7 +2302,7 @@ impl ManagedChild {
                 self.close_duplex_stdin();
                 Err(RunError::new("io", "duplex stdin broken pipe"))
             }
-            Err(error) => Err(RunError::new("io", error.to_string())),
+            Err(error) => Err(RunError::host("io", &error)),
         }
     }
 
@@ -2360,7 +2360,7 @@ impl ManagedChild {
             }
             Ok(count) => Ok(PipeStep::Progress(count)),
             Err(rio::Errno::AGAIN | rio::Errno::INTR) => Ok(PipeStep::Pending),
-            Err(error) => Err(RunError::new("io", error.to_string())),
+            Err(error) => Err(RunError::host("io", &error)),
         }
     }
 
@@ -2709,7 +2709,7 @@ impl ProcessTimeoutWatch {
         let stdout = stdout
             .map(|stdout| rio::fcntl_dupfd_cloexec(stdout, 0))
             .transpose()
-            .map_err(|error| RunError::new("io", error.to_string()))?;
+            .map_err(|error| RunError::host("io", &error))?;
         let control = Arc::new(Mutex::new(ProcessTimeoutControl::Monitoring));
         let worker_control = Arc::clone(&control);
         let watch_identity = identity.clone();
@@ -3269,7 +3269,7 @@ impl ProcessStream {
                         return Ok(Some(bytes));
                     }
                     Err(rustix::io::Errno::AGAIN | rustix::io::Errno::INTR) => {}
-                    Err(error) => return Err(RunError::new("io", error.to_string())),
+                    Err(error) => return Err(RunError::host("io", &error)),
                 }
             }
             if self.status.is_none()
@@ -5775,9 +5775,9 @@ fn duplicate_fd(fd: i32) -> Result<ChildStdio, RunError> {
 }
 
 fn set_nonblocking(fd: BorrowedFd<'_>) -> Result<(), RunError> {
-    let mut flags = rfs::fcntl_getfl(fd).map_err(|error| RunError::new("io", error.to_string()))?;
+    let mut flags = rfs::fcntl_getfl(fd).map_err(|error| RunError::host("io", &error))?;
     flags.insert(rfs::OFlags::NONBLOCK);
-    rfs::fcntl_setfl(fd, flags).map_err(|error| RunError::new("io", error.to_string()))
+    rfs::fcntl_setfl(fd, flags).map_err(|error| RunError::host("io", &error))
 }
 
 fn signal_from_i32(signal: i32) -> Option<rprocess::Signal> {
@@ -5815,7 +5815,7 @@ fn map_spawn_error(error: io::Error) -> RunError {
             io::ErrorKind::PermissionDenied => {
                 RunError::new("permission-denied", "permission denied")
             }
-            _ => RunError::new("spawn", error.to_string()),
+            _ => RunError::host("spawn", &error),
         },
     }
 }
@@ -5850,11 +5850,11 @@ fn setup_error_is_hard(error: &RunError) -> bool {
 }
 
 fn map_wait_error(error: io::Error) -> RunError {
-    RunError::new("io", error.to_string())
+    RunError::host("io", &error)
 }
 
 fn map_redirection_error(error: io::Error) -> RunError {
-    RunError::new("redirection", error.to_string())
+    RunError::host("redirection", &error)
 }
 
 pub fn path_bytes(path: &Path) -> Vec<u8> {

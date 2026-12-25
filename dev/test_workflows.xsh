@@ -44,7 +44,7 @@ export const library_crates: List[LibraryCrate] = [
   {package: "xsh-fs", tests: ["discover", "indexed_scan", "newest", "planned", "remove", "stale"]},
   {package: "xsh-net", tests: ["explicit_dns"]},
   {package: "xsh-registry", tests: ["api_reference", "standard_module_contracts"]},
-  {package: "xsh-root", tests: ["mutation", "security"]},
+  {package: "xsh-root", tests: ["journal", "mutation", "security", "thread_limit"]},
 ]
 
 ## A step's stage and the Cargo arguments that select its one test executable.

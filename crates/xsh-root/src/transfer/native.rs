@@ -1164,6 +1164,25 @@ fn run_directory_tree(
     result
 }
 
+/// Starts `count` workers, or as many as the system allows. Fails only when it
+/// refuses the first.
+fn start_workers<T>(count: usize, mut start: impl FnMut() -> io::Result<T>) -> io::Result<Vec<T>> {
+    let mut workers = Vec::with_capacity(count);
+    while workers.len() < count {
+        match start() {
+            Ok(worker) => workers.push(worker),
+            Err(error) if workers.is_empty() => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("could not start a transfer worker: {error}"),
+                ));
+            }
+            Err(_) => break,
+        }
+    }
+    Ok(workers)
+}
+
 fn transfer_directory_tree(
     context: &TransferContext<'_>,
     source: Observation,
@@ -1176,11 +1195,10 @@ fn transfer_directory_tree(
     let records = Mutex::new(Vec::<DirectoryRecord>::new());
     let worker_progress = Mutex::new(Progress::default());
     let produced = std::thread::scope(|scope| {
-        let mut workers = Vec::with_capacity(jobs);
-        for _ in 0..jobs {
-            let receiver = &receiver;
-            let worker_progress = &worker_progress;
-            let worker = std::thread::Builder::new()
+        let receiver = &receiver;
+        let worker_progress = &worker_progress;
+        let workers = start_workers(jobs, || {
+            std::thread::Builder::new()
                 .name("xsh-transfer".into())
                 .stack_size(512 * 1024)
                 .spawn_scoped(scope, move || {
@@ -1210,9 +1228,7 @@ fn transfer_directory_tree(
                     aggregate.cloned_files += local.cloned_files;
                     aggregate.synced_files += local.synced_files;
                 })
-                .expect("spawn transfer worker");
-            workers.push(worker);
-        }
+        })?;
         let produced = produce_directory_work(
             context,
             source,
@@ -1597,5 +1613,26 @@ fn directory_chain_contains(
             return Ok(false);
         }
         current = parent;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_refused_worker_ends_the_transfer_only_when_no_other_started() {
+        for allowed in 0..=3 {
+            let mut asked = 0;
+            let started = start_workers(3, || {
+                asked += 1;
+                if asked > allowed { Err(io::ErrorKind::WouldBlock.into()) } else { Ok(asked) }
+            });
+            match started {
+                Ok(workers) => assert_eq!(workers, (1..=allowed).collect::<Vec<_>>()),
+                Err(error) => assert_eq!((allowed, error.kind()), (0, io::ErrorKind::WouldBlock)),
+            }
+            assert_eq!(asked, (allowed + 1).min(3));
+        }
     }
 }

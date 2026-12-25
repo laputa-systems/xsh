@@ -75,7 +75,7 @@ fn at(at: At) -> String { format!("At({}, {})", at.0, at.1) }
 fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
         Expr::List(items) => items.iter().collect(),
-        Expr::Ok(value) | Expr::Err(value) | Expr::Try(value) | Expr::Failure(value)
+        Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
         Expr::Field { base, .. } => vec![base],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
@@ -347,7 +347,7 @@ impl Translator<'_> {
             },
             Expr::Ok(value) => Ty::Result(Box::new(self.ty(value)?)),
             Expr::Err(_) => Ty::Result(Box::new(Ty::Unknown)),
-            Expr::Try(value) => match self.ty(value)? {
+            Expr::Try { value, .. } => match self.ty(value)? {
                 Ty::Result(value) => *value,
                 other => return refuse(format!("`?` on {other:?}")),
             },
@@ -386,7 +386,7 @@ impl Translator<'_> {
         match expr {
             Expr::Block(body) => return self.infer(body),
             Expr::If { .. } | Expr::Match { .. } | Expr::Fallback { .. } | Expr::Checked { .. }
-            | Expr::Ok(_) | Expr::Err(_) | Expr::Try(_) => {}
+            | Expr::Ok(_) | Expr::Err(_) | Expr::Try { .. } => {}
             expr if children(expr).into_iter().any(writes) => return refuse("a write inside an operand"),
             _ => {}
         }
@@ -686,11 +686,6 @@ impl Translator<'_> {
         })
     }
 
-    fn propagates(&self) -> Emit<()> {
-        if matches!(self.function.returns, Returns::Result(_)) { return Ok(()); }
-        refuse("an error that leaves a function without a Result")
-    }
-
     fn unsigned(&mut self, check: &Check, place: &str, value: String, span: At) -> String {
         format!("{{ let value = {value}; rt.unsigned(value, {place:?}, {:?}, {})? }}", check.name, at(span))
     }
@@ -768,10 +763,7 @@ impl Translator<'_> {
                 if !fits(&found, &check.ty) { return refuse(format!("a check that {found:?} is {:?}", check.ty)); }
                 self.value(value, want)?
             }
-            Expr::Try(value) => {
-                self.propagates()?;
-                format!("{}?", self.attempt(value, want)?)
-            }
+            Expr::Try { value, at: span } => self.propagated(value, want, *span)?,
             _ => {
                 let ty = self.ty(expr)?;
                 let code = if scalar(&ty) { self.scalar(expr)? } else { self.owned(expr)? };
@@ -809,7 +801,7 @@ impl Translator<'_> {
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { function, args, .. } => format!("{}?", self.call(function, args)?),
+            Expr::Call { function, args, at: span } => format!("{}?", self.call(function, args, *span)?),
             _ => return refuse(format!("a computed {ty:?}")),
         })
     }
@@ -886,7 +878,7 @@ impl Translator<'_> {
             },
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
             Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
-            Expr::Call { function, args, .. } => format!("{}?", self.call(function, args)?),
+            Expr::Call { function, args, at: span } => format!("{}?", self.call(function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
     }
@@ -909,8 +901,8 @@ impl Translator<'_> {
             _ => {
                 let Ty::Result(ty) = self.ty(expr)? else { return refuse("an error of a value that has none") };
                 let code = match expr {
-                    Expr::Call { function, args, .. } => {
-                        let code = self.call(function, args)?;
+                    Expr::Call { function, args, at: span } => {
+                        let code = self.call(function, args, *span)?;
                         if scalar(&ty) == scalar(want) { return self.converted(code, &ty, want); }
                         if !scalar(&ty) || !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
                         return Ok(format!("{code}.map({})", boxed(&ty)));
@@ -928,8 +920,20 @@ impl Translator<'_> {
         })
     }
 
-    fn call(&mut self, function: &str, args: &[Expr]) -> Emit {
-        let params = self.callee(function)?.params.clone();
+    /// The value of a Result, whose error leaves the function at `span`.
+    fn propagated(&mut self, value: &Expr, want: &Ty, span: At) -> Emit {
+        if !matches!(self.function.returns, Returns::Result(_)) { return refuse("an error that leaves a function without a Result"); }
+        let value = self.attempt(value, want)?;
+        Ok(format!("match {value} {{ Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, {})) }}", at(span)))
+    }
+
+    fn call(&mut self, function: &str, args: &[Expr], span: At) -> Emit {
+        let callee = self.callee(function)?;
+        let left = match callee.returns {
+            Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function:?}, {}))", at(span)),
+            _ => String::new(),
+        };
+        let params = callee.params.clone();
         if params.len() != args.len() { return refuse(format!("a call to {function} with defaults")); }
         let mut code = String::from("{ ");
         let mut names = String::new();
@@ -947,7 +951,7 @@ impl Translator<'_> {
             let _ = write!(code, "let a{index} = {value}; ");
             let _ = write!(names, ", a{index}{part}");
         }
-        Ok(format!("{code}xsh_{function}(rt, image{names}) }}"))
+        Ok(format!("{code}xsh_{function}(rt, image{names}){left} }}"))
     }
 
     /// The Exit that returning an Err stands for.
@@ -1062,10 +1066,9 @@ impl Translator<'_> {
             }
             Stmt::Store { .. } => return refuse("a checked or compound store"),
             Stmt::Expr { value: Expr::Block(body), .. } => format!("{{ {} }}", self.block(body)?),
-            Stmt::Expr { value, .. } => match self.ty(value)? {
+            Stmt::Expr { value, at: span } => match self.ty(value)? {
                 Ty::Result(ty) => {
-                    self.propagates()?;
-                    format!("{}?;", self.attempt(value, if *ty == Ty::Unknown { &Ty::Any } else { &ty })?)
+                    format!("{};", self.propagated(value, if *ty == Ty::Unknown { &Ty::Any } else { &ty }, *span)?)
                 }
                 ty => format!("let _ = {};", self.value(value, &ty)?),
             },

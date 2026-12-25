@@ -32,7 +32,7 @@ test test_platform_archives_are_deterministic_executable_and_listed_for_sha256su
   ]
   for triple in targets.release_triples {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let name = f"{product}-{tag}-{suffix}"
       originals += [{name: name, payload: name}, {name: f"{name}.sha256", payload: "sidecar"}]
     }
@@ -89,7 +89,7 @@ test test_archives_are_byte_identical_for_the_same_inputs { |ctx|
   for dist in [first, second] {
     for triple in targets.release_triples {
       let suffix = targets.release_suffix(triple)?
-      for product in targets.products {
+      for product in targets.programs {
         fp"{dist}/{product}-{tag}-{suffix}".write(f"{product}-{suffix}")
       }
     }
@@ -107,7 +107,7 @@ test test_linux_subset_and_full_release_list_the_same_linux_archives { |ctx|
   let linux = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]
   for triple in targets.release_triples {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let name = f"{product}-{tag}-{suffix}"
       fp"{full}/{name}".write(name)
       if triple in linux { fp"{subset}/{name}".write(name) }
@@ -148,7 +148,7 @@ test test_a_target_subset_validates_and_archives_only_those_targets { |ctx|
   let linux = ["aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
   for triple in linux {
     let suffix = targets.release_suffix(triple)?
-    for product in targets.products {
+    for product in targets.programs {
       let artifact = fp"{dist}/{product}-{tag}-{suffix}"
       artifact.write(f"{product}-{suffix}", mode: 0o755)
       fp"{artifact}.sha256".write(release.checksum_line(artifact)?)
