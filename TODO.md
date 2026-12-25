@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 676
+Next: 680
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -184,3 +184,38 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-676 · P3 · A `try` does not count the error of a `range` or `repeat` pipeline stage
+
+- **Area:** Checker, verifier
+- **Where:** `record_captured_failure` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** The stages `range` and `repeat` can fail, for example on a negative count, but neither the checker nor the verifier counts that error in a `try` around them. A `try` with a narrower declared error can then return another error under that type, as in XSH-659. The call `range(...)` is counted since XSH-656.
+- **Recommendation:** Count both stages where the call is counted, on both sides.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
+
+- **Area:** Checker, generic bodies
+- **Where:** `check.local-inference` in `src/sema/check`
+- **Problem:** `[] |> map { ... }` in a function with an unannotated parameter fails with `check.local-inference` and names `RecoveryType`, an internal type.
+- **Recommendation:** Infer the empty list as in a ground body, or report that its item type is missing.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
+
+- **Area:** Verifier
+- **Where:** "callable index producer is missing its checked base type" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `let all = m.streams()` and then `all[0]` checks and is refused at load when the export returns a list of streams. With an annotation on `all` it loads.
+- **Recommendation:** Find why the base type is not recorded for an inferred binding, and record it.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
+
+- **Area:** Checker, generic bodies
+- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
+- **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
+- **Fix with:** root-cause
+- **Effort:** S
