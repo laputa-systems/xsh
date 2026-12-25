@@ -4,7 +4,8 @@
 export error MetricError = Invalid(path: Str, line: Int, detail: Str) | Rise(name: Str, before: Int, after: Int) | Contract(detail: Str)
 
 type Token = {text: Str, start: Int, end: Int, line: Int, last_line: Int, literal: Bool}
-type Lexed = {tokens: List[Token], mates: Map[Int, Int], size: Int, lines: Int}
+type Lexed = {tokens: List[Token], mates: Map[Int, Int], marks: List[Int], size: Int, lines: Int}
+type Found = {end: Int, start: Int, text: Str}
 type Span = {start: Int, end: Int, line: Int, last_line: Int}
 type SpanLookupEntry = {start: Int, prefix_end: Int}
 type SpanLookup = {entries: List[SpanLookupEntry]}
@@ -55,16 +56,87 @@ const GENERATED_STAGE_METRIC = "stage_variants"
 const GENERATED_STAGE_COUNT = 46
 const GENERATED_STAGE_SOURCE = "src/runtime/eval/indexed/full.rs"
 
+const FAMILIES = ["ArenaExprKind", "ArenaStmtKind", "ArenaPatternKind"]
+
+# White space with at most one line break, comments, literals, identifiers and single characters. What starts a
+# literal or a comment but does not match one is found on its own, and sends the file to `lex_scalars`.
+const ORDINARY = rx"""[ \t\r]*\n[ \t\r]*|[ \t\r]+|//[^\n]*|/\*[^*/]*(?:(?:\*+[^*/]|/+[^*/])[^*/]*)*\*+/|/\*|b?r"[^"]*"|b?r#"(?s:.*?)"#|b?r##"(?s:.*?)"##|"(?:[^"\\]|\\(?:[\\"'nrt0\n\r]|x[0-7][0-9a-fA-F]|u\{(?:[0-9a-fA-F]{1,3}|[0-9a-cA-CefEF][0-9a-fA-F]{3}|[1-9a-fA-F][0-9a-fA-F]{4}|10[0-9a-fA-F]{4})\}))*"|c"(?:[^"\\]|\\[\\"'nrt0\n\r])*"|b"(?:[\x00-!#-\[\]-\x7f]|\\(?:[\\"'nrt0\n\r]|x[0-9a-fA-F]{2}))*"|'(?:[^'\\\n]|\\(?:[\\"'nrt0]|x[0-7][0-9a-fA-F]|u\{[0-9a-fA-F]{1,3}\}))'|b'(?:[\x00-\x09\x0b-&(-\[\]-\x7f]|\\(?:[\\"'nrt0]|x[0-9a-fA-F]{2}))'|[bc]?r?#*"|[bc]'|'[A-Za-z_\x{80}-\x{10ffff}][A-Za-z0-9_\x{80}-\x{10ffff}]+'|r#[A-Za-z_\x{80}-\x{10ffff}][A-Za-z0-9_\x{80}-\x{10ffff}]*|'?[A-Za-z_\x{80}-\x{10ffff}][A-Za-z0-9_\x{80}-\x{10ffff}]*|(?s:.)"""
+
+# The tokens at which an attribute, a module, a function or a structural metric can start.
+const MARKS = ["#", "{", "}", "mod", "fn", "enum", "match", "macro_rules", "instruction_schema", "pattern_schema", "pipeline_stage_schema", "indexed_raw", "indexed_decode", "indexed_finish", "indexed_optional_raw", "ExplicitFrames", @FAMILIES]
+
 pure ident_start(value: Str) -> Bool {
   value != "" and (value in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_" or value.byte_len() > 1)
 }
 pure first(value: Str) -> Str { value.split("").get(0) ?? "" }
-pure ident_part(value: Str) -> Bool { ident_start(value) or (value != "" and value in "0123456789") }
+pure ident_part(value: Str) -> Bool {
+  value != "" and (value in "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789" or value.byte_len() > 1)
+}
 proc invalid(source_path: Str, line: Int, detail: Str) [error] { Err(MetricError.Invalid(path: source_path, line:, detail:)) }
 
 # Literal contents never enter the token stream as identifiers or delimiters.
 # Offsets are Unicode scalar indices; line ownership is independent of byte width.
 proc lex(source_path: Str, source: Str) [error] -> Result[Lexed] {
+  let lexed = join_tokens(ORDINARY.find(source), source.byte_len() == source.count_chars(), source.ends_with("\n"))
+  if lexed == null { lex_scalars(source_path, source)? } else { lexed }
+}
+
+# The tokens of a file in which `ORDINARY` found everything, or null for a file that needs `lex_scalars`.
+pure join_tokens(found: List[Found], ascii: Bool, ends_line: Bool) -> Lexed? {
+  var ordinary = true
+  var cursor = 0
+  var line = 1
+  var index = 0
+  var marks: List[Int] = []
+  var stack: List[Int] = []
+  var openings: List[Str] = []
+  var depth = 0
+  var mates: Map[Int, Int] = {}
+  let tokens: List[Token] = collect {
+    for item in found {
+      let text = item.text
+      let start = cursor
+      let start_line = line
+      cursor += if ascii { item.end - item.start } else { text.count_chars() }
+      if text.starts_with(" ") or text.starts_with("\n") or text.starts_with("\t") or text.starts_with("\r") {
+        if "\n" in text { line += 1 }
+        continue
+      }
+      var literal = false
+      if item.end - item.start == 1 {
+        if text in ["(", "[", "{"] {
+          if depth < stack.len() { stack[depth] = index; openings[depth] = text } else { stack += [index]; openings += [text] }
+          depth += 1
+        } else if text in [")", "]", "}"] {
+          if depth == 0 or openings[depth - 1] != (if text == ")" { "(" } else if text == "]" { "[" } else { "{" }) { ordinary = false; break }
+          depth -= 1
+          mates[stack[depth]] = index
+          mates[index] = stack[depth]
+        } else if text in ["\"", "'"] { ordinary = false; break }
+      } else {
+        let comment = text.starts_with("/")
+        literal = !comment and ("\"" in text or text.ends_with("'"))
+        if comment or literal {
+          if text in ["/*", "b'", "c'"] { ordinary = false; break }
+          if text.ends_with("\"") and !text.starts_with("\"") and text.split("\"").len() == 2 { ordinary = false; break }
+          if text.starts_with("b") and text.byte_len() != text.count_chars() { ordinary = false; break }
+          if text.starts_with("'") and !("\\" in text) and text.count_chars() != 3 { ordinary = false; break }
+          if "\n" in text { line += text.split("\n").len() - 1 }
+        }
+        continue when comment
+      }
+      if text in MARKS { marks += [index] }
+      index += 1
+      yield {text: text, start: start, end: cursor, line: start_line, last_line: line, literal: literal}
+    }
+  }
+  if !ordinary or depth > 0 { return null }
+  let lines = if cursor == 0 { 0 } else { line - (if ends_line { 1 } else { 0 }) }
+  {tokens: tokens, mates: mates, marks: marks, size: cursor, lines: lines}
+}
+
+# Reads a file one scalar at a time. It covers every literal and comment, and owns every lexical error.
+proc lex_scalars(source_path: Str, source: Str) [error] -> Result[Lexed] {
   let chars = source.split("")
   var byte_offset = 0
   let offsets: List[Int] = collect {
@@ -225,7 +297,13 @@ proc lex(source_path: Str, source: Str) [error] -> Result[Lexed] {
   }
   if depth > 0 { invalid(source_path, tokens[stack[0]].line, "unclosed Rust delimiter") }
   let physical = if source == "" { 0 } else { line - (if source.ends_with("\n") { 1 } else { 0 }) }
-  {tokens: tokens, mates: mates, size: chars.len(), lines: physical}
+  var marks: List[Int] = []
+  var token_index = 0
+  for token in tokens {
+    if token.text in MARKS { marks += [token_index] }
+    token_index += 1
+  }
+  {tokens: tokens, mates: mates, marks: marks, size: chars.len(), lines: physical}
 }
 
 pure words(lexed: Lexed, start: Int, end: Int) -> Str {
@@ -298,11 +376,12 @@ proc production_cfg(source_path: Str, lexed: Lexed, predicates: List[CfgPredicat
 }
 
 proc attributes(source_path: Str, lexed: Lexed) [error] -> Result[List[Attribute]] {
-  var cursor = 0
+  var resume = 0
   var scopes = []
   let found: List[Attribute] = collect {
-    while cursor < lexed.tokens.len() {
-      let name = (lexed.tokens.get(cursor) ?? end_token).text
+    for cursor in lexed.marks {
+      continue when cursor < resume
+      let name = lexed.tokens[cursor].text
       if name == "{" { scopes += [cursor] }
       if name == "}" { scopes = scopes |> take(scopes.len() - 1) |> collect }
       if name == "#" {
@@ -337,8 +416,8 @@ proc attributes(source_path: Str, lexed: Lexed) [error] -> Result[List[Attribute
           }
         }
         yield {start: cursor, end: end, inner: inner, scope: scopes.get(scopes.len() - 1) ?? -1, condition_active: condition_active}
-        cursor = end + 1
-      } else { cursor += 1 }
+        resume = end + 1
+      }
     }
   }
   found
@@ -552,6 +631,9 @@ proc excluded_spans(source_path: Str, lexed: Lexed, attrs: List[Attribute]) [err
 }
 
 pure count_lines(source_path: Str, lexed: Lexed, spans: List[Span], lookup: SpanLookup) -> SourceCount {
+  if spans.is_empty() {
+    return {path: source_path, physical: lexed.lines, production: lexed.lines, retained_lines: [line for line in range(1, lexed.lines + 1)], excluded: spans}
+  }
   var retained: Map[Int, Bool] = {}
   var excluded: Map[Int, Bool] = {}
   var retained_through = 0
@@ -584,11 +666,11 @@ proc modules(source_path: Str, lexed: Lexed, attrs: List[Attribute], lookup: Spa
   let stem = file.name().byte_slice(0, length: file.name().byte_len() - 3)
   let directory = if stem in ["lib", "main", "mod"] { file.parent().display() } else { f"{file.parent()}/{stem}" }
   var inline: List[InlineModule] = []
-  var cursor = 0
   let edges: List[RustModule] = collect {
-    while cursor < lexed.tokens.len() {
-        while ! inline.is_empty() and cursor > inline[-1].end { inline = inline |> take(inline.len() - 1) |> collect }
-      if (lexed.tokens.get(cursor) ?? end_token).text == "mod" and ident_start(first((lexed.tokens.get(cursor + 1) ?? end_token).text)) {
+    for cursor in lexed.marks {
+      continue when lexed.tokens[cursor].text != "mod"
+      while ! inline.is_empty() and cursor > inline[-1].end { inline = inline |> take(inline.len() - 1) |> collect }
+      if ident_start(first((lexed.tokens.get(cursor + 1) ?? end_token).text)) {
         let name = (lexed.tokens.get(cursor + 1) ?? end_token).text
           let parent = if inline.is_empty() { directory } else { inline[-1].directory }
           let path_parent = if inline.is_empty() { file.parent().display() } else { inline[-1].path_directory }
@@ -626,7 +708,6 @@ proc modules(source_path: Str, lexed: Lexed, attrs: List[Attribute], lookup: Spa
           yield {name: name, directory: if explicit != null { base } else { parent }, path_directory: if explicit != null { path_base } else { path_parent }, explicit_path: explicit, excluded: inside(lexed.tokens[cursor], lookup), dead_code: false, line: lexed.tokens[cursor].line}
         }
       }
-      cursor += 1
     }
   }
   edges
@@ -955,10 +1036,9 @@ pure contains_token(lexed: Lexed, start: Int, end: Int, value: Str) -> Bool {
 
 proc function_regions_for_parameters(source_path: Str, lexed: Lexed, lookup: SpanLookup, required_parameters: List[Str]) [error] -> Result[List[FunctionRegion]] {
   let regions: List[FunctionRegion] = collect {
-    var keyword = 0
-    while keyword < lexed.tokens.len() {
+    for keyword in lexed.marks {
       let item = lexed.tokens[keyword]
-      if ! item.literal and item.text == "fn" and ! inside(item, lookup) {
+      if item.text == "fn" and ! inside(item, lookup) {
         let name = (lexed.tokens.get(keyword + 1) ?? end_token).text
         if ident_start(first(name)) {
           var params_start = keyword + 2
@@ -1016,7 +1096,6 @@ proc function_regions_for_parameters(source_path: Str, lexed: Lexed, lookup: Spa
           }
         }
       }
-      keyword += 1
     }
   }
   regions
@@ -1246,7 +1325,6 @@ proc lowering_type_resolver_evidence(source_path: Str, lexed: Lexed, lookup: Spa
 }
 
 proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[Attribute], count: SourceCount) [error] -> Result[StructuralScan] {
-  let families = ["ArenaExprKind", "ArenaStmtKind", "ArenaPatternKind"]
   let legacy_stages = legacy_pipeline_stage_layout(source_path, lexed, lookup)?
   var aliases: Map[Str] = {}
   var calls: List[Evidence] = []
@@ -1270,18 +1348,20 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
   var pipeline_stage_schema_calls = 0
   var pipeline_stage_schema_definitions = 0
   var pipeline_stage_schema_definition = false
-  var cursor = 0
+  var resume = 0
   var span_cursor = 0
-  while cursor < lexed.tokens.len() {
+  for cursor in lexed.marks {
+    continue when cursor < resume
     let item = lexed.tokens[cursor]
     let name = item.text
+    continue when name in ["#", "{", "}", "mod"]
     while span_cursor < lookup.entries.len() and lookup.entries[span_cursor].start <= item.start { span_cursor += 1 }
     let inside_span = span_cursor > 0 and lookup.entries[span_cursor - 1].prefix_end >= item.end
     if ! item.literal and ! inside_span {
       if name == "macro_rules" and (lexed.tokens.get(cursor + 1) ?? end_token).text == "!" and (lexed.tokens.get(cursor + 2) ?? end_token).text == "pipeline_stage_schema" {
         pipeline_stage_schema_definitions += 1
         pipeline_stage_schema_definition = true
-        cursor = lexed.mates[cursor + 3] + 1
+        resume = lexed.mates[cursor + 3] + 1
         continue
       }
       if name == "macro_rules" and (lexed.tokens.get(cursor + 1) ?? end_token).text == "!" and (lexed.tokens.get(cursor + 2) ?? end_token).text == "instruction_schema" {
@@ -1291,7 +1371,7 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
         if (lexed.tokens.get(opening) ?? end_token).text != "{" { invalid(source_path, item.line, "malformed instruction schema definition") }
         instruction_schema_definition = true
         instruction_schema_definition_opening = opening
-        cursor = lexed.mates[opening] + 1
+        resume = lexed.mates[opening] + 1
         continue
       }
       if name == "macro_rules" and (lexed.tokens.get(cursor + 1) ?? end_token).text == "!" and (lexed.tokens.get(cursor + 2) ?? end_token).text == "pattern_schema" { pattern_schema_definitions += 1 }
@@ -1314,7 +1394,7 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
         pipeline_stage_schema_calls += 1
         stages += pipeline_stage_schema_variants(source_path, lexed, opening)?
       }
-      if name in families and (lexed.tokens.get(cursor + 1) ?? end_token).text == "as" { aliases[(lexed.tokens.get(cursor + 2) ?? end_token).text] = name }
+      if name in FAMILIES and (lexed.tokens.get(cursor + 1) ?? end_token).text == "as" { aliases[(lexed.tokens.get(cursor + 2) ?? end_token).text] = name }
       if name in ["indexed_raw", "indexed_decode", "indexed_finish", "indexed_optional_raw"] and (lexed.tokens.get(cursor - 1) ?? end_token).text != "fn" {
         let next = (lexed.tokens.get(cursor + 1) ?? end_token).text
         if next == "(" or (next == ":" and (lexed.tokens.get(cursor + 2) ?? end_token).text == ":" and (lexed.tokens.get(cursor + 3) ?? end_token).text == "<") {
@@ -1375,7 +1455,7 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
           if in_pattern {
             if value == "_" and (lexed.tokens.get(member + 1) ?? end_token).text == "=" and (lexed.tokens.get(member + 2) ?? end_token).text == ">" { wildcard = true }
             let family = aliases.get(value) ?? value
-            if family in families and (lexed.tokens.get(member + 1) ?? end_token).text == ":" and (lexed.tokens.get(member + 2) ?? end_token).text == ":" {
+            if family in FAMILIES and (lexed.tokens.get(member + 1) ?? end_token).text == ":" and (lexed.tokens.get(member + 2) ?? end_token).text == ":" {
               let variant = f"{family}::{(lexed.tokens.get(member + 3) ?? end_token).text}"
               if ! (variant in names) { names += [variant] }
             }
@@ -1387,7 +1467,7 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
               while nested < end {
                 let head = lexed.tokens[nested].text
                 let family = aliases.get(head) ?? head
-                if family in families and (lexed.tokens.get(nested + 1) ?? end_token).text == ":" and (lexed.tokens.get(nested + 2) ?? end_token).text == ":" {
+                if family in FAMILIES and (lexed.tokens.get(nested + 1) ?? end_token).text == ":" and (lexed.tokens.get(nested + 2) ?? end_token).text == ":" {
                   let variant = f"{family}::{lexed.tokens[nested + 3].text}"
                   if ! (variant in names) { names += [variant] }
                 }
@@ -1407,7 +1487,6 @@ proc structural(source_path: Str, lexed: Lexed, lookup: SpanLookup, attrs: List[
         factories += [evidence(source_path, item, name)]
       }
     }
-    cursor += 1
   }
   if instruction_schema_calls > 1 { invalid(source_path, 1, "multiple instruction schema tables in one source file") }
   if instruction_schema_definition and instruction_schema_calls != 1 { invalid(source_path, 1, "instruction schema definition has no supported table invocation") }
