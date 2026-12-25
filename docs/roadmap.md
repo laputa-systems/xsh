@@ -28,6 +28,12 @@ reversible templates were considered and not started. A function with typed inpu
 found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
 question.
 
+**Library ideas (owner, 2026-12-25).** Approved: a deadline stops a wait for a file lock, decoding can
+refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
+structured logging, progress output, a persistent result cache, a binary layout library, and browser
+control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
+host effects stays rejected, for the reasons in [XSH-530](rfc/XSH-530-host-effect-handlers.md).
+
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
 and a compiler rewrite. All of it stays within the feature freeze below.
@@ -1663,6 +1669,10 @@ ownership and effects into prepared execution, which a native backend can use
 directly. Several interpreter optimizations (scalar fast paths, static call
 binding, specialized collection operations) are hand-written versions of what a
 compiler does systematically.
+
+**No profile-guided optimization (owner, 2026-12-25)** in any shipped build, and no tuning for it, until
+native compilation has landed. It would hide structural costs and make builds harder to compare.
+Profiling, counting instructions and ordinary compiler optimization stay in use.
 
 ### Prerequisites from stabilization
 
