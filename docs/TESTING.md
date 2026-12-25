@@ -367,7 +367,7 @@ disk-backed native test unless the Rust API must inspect or construct source.
 
 | Suite | Location |
 |---|---|
-| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, and `showcase/tests` |
+| Native XSH | `test_roots` in `xsht-config.ini`: `tests`, `core/tests`, `dev/tests`, `formal/tests/scripts`, `showcase/tests`, and `bench/codemode/harness_xsh/tests` |
 | Root Rust tests | `tests/`, including the `integration` aggregate and separate host-boundary targets |
 | Tooling and syntax | `crates/xsht/tests/` |
 | Interactive | `crates/xshi/src/interactive/` and `crates/xshi/tests/` |

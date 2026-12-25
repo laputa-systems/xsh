@@ -1,5 +1,8 @@
 # XSH-111: Protocol and security review of the native SSH client
 
+All six findings are fixed: 1 to 5 in ssh-build `6201a5a`, with their probes kept as
+regression tests, and 6 in [Native SSH](../ssh.md). What follows is the review as written.
+
 ## Scope and revision
 
 - XSH `master` at `a975b266f`, reviewed on branch `review/xsh-111`.
@@ -9,7 +12,7 @@
 - Read in full: `src/{client,kex,wire,stream,channel,auth,agent,known_hosts,host_key,exec,session,error,cpu}.rs`,
   `vendor/oxish-proto/src/{io,crypto,lib}.rs` and the parts of `named.rs`, `auth.rs`
   and `key_exchange.rs` the client calls, `vendor/oxish-graviola/src/lib.rs`,
-  `src/modules/ssh.rs`, `docs/ssh.md` and `docs/rfc/XSH-55-native-ssh-client.md`.
+  `src/modules/ssh.rs`, `docs/ssh.md` and the client's design RFC, since deleted.
 - Graviola itself was out of scope. Its call sites were reviewed: nonces, sequence numbers,
   key-derivation inputs, tag-check order, constant-time tag comparison and wiping on drop.
 - References: RFC 4251 to 4254, 4344, 5647, 8308 and 8731, OpenSSH `PROTOCOL` (strict key
