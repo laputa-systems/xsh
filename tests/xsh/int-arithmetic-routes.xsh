@@ -170,3 +170,48 @@ test test_int_routes_report_each_failure_at_its_operator { |ctx|
     assert constant.stdout == "", constant.stdout
   }
 }
+
+test test_rem_pow2_zero_strength_reduction { |ctx|
+  let script = r"""
+pure even2(x: Int) -> Bool { x % 2 == 0 }
+pure odd2(x: Int) -> Bool { x % 2 != 0 }
+pure sym_even4(x: Int) -> Bool { 0 == x % 4 }
+pure sym_odd8(x: Int) -> Bool { 0 != x % 8 }
+pure neg_eq1(x: Int) -> Bool { x % 2 == 1 }
+pure mod3(x: Int) -> Bool { x % 3 == 0 }
+pure pow2_62(x: Int) -> Bool { x % 4611686018427387904 == 0 }
+let min_i64 = -9223372036854775807 - 1
+let vals = [min_i64, min_i64 + 1, -1024, -9, -8, -7, -4, -3, -2, -1, 0, 1, 2, 3, 4, 7, 8, 9, 1024, 4611686018427387904, 9223372036854775807]
+for v in vals {
+  assert (v % 2 == 0) == even2(v)
+  assert (v % 2 != 0) == odd2(v)
+  assert (0 == v % 4) == sym_even4(v)
+  assert (0 != v % 8) == sym_odd8(v)
+  assert (v % 2 == 1) == neg_eq1(v)
+  assert (v % 3 == 0) == mod3(v)
+  assert (v % 4611686018427387904 == 0) == pow2_62(v)
+}
+let evens = vals |> where { |v| v % 2 == 0 } |> collect
+let odds = vals |> where { |v| 0 != v % 2 } |> collect
+assert evens == [min_i64, -1024, -8, -4, -2, 0, 2, 4, 8, 1024, 4611686018427387904]
+assert odds == [min_i64 + 1, -9, -7, -3, -1, 1, 3, 7, 9, 9223372036854775807]
+assert !neg_eq1(-1)
+assert !(-1 % 2 == 1)
+assert even2(min_i64)
+assert pow2_62(min_i64)
+assert !odd2(min_i64)
+var calls = 0
+proc bump(v: Int) -> Result[Int] { calls += 1; Ok(v) }
+assert (bump(4)? % 2 == 0)
+assert calls == 1
+assert (0 != bump(-3)? % 2)
+assert calls == 2
+print "ok"
+"""
+  let default_run = test.expect(ctx, script, status: 0, stdout: ["ok"])?
+  assert default_run.stderr == "", default_run.stderr
+  let failing = test.expect(ctx, "let _ = (1 / 0) % 2 == 0\n", status: 3, stderr: ["division by zero", ":1:10"])?
+  assert failing.stdout == "", failing.stdout
+  let overflow = test.expect(ctx, "let m = -9223372036854775807 - 1\nlet _ = (m % -1) == 0\n", status: 3, stderr: ["integer overflow", ":2:10"])?
+  assert overflow.stdout == "", overflow.stdout
+}

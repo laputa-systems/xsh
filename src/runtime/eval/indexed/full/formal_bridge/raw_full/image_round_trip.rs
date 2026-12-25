@@ -404,17 +404,30 @@ fn an_in_bounds_forged_proof_is_caught_by_the_oracle_and_can_only_misroute_or_pa
         let fixture = proof_fixture();
         let (program, in_place, immediate) = fixture.tables();
         let binding = ProofBinding { executable: &PROOF_EXECUTABLE, image: &fixture.image, kind: ImageKind::Entry };
-        for marks in [vec![false; in_place.len()], vec![true; in_place.len()]] {
+        for (case, marks) in [vec![false; in_place.len()], vec![true; in_place.len()]].into_iter().enumerate() {
             let mut table = immediate.clone();
             let named = table.statements.iter().enumerate().filter(|(_, statement)| **statement != IR_NONE).map(|(row, _)| row).collect::<Vec<_>>();
             assert!(named.len() > 1, "the AWK proof has statements to swap");
             table.statements.swap(named[0], named[named.len() - 1]);
             let forged = encode_tables(&marks, &table, &program, &binding).unwrap();
             let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.load(&forged, &PROOF_EXECUTABLE, true)));
-            assert!(caught.is_err(), "the oracle compares a trusted proof with the derived one");
+            if case == 1 {
+                let (_, _, outcome) = caught.ok().expect("refusing a structurally inadmissible proof runs the full verifier");
+                assert!(matches!(outcome, ImageProof::Refused(Some(_))), "the full verifier derives a replacement proof under the oracle");
+            } else {
+                assert!(caught.is_err(), "the oracle compares a trusted proof with the derived one");
+            }
             let (program, state, outcome) = fixture.load(&forged, &PROOF_EXECUTABLE, false);
-            assert_eq!(outcome, ImageProof::Trusted, "an in-bounds proof passes its bounds checks");
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.run(program, state)));
+            if case == 1 {
+                assert!(matches!(outcome, ImageProof::Refused(Some(_))), "normal execution also derives a replacement proof");
+                let output = fixture.run(program, state);
+                assert_eq!(output.status, 0);
+                assert_eq!(output.stdout, b"1\n");
+                assert!(output.stderr.is_empty());
+            } else {
+                assert_eq!(outcome, ImageProof::Trusted, "an in-bounds proof passes its bounds checks");
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| fixture.run(program, state)));
+            }
         }
     });
 }
