@@ -24,8 +24,23 @@ impl Checker {
         stages: crate::syntax::arena::ArenaRange,
         expected: Option<&Type>,
     ) -> Type {
-        let pipeline_input = input;
         let input_ty = self.check_expr_arena(arena, source, input, None);
+        let enclosing_items = self.enter_untyped_items(arena, input, &input_ty);
+        let output = self.check_pipeline_stages_arena(arena, source, input, input_ty, stages, expected);
+        self.untyped_items = enclosing_items;
+        output
+    }
+
+    fn check_pipeline_stages_arena(
+        &mut self,
+        arena: &ArenaProgram,
+        source: &str,
+        input: ExprId,
+        input_ty: Type,
+        stages: crate::syntax::arena::ArenaRange,
+        expected: Option<&Type>,
+    ) -> Type {
+        let pipeline_input = input;
         let mut pulled = None;
         let Some((first, rest)) = arena.arena.stream_stages(stages).split_first() else {
             return input_ty;

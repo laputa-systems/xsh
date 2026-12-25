@@ -632,12 +632,7 @@ impl Checker {
                 if untyped.is_empty() {
                     self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
                 }
-                for span in untyped {
-                    self.diagnostics.push(crate::diagnostic::Diagnostic::error("the item type of this empty list is not known")
-                        .with_code(DiagnosticCode::CheckLocalInference)
-                        .with_label(crate::diagnostic::Label::primary(span, "nothing in this function gives it an item type"))
-                        .with_note("bind it with its type first, such as `let items: List[Int] = []`"));
-                }
+                for span in untyped { self.report_untyped_empty_list(span); }
                 return None;
             }
         };

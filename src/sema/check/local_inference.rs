@@ -232,6 +232,30 @@ impl Checker {
         })
     }
 
+    /// Makes an operation on an untyped item an error at `source` when that is
+    /// an empty list literal. Returns the enclosing state, for the caller to
+    /// restore where the items leave scope.
+    pub(super) fn enter_untyped_items(&mut self, program: &ArenaProgram, source: ExprId, ty: &Type) -> Option<Span> {
+        let enclosing = self.untyped_items;
+        if ty.contains_recovery()
+            && matches!(program.arena.expr_kind(source), ArenaExprKind::List(elements) if elements.is_empty())
+        { self.untyped_items = Some(program.arena.expr_span(source)); }
+        enclosing
+    }
+
+    pub(super) fn check_item_read(&mut self, ty: Type) -> Type {
+        if let Some(list) = self.untyped_items && ty.is_recovery() { self.report_untyped_empty_list(list); }
+        ty
+    }
+
+    pub(super) fn report_untyped_empty_list(&mut self, span: Span) {
+        if self.covered_by_specific_error(span) { return; }
+        self.diagnostics.push(Diagnostic::error("the item type of this empty list is not known")
+            .with_code(DiagnosticCode::CheckLocalInference)
+            .with_label(Label::primary(span, "nothing gives it an item type"))
+            .with_note("bind it with its type first, such as `let items: List[Int] = []`"));
+    }
+
     fn drop_follow_on_material_types(&mut self, first_new: usize) {
         let rejected = self.callable_extents.iter().filter(|(body, _)| {
             self.diagnostics[..first_new].iter().any(|diagnostic| {

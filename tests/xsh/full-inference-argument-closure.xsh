@@ -261,6 +261,37 @@ test test_full_inference_names_an_empty_list_without_an_item_type { |ctx|
   }
 }
 
+test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
+  for body in [
+    "([] |> map { |n| n + 1 } |> collect()).len()",
+    "([] |> map { |n| f\"{n}\" } |> collect()).len()",
+    "([] |> map { . + 1 } |> collect()).len()",
+    "[n + 1 for n in []].len()",
+    "[1 for m in [1] for n in [] if n == m].len()",
+    "{[\"a\"]: n + 1 for n in []}.len()",
+  ] {
+    for source in [f"proc g() -> Int {{ {body} }}\nlet r = g()\nprint (r)\n", f"let r = {body}\nprint (r)\n"] {
+      let refused = test.expect(
+        ctx,
+        source,
+        status: 2,
+        stderr: ["[check.local-inference]", "the item type of this empty list is not known"],
+      )?
+      assert refused.stderr.split("err[").len() == 2, refused.stderr
+    }
+  }
+}
+
+test test_an_empty_list_literal_whose_items_nothing_reads_needs_no_type { |ctx|
+  test.expect(ctx, r"""
+let words: List[Str] = ["a", "b"]
+print ${([] |> map { |_| 1 } |> collect()).len()} ${[1 for _ in []].len()} ${{["a"]: 1 for _ in []}.len()}
+print ${([] + words).len()} ${(words + []).len()} ${([1] + []).len()}
+let copied: List[Int] = [n for n in []]
+print ${copied.len()}
+""", status: 0, stdout: ["0 0 0\n2 2 1\n0\n"])?
+}
+
 test test_full_inference_guard_scope_keeps_repeated_reads_of_an_unrelated_parameter { |ctx|
   let checks = r"""
 assert outer(1, {link: "a"}) == 2

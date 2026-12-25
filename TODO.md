@@ -75,15 +75,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
-
-- **Area:** Checker, IR verifier
-- **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
-- **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
 
 - **Area:** Checker, diagnostics

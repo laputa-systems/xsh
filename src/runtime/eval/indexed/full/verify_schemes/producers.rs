@@ -5426,8 +5426,13 @@ impl<'a> ProducerProof<'a> {
             schema::ExprView::Tag { type_name, .. } => Some(Type::Tag(type_name)),
             schema::ExprView::Binary { op: super::super::BinaryOp::Eq | super::super::BinaryOp::Ne | super::super::BinaryOp::Lt | super::super::BinaryOp::Le | super::super::BinaryOp::Gt | super::super::BinaryOp::Ge | super::super::BinaryOp::And | super::super::BinaryOp::Or | super::super::BinaryOp::In | super::super::BinaryOp::NotIn, .. } => Some(Type::Bool),
             schema::ExprView::Binary { op, left, right, .. } => {
-                let Some(left) = self.need_context(decoder, left.raw() as usize)? else { return Ok(None) };
-                let Some(right) = self.need_context(decoder, right.raw() as usize)? else { return Ok(None) };
+                let (left, right) = (left.raw() as usize, right.raw() as usize);
+                let (left, right) = match (self.need_context(decoder, left)?, self.need_context(decoder, right)?) {
+                    (Some(left), Some(right)) => (left, right),
+                    (Some(list), None) if self.empty_list_takes_type(decoder, right, &list)? => (Arc::clone(&list), list),
+                    (None, Some(list)) if self.empty_list_takes_type(decoder, left, &list)? => (Arc::clone(&list), list),
+                    _ => return Ok(None),
+                };
                 FullDecoder::checked_binary_result_type(op, left.unvalidated(), right.unvalidated())
             }
             schema::ExprView::ListPipeline { .. } => return self.pipeline_type(decoder, instruction),
@@ -5558,6 +5563,10 @@ impl<'a> ProducerProof<'a> {
     fn is_erased_record_field(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<bool, IrVerifyError> {
         let schema::ExprView::Field { base, .. } = decoder.expression_view(instruction)? else { return Ok(false) };
         Ok(self.need_context(decoder, base.raw() as usize)?.is_some_and(|base| base.unvalidated() == &Type::ErasedRecord))
+    }
+
+    fn empty_list_takes_type(&self, decoder: &FullDecoder<'a>, instruction: usize, ty: &Type) -> Result<bool, IrVerifyError> {
+        Ok(matches!(ty.unvalidated(), Type::List(_)) && decoder.is_empty_list_literal_expression(instruction)?)
     }
 
     fn yielded_value_type(&mut self, decoder: &FullDecoder<'a>, value: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
@@ -7745,7 +7754,10 @@ impl<'a> ProducerProof<'a> {
                     qualifier_count += 1;
                     match qualifier? {
                         super::super::decode::CompQualifierView::For { target, iter, .. } => {
-                            let source = self.comprehension_source_type(&decoder, iter.raw() as usize)?.ok_or_else(|| IrVerifyError::new("ground comprehension has no iterable input contract"))?;
+                            let Some(source) = self.comprehension_source_type(&decoder, iter.raw() as usize)? else {
+                                if decoder.is_empty_list_literal_expression(iter.raw() as usize)? { continue; }
+                                return Err(IrVerifyError::new("ground comprehension has no iterable input contract"));
+                            };
                             source_validation = source.validated().map(|validated| validated.validation());
                             self.budget.charge_clone(&source)?;
                             let item = source.iteration_item_type().ok_or_else(|| IrVerifyError::new("ground comprehension source has no item type"))?;
@@ -7768,7 +7780,10 @@ impl<'a> ProducerProof<'a> {
                 for qualifier in &mut qualifiers {
                     match qualifier? {
                         super::super::decode::CompQualifierView::For { target, iter, .. } => {
-                            let source = self.comprehension_source_type(&decoder, iter.raw() as usize)?.ok_or_else(|| IrVerifyError::new("ground comprehension has no iterable input contract"))?;
+                            let Some(source) = self.comprehension_source_type(&decoder, iter.raw() as usize)? else {
+                                if decoder.is_empty_list_literal_expression(iter.raw() as usize)? { continue; }
+                                return Err(IrVerifyError::new("ground comprehension has no iterable input contract"));
+                            };
                             self.budget.charge_clone(&source)?;
                             let item = source.iteration_item_type().ok_or_else(|| IrVerifyError::new("ground comprehension source has no item type"))?;
                             self.verify_comprehension_target(&decoder, iter.raw() as usize, target, &item)?;
