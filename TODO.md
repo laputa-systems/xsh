@@ -39,16 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
-
-- **Area:** Lowering, IR verifier
-- **Where:** "implicit discard has no executable value contract" in `full_ir_verification`
-- **Problem:** `proc may(x: Int) -> Result[Unit, E] { fail .Bad("no") when x < 0 }` and then, in a function that returns `Result[Unit, E]`, the statement `may(x) ?? { |lost| return Err(lost) }` passes `xsht check` and is refused at load. It runs as `let _ = may(x) ?? { … }`. Seen on `93f6b993` and `5ea434df` (big-pile-of-xsh FB-64).
-- **Recommendation:** Give the dropped value the contract the `let _` form has.
-- **Acceptance:** The program runs, with a regression test.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-697 · P2 · Compressed bytes cannot be decompressed in memory with a limit
 
 - **Area:** Standard library · compression

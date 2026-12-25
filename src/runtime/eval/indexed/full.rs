@@ -15370,7 +15370,11 @@ impl<'a> FullDecoder<'a> {
                         _ => None,
                     };
                     let ty = match projected { Some(ty) => Some(ty), None => self.derive_checked_expression_type(value.raw() as usize)? };
-                    let Some(ty) = ty else { return Ok(None) };
+                    let Some(ty) = ty else {
+                        if indexed_expr_can_complete(self, value.raw() as usize, 0)? { return Ok(None); }
+                        subject = self.subject_after_arm(pattern.raw(), guard.is_some(), subject)?;
+                        continue;
+                    };
                     match &result {
                         Some(previous) if !ty.matches_expected(previous) => {
                             if !previous.matches_expected(&ty) { return Ok(None); }
