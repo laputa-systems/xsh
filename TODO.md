@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 636
+Next: 652
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -11,14 +11,14 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-630 · P2 · Every release ships the runtime twice, as `xsh` and as `xshi`
+### XSH-639 · P3 · A release still offers a second full copy of the program for `xshi`
 
 - **Area:** Release, binary size
-- **Where:** `crates/xshi`, `dev/targets.xsh`, `dev/release.xsh`, `docs/RELENG.md` (Size record); Laputa's seed and image, usr's and other consumers' locks
-- **Problem:** `xshi` was a 46 KB stub until `5ccfb8e02` (2026-12-20). It is now a complete program of 34,793,112 bytes beside the 33,492,504 bytes of `xsh` (x86_64 Linux, `4a325019f`), and both contain the same runtime. The x86_64 archive grew from 22.1 MB to 34.1 MB, and a system that installs both holds about 33 MB twice.
-- **Recommendation:** Build one executable that acts as `xsh` or `xshi` by the name it was started with, and install the second name as a link. Keep `xsht` apart, because it alone has the test seams. `xshi` is built today without `ssh` and without the Bun allocator, so measure its startup, memory and behaviour before and after. Keep the published asset names until every consumer's lock has moved. Start once the open issue lanes have landed.
-- **Fix with:** reference-parity
-- **Effort:** M
+- **Where:** `package_binaries` in `dev/release.xsh`, the `xshi` binary target in `crates/xshi/Cargo.toml`; in Laputa, `seed/xsh_seed.xsh`, `packages/xsh/PKGBUILD.xsh`, `pm/build.xsh`, the `xsh-native` rule of its `Makefile` and `guest/qemu-developer-proof.xsh`
+- **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Two leftovers remain for consumers. Each release still publishes `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa builds the `xshi` Cargo target from source, which is a separate program, and copies `xsh` and `xshi` as two files into its packages, so its image does not get the saving yet.
+- **Recommendation:** In Laputa, build only `xsh` and install `xshi` as a link to it. Then remove the Cargo target with its `laputa-asterinas` feature, and the `xshi-TAG-TARGET` assets.
+- **Fix with:** delete
+- **Effort:** S
 
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
@@ -58,23 +58,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
-### XSH-622 · P3 · A static module with a generic export is refused at load in generic bodies, copied bindings and schema-valued contracts
+### XSH-622 · P3 · A module value cannot be used in a generic body
 
-- **Area:** Checker, verifier
-- **Where:** `materialize_static_contract_binding` in `src/sema/check/callable_contract.rs`; `require_static_module_receiver` and `request_static_module_receivers` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `docs/SPEC.md` 4.9 accepts a static import wherever a contract type takes it, and declared receivers convert it. With `wg.xsh` holding `export pure wrap(x) { x }` and `type C = module { export pure wrap(x: Int) -> Int }`, the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): `let m: C = wg` in, or `g(1, wg)` to, a function with an unannotated parameter (`generic expression is outside the supported parameter projection path`); `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`); a copied binding, `let g = wg`, then `let m: C = g`, and a contract naming a schema with a default, such as `kinds.Port` with `port: Int = 80` (both `ground producer value disagrees with its checked contract`); and an `exact module` contract as a return type (`value materialization has incomplete or inconsistent owned evidence`). A branch that joins `wg` with a value of type `C` now runs, in a `let` and in a return.
-- **Recommendation:** Record module plans in generic bodies with evidence owned by the scheme, and follow a copied binding to its import when the checker records the plan. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact.
+- **Area:** Checker, lowering, verifier
+- **Where:** the scheme body lowering in `src/runtime/eval/lower.rs` (`lower_scheme_*`); `body::verify_body` and `BindingAccess::StaticCallableNamespace` in `src/runtime/eval/indexed/full/verify_schemes`; `static_contract_instance` in `src/sema/check/callable_contract.rs`
+- **Problem:** `docs/SPEC.md` 4.9 accepts an import wherever a contract type takes it. In a function with an unannotated parameter the checker accepts these forms and the program is refused at load (rerun on 2026-12-24): with `type C = module { export pure wrap(x: Int) -> Int }`, a call through a module contract, `pure g(y, m: C) { let _ = y; m.wrap(4) }` (`generic expression is outside the supported parameter projection path`); a bound or passed import, `let m: C = wg` or `used(wg)` (`checked expression type row is neither callable ...`); and a returned import, `pure g(y) -> C { let _ = y; wg }` (`generic body return does not match its scheme return`). The first and the last fail also when the export is not generic, so the gap is module values in scheme bodies, not the plan of a generic export. Only `wg.wrap(4)` on the import's own name works, and a module contract parameter that the body passes on without calling it. Outside generic bodies, two forms are still refused at load: `var g = wg` followed by `let m: C = g`, and an exact contract as a list item, `let xs: List[E] = [wg]` with `type E = exact module { ... }`.
+- **Recommendation:** First give scheme bodies a module value with a closed contract type: a call through it, a binding, an argument and a return, proved with a module whose exports are not generic. Then record module plans there with evidence owned by the scheme. Keep the rule that an exact type never vouches for a plan, since the plan's own destination is exact; `static_module_return_contract` in `producers.rs` shows how a declared contract is looked up instead.
 - **Fix with:** architect
 - **Effort:** L
-
-### XSH-293 · P4 · An export mixing a generic schema parameter with a plain record parameter loses parameter widening on the plain one
-
-- **Area:** Modules
-- **Where:** `checked_callable_matches` and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs`; `export_callable_aliases` in `lowered_run.rs`; `schema_invocation_matches` in `full.rs`
-- **Problem:** Reproduced on `a8af81e72`: `mixed.xsh` exports `mix(payload, r: A) -> Int` (`A = {a: Int}`, `payload` generalized) and `mono(payload: Str, r: A) -> Int`; `.require` accepts `mono(payload: Str, r: Wide)` (`Wide = {a: Int, b: Int}`) and `mono(payload: Str, r: Any)` but refuses both for `mix` (`the export is generalized and has no instance for the contract's ...`, then `does not satisfy the contract's schema declarations`). Two causes: `CheckedCallableContract::instance_evidence_with` constrains each parameter of a generalized export to equal the contract's, and `specialize_module_callable` in `src/runtime/eval/lowered_run/module_utils.rs` both constrains each parameter to equal and declines any export whose parameter names a schema when no retained-schema requirement applies, so no instance exists to run. Lane 95 tried the comparison side (ground rule for a closed-ground parameter in `instance_evidence_with`); the runtime then still had no instance, and accepting statically alone would split the static and `.require` routes, so the change was withdrawn. Without widening the two routes agree (`test_a_generic_export_with_a_record_parameter_runs_alike_on_both_routes`). A widened static plan also needs `module_node` in `materializations.rs`, which requires the plan's signature to equal the contract's, to change with it.
-- **Recommendation:** Apply the callable export rule (`contract_parameter_fits`) to each closed-ground parameter of a generalized export in both `instance_evidence_with` and `specialize_module_callable`, and let `specialize_module_callable` build an instance whose closed-ground parameters keep the export's own schema when no requirement applies (the call checks the argument against it). Failing test first in `tests/xsh/module-contract-parameters.xsh` with the programs above, static and `.require` routes alike.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
@@ -106,13 +97,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-633 · P2 · An `Err` source of a pipeline ends the script, also inside `try`
+### XSH-636 · P3 · A `try` with a narrow error type captures any error from `collect` and `flat-map`
 
-- **Area:** Runtime, checker
-- **Where:** `lowered_pipeline_input` and `lowered_list_items` in `src/runtime/eval/lowered_run.rs`; `materialized_pipeline_control_flow` in `src/sema/check/stmt.rs`
-- **Problem:** With `let failed: Result[List[Int], Narrow] = Err(Narrow.Late("late"))`, `try { failed |> count() }` ends the script with exit 3 and is not captured. `proc known(r: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(r |> count()) }` ends it too, and does not return the `Err`. A `for` loop over the same source returns it, and so does a pipeline over a stream whose pull fails (SPEC 8.3). The error is built without the `propagated` and `enclosing_result` marks that a failed pull sets. Two tests in `tests/xsh/result-contexts.xsh` pin exit 3 for `try { source |> take(0) |> count() }` over an `Err` source.
-- **Recommendation:** Mark the failure as a pull failure in the one function that unwraps a pipeline source, and let the checker's control flow count the `Err` of a `Result` source as an exit of the block, so that the error type of a `try` includes it. The `Err` leaves whether or not a stage pulls, so the two pinned tests change to a captured `Err`.
+- **Area:** Checker, verifier
+- **Where:** the callers of `check_pull_propagation` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** With `stream bad()` failing with `Other.Unread`, `proc f() -> Result[List[Int], Narrow] { try { bad().collect() } }` is accepted and returns the `Other` error as a `Narrow`. So does `try { [1] |> flat-map { |x| bad() } }`. A `for` loop, a comprehension, a pipeline source and a `zip` side are refused with `check.type-mismatch`. `check_pull_propagation` returns early in a `try`, because the checker decides from the stages whether the pull can leave the block, and these two pulls are never charged.
+- **Recommendation:** Charge both as pipeline sources are (`check_pipeline_source_propagation`), and count them in the verifier in the same change, because it compares the two lists of errors exactly.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-640 · P3 · An atomic write to a long name can fail on macOS because the staged name ends inside a character
+
+- **Area:** Filesystem, macOS
+- **Where:** `atomic_temp_prefix` in `crates/xsh-root/src/staging.rs` and its copy in `src/modules/fs.rs`; `docs/templates/SPEC.md` ("cut from its end, by bytes")
+- **Problem:** The staged name `.NAME.RANDOM.tmp` keeps the first 243 bytes of `NAME`. APFS refuses a name that is not UTF-8 with EILSEQ (errno 92), so a cut inside a character makes the staged file impossible to create. APFS allows 255 characters rather than 255 bytes: a file named with 200 `é` (400 bytes) can be created there (measured on macOS arm64, 2026-12-24), but its staged name would end in half an `é`, so an atomic write or a download to that name fails. Linux filesystems take any bytes.
+- **Recommendation:** When the cut falls inside a valid UTF-8 character, drop the whole character, on every host, and keep cutting other bytes as now. The SPEC states the cut by bytes, so change its sentence too. Keep one builder: `src/modules/fs.rs` can use the one in `xsh-root`.
+- **Fix with:** single-source-of-truth
 - **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
@@ -124,11 +124,29 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-635 · P3 · Two empty-list forms pass the checker and fail in lowering
+### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
 
-- **Area:** Checker · lowering
-- **Where:** the list receiver in `src/sema/check/method.rs`; local record contributions in `src/sema/check/local_inference.rs`; `verify_registered_method` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `proc f() [io] { let out = [].extend([7]); print ${out.len()} }` ends with `compact.indexed-build` (ground method has no receiver contract), and so does the statement at the top level of a script. `[].push(7)`, a declared result type (`let out: List[Int] = [].extend([7])`) and the same statement in a script-level block work. `proc f() { var x = []; x += [{a: 1, b: null}]; x += [{a: 1, b: 2}]; let n = x.len() }` ends with `compact.indexed-build` (ground producer value disagrees with its checked contract); outside a function the checker refuses the null with `check.type-mismatch`, expected Int, found Null.
-- **Recommendation:** `checked_fresh_collection_method_receiver` derives the receiver of a call without a declared result only for `push`; derive it for `extend` in the same way. Give the second case the type mismatch that the script route reports.
+- **Area:** Lowering
+- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`
+- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
+- **Recommendation:** Find what the lowering of a call on `EXPR?` asks of its receiver that a bound receiver satisfies, and give both one path.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-650 · P3 · A null list comprehension passed straight to a native call is refused at load
+
+- **Area:** Runtime, IR verifier
+- **Where:** the ground native argument proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `db.query("SELECT ?", [null for _ in range(1)])` passes the checker and is refused at load with `ground native operation arguments have no matching contract`. With the list first bound to a `let` of the declared parameter type it works, and `check` in `stdlib/sqlite.xsh` does that. XSH-635 was the same defect for `extend` and stream arguments.
+- **Recommendation:** Prove a comprehension's items against the parameter's item type, as the verifier does for a list literal and for a declared return. Then pass the list directly in `stdlib/sqlite.xsh`.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-651 · P4 · The grammar refuses a trailing comma that the parser accepts in a `fail .Variant(...)` over several lines
+
+- **Area:** Grammar, formal
+- **Where:** the rules reached from `fail_statement` in `formal/Xsh/Syntax/Grammar/Productions.lean` and its copy `src/syntax/grammar/productions.rs`
+- **Problem:** The parser accepts `fail .Newer(`, a line of named arguments that ends with a comma, and `)` on a line of its own. `grammar_recognizes_every_parsed_repository_source` refused the first source that was written so, at the newline after the comma. `stdlib/sqlite.xsh` now puts these calls on one line.
+- **Recommendation:** Find which argument list rule the shorthand uses and let it end like the ordinary call's. Change the Lean rule first, then its Rust copy, with one sentence of this form in the grammar tests.
+- **Fix with:** none
 - **Effort:** S

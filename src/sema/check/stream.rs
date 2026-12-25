@@ -124,21 +124,6 @@ impl Checker {
         }
     }
 
-    /// Charges the failures of a pipeline source of known type. A source of
-    /// unknown type carries them in its iteration requirement instead.
-    fn check_pipeline_input_pull(&mut self, arena: &ArenaProgram, source: Option<ExprId>, ty: &Type, span: Span, pulls: bool) {
-        let Ok(ty) = self.type_constraints.resolve(ty) else { return };
-        if ty.is_result_iteration_source() {
-            self.check_pull_propagation(&ty, span, "a pipeline over a `Result` source");
-        }
-        if !pulls { return; }
-        match source {
-            Some(source) => self.check_stream_pull_arena(arena, source, &ty),
-            None if matches!(ty.result_ok().unwrap_or(&ty).unvalidated(), Type::Stream(_)) => self.check_stream_pull_failure(span),
-            None => {}
-        }
-    }
-
     fn check_pipeline_input_type(&mut self, ty: Type, span: Span) -> Result<Type, Type> {
         let ty = match self.type_constraints.resolve(&ty) {
             Ok(ty) => ty,

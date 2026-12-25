@@ -2648,6 +2648,7 @@ dependencies = [
  "fastrand",
  "flate2",
  "futures-rustls",
+ "fz",
  "graviola-cpu",
  "http",
  "indexmap",

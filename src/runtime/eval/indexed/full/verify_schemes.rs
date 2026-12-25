@@ -7331,6 +7331,10 @@ pub(super) struct VerifiedCallableSignature {
     pub(super) ty: crate::sema::types::TypedCallable,
     pub(super) parameters: Vec<Option<crate::sema::constants::SchemaExpectation<SchemeType>>>,
     pub(super) result: Option<crate::sema::constants::SchemaExpectation<SchemeType>>,
+    /// The parameters whose type the scheme closes. Each call checks their
+    /// arguments against the callable's own schema, so a type without schemas
+    /// describes them.
+    closed_parameters: Vec<bool>,
 }
 
 pub(super) fn invocation_callable_type(
@@ -7348,7 +7352,8 @@ pub(super) fn invocation_ground_type(
 
 impl VerifiedCallableSignature {
     fn into_erased(self) -> Result<crate::sema::types::TypedCallable, IrVerifyError> {
-        if self.result.iter().chain(self.parameters.iter().flatten()).any(|schema| !schema.is_vacuous()) {
+        let unerased = self.parameters.iter().zip(&self.closed_parameters).filter(|(_, closed)| !**closed).filter_map(|(schema, _)| schema.as_ref());
+        if self.result.iter().chain(unerased).any(|schema| !schema.is_vacuous()) {
             return Err(IrVerifyError::new("prepared callable has no complete runtime signature representation"));
         }
         Ok(self.ty)
@@ -7362,11 +7367,12 @@ pub(super) fn invocation_callable_signature(
     let metadata = store.function_metadata.get(target).ok_or_else(|| IrVerifyError::new("prepared callable metadata is absent"))?;
     let kind = metadata.callable_kind;
     let mut budget = SchemeInstantiationBudget::new(store);
-    let (mut sig, parameters, result) = match function.contract {
+    let (mut sig, parameters, result, closed_parameters) = match function.contract {
         super::schemes::FullCallableContract::Ground(signature) => {
             let signature = store.semantic.to_signature_with_budget(signature, 0, &mut budget.semantic_types)?;
             let parameters = vec![None; signature.params.len()];
-            (signature, parameters, None)
+            let closed = vec![true; signature.params.len()];
+            (signature, parameters, None, closed)
         }
         super::schemes::FullCallableContract::Scheme(id) => {
             let scheme = store.scheme(id)?;
@@ -7383,6 +7389,7 @@ pub(super) fn invocation_callable_signature(
             let result_schema = scheme.return_schema.map(&mut instantiate_schema).transpose()
                 .map(|schema| schema.filter(|schema| !schema.is_vacuous()))?;
             budget.charge(parameters.len())?;
+            let closed = parameters.iter().map(|parameter| instantiate_bound_type(store, parameter.ty, &CallSubstitution::default(), &mut budget, 0).is_ok()).collect();
             let params = parameters.iter().zip(physical).map(|(parameter, physical)| {
                 Ok(crate::sema::types::CallableParamType {
                     name: Name::intern(store.string(physical.name)?),
@@ -7393,11 +7400,11 @@ pub(super) fn invocation_callable_signature(
             let return_ty = Box::new(instantiate_bound_type(store, scheme.return_type, substitution, &mut budget, 0)?);
             let effects = effects::instantiate_prepared_contract(store, scheme.effects, substitution, &mut budget)?
                 .for_invocation(scheme.callable_kind).concrete().map_err(|_| IrVerifyError::new("prepared callable effects remain unresolved"))?;
-            (crate::sema::types::CallableType { params, return_ty, effects: crate::sema::types::CallableEffects::from_clause(effects) }, parameter_schemas, result_schema)
+            (crate::sema::types::CallableType { params, return_ty, effects: crate::sema::types::CallableEffects::from_clause(effects) }, parameter_schemas, result_schema, closed)
         }
     };
     if kind == crate::sema::types::CallableKind::Pure { sig.effects = crate::sema::types::CallableEffects::finite([]); }
-    Ok(VerifiedCallableSignature { ty: crate::sema::types::TypedCallable { kind, sig }, parameters, result })
+    Ok(VerifiedCallableSignature { ty: crate::sema::types::TypedCallable { kind, sig }, parameters, result, closed_parameters })
 }
 
 pub(super) fn instantiate_invocation(

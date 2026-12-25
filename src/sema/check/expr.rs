@@ -815,7 +815,7 @@ impl Checker {
         }
         if let Some(super::types::TypeExpectation::Required(expected)) = expectation {
             if matches!(arena.arena.expr_kind(id), ArenaExprKind::Ident(_))
-                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(|binding| binding.static_namespace)
+                && self.lookup_value_binding_for_expr(arena, id).binding().is_some_and(super::Binding::names_static_import)
             {
                 actual = self.materialize_static_contract_value(arena, arena.arena.expr_span(id), expected, &actual).unwrap_or(actual);
             }
@@ -2931,7 +2931,7 @@ impl Checker {
             _ => (None, None),
         };
         self.push_scope();
-        self.begin_error_boundary();
+        self.begin_error_boundary(expected_error);
         let body = self.check_tail_block_arena(arena, source, block, expected_ok);
         let error = self.end_error_boundary(expected_error, span);
         self.pop_scope();
@@ -3000,12 +3000,12 @@ impl Checker {
             self.end_narrowings_the_loop_can_overwrite(arena, &[crate::syntax::arena::ArenaChild::Block(block)]);
         }
         self.push_scope();
-        self.begin_error_boundary();
-        self.boundary.retry_block_depth += 1;
         let (expected_ok, expected_error) = match expected {
             Some(Type::Result(ok, error)) => (Some(ok.as_ref()), Some(error.as_ref())),
             _ => (None, None),
         };
+        self.begin_error_boundary(expected_error);
+        self.boundary.retry_block_depth += 1;
         let body_ty = self.check_tail_block_arena(arena, source, block, expected_ok);
         self.boundary.retry_block_depth -= 1;
         let error_ty = self.end_error_boundary(expected_error, span);

@@ -338,7 +338,7 @@ mod checked_declarations;
 mod callable_contract;
 mod scheme_values;
 pub use callable_contract::{CheckedCallableContract, ContractComparisonError};
-pub(crate) use callable_contract::SchemeBinderCorrespondence;
+pub(crate) use callable_contract::{SchemeBinderCorrespondence, instance_takes_contract_parameters};
 mod body_contract;
 pub use body_contract::{BodyContractError, BodyContractOwner};
 pub(crate) use body_contract::{BodyContractSite, CanonicalBodyContractSite, PendingBodyContracts, SemanticBodyContract};
@@ -1065,6 +1065,8 @@ pub(super) struct Binding {
     id: Option<BindingId>,
     recovery: bool,
     static_namespace: bool,
+    /// An immutable unannotated copy of a static import.
+    static_import_copy: bool,
     static_contract_source: Option<Name>,
     callable_alias: Option<CallableAlias>,
     ty: Type,
@@ -1081,12 +1083,15 @@ pub(super) struct Binding {
 }
 
 impl Binding {
+    fn names_static_import(&self) -> bool { self.static_namespace || self.static_import_copy }
+
     fn new(ty: Type, mutable: bool) -> Self {
         Self {
             id: None,
             recovery: false,
             callable_alias: None,
             static_namespace: false,
+            static_import_copy: false,
             static_contract_source: None,
             stream_origins: stream_origins::StreamOrigins::unproven(&ty),
             ty,
@@ -1938,6 +1943,8 @@ struct BoundaryContext {
     /// The `collect` expression a `yield` here appends to.
     collect_scope: Option<collect::CollectScope>,
     error_boundary_errors: Vec<Vec<(super::wrapper_operation::WrapperErrorContribution<Type>, Span)>>,
+    /// What an inferred source may fail with inside each error boundary.
+    error_boundary_admits: Vec<Type>,
     retry_attempt_depth: usize,
     /// `retry` attempts are a subset of the error boundaries.
     retry_block_depth: usize,

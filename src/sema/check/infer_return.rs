@@ -382,6 +382,8 @@ impl Checker {
                         let alias = if matches!(kind, ArenaStmtKind::Let { ty: None, .. } | ArenaStmtKind::Const { ty: None, .. }) {
                             match initializer { ArenaExprOrRun::Expr(expression) => self.resolve_callable_alias_target(program, expression), _ => None }
                         } else { None };
+                        let static_import_copy = matches!(kind, ArenaStmtKind::Let { ty: None, .. } | ArenaStmtKind::Const { ty: None, .. })
+                            && self.initializer_names_static_import(program, initializer);
                         self.define_binding_target_arena(
                             program,
                             target,
@@ -390,6 +392,10 @@ impl Checker {
                             decl.span,
                             &origin,
                         );
+                        if static_import_copy
+                            && let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind
+                            && let Some(binding) = self.current_scope_mut().get_mut(&name)
+                        { binding.static_import_copy = true; }
                         if let Some(alias) = alias
                             && let ArenaBindingTargetKind::Name(name) = program.arena.binding_target(target).kind
                         { self.attach_callable_alias(name, alias, super::expr::expr_or_run_span_arena(program, initializer)); }

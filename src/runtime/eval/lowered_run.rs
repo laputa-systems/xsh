@@ -3755,7 +3755,7 @@ fn lowered_record_runtime_arg(
 fn lowered_pipeline_input(value: LoweredValue, span: Span) -> Result<LoweredValue, RuntimeError> {
     match value {
         LoweredValue::ResultOk(value) => Ok(*value),
-        LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+        LoweredValue::ResultErr(value) => Err(crate::runtime::value::pull_failure(runtime_error_from_value(*value, span))),
         value => Ok(value),
     }
 }

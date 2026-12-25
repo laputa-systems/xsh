@@ -599,6 +599,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "busy_timeout defaults to 5s and accepts zero through 2147483647ms. The owning scope closes the connection and rolls back unfinished work.",
             &["sqlite", "database", "resource"],
         )),
+        ("sqlite", "rows") => Some((
+            "Runs one query and returns each row as a map from column name to cell.",
+            "Follow it with `.require(List[Row])?` for typed records: a TEXT cell validates as Str or as a string enum, and NULL needs an optional field. Two result columns with the same name fail with SqliteError.InvalidArgument, also when there are no rows; rename one with AS. The statement has run by then. Parameters, cells and limits are those of `db.query`. For a single value use `db.query(sql)?.rows[0][0].require(Int)?`.",
+            &["sqlite", "sql", "query", "record"],
+        )),
+        ("sqlite", "migrate") => Some((
+            "Applies the migration steps that a database does not have yet.",
+            "Each step is a list of statements that takes the database from the version of its index to the next; `PRAGMA user_version` holds the version, so never edit, reorder or remove a released step. A current database is only read: no write and no write lock. Otherwise the missing steps and the new version are one immediate transaction, so a failed or killed upgrade leaves the old version, and a process that waited for another one's upgrade finds it done. Waiting for the lock is bounded by busy_timeout and fails with SqliteError.Busy. In a transaction of the caller, the steps run in it and the caller commits or rolls back. A database with a higher version than there are steps fails with SqliteError.Newer. Steps must not contain transaction statements.",
+            &["sqlite", "schema", "migration", "transaction"],
+        )),
+        ("sqlite", "check") => Some((
+            "Checks statements against the migrated schema, for tests.",
+            "Applies the steps to an empty in-memory database and compiles each statement with EXPLAIN, which does not run it. Returns one text per statement that names an unknown table or column, has a syntax error, or takes another number of parameters than `params`; an empty list means that all are good. SQLite reports the first problem of a statement. Parameters are only counted: their types and values are not checked. Fails if a step fails.",
+            &["sqlite", "sql", "test", "schema"],
+        )),
         ("ssh", "connect") => Some((
             "Connects, verifies the host key, and authenticates one SSH user.",
             "Options: host, port, user, timeout_ms; exactly one of host_key (a SHA256 fingerprint) or known_hosts (a Path); exactly one of key (an unencrypted Ed25519 OpenSSH key file) or agent (the agent socket Path) with agent_identity (the SHA256 fingerprint of the Ed25519 identity to sign with). timeout_ms defaults to 10000. Options and trust material are checked before any connection is made; unknown, changed, revoked and malformed trust fail before any credential is read or the agent is contacted, and known_hosts is never written. A key file readable by group or others, not a regular file, or larger than 64 KiB is SshError.Key. The agent is asked only to sign for agent_identity and is never forwarded. The returned SshSession is an opaque owned handle that no program can build, show or serialise; close it or let its scope release it. timeout_ms bounds peer silence, and connecting, authenticating and each key exchange also have a whole-operation deadline (30 seconds or timeout_ms if longer); signals end them as SshError.Canceled.",

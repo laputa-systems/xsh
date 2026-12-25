@@ -372,7 +372,27 @@ fn unlink_all(parent: BorrowedFd<'_>, names: &Names, range: Range<usize>) -> io:
 
 /// Whether an open directory still exists, under whatever name.
 fn is_linked(directory: BorrowedFd<'_>) -> io::Result<bool> {
-    Ok(rustix::fs::fstat(directory)?.st_nlink != 0 && open_directory(directory, c"..")?.is_some())
+    let stat = rustix::fs::fstat(directory)?;
+    #[cfg(target_os = "macos")]
+    if inode_is_gone(directory, stat.st_ino)? {
+        return Ok(false);
+    }
+    Ok(stat.st_nlink != 0 && open_directory(directory, c"..")?.is_some())
+}
+
+/// Whether the filesystem says that it has no such inode. APFS leaves the link count and the `..` of
+/// a removed directory as they were. Any other failure, such as a filesystem that cannot look up an
+/// inode, does not show that the directory is gone.
+#[cfg(target_os = "macos")]
+fn inode_is_gone(directory: BorrowedFd<'_>, inode: u64) -> io::Result<bool> {
+    unsafe extern "C" {
+        fn fsgetpath(path: *mut libc::c_char, size: libc::size_t, filesystem: *const libc::fsid_t, object: u64) -> libc::ssize_t;
+    }
+    let filesystem = retry(|| rustix::fs::fstatfs(directory))?;
+    let mut path = [0; libc::PATH_MAX as usize];
+    // SAFETY: `path` is writable for the size passed with it, and the filesystem id outlives the call.
+    let length = unsafe { fsgetpath(path.as_mut_ptr(), path.len(), &raw const filesystem.f_fsid, inode) };
+    Ok(length == -1 && io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT))
 }
 
 fn moved() -> io::Error {

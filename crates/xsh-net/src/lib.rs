@@ -2545,7 +2545,9 @@ mod download_publication_tests {
         use std::os::unix::ffi::{OsStrExt, OsStringExt};
 
         let dir = directory("long-staging");
-        let leaf = [vec![b'x'; 242], vec![0xff; 13]].concat();
+        // APFS refuses a name that is not UTF-8, so the cut falls between two characters there.
+        let tail = if cfg!(target_os = "macos") { "é".repeat(7).into_bytes() } else { vec![0xff; 13] };
+        let leaf = [vec![b'x'; 255 - tail.len()], tail].concat();
         let dest = dir.join(std::ffi::OsString::from_vec(leaf.clone()));
         let (path, file) = create_download_staging(&dest).unwrap();
         let name = path.file_name().unwrap().as_bytes();

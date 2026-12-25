@@ -29,7 +29,7 @@ export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error
   stages.ensure_dir(ctx.artifact_dir)
 
   for product in targets.products {
-    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}"
+    let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}".resolve()?
     let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
     fs.install(source, artifact, 0o755, parents: true, overwrite: true)
     fp"{artifact}.sha256".write(checksum_line(artifact)?)
@@ -300,8 +300,9 @@ export proc validate_artifacts(
 ## Bundles the validated binaries of each of `triples` (by default every
 ## release target) into a deterministic platform archive and lists the
 ## archives in `SHA256SUMS` in lexical target order, in `sha256sum -c` format.
-## Entries carry mode 0755 and zero owner and time; the per-product release
-## assets are left unchanged.
+## `xsh` and `xsht` carry mode 0755, `xshi` is a link to `xsh`, and every entry
+## has zero owner and time. The per-product release assets are left unchanged:
+## `xshi` there is a full copy of the program.
 export proc package_archives(
   artifact_dir: Path,
   tag: Str,
@@ -314,6 +315,7 @@ export proc package_archives(
   }
 
   let entries = [fp"{product}" for product in targets.products |> sort]
+  let linked = [product for product in targets.products if product not in targets.programs]
   var listing = ""
   for triple in triples |> sort {
     let suffix = targets.release_suffix(triple)?
@@ -321,8 +323,11 @@ export proc package_archives(
     let handle = fs.tempdir()?
     let stage = handle.host_path()?
 
-    for product in targets.products {
+    for product in targets.programs {
       fs.install(fp"{artifact_dir}/{product}-{tag}-{suffix}", fp"{stage}/{product}", 0o755, overwrite: true)
+    }
+    for product in linked {
+      fp"{stage}/{product}".symlink(to: p"xsh")
     }
 
     archive.create(archive_path, stage, entries, .Tar, compression: .Xz, collision: .Replace)

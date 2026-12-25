@@ -370,15 +370,18 @@ assert not_pulled(bad_input()) == Ok(0)
 
   let rejected = test.expect(ctx, prelude + r"""
 let refused: Result[List[Int], OtherInput] = Err(OtherInput.Unreadable("input refused"))
-let result = not_pulled(refused)
-""", status: 3, stderr: ["input refused"])?
-  assert rejected.stdout == ""
+match not_pulled(refused) {
+  Err(e) => print f"{e.message}"
+  Ok(_) => assert false, "expected the source error"
+}
+""", status: 0, stdout: ["input refused\n"])?
+  assert rejected.stderr == "", rejected.stderr
 
   let invalid = test.expect(ctx, prelude + "let result = captured(42)\n", status: 2, stderr: ["check.type-mismatch", "found Int"])?
   assert "compact.indexed-build" not in invalid.stderr, invalid.stderr
 }
 
-test test_inferred_zero_take_keeps_narrow_capture_without_pulling { |ctx|
+test test_inferred_zero_take_keeps_the_error_bound_of_its_capture { |ctx|
   let prelude = INFERRED_STREAM_ERRORS + r"""
 proc no_pull(source) -> Result[Int, Narrow] {
   try { source |> take(0) |> count() }
@@ -391,18 +394,124 @@ proc no_pull_named(source) -> Result[Int, Narrow] {
 assert no_pull([1, 2]) == Ok(0)
 let wrapped: Result[List[Int], Narrow] = Ok([1, 2])
 assert no_pull(wrapped) == Ok(0)
-assert no_pull_named(bad_input()) == Ok(0)
-assert no_pull_named(steady_input()) == Ok(0)
+assert no_pull_named([1]) == Ok(0)
+let late: Result[List[Int], Narrow] = Err(Narrow.Late("late"))
+assert no_pull_named(late) is Err(Narrow.Late)
 print "accepted"
 """, status: 0)?
   assert accepted.stdout == "accepted\n", accepted.stdout
   assert accepted.stderr == "", accepted.stderr
 
-  let refused = test.expect(ctx, prelude + r"""
+  for case in [
+    {argument: "refused", found: "found OtherInput"},
+    {argument: "bad_input()", found: "found Error"},
+    {argument: "steady_input()", found: "found Error"},
+  ] {
+    let refused = test.expect(ctx, prelude + r"""
 let refused: Result[List[Int], OtherInput] = Err(OtherInput.Unreadable("input refused"))
-let _ = no_pull(refused)
-""", status: 3, stderr: ["input refused"])?
-  assert refused.stdout == ""
+let _ = no_pull(ARGUMENT)
+""".replace("ARGUMENT", with: case.argument), status: 2, stderr: ["check.type-mismatch", "fails only with Narrow", case.found])?
+    assert "compact.indexed-build" not in refused.stderr, refused.stderr
+  }
+}
+
+const ERR_SOURCES = INFERRED_STREAM_ERRORS + r"""
+let late: Result[List[Int], Narrow] = Err(Narrow.Late("late"))
+"""
+
+test test_an_err_pipeline_source_is_captured_with_its_error_type { |ctx|
+  for body in [
+    "late |> count()",
+    "late |> take(0) |> count()",
+    "late |> map { |x| x } |> count()",
+    "[1] |> zip(late) |> count()",
+    "other_failure()?; late |> count()",
+  ] {
+    let failure = if body.starts_with("other") { "original input failure" } else { "late" }
+    for form in ["try", "retry [1ms]"] {
+      let output = test.expect(ctx, ERR_SOURCES + r"""
+let result = FORM { BODY }
+match result {
+  Err(e) => print f"{e.message}"
+  Ok(_) => assert false, "expected the source error"
+}
+""".replace("FORM", with: form).replace("BODY", with: body), status: 0)?
+      assert output.stdout == failure + "\n", f"{form} {body}: {output.stdout}"
+      assert output.stderr == "", output.stderr
+    }
+  }
+  let typed = test.expect(ctx, ERR_SOURCES + r"""
+proc known(source: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(source |> count()) }
+pure known_pure(source: Result[List[Int], Narrow]) -> Result[Int, Narrow] { Ok(source |> count()) }
+proc nested(source: Result[List[Int], Narrow]) -> Result[Int, Narrow] {
+  let total = try { source |> count() }?
+  Ok(total)
+}
+assert known(late) is Err(Narrow.Late)
+assert known_pure(late) is Err(Narrow.Late)
+assert nested(late) is Err(Narrow.Late)
+assert (try { late |> count() } ?? 9) == 9
+print "typed"
+""", status: 0)?
+  assert typed.stdout == "typed\n", typed.stdout
+  assert typed.stderr == "", typed.stderr
+
+  let plain = test.expect(ctx, ERR_SOURCES + r"""
+proc total(source: Result[List[Int], Narrow]) -> Int { source |> count() }
+let _ = total(late)
+""", status: 3, stderr: ["Narrow.Late", "late"])?
+  assert plain.stdout == "", plain.stdout
+}
+
+test test_a_captured_pipeline_takes_any_source_of_an_inferred_parameter { |ctx|
+  let output = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+let late: Result[List[Int], Narrow] = Err(Narrow.Late("late"))
+proc shown(result: Result[Int]) {
+  match result {
+    Ok(total) => print $total
+    Err(e) => print $e.message
+  }
+}
+proc whole(x) { let r = try { [x] |> count() }; r }
+proc field(x) { let r = try { x.items |> count() }; r }
+proc listed(x) { let r = try { [y for y in x] |> count() }; r }
+proc looped(x) -> Result[Int, Narrow] { try { for y in x { let _ = y }; 1 } }
+shown(whole(1))
+shown(field({items: [1, 2]}))
+shown(field({items: late}))
+shown(field({items: bad_input()}))
+shown(listed([1, 2, 3]))
+shown(listed(late))
+assert looped([1]) == Ok(1)
+assert looped(late) is Err(Narrow.Late)
+""", status: 0)?
+  assert output.stdout == "1\n2\nlate\noriginal input failure\n3\nlate\n", output.stdout
+  assert output.stderr == "", output.stderr
+}
+
+test test_a_declared_capture_error_bounds_every_pipeline_source { |ctx|
+  for case in [
+    {body: "source |> count()", found: "found Narrow"},
+    {body: "bad_input() |> count()", found: "found Error"},
+    {body: "[1] |> zip(source) |> count()", found: "found Narrow"},
+    {body: "[1] |> zip(bad_input()) |> count()", found: "found Error"},
+  ] {
+    let refused = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+proc total(source: Result[List[Int], Narrow]) -> Result[Int, OtherInput] { try { BODY } }
+""".replace("BODY", with: case.body), status: 2, stderr: ["check.type-mismatch", "expected OtherInput", case.found])?
+    assert "compact.indexed-build" not in refused.stderr, refused.stderr
+  }
+  let accepted = test.expect(ctx, INFERRED_STREAM_ERRORS + r"""
+proc unpulled() -> Result[Int, Narrow] { try { bad_input() |> take(0) |> count() } }
+proc inferred(source) -> Result[Int, Narrow] { try { source |> count() } }
+let joined = try { narrow_failure()?; bad_input() |> count() }
+assert unpulled() == Ok(0)
+assert inferred([1, 2]) == Ok(2)
+assert joined is Err(Narrow.Late)
+print "accepted"
+""", status: 0)?
+  assert accepted.stdout == "accepted\n", accepted.stdout
+  assert accepted.stderr == "", accepted.stderr
 }
 
 test test_inferred_take_checks_and_evaluates_nonliteral_counts { |ctx|

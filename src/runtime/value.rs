@@ -1642,7 +1642,7 @@ impl StreamValue {
         let source = self.source.as_ref()?;
         source
             .scan_lines_matching(span, budget, matcher)
-            .map(|result| result.map_err(live_pull_failure))
+            .map(|result| result.map_err(pull_failure))
     }
 
     pub(crate) fn next_live(&self, span: Span) -> Result<Option<Value>, RuntimeError> {
@@ -1650,13 +1650,14 @@ impl StreamValue {
             // A host source failing mid-iteration (an unreadable directory
             // under `fs.walk`, a read error under `lines()`) is an ordinary
             // error at the pulling site, catchable like the opening call's.
-            Some(source) => source.next(span).map_err(live_pull_failure),
+            Some(source) => source.next(span).map_err(pull_failure),
             None => Ok(None),
         }
     }
 }
 
-fn live_pull_failure(mut error: RuntimeError) -> RuntimeError {
+/// The failure of an iteration source, which leaves its pulling site as `?` would.
+pub(crate) fn pull_failure(mut error: RuntimeError) -> RuntimeError {
     if error.abort.is_none() {
         error.propagated = true;
     }

@@ -1,18 +1,26 @@
 ##! Closed target policy for XSH's development lifecycle.
 ## Keep architecture, toolchain, Docker, and verification properties here.
-## Product binaries that belong in every distribution.
+## The names that every distribution installs and every release publishes.
 export const products = ["xsh", "xsht", "xshi"]
+
+## The products that Cargo builds. `xsh` is also the interactive shell when it is
+## started as `xshi`, so a distribution holds that name as a link.
+export const programs = ["xsh", "xsht"]
 
 ## Targets whose products make up a release, in the order release metadata lists them.
 export const release_triples = ["aarch64-apple-darwin", "aarch64-unknown-linux-musl", "x86_64-unknown-linux-musl"]
 
 ## Cargo features used by release-like distribution builds. The shipped
-## `xsh` and `xshi` never enable native-test seams; `xsht` is the only
-## product that needs them and is built in a separate invocation.
+## `xsh` never enables native-test seams; `xsht` is the only product that
+## needs them and is built in a separate invocation.
 export const distribution_features = "xsh/net xsh/ssh xsh/tools xsh/allocator-bun"
 
 ## Cargo features for the separately built distribution test tool.
 export const distribution_test_features = "xsht/native-tests,xsht/allocator-bun"
+
+## Shipped products rebuild the standard library with its small algorithms. A sort then adds about 0.8 KB
+## for each sorted type instead of 7 KB; docs/roadmap.md has the size and speed measurements.
+export const build_std_flags = "-Z build-std=std -Z build-std-features=optimize_for_size"
 
 ## All properties used by build, container, and verification policy.
 export type Target = {

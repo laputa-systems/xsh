@@ -119,6 +119,11 @@ impl Checker {
     /// decides from its stages whether the pull can happen and leave the block.
     pub(super) fn check_pull_propagation(&mut self, ty: &Type, span: Span, construct: &str) {
         if self.boundary.retry_attempt_depth > 0 { return; }
+        self.check_pipeline_source_propagation(ty, span, construct);
+    }
+
+    /// The failure of a pipeline source, which reaches a `try` or `retry` too.
+    pub(super) fn check_pipeline_source_propagation(&mut self, ty: &Type, span: Span, construct: &str) {
         self.check_propagation_exit(ty, span, construct, false);
     }
 
@@ -158,7 +163,7 @@ impl Checker {
             &resolved
         } else { ty };
         if self.boundary.retry_attempt_depth > 0 {
-            return self.check_attempt_propagation(ty, span);
+            return self.check_attempt_propagation(ty, span, exits);
         }
         if matches!(ty, Type::Unknown | Type::Invalid) {
             return ty.clone();
@@ -223,7 +228,7 @@ impl Checker {
         ok
     }
 
-    pub(super) fn check_attempt_propagation(&mut self, ty: &Type, span: Span) -> Type {
+    fn check_attempt_propagation(&mut self, ty: &Type, span: Span, exits: bool) -> Type {
         if matches!(ty, Type::Unknown | Type::Invalid) {
             return ty.clone();
         }
@@ -235,7 +240,7 @@ impl Checker {
             self.reject_try_on_plain_value(ty, span);
             return Type::Unknown;
         };
-        self.propagating_error_spans.insert(span);
+        if exits { self.propagating_error_spans.insert(span); }
         if let Some(errors) = self.boundary.error_boundary_errors.last_mut() {
             errors.push((WrapperErrorContribution::Explicit(err), span));
         }
@@ -262,13 +267,18 @@ impl Checker {
         );
     }
 
-    pub(super) fn begin_error_boundary(&mut self) {
+    pub(super) fn begin_error_boundary(&mut self, expected: Option<&Type>) {
         self.boundary.retry_attempt_depth += 1;
         self.boundary.error_boundary_errors.push(Vec::new());
+        self.boundary.error_boundary_admits.push(match expected {
+            Some(expected) if expected.matches_expected(&Type::Error) && !expected.contains_inference() && !expected.contains_recovery() => expected.clone(),
+            _ => Type::Error,
+        });
     }
 
     pub(super) fn end_error_boundary(&mut self, expected: Option<&Type>, span: Span) -> Type {
         self.boundary.retry_attempt_depth -= 1;
+        self.boundary.error_boundary_admits.pop();
         let errors = self
             .boundary.error_boundary_errors
             .pop()
@@ -498,7 +508,9 @@ impl Checker {
         })? {
             self.type_constraints.constrain_context(expected, actual, span)
         } else if expected.contains_inference() {
-            self.type_constraints.constrain(expected, actual, span)
+            self.type_constraints.constrain(expected, actual, span)?;
+            self.record_unanchored_list_input_check(expected, actual, span);
+            Ok(())
         } else {
             self.type_constraints
                 .constrain_context(expected, actual, span)

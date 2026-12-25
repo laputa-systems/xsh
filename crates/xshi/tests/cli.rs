@@ -2,11 +2,13 @@
 #[path = "../../../tests/test_binary.rs"]
 mod test_binary;
 
+#[path = "program.rs"]
+mod program;
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 mod terminal_storm;
 
 use std::os::unix::ffi::OsStringExt;
-#[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::io::Write;
 use std::process::{Command, Output, Stdio};
@@ -21,7 +23,7 @@ fn private_home() -> tempfile::TempDir {
 /// developer's history, trust, or configuration.
 fn xshi(args: &[&str]) -> (Output, tempfile::TempDir) {
     let home = private_home();
-    let output = Command::new(test_bin!("xshi"))
+    let output = Command::new(program::xshi())
         .args(args)
         .env("HOME", home.path())
         .env("USER", "testuser")
@@ -35,7 +37,7 @@ fn xshi(args: &[&str]) -> (Output, tempfile::TempDir) {
 fn xshi_reports_non_utf8_command_without_panicking() {
     let home = private_home();
     let raw_command = std::ffi::OsString::from_vec(b"print \"\xff\"".to_vec());
-    let output = Command::new(test_bin!("xshi"))
+    let output = Command::new(program::xshi())
         .arg("-c")
         .arg(raw_command)
         .env("HOME", home.path())
@@ -106,7 +108,7 @@ fn deep_type_diagnostic_survives_a_small_process_main_stack() {
         "[".repeat(120),
         "]".repeat(120)
     );
-    let mut command = Command::new(test_bin!("xshi"));
+    let mut command = Command::new(program::xshi());
     command
         .args(["--no-config", "-c", &source])
         .env("HOME", home.path())
@@ -144,7 +146,7 @@ fn deep_type_diagnostic_survives_a_small_process_main_stack() {
 #[test]
 fn interactive_session_preserves_its_exit_status_on_the_worker() {
     let home = private_home();
-    let mut child = Command::new(test_bin!("xshi"))
+    let mut child = Command::new(program::xshi())
         .args(["--no-config"])
         .env("HOME", home.path())
         .env("XSHI_ALLOW_NON_TTY_FOR_TESTS", "1")
@@ -179,7 +181,7 @@ fn explicit_config_replaces_the_default_and_warns_when_missing() {
     std::fs::write(&custom, "alias probe echo from-custom\n").unwrap();
 
     let run = |args: &[&str]| {
-        Command::new(test_bin!("xshi"))
+        Command::new(program::xshi())
             .args(args)
             .env("HOME", home.path())
             .output()
@@ -203,12 +205,45 @@ fn explicit_config_replaces_the_default_and_warns_when_missing() {
     );
 }
 
-/// The layout of a release: `PREFIX/bin/xshi` and the core archive in `PREFIX/lib/xsh`, whose commands
+#[test]
+fn the_program_is_the_shell_only_under_the_names_of_the_shell() {
+    let answers = |argv0: &str| {
+        let output = Command::new(test_bin!("xsh")).arg0(argv0).arg("--version").output().expect("run xsh");
+        assert!(output.status.success(), "{argv0:?}");
+        String::from_utf8(output.stdout).expect("version text").split(' ').next().expect("program name").to_owned()
+    };
+    for argv0 in ["xshi", "-xshi", "/bin/xshi", "-/usr/bin/xshi", "./xshi", "sh", "-sh", "/bin/sh", "xshi-release-0-x86_64-linux-musl"] {
+        assert_eq!(answers(argv0), "xshi", "{argv0:?}");
+    }
+    for argv0 in ["xsh", "-xsh", "/bin/xsh", "/opt/xshi/xsh", "xshi/", "", "-", "--xshi", "tool", "xshim", "bash", "xsh-release-0-x86_64-linux-musl"] {
+        assert_eq!(answers(argv0), "xsh", "{argv0:?}");
+    }
+}
+
+/// The kernel starts a script's interpreter under the interpreter's own path,
+/// so neither the script's name nor a link to it chooses the shell.
+#[test]
+fn a_script_linked_under_a_name_of_the_shell_still_runs() {
+    let scratch = tempfile::tempdir().expect("temporary directory");
+    let interpreter = scratch.path().join("xsh");
+    std::os::unix::fs::symlink(test_bin!("xsh"), &interpreter).unwrap();
+    let script = scratch.path().join("hello");
+    std::fs::write(&script, format!("#!{}\nprint \"ran\"\n", interpreter.display())).unwrap();
+    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    for name in ["xshi", "sh"] {
+        let link = scratch.path().join(name);
+        std::os::unix::fs::symlink(&script, &link).unwrap();
+        let output = Command::new(&link).output().expect("run the linked script");
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "ran\n", "{name}: {}", String::from_utf8_lossy(&output.stderr));
+    }
+}
+
+/// The layout of a release: `PREFIX/bin/xshi`, a link to `xsh` beside it, and the core archive in `PREFIX/lib/xsh`, whose commands
 /// have no extension.
 #[test]
 fn fdu_runs_from_an_unpacked_core_archive() {
     let prefix = tempfile::tempdir().expect("temporary prefix");
-    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../core"));
+    let source = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/core"));
     let core = prefix.path().join("lib/xsh/core");
     std::fs::create_dir_all(core.join("lib")).unwrap();
     std::fs::create_dir_all(prefix.path().join("bin")).unwrap();
@@ -219,7 +254,8 @@ fn fdu_runs_from_an_unpacked_core_archive() {
         std::fs::copy(module.path(), core.join("lib").join(module.file_name())).unwrap();
     }
     let installed = prefix.path().join("bin/xshi");
-    std::fs::copy(test_bin!("xshi"), &installed).unwrap();
+    std::fs::copy(test_bin!("xsh"), prefix.path().join("bin/xsh")).unwrap();
+    std::os::unix::fs::symlink("xsh", &installed).unwrap();
 
     let home = private_home();
     std::fs::create_dir(home.path().join("folder")).unwrap();
@@ -289,7 +325,7 @@ fn copies_and_moves_reach_a_volume_that_cannot_hold_the_journal() {
     let here = |name: &str| home.path().join(name);
     let there = |name: &str| volume.path().join(name);
     let run = |answer: &str, command: String| {
-        let mut child = Command::new(test_bin!("xshi"))
+        let mut child = Command::new(program::xshi())
             .args(["-c", &command])
             .env("HOME", home.path())
             .env("USER", "testuser")
