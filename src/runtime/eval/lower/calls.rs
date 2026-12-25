@@ -840,6 +840,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ModuleExportType::Value { ty: Type::Callable(_), optional: false }
                 | ModuleExportType::Callable { optional: false, .. }
             ))
+            && !matches!(signature.get(&name), Some(ModuleExportType::Callable { sig, .. }) if sig.return_ty.contains_typed_callable())
         {
             let receiver = self.lower_postfix_receiver(base, slots, current_function, item_slot)?;
             let snapshot = slots.enter();
