@@ -175,15 +175,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
-
-- **Area:** Verifier
-- **Where:** "callable index producer is missing its checked base type" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `let all = m.streams()` and then `all[0]` checks and is refused at load when the export returns a list of streams. With an annotation on `all` it loads.
-- **Recommendation:** Find why the base type is not recorded for an inferred binding, and record it.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
 
 - **Area:** Checker, generic bodies

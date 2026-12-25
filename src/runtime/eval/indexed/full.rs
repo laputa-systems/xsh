@@ -15329,6 +15329,7 @@ impl<'a> FullDecoder<'a> {
                 Self::registered_path_method_return_type("resolve", RuntimeOp::PathResolve)
                     .map(Some)
             }
+            schema::ExprView::DynamicCall { callee, .. } => self.dynamic_call_return_type(callee.raw() as usize),
             schema::ExprView::Try { value, .. } => {
                 let Some(value_type) =
                     self.derive_checked_expression_type(value.raw() as usize)?
@@ -15446,7 +15447,6 @@ impl<'a> FullDecoder<'a> {
             | schema::ExprView::Call { .. }
             | schema::ExprView::DirectPureCall { .. }
             | schema::ExprView::ExternalCall { .. }
-            | schema::ExprView::DynamicCall { .. }
             | schema::ExprView::SelfCall { .. }
             | schema::ExprView::TypedCall { .. }
             | schema::ExprView::ProcCallResult(_) => Ok(None),
@@ -15966,12 +15966,7 @@ impl<'a> FullDecoder<'a> {
                 if fact.function_ref().is_some() {
                     return reject_producer();
                 }
-                let callee = callee.raw() as usize;
-                let contract_return = match self.derive_checked_expression_type(callee)? {
-                    Some(Type::Callable(callable)) => Some(callable.sig.return_ty.as_ref().clone()),
-                    _ => self.module_export_call_return_type(callee)?,
-                };
-                let Some(contract_return) = contract_return else {
+                let Some(contract_return) = self.dynamic_call_return_type(callee.raw() as usize)? else {
                     return reject_producer();
                 };
                 if contract_return != ty {
@@ -18971,6 +18966,13 @@ impl<'a> FullDecoder<'a> {
     /// `callee` reads, when `callee` is a field of a proven module receiver
     /// naming a required callable export. `.require` checked that export's
     /// full signature, so a call through it returns this type.
+    fn dynamic_call_return_type(&self, callee: usize) -> Result<Option<Type>, IrVerifyError> {
+        match self.derive_checked_expression_type(callee)? {
+            Some(Type::Callable(callable)) => Ok(Some(callable.sig.return_ty.as_ref().clone())),
+            _ => self.module_export_call_return_type(callee),
+        }
+    }
+
     fn module_export_call_return_type(&self, callee: usize) -> Result<Option<Type>, IrVerifyError> {
         let schema::ExprView::Field { base, name, .. } = self.expression_view(callee)? else {
             return Ok(None);
