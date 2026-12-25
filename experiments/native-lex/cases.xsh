@@ -183,3 +183,49 @@ test test_cases_keep_their_results {
   assert case_path_unpropagated(2, "")? == 2
   assert case_spin(2, "") == 2
 }
+
+# Native layout controls: preserve exact record values and source evaluation order.
+type LayoutPair = {left: Int, right: Int}
+
+pure layout_step(row: LayoutPair) -> LayoutPair {
+  {right: row.right + 1, left: row.left + 2}
+}
+
+pure case_layout_pair(n: Int, text: Str) -> LayoutPair {
+  var row = {right: text.byte_len(), left: n}
+  var index = 0
+  while index < 3 { row = layout_step(row); index += 1 }
+  row
+}
+
+type LayoutMixed = {left: Int, flag: Bool, word: Str, right: Int}
+
+pure layout_mixed(row: LayoutMixed) -> LayoutMixed {
+  {word: row.word, flag: row.left == row.right, right: row.right, left: row.left}
+}
+
+pure case_layout_mixed(n: Int, text: Str) -> LayoutMixed {
+  let row = {word: text, right: text.byte_len(), left: n, flag: false}
+  layout_mixed(row)
+}
+
+pure case_layout_boxed_field(n: Int, text: Str) -> Int {
+  let row = layout_step({right: text.byte_len(), left: n})
+  let rows = [row]
+  rows[0].left + rows[0].right
+}
+
+type LayoutNarrow = {left: Int}
+
+pure layout_narrow(row: LayoutNarrow) -> LayoutNarrow { row }
+
+test test_native_layout_controls {
+  let pair = case_layout_pair(2, "abc")
+  assert pair.left == 8 and pair.right == 6
+  let mixed = case_layout_mixed(3, "abc")
+  assert mixed.left == 3 and mixed.right == 3 and mixed.flag and mixed.word == "abc"
+  assert case_layout_boxed_field(2, "a") == 6
+  let wider = {left: 1, extra: "kept"}
+  let narrowed = layout_narrow(wider)
+  assert "extra" in narrowed
+}

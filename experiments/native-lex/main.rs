@@ -50,7 +50,7 @@ const EDITS: [(&str, &str); 22] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 8] = [
+const REFUSED: [(&str, &str); 10] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -59,6 +59,8 @@ const REFUSED: [(&str, &str); 8] = [
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
+    ("type Narrow = {x: Int}\npure f(n: Int) -> Narrow { let wide = {x: n, y: n}; wide }", "non-identical native record"),
+    ("pure f(n: Int) -> Int { let rows = [{x: n}]; let row = rows[0]; row.x }", "boxed value without exact native record provenance"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -107,9 +109,7 @@ impl Compiled<generated_inventory::Image> {
     fn run(&mut self, engine: Engine, document: &V) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("parse_repository", vec![document.clone()]),
-            Engine::Native => self.program.native("parse_repository", true, |runtime| {
-                generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow())
-            }),
+            Engine::Native => self.program.native("parse_repository", true, |runtime| generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow())),
         }
     }
 }
