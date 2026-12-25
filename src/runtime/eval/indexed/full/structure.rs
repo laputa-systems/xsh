@@ -371,7 +371,11 @@ impl ProofBounds<'_> {
 
     fn operand(&self, operand: &in_place::ImmediateOperand) -> Result<(), IrVerifyError> {
         match operand.mode {
-            in_place::OperandMode::Lazy if (operand.instruction as usize) < self.table.lazies.len() => {}
+            in_place::OperandMode::Lazy if (operand.instruction as usize) < self.table.lazies.len() => {
+                if operand.node != in_place::NO_NODE {
+                    return Err(refuse_proof("pairs a lazy operand with a decoded node"));
+                }
+            }
             in_place::OperandMode::Lazy => return Err(refuse_proof("names a lazy operand outside its table")),
             in_place::OperandMode::InPlace | in_place::OperandMode::Atom => self.instruction(operand.instruction)?,
         }
@@ -407,30 +411,236 @@ impl ProofBounds<'_> {
         }
     }
 
-    fn check_node(&self, node: &in_place::ImmediateNode) -> Result<(), IrVerifyError> {
+    fn is_int_node(node: &in_place::ImmediateNode) -> bool {
         use in_place::ImmediateNode as N;
-        match node {
-            N::Int(_) | N::Bool(_) | N::Str(_) => Ok(()),
-            N::IntSlot { slot, .. } | N::IntField { slot, .. } | N::IntByteLen { slot, .. } | N::IntCountLines { slot, .. }
-            | N::StrPredicate { slot, .. } | N::StrContains { slot, .. } | N::TrimEmpty { slot, .. } | N::TrimStrPredicate { slot, .. } => self.slot(*slot),
-            N::BoolSlot(slot) | N::Param(slot) => self.slot(*slot),
-            N::IntBinary { left, right, .. } | N::IntCompare { left, right, .. } | N::Binary { left, right, .. } => { self.node(*left)?; self.node(*right) }
-            N::IntListIndex { slot, index, .. } => { self.slot(*slot)?; self.node(*index) }
-            N::IntByteAt { slot, index, default, .. } => {
-                self.slot(*slot)?;
-                self.node(*index)?;
-                if *default == in_place::NO_NODE { Ok(()) } else { self.node(*default) }
+        matches!(
+            node,
+            N::Int(_) | N::IntSlot { .. } | N::IntBinary { .. } | N::IntField { .. }
+                | N::IntListIndex { .. } | N::IntByteAt { .. } | N::IntByteLen { .. } | N::IntCountLines { .. }
+        )
+    }
+
+    fn is_bool_node(node: &in_place::ImmediateNode) -> bool {
+        use in_place::ImmediateNode as N;
+        matches!(
+            node,
+            N::Bool(_) | N::BoolSlot(_) | N::BoolNot(_) | N::IntCompare { .. }
+                | N::StrPredicate { .. } | N::StrContains { .. } | N::TrimEmpty { .. } | N::TrimStrPredicate { .. }
+        )
+    }
+
+    fn check_nodes(&self) -> Result<(), IrVerifyError> {
+        use super::BinaryOp;
+        use in_place::ImmediateNode as N;
+        let nodes = &self.table.nodes;
+        let mut heights = vec![0u16; nodes.len()];
+        let mut used = vec![false; nodes.len()];
+        for (index, node) in nodes.iter().enumerate() {
+            let mut take_child = |child: u32, expect_int: Option<bool>| -> Result<u16, IrVerifyError> {
+                self.node(child)?;
+                let child = child as usize;
+                if child >= index {
+                    return Err(refuse_proof(format_args!("immediate node {index} has cyclic or forward child {child}")));
+                }
+                if std::mem::replace(&mut used[child], true) {
+                    return Err(refuse_proof(format_args!("immediate node {child} is shared by multiple parents")));
+                }
+                match expect_int {
+                    Some(true) if !Self::is_int_node(&nodes[child]) => {
+                        return Err(refuse_proof(format_args!("immediate node {index} expects an integer child")));
+                    }
+                    Some(false) if !Self::is_bool_node(&nodes[child]) => {
+                        return Err(refuse_proof(format_args!("immediate node {index} expects a boolean child")));
+                    }
+                    _ => {}
+                }
+                Ok(heights[child])
+            };
+            let max_child = match node {
+                N::Int(_) | N::Bool(_) | N::Str(_) => 0,
+                N::IntSlot { slot, .. } | N::IntField { slot, .. } | N::IntByteLen { slot, .. } | N::IntCountLines { slot, .. }
+                | N::StrPredicate { slot, .. } | N::StrContains { slot, .. } | N::TrimEmpty { slot, .. } | N::TrimStrPredicate { slot, .. } => {
+                    self.slot(*slot)?;
+                    0
+                }
+                N::BoolSlot(slot) | N::Param(slot) => {
+                    self.slot(*slot)?;
+                    0
+                }
+                N::IntBinary { op, left, right, .. } => {
+                    if !matches!(op, BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem) {
+                        return Err(refuse_proof(format_args!("immediate node {index} names a non-arithmetic int op")));
+                    }
+                    take_child(*left, Some(true))?.max(take_child(*right, Some(true))?)
+                }
+                N::IntCompare { op, left, right } => {
+                    if !matches!(op, BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge) {
+                        return Err(refuse_proof(format_args!("immediate node {index} names a non-comparison op")));
+                    }
+                    take_child(*left, Some(true))?.max(take_child(*right, Some(true))?)
+                }
+                N::Binary { left, right, .. } => {
+                    take_child(*left, None)?.max(take_child(*right, None)?)
+                }
+                N::IntListIndex { slot, index: idx, .. } => {
+                    self.slot(*slot)?;
+                    take_child(*idx, Some(true))?
+                }
+                N::IntByteAt { slot, index: idx, default, .. } => {
+                    self.slot(*slot)?;
+                    let h = take_child(*idx, Some(true))?;
+                    if *default == in_place::NO_NODE { h } else { h.max(take_child(*default, Some(true))?) }
+                }
+                N::BoolNot(value) => take_child(*value, Some(false))?,
+            };
+            let height = max_child.saturating_add(1);
+            if height > in_place::HEIGHT_LIMIT {
+                return Err(refuse_proof(format_args!("immediate node {index} exceeds the height limit")));
             }
-            N::BoolNot(value) => self.node(*value),
+            heights[index] = height;
         }
+        Ok(())
+    }
+
+    fn check_lazies(&self) -> Result<(), IrVerifyError> {
+        let lazies = &self.table.lazies;
+        let mut heights = vec![0u16; lazies.len()];
+        let mut used = vec![false; lazies.len()];
+        for (index, lazy) in lazies.iter().enumerate() {
+            self.operand(&lazy.left)?;
+            self.operand(&lazy.right)?;
+            self.instruction(lazy.sites.0)?;
+            self.instruction(lazy.sites.1)?;
+            let mut max_child = 0u16;
+            for operand in [&lazy.left, &lazy.right] {
+                if operand.mode == in_place::OperandMode::Lazy {
+                    let child = operand.instruction as usize;
+                    if child >= index {
+                        return Err(refuse_proof(format_args!("immediate lazy {index} has cyclic or forward child {child}")));
+                    }
+                    if std::mem::replace(&mut used[child], true) {
+                        return Err(refuse_proof(format_args!("immediate lazy {child} is shared by multiple parents")));
+                    }
+                    max_child = max_child.max(heights[child]);
+                }
+            }
+            let height = max_child.saturating_add(1);
+            if height > in_place::HEIGHT_LIMIT {
+                return Err(refuse_proof(format_args!("immediate lazy {index} exceeds the height limit")));
+            }
+            heights[index] = height;
+        }
+        Ok(())
+    }
+
+    fn check_row_forest(&self) -> Result<(), IrVerifyError> {
+        let rows = &self.table.rows;
+        if rows.is_empty() {
+            return Ok(());
+        }
+        if *rows.last().expect("non-empty rows") != in_place::ImmediateRow::End {
+            return Err(refuse_proof("immediate row table does not terminate with End"));
+        }
+        let is_segment_start = |row: u32| -> bool {
+            row == 0 || rows[row as usize - 1] == in_place::ImmediateRow::End
+        };
+        for &start in &self.table.blocks {
+            if start != in_place::NO_ELSE && !is_segment_start(start) {
+                return Err(refuse_proof("names an immediate block inside another block"));
+            }
+        }
+        let mut row_seg = vec![0u32; rows.len()];
+        let mut seg_count = 0usize;
+        for (index, row) in rows.iter().enumerate() {
+            row_seg[index] = seg_count as u32;
+            if *row == in_place::ImmediateRow::End {
+                seg_count += 1;
+            }
+        }
+        let mut parent = vec![IR_NONE; seg_count];
+        let mut link = |u: u32, target: u32| -> Result<(), IrVerifyError> {
+            if !is_segment_start(target) {
+                return Err(refuse_proof("immediate control row targets the middle of a block"));
+            }
+            let v = row_seg[target as usize] as usize;
+            if v == u as usize || parent[v] != IR_NONE {
+                return Err(refuse_proof("immediate row graph shares or cycles a child block"));
+            }
+            parent[v] = u;
+            Ok(())
+        };
+        for (index, row) in rows.iter().enumerate() {
+            let u = row_seg[index];
+            match *row {
+                in_place::ImmediateRow::If { branches, count, else_body } => {
+                    for branch in &self.table.branches[branches as usize..branches as usize + count as usize] {
+                        link(u, branch.body)?;
+                    }
+                    if else_body != in_place::NO_ELSE {
+                        link(u, else_body)?;
+                    }
+                }
+                in_place::ImmediateRow::Select { arms, count, fallback, .. } => {
+                    for arm in &self.table.arms[arms as usize..arms as usize + count as usize] {
+                        link(u, arm.body)?;
+                    }
+                    if fallback != in_place::NO_ELSE {
+                        link(u, fallback)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        // Iterative memoized parent walk: detect cycles and bound nesting depth.
+        let max_depth = in_place::HEIGHT_LIMIT as usize + 1;
+        let mut depth = vec![0u16; seg_count];
+        let mut trail = Vec::new();
+        for start in 0..seg_count {
+            if depth[start] != 0 {
+                continue;
+            }
+            trail.clear();
+            let mut cur = start;
+            let base = loop {
+                if depth[cur] == u16::MAX {
+                    return Err(refuse_proof("immediate row blocks form a cycle"));
+                }
+                if depth[cur] != 0 {
+                    break depth[cur] as usize;
+                }
+                depth[cur] = u16::MAX;
+                trail.push(cur);
+                let next = parent[cur];
+                if next == IR_NONE {
+                    break 0;
+                }
+                cur = next as usize;
+            };
+            if base + trail.len() > max_depth {
+                return Err(refuse_proof("immediate row block nesting exceeds the height limit"));
+            }
+            for (offset, &seg) in trail.iter().rev().enumerate() {
+                depth[seg] = (base + offset + 1) as u16;
+            }
+        }
+        Ok(())
     }
 
     fn check(&self, in_place: &[bool]) -> Result<(), IrVerifyError> {
+        use super::FullTag;
         let store = self.store;
         let table = self.table;
         if in_place.len() != store.tags.len() || table.blocks.len() != store.blocks.len() || table.statements.len() != table.rows.len()
             || [table.rows.len(), table.branches.len(), table.arms.len(), table.lazies.len(), table.nodes.len()].into_iter().any(|len| len >= IR_NONE as usize) {
             return Err(refuse_proof("tables differ in length from the program they prove"));
+        }
+        for (&marked, &tag) in in_place.iter().zip(&store.tags) {
+            if marked
+                && tag.in_place_class() != super::schema::InPlaceClass::Operands
+                && !matches!(tag, FullTag::ExprValueBlock | FullTag::StmtValue)
+            {
+                return Err(refuse_proof("marks a scheduled instruction as in-place"));
+            }
         }
         for &start in &table.blocks {
             self.optional_row(start)?;
@@ -454,15 +664,9 @@ impl ProofBounds<'_> {
             }
             self.row(arm.body)?;
         }
-        for lazy in &table.lazies {
-            self.operand(&lazy.left)?;
-            self.operand(&lazy.right)?;
-            self.instruction(lazy.sites.0)?;
-            self.instruction(lazy.sites.1)?;
-        }
-        for node in &table.nodes {
-            self.check_node(node)?;
-        }
+        self.check_lazies()?;
+        self.check_nodes()?;
+        self.check_row_forest()?;
         let mut previous = None;
         for (body, range) in &table.ranges {
             if table.blocks.get(*body as usize).is_none_or(|&start| start == IR_NONE) || previous.is_some_and(|previous| previous >= *body) {

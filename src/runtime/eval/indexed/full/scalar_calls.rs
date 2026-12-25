@@ -353,6 +353,8 @@ enum IntBoolOp {
     Binary { op: BinaryOp, span: Span },
     Compare(BinaryOp),
     BitOp { op: BitOp, span: Span },
+    /// Kernel-checked (`RemPow2BitAnd.lean`): `(e % 2^k) == 0` / `!= 0` for `1 <= k <= 62`.
+    RemPow2IsZero { mask: i64, negate: bool },
     BoolNot,
     JumpIfFalse(u16),
     Jump(u16),
@@ -367,6 +369,53 @@ enum IntBoolOp {
 fn is_coverage_marker(op: IntBoolOp) -> bool {
     matches!(op, IntBoolOp::RegisterBool(_) | IntBoolOp::ObserveBool(_)
         | IntBoolOp::SelectIf { .. } | IntBoolOp::HitStatement(_))
+}
+
+fn int_const_value(execution: &FullExecution<'_>, id: u32) -> Option<i64> {
+    let (tag, payload) = execution.instruction_id(id).ok()?;
+    match tag {
+        FullTag::IntInt => match IntView::decode(execution, tag, payload).ok()? {
+            IntView::Int(value) => Some(value),
+            _ => None,
+        },
+        FullTag::ExprInt => match ExprView::decode(execution, tag, payload).ok()? {
+            ExprView::Int(value) => Some(value),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
+fn int_rem_pow2_operand(execution: &FullExecution<'_>, id: u32) -> Option<(u32, i64)> {
+    let (tag, payload) = execution.instruction_id(id).ok()?;
+    let (lhs, rhs) = match tag {
+        FullTag::IntBinary => match IntView::decode(execution, tag, payload).ok()? {
+            IntView::Binary { op: BinaryOp::Rem, left, right, .. } => (left.raw(), right.raw()),
+            _ => return None,
+        },
+        FullTag::ExprBinary => match ExprView::decode(execution, tag, payload).ok()? {
+            ExprView::Binary { op: BinaryOp::Rem, left, right, .. } => (left.raw(), right.raw()),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mask = crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(int_const_value(execution, rhs)?)?;
+    Some((lhs, mask))
+}
+
+fn try_rem_pow2_zero(execution: &FullExecution<'_>, op: BinaryOp, left: u32, right: u32) -> Option<(u32, i64, bool)> {
+    let negate = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op)?;
+    if int_const_value(execution, right) == Some(0)
+        && let Some((inner, mask)) = int_rem_pow2_operand(execution, left)
+    {
+        return Some((inner, mask, negate));
+    }
+    if int_const_value(execution, left) == Some(0)
+        && let Some((inner, mask)) = int_rem_pow2_operand(execution, right)
+    {
+        return Some((inner, mask, negate));
+    }
+    None
 }
 
 fn without_call_markers(ops: &[IntBoolOp]) -> Box<[IntBoolOp]> {
@@ -941,6 +990,9 @@ fn eval_observed_ops<O: ScalarCallObserver>(
                 let left = stack[sp - 1];
                 stack[sp - 1] = op.apply(left, right, span)?;
             }
+            IntBoolOp::RemPow2IsZero { mask, negate } => {
+                stack[sp - 1] = i64::from(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(stack[sp - 1], mask, negate));
+            }
             IntBoolOp::BoolNot => {
                 stack[sp - 1] = i64::from(stack[sp - 1] == 0);
             }
@@ -1231,6 +1283,13 @@ impl<'a> BodyCompiler<'a> {
                         return Some(ExprKind::Bool);
                     }
                     BoolView::IntCompare { op, left, right } => {
+                        if let Some((inner, mask, negate)) = try_rem_pow2_zero(execution, op, left.raw(), right.raw()) {
+                            // Keep the pre-rewrite admission cost for remainder, divisor and zero.
+                            *remaining = remaining.checked_sub(3)?;
+                            if self.compile_expr(execution, inner, ops, remaining)? != ExprKind::Int { return None; }
+                            ops.push(IntBoolOp::RemPow2IsZero { mask, negate });
+                            return Some(ExprKind::Bool);
+                        }
                         if self.compile_expr(execution, left.raw(), ops, remaining)? != ExprKind::Int { return None; }
                         if self.compile_expr(execution, right.raw(), ops, remaining)? != ExprKind::Int { return None; }
                         ops.push(IntBoolOp::Compare(op));
@@ -1264,6 +1323,12 @@ impl<'a> BodyCompiler<'a> {
                 Some(ExprKind::Int)
             }
             ExprView::Binary { op: op @ (BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge), left, right, .. } => {
+                if let Some((inner, mask, negate)) = try_rem_pow2_zero(execution, op, left.raw(), right.raw()) {
+                    *remaining = remaining.checked_sub(3)?;
+                    if self.compile_expr(execution, inner, ops, remaining)? != ExprKind::Int { return None; }
+                    ops.push(IntBoolOp::RemPow2IsZero { mask, negate });
+                    return Some(ExprKind::Bool);
+                }
                 let lk = self.compile_expr(execution, left.raw(), ops, remaining)?;
                 let rk = self.compile_expr(execution, right.raw(), ops, remaining)?;
                 if lk != rk || (lk == ExprKind::Bool && !matches!(op, BinaryOp::Eq | BinaryOp::Ne)) {
@@ -2822,6 +2887,33 @@ pure nonint(value: Str) -> Str { generic(value) }
                 assert!(matches!(prepared, LoweredValue::Int(n) if n == last as i64));
                 let direct = plan.evaluate_direct(&program, &[]).unwrap();
                 assert!(matches!(direct, Some(LoweredValue::Int(n)) if n == last as i64));
+            }
+        });
+    }
+
+    #[test]
+    fn rem_pow2_scalar_plan_keeps_the_source_step_limit() {
+        run_with_large_stack(|| {
+            // Each chain has n reads and n - 1 adds, plus four nodes for
+            // the remainder, literal divisor, zero literal and comparison.
+            for (terms, admitted) in [(14, true), (15, false)] {
+                let dividend = std::iter::repeat_n("n", terms).collect::<Vec<_>>().join(" + ");
+                let source = format!(
+                    "pure check(n: Int) -> Bool {{ ({dividend}) % 2 == 0 }}\n\
+                     pure caller(n: Int) -> Bool {{ check(n) }}\n"
+                );
+                let program = checked_program("rem-pow2-budget.xsh", &source);
+                let _symbols = program.symbol_owner().enter();
+                let caller = program.function_view_at(function_index(&program, "caller")).unwrap();
+                let execution = caller.execution().unwrap();
+                let plan = execution.instruction_range.clone().find_map(|id| execution.scalar_call(id as u32));
+                assert_eq!(plan.is_some(), admitted, "dividend has {terms} terms");
+                if let Some(plan) = plan {
+                    let ScalarBodyKind::IntBool { ops, .. } = &plan.body else {
+                        panic!("expected scalar integer and Boolean operations");
+                    };
+                    assert!(ops.iter().any(|op| matches!(op, IntBoolOp::RemPow2IsZero { mask: 1, negate: false })));
+                }
             }
         });
     }

@@ -2876,12 +2876,33 @@ fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_ora
     let failing = fixture.script("failing.xsh", "proc inner(name: Str) -> Result[Int] {\n  fail f\"no value for {name}\"\n}\nprint \"before\"\nprint (inner(\"key\")?)\n");
     let tool = fixture.script("tool.xsh", TOOL);
     let selected = fixture.script("selected.xsh", &format!("# xsh: selected-cli\n{PROJECTED_TOOL}"));
+    let scoring = fixture.script("scoring.xsh", r#"proc score(mode: Str, values: List[Int], n: Int, accept_later: Bool) -> Int {
+  var total = 0
+  for i in range(n) {
+    let points = (values[i] + 2) * 3
+    if points > 9 and ((accept_later or i < 2) and i != 2) {
+      match mode {
+        "double" => { total += points * 2 },
+        "plain" => { total += points },
+        else => { total += 2 }
+      }
+    } else {
+      total += 1
+    }
+  }
+  total
+}
+print score("double", [1, 2, 3, 4], 4, true)
+print score("plain", [1, 2, 3, 4], 4, true)
+print score("other", [1, 2, 3, 4], 4, false)
+"#);
     let input = fixture.root.path().join("input.txt");
     std::fs::write(&input, "pear\napple\npear\n").expect("write core command input");
     let input = input.to_str().expect("fixture path is UTF-8");
     let core = |name: &str| Path::new(cargo_env!("CARGO_MANIFEST_DIR")).join("core").join(name);
     let (sort, uniq, awk) = (core("sort.xsh"), core("uniq.xsh"), core("awk.xsh"));
-    let cases: [(&str, &Path, &[&str]); 8] = [
+    let cases: [(&str, &Path, &[&str]); 9] = [
+        ("nested immediate operands and branches", &scoring, &[]),
         ("arguments", &greet, &["a", "b c"]),
         ("traceback", &failing, &[]),
         ("subcommand", &tool, &["repo", "sync-all", "mirror"]),

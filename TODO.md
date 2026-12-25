@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 711
+Next: 712
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -59,15 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-692 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
-
-- **Area:** Checker, IR verifier
-- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
-- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
-- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
 
 - **Area:** Lowering, IR verifier
@@ -85,6 +76,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `decompress_bytes` reads only a file and has no zlib or raw DEFLATE. `compression.transform` goes from file to file without an output limit: 291,170 bytes of gzip became 300,000,000. gRPC messages and Automerge documents with compression stay out of big-pile-of-xsh for this reason (FB-63; reproducer in `projects/xgrpc/FEEDBACK.md` F-19).
 - **Recommendation:** Compress and decompress from `Bytes` to `Bytes` for gzip, zlib and raw DEFLATE, with a required `max_bytes` when decompressing.
 - **Acceptance:** Round trips match zlib, and output over the limit is a typed error that allocates no more than the limit.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-711 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
+
+- **Area:** Checker, IR verifier
+- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
+- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
 - **Fix with:** none
 - **Effort:** M
 
@@ -115,6 +115,35 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
 - **Effort:** M
+
+### XSH-686 · P3 · A list that holds an item of an empty list is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** "ground producer writer has no authenticated transfer contract" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `enter_untyped_items` in `src/sema/check/local_inference.rs`
+- **Problem:** `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` passes `xsht check` and is refused at load, with a message at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. The check now reports an operation on such an item, but not one that is only stored in a list. Nobody writes this on purpose, but the check should give the answer.
+- **Recommendation:** Report the empty list without an item type in the check, as for an operation on its item.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-690 · P3 · An optional value is refused where an optional union holds its type
+
+- **Area:** Checker
+- **Where:** `check.type-mismatch` on assignability of `T?` to `Union[..., T]?`; `SqliteDb.execute` and `query` parameters in the `sqlite` module
+- **Problem:** `proc put(value: Str?) -> Int { let xs: List[Union[Int, Str]?] = [value]; xs.len() }` is refused with `expected Union[Int, Str]?, found Str?`. The scalar form `let x: Union[Int, Str]? = value` is refused too, while the same code with `value: Str` passes. Every value of `Str?` is a value of the target. The cost is in SQLite code: a nullable column cannot be bound from a `Str?` or `Int?`, so each consumer writes one helper for each type that matches on null (`text_cell` and `int_cell` in laputa-systems/xd `xd/runtime.xsh`). Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Accept `T?` where `Union[..., T]?` is expected, in the same places that accept `T`.
+- **Acceptance:** Both forms run with null and with a string, `db.execute(sql, [value])` binds a `Str?`, and `Str?` for `Union[Int, Str]` without the option is still refused.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-691 · P3 · A field shorthand that tests a field for null and then compares it does not compile
+
+- **Area:** Lowering, lint
+- **Where:** `this function cannot be compiled yet: unsupported statement in body`; the `xsht lint --fix` rule that rewrites a block to field shorthand
+- **Problem:** `type Node = {verdict: Str?}` with `pure f(nodes: List[Node]) -> Bool { nodes |> any .verdict != null and .verdict != "a" }` is refused with `this function cannot be compiled yet`. The block form `any { |n| n.verdict != null and n.verdict != "a" }` runs, and so does the shorthand with only the null test. `xsht lint --fix` turns the block that runs into the shorthand that does not. Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Lower the shorthand as the block it stands for. Until then the lint must not offer this rewrite.
+- **Acceptance:** The shorthand runs with the same result as the block, and a lint test holds that a fixed file still passes the check.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-693 · P3 · A bounded literal in a generic body or call is refused at load
 
@@ -158,6 +187,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
 - **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
 - **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules. The owner decides whether the hosted Lint job then runs the same Clippy command: its image has no Clippy component by its Dockerfiles, so `rustup` would fetch it in each run unless the image gains it.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-692 · P4 · A constant record with an Any field is refused
+
+- **Area:** Checker, constants
+- **Where:** `check.const` with `constant preparation failed`
+- **Problem:** `type Outcome = {value: Any}` with `const DONE = Outcome(value: 1)` is refused with `constant value does not match its expected type`, and so is `value: null`. `let done = Outcome(value: null)` runs, and a constant with a `Str?` field runs. The message is wrong: the value does match. Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Prepare the constant, or say that a constant cannot hold an `Any` field.
+- **Acceptance:** The constant runs and reads back its value, or the message names the `Any` field as the reason.
 - **Fix with:** none
 - **Effort:** S
 
