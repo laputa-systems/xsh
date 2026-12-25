@@ -117,6 +117,7 @@ impl ApiSpec {
             let receiver_name = match receiver.receiver {
                 MethodReceiver::FsRoot => "FsRoot",
                 MethodReceiver::FsFile => "FsFile",
+                MethodReceiver::SharedMap => "SharedMap",
                 MethodReceiver::SqliteDb => "SqliteDb",
                 MethodReceiver::TcpListener => "TcpListener",
                 MethodReceiver::TcpConnection => "TcpConnection",
@@ -522,6 +523,7 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::NetJob => MethodReceiver::NetJob,
         Type::FsRoot => MethodReceiver::FsRoot,
         Type::FsFile => MethodReceiver::FsFile,
+        Type::SharedMap => MethodReceiver::SharedMap,
         Type::SqliteDb => MethodReceiver::SqliteDb,
         Type::TcpListener => MethodReceiver::TcpListener,
         Type::TcpConnection => MethodReceiver::TcpConnection,
@@ -681,7 +683,7 @@ fn native_operation_index(op: RuntimeOp) -> Option<&'static NativeOperationContr
             }
         }
         for (receiver, methods) in api_spec().method_entries() {
-            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::FsFile | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
+            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::FsFile | MethodReceiver::SharedMap | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
                 | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream| MethodReceiver::Http2Connection) { continue; }
             for method in methods {
                 for overload in &method.overloads {
@@ -1057,6 +1059,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::FsRoot => Type::FsRoot,
         xsh_registry::types::Type::FsLock => Type::FsLock,
         xsh_registry::types::Type::FsFile => Type::FsFile,
+        xsh_registry::types::Type::SharedMap => Type::SharedMap,
         xsh_registry::types::Type::SshSession => Type::SshSession,
         xsh_registry::types::Type::SqliteDb => Type::SqliteDb,
         xsh_registry::types::Type::TcpListener => Type::TcpListener,
@@ -1364,6 +1367,7 @@ mod tests {
                                 super::MethodReceiver::NetJob => super::Type::NetJob,
                                 super::MethodReceiver::FsRoot => super::Type::FsRoot,
                                 super::MethodReceiver::FsFile => super::Type::FsFile,
+                                super::MethodReceiver::SharedMap => super::Type::SharedMap,
                                 super::MethodReceiver::SqliteDb => super::Type::SqliteDb,
                                 super::MethodReceiver::TcpListener => super::Type::TcpListener,
                                 super::MethodReceiver::TcpConnection => super::Type::TcpConnection,

@@ -6717,7 +6717,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             span,
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
-                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SqliteDb
+                    } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SharedMap | crate::modules::MethodReceiver::SqliteDb
                         | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)) = (receiver, plan.receiver)
                         && !plan.signature.pure
                         && plan.signature.effects.contains(&crate::syntax::node::Effect::Fs)
@@ -6729,6 +6729,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                                 (Some(crate::modules::MethodReceiver::Path), Some(Type::Path))
                                 | (Some(crate::modules::MethodReceiver::FsRoot), Some(Type::FsRoot))
                                 | (Some(crate::modules::MethodReceiver::FsFile), Some(Type::FsFile))
+                                | (Some(crate::modules::MethodReceiver::SharedMap), Some(Type::SharedMap))
                                 | (Some(crate::modules::MethodReceiver::SqliteDb), Some(Type::SqliteDb)))
                             || !matches!(self.program.arena.expr_kind(callee), ArenaExprKind::Field { name: selected, .. } | ArenaExprKind::NullSafeField { name: selected, .. } if selected.as_str().as_str() == plan.name.as_ref())
                             || !crate::sema::builtin_templates::verify_registered_call(&plan, Some(receiver_type), &arguments, &ty, &|name| self.declarations.wire_enums.mappings.contains_key(&name))

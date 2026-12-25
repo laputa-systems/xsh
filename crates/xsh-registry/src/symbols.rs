@@ -170,6 +170,7 @@ fn collect_type_symbols(ty: &Type, output: &mut BTreeSet<String>) {
         | Type::FsRoot
         | Type::FsLock
         | Type::FsFile
+        | Type::SharedMap
         | Type::SshSession
         | Type::RelPath
         | Type::Unit => {}
@@ -362,6 +363,7 @@ mod tests {
             | Type::FsRoot
             | Type::FsLock
             | Type::FsFile
+            | Type::SharedMap
             | Type::SshSession
             | Type::SqliteDb
             | Type::TcpListener

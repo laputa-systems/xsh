@@ -1129,6 +1129,7 @@ fn coverage_receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::FsFile => "FsFile",
+        MethodReceiver::SharedMap => "SharedMap",
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",

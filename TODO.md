@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 712
+Next: 715
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -88,6 +88,26 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-712 · P2 · Expose the resolved module graph to tooling as typed JSON
+
+- **Area:** Tooling, module loading
+- **Where:** `src/loader.rs` (`UserModuleResolution`, `resolve_user_module`, `CompactModuleGraph`), `crates/xsht/src/cli/` (`check`, `ast`), Buildlib `scripts/package_xsh.xsh`
+- **Problem:** Buildlib's nested module packager (`scripts/package_xsh.xsh --root --entry`) reconstructs each closure with a regex over `syntax.inspect` use findings and copied `STANDARD_MODULES`/`STDLIB_LIBRARIES` lists. The loader already resolves imports beside the importer, skipping the importer, through `XSH_MODULE_PATH` and project roots, and classifies standard modules, embedded `stdlib.*` libraries and files, but tooling cannot read that resolution as typed output. `xsht ast` prints only syntax and `xsht check --format json` emits diagnostics. The copies drift with module or library changes, and the producer cannot reproduce project roots, `XSH_MODULE_PATH`, embedded-library file conflicts or cycles. Buildlib fixed the self-shadow case (`foo/bar.xsh` `use bar`) locally; the second authority remains.
+- **Recommendation:** Add an `xsht module-graph` command beside `check` and `ast` sharing the loader's registry and candidate order, with explicit module roots (`--root DIR --entry MODULE ...`), deterministic resolution without ambient `XSH_MODULE_PATH` or project config, and one typed JSON object listing entries and each resolved module's imports (`file`, `standard`, `library` with root-relative path or library name). Fail nonzero on missing, unreadable, cyclic or conflicting imports, naming the importer and candidates. Buildlib then drops its regex and copied lists and packages the emitted graph. Fields and acceptance criteria are recorded in Buildlib's `docs/module-graph.md` and BLIB-28; coordinate the consumer change with Buildlib.
+- **Acceptance:** `xsht module-graph --root DIR --entry MODULE --format json` emits the graph for XMCP's `mcp.xsh`, `mcp/client.xsh`, `mcp/stdio.xsh` closure and for the `bar.xsh`/`foo/bar.xsh` self-shadow fixture, classifies standard and `stdlib.*` imports from the executable's own tables, and fails on a missing import, cycle and `stdlib` candidate conflict.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-713 · P2 · A confined command without network can still open UDP and other sockets
+
+- **Area:** Runtime, confinement
+- **Where:** `linux.run_confined`
+- **Problem:** The Landlock rules refuse TCP, but UDP, raw and netlink sockets stay open. A confined build action can still send data out or ask a DNS server. Buildlib's confined actions and Laputa's kernel build are the consumers. It is step 2 of [Stuff's order of work](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#system-operations-in-xsh-order-of-work).
+- **Recommendation:** Add one policy that refuses every socket except Unix ones. It must hold for the whole descendant tree and be refused on a kernel that can't enforce it. This doesn't make it a boundary for an agent.
+- **Acceptance:** A UDP, a raw and a netlink attempt each fail in a test, a Unix socket pair still works, and Laputa's kernel build passes under the policy.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
@@ -162,6 +182,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Fix each on its own; they share no cause.
 - **Fix with:** none
 - **Effort:** M
+
+### XSH-714 · P3 · Export a program's `cli main` signature as data
+
+- **Area:** Tooling, CLI
+- **Where:** `cli main` and its generated help
+- **Problem:** The checker knows a program's parameters, their types, defaults and descriptions, but a caller can only get them as help text. An agent has to read prose to call the program.
+- **Recommendation:** Print the same signature as JSON from one owner, beside the help text, without running the program. Keep the result type and errors out until a consumer needs them.
+- **Acceptance:** The export of a program with positional, optional, repeated and Boolean parameters is enough to build a valid call, and help and export can't disagree.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 

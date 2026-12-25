@@ -1595,3 +1595,126 @@ time.sleep(30s)
   assert ! fs.range_blocked(other, 0, 1, .Shared)?
   other.close()
 }
+
+proc foreign_open_map(path: Path) [fs, error] -> Result[SharedMap] {
+  let maps = [path, fp"{path}.other"] |> par-map(jobs: 2) { |map_path|
+    let file = fs.open_file(map_path, create: true)?
+    file.write_at(0, "0123456789abcdef")
+    fs.map_shared(file, 16)?
+  }
+  maps[0]
+}
+
+test test_fs_shared_map_byte_and_atomic_operations { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-io")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true)?
+  file.write_at(0, "0123456789abcdef")
+  let map = fs.map_shared(file, 16)?
+  assert map.length()? == 16
+  assert map.read_at(0, 4)? == b"0123"
+  assert map.read_at(12, 4)? == b"cdef"
+  assert map.read_at(14, 2)? == b"ef"
+  assert map.read_at(16, 0)? == b""
+  map.write_at(4, b"WXYZ")
+  assert map.read_at(0, 8)? == b"0123WXYZ"
+  assert map.read_at(0, 16)? == b"0123WXYZ89abcdef"
+  assert file.read_at(0, 16)? == b"0123WXYZ89abcdef"
+  test.error_kind(map.read_at(12, 5), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.read_at(20, 0), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.write_at(12, b"12345"), "fs-map", message: "range exceeds the mapped length")
+
+  map.store_u32(0, 287454020, .Relaxed)
+  assert map.load_u32(0, .Relaxed)? == 287454020
+  map.store_u32(0, 1432778632, .Release)
+  assert map.load_u32(0, .Acquire)? == 1432778632
+  map.store_u32(12, 7, .SeqCst)
+  assert map.load_u32(12, .SeqCst)? == 7
+  assert map.read_at(12, 4)? == bytes.from_ints([7, 0, 0, 0])?
+  test.error_kind(map.fence(.Relaxed), "fs-map", message: "fence requires Acquire, Release, AcqRel or SeqCst memory order")
+  map.fence(.Acquire)
+  map.fence(.Release)
+  map.fence(.AcqRel)
+  map.fence(.SeqCst)
+  test.error_kind(map.load_u32(0, .Release), "fs-map")
+  test.error_kind(map.load_u32(0, .AcqRel), "fs-map")
+  test.error_kind(map.store_u32(0, 1, .Acquire), "fs-map")
+  test.error_kind(map.store_u32(0, 1, .AcqRel), "fs-map")
+  test.error_kind(map.load_u32(2, .SeqCst), "fs-map", message: "load_u32 offset must be aligned to 4 bytes")
+  test.error_kind(map.store_u32(2, 1, .SeqCst), "fs-map", message: "store_u32 offset must be aligned to 4 bytes")
+  test.error_kind(map.load_u32(16, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.store_u32(16, 1, .SeqCst), "fs-map", message: "range exceeds the mapped length")
+  test.error_kind(map.store_u32(0, 4294967296, .SeqCst), "fs-map", message: "store_u32 value must fit in 32 bits")
+
+  let alias = map
+  map.close()
+  test.error_kind(alias.length(), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.read_at(0, 1), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.write_at(0, b"x"), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.load_u32(0, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.store_u32(0, 1, .SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.fence(.SeqCst), "fs-map", message: "shared map is not active")
+  test.error_kind(alias.close(), "fs-map", message: "shared map is not active")
+  file.close()
+}
+
+test test_fs_shared_map_rejects_bad_mappings_and_guards_truncation { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-open")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdef")
+  let empty = fp"{dir}/empty"
+  empty.write("")
+  let file = fs.open_file(path)?
+  test.error_kind(fs.map_shared(file, 0), "fs-map", message: "mapping length must be greater than zero")
+  test.error_kind(fs.map_shared(file, 17), "fs-map", message: "mapping length exceeds the current file size")
+  let ro = fs.open_file(path, writable: false)?
+  test.error_kind(fs.map_shared(ro, 4), "fs-map", message: "mapping requires a writable file handle")
+  ro.close()
+  let blank = fs.open_file(empty)?
+  test.error_kind(fs.map_shared(blank, 4), "fs-map", message: "mapping length exceeds the current file size")
+  blank.close()
+
+  let map = fs.map_shared(file, 16)?
+  test.error_kind(file.resize(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  test.error_kind(path.truncate(8), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  test.error_kind(path.write("short"), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  let source = fp"{dir}/source"
+  source.write("x")
+  test.error_kind(fs.copy_file(source, path, overwrite: true), "fs-map", message: "cannot truncate a file below a live shared mapping of it")
+  assert path.read_text()? == "0123456789abcdef"
+  file.resize(16)
+  assert map.length()? == 16
+  file.resize(32)
+  assert map.read_at(0, 4)? == b"0123"
+  map.close()
+  file.resize(8)
+  assert file.size()? == 8
+  assert path.read_text()? == "01234567"
+  file.close()
+}
+
+test test_fs_shared_map_scope_release_and_foreign_evaluator { |ctx|
+  let dir = test.temp_dir(ctx, name: "shared-map-scope")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdef")
+  let file = fs.open_file(path)?
+  var closed = null
+  with held = fs.map_shared(file, 16)? {
+    held.store_u32(0, 9, .Release)
+    closed = held
+  }?
+  if let released = closed {
+    test.error_kind(released.read_at(0, 1), "fs-map", message: "shared map is not active")
+  } else {
+    fail "scope did not keep the closed mapping alias"
+  }
+  file.resize(8)
+  assert file.size()? == 8
+  file.close()
+
+  let foreign = foreign_open_map(fp"{dir}/foreign")?
+  test.error_kind(foreign.length(), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.read_at(0, 1), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.write_at(0, b"x"), "fs-map", message: "shared map is not active")
+  test.error_kind(foreign.close(), "fs-map", message: "shared map is not active")
+}

@@ -292,6 +292,7 @@ def handleOf : Value Declaration Identity Source → Option (Nat × Identity)
   | .filesystemRoot reference => some (2, reference.identity)
   | .filesystemLock reference => some (3, reference.identity)
   | .filesystemFile reference => some (6, reference.identity)
+  | .filesystemSharedMap reference => some (7, reference.identity)
   | .sshSession reference => some (4, reference.identity)
   | .stream reference => some (5, reference.identity)
   | _ => none
@@ -411,6 +412,7 @@ mutual
     | .filesystemRoot reference, right => handleEqual same (.filesystemRoot reference) right
     | .filesystemLock reference, right => handleEqual same (.filesystemLock reference) right
     | .filesystemFile reference, right => handleEqual same (.filesystemFile reference) right
+    | .filesystemSharedMap reference, right => handleEqual same (.filesystemSharedMap reference) right
     | .sshSession reference, right => handleEqual same (.sshSession reference) right
     | .stream reference, right => handleEqual same (.stream reference) right
     | left, right => if isNull right && !isNull left then some false else none

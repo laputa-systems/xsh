@@ -956,9 +956,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         if let ArenaExprKind::Field { base, .. } | ArenaExprKind::NullSafeField { base, .. } = self.program.arena.expr_kind(callee)
             && self.checked_expr_type(base)
                 .or_else(|| self.concrete_checked_type(base)).is_some_and(|ty| {
-                matches!(ty, Type::FsRoot | Type::FsFile | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
-                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection))
-                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) && slots.postfix_receivers.contains_key(&base))
+                matches!(ty, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
+                    || matches!(ty, Type::Result(ref inner, _) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection))
+                    || matches!(ty, Type::Optional(ref inner) if matches!(**inner, Type::FsRoot | Type::FsFile | Type::SharedMap | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) && slots.postfix_receivers.contains_key(&base))
             })
         {
             let plan = self.bodies.api_calls.get(&id).filter(|plan| plan.receiver.is_some())?;

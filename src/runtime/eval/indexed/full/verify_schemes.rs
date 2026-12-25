@@ -6624,6 +6624,7 @@ fn runtime_complete_check_type(
         | Type::NetJob
         | Type::FsRoot
         | Type::FsFile
+        | Type::SharedMap
         | Type::FsLock
         | Type::SshSession
         | Type::SqliteDb

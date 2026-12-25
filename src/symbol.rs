@@ -341,6 +341,7 @@ impl Name {
     pub const FS_FILE: Self = Self(Symbol::from_raw(28));
     pub const REL_PATH: Self = Self(Symbol::from_raw(30));
     pub const RESULT: Self = Self(Symbol::from_raw(31));
+    pub const SHARED_MAP: Self = Self(Symbol::from_raw(39));
 
     pub(crate) fn lookup_owned(text: &str) -> Option<Self> {
         if let Some(symbol) = preloaded_symbol(text) {
@@ -1172,7 +1173,11 @@ mod tests {
             31
         );
         assert_eq!(Name::intern("SqliteDb").symbol().raw() as usize, 32);
-        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 39);
+        assert_eq!(Name::SHARED_MAP, Name::intern("SharedMap"));
+        assert_eq!(Name::SHARED_MAP.as_str(), "SharedMap");
+        assert!(Name::SHARED_MAP.is_builtin());
+        assert_eq!(Name::SHARED_MAP.symbol().raw() as usize, 39);
+        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 40);
     }
 
     #[test]

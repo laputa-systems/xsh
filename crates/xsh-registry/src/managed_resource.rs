@@ -126,6 +126,13 @@ resource_table! {
         scope_release: ResourceScopeRelease::CloseRoot,
         with_release: Some(RuntimeOp::FsFileCloseIfOpen),
     }),
+    SharedMap => (Type::SharedMap, ResourceRule {
+        kind: ResourceKind::Capability,
+        consuming: &[ResourceConsumption::Operation(RuntimeOp::FsMapClose)],
+        repeat: ResourceRepeat::Error,
+        scope_release: ResourceScopeRelease::CloseRoot,
+        with_release: Some(RuntimeOp::FsMapCloseIfOpen),
+    }),
     SshSession => (Type::SshSession, ResourceRule {
         kind: ResourceKind::Capability,
         consuming: &[ResourceConsumption::Operation(RuntimeOp::SshClose)],
@@ -226,6 +233,7 @@ mod tests {
                 ManagedResource::FsRoot,
                 ManagedResource::FsLock,
                 ManagedResource::FsFile,
+                ManagedResource::SharedMap,
                 ManagedResource::SshSession,
                 ManagedResource::SqliteDb,
                 ManagedResource::TcpListener,
@@ -237,9 +245,11 @@ mod tests {
         );
         assert_eq!(ManagedResource::for_with_type(&Type::FsLock), Some(ManagedResource::FsLock));
         assert_eq!(ManagedResource::for_with_type(&Type::FsFile), Some(ManagedResource::FsFile));
+        assert_eq!(ManagedResource::for_with_type(&Type::SharedMap), Some(ManagedResource::SharedMap));
         assert_eq!(ManagedResource::for_with_type(&Type::ProcessHandle), None);
         assert_eq!(ManagedResource::FsRoot.release_op(), Some(RuntimeOp::FsCloseRootIfOpen));
         assert_eq!(ManagedResource::FsLock.release_op(), Some(RuntimeOp::FsUnlockIfHeld));
         assert_eq!(ManagedResource::FsFile.release_op(), Some(RuntimeOp::FsFileCloseIfOpen));
+        assert_eq!(ManagedResource::SharedMap.release_op(), Some(RuntimeOp::FsMapCloseIfOpen));
     }
 }
