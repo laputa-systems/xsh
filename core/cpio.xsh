@@ -1,4 +1,5 @@
 #!/bin/xsh
+use lib.extraction
 use lib.gnu
 
 # cpio: copy files to and from archives (copy-out -o, copy-in -i and -t, and
@@ -319,6 +320,7 @@ type Placeholder = {path: Path, name: Bytes, target: Bytes, mode: Int, uid: Int,
 
 # Mutable run state, threaded through the per-entry procedures by value.
 type Run = {
+  root: FsRoot?,
   failed: Bool,
   prefixes: List[Bytes],
   inodes: Map[Path],
@@ -1141,8 +1143,8 @@ proc long_line(header: Header, link_target: Bytes?, numeric: Bool, now_seconds: 
 # Filesystem helpers shared by extraction and pass-through
 # ---------------------------------------------------------------------------
 
-pure fresh_run() -> Run {
-  {failed: false, prefixes: [], inodes: {}, deferred: [], placeholders: [], fixups: [], copied: 0, warned_reverse: false}
+pure fresh_run(root: FsRoot?) -> Run {
+  {root: root, failed: false, prefixes: [], inodes: {}, deferred: [], placeholders: [], fixups: [], copied: 0, warned_reverse: false}
 }
 
 # `NAME: Cannot CALL: STRERROR`, which marks the run failed (GNU's ERROR class).
@@ -1153,6 +1155,19 @@ proc call_error(st: Run, call: Str, name: Bytes, failure: Error) [process, env] 
 
 pure path_of(name: Bytes) -> Result[Path, Error] {
   Path.parse_bytes(name)
+}
+
+# The path of `name` once `extraction.confine` accepts it. Copy-pass has no
+# root. A name that is absolute or holds ".." is used as it is, as in GNU cpio;
+# --no-absolute-filenames has already cut those down.
+proc confined_path(st: Run, name: Bytes, leaf: Bool) [fs] -> Result[Path, Error] {
+  let file = path_of(name) ?? { |failure| return Err(failure) }
+  guard let root = st.root else { return Ok(file) }
+  return Ok(file) when file.starts_with("/") or p".." in file.components()
+  match extraction.confine(root, file, leaf) {
+    Ok(_) => Ok(file)
+    Err(failure) => Err(failure)
+  }
 }
 
 pure hex_plain(value: Int) -> Str {
@@ -1246,7 +1261,9 @@ proc create_parents(st: Run, opts: Options, file: Path) [fs, process, env] -> Cr
 
 # Hard-links `target` as `name`; under -d a missing parent directory is made.
 proc link_to_name(st: Run, opts: Options, name: Bytes, target: Path) [fs, process, env] -> Linked {
-  let file = path_of(name) ?? { |failure| return {linked: false, reason: gnu.strerror(failure), st: st} }
+  let file = confined_path(st, name, false) ?? { |failure|
+    return {linked: false, reason: gnu.strerror(failure), st: call_error(st, "link", name, failure)}
+  }
   var result = fs.link(target, file)
   var state = st
   if result is Err(_) and opts.make_dirs {
@@ -1272,6 +1289,9 @@ proc link_to_name(st: Run, opts: Options, name: Bytes, target: Path) [fs, proces
 proc link_to_inode(st: Run, opts: Options, name: Bytes, header: Header) [fs, process, env] -> Linked {
   let key = inode_key(header)
   if let Ok(existing) = st.inodes.get(key) {
+    if let Err(failure) = confined_path(st, existing.bytes(), true) {
+      return {linked: false, reason: gnu.strerror(failure), st: call_error(st, "link", name, failure)}
+    }
     return link_to_name(st, opts, name, existing)
   }
 
@@ -1328,6 +1348,10 @@ proc apply_fixups(st: Run, opts: Options, chown_enabled: Bool) [fs, process, env
   var state = st
   for index in range(st.fixups.len()) {
     let fixup = st.fixups[st.fixups.len() - 1 - index]
+    if let Err(failure) = confined_path(state, fixup.name, true) {
+      state = call_error(state, "change mode", fixup.name, failure)
+      continue
+    }
     state = set_perms(state, opts, fixup.path, fixup.name, fixup.mode, fixup.uid, fixup.gid, fixup.mtime, chown_enabled)
   }
   {...state, fixups: []}
@@ -2025,7 +2049,7 @@ proc create_final_deferred(st: Run, opts: Options, chown_enabled: Bool) [fs, pro
     let linked = link_to_inode(state, opts, waiting.name, waiting)
     state = linked.st
     continue when linked.linked
-    let file = path_of(waiting.name) ?? { |failure|
+    let file = confined_path(state, waiting.name, true) ?? { |failure|
       state = call_error(state, "open", waiting.name, failure)
       continue
     }
@@ -2053,21 +2077,28 @@ proc extract_entry(st: Run, opts: Options, format: Str, header: Header, content:
   let kind = kind_bits(header.mode)
   var existing_dir = false
   if ! opts.to_stdout {
-    if let Ok(file) = path_of(name) {
-      if let Ok(info) = fs.stat(file, follow_symlinks: false) {
-        if info.kind == "dir" and kind == TYPE_DIR {
-          existing_dir = true
-        } else if ! opts.unconditional and header.mtime <= info.mtime_ns / 1000000000 {
+    let file = confined_path(state, name, false) ?? { |failure|
+      return {name: name, st: call_error(state, "extract", name, failure)}
+    }
+    if let Ok(info) = fs.stat(file, follow_symlinks: false) {
+      let kept = ! opts.unconditional and header.mtime <= info.mtime_ns / 1000000000
+      existing_dir = info.kind == "dir" and kind == TYPE_DIR
+      if existing_dir or (kept and kind == TYPE_DIR) {
+        if let Err(failure) = confined_path(state, name, true) {
+          return {name: name, st: call_error(state, "mkdir", name, failure)}
+        }
+      }
+      if ! existing_dir {
+        if kept {
           gnu.error(f"{shown(name)} not created: newer or same age version exists")
           return {name: name, st: state}
-        } else {
-          let removed = if info.kind == "dir" { file.remove_dir() } else { file.unlink() }
-          match removed {
-            Ok(_) => {}
-            Err(failure) => {
-              gnu.error(f"cannot remove current {shown(name)}: {gnu.strerror(failure)}")
-              return {name: name, st: state}
-            }
+        }
+        let removed = if info.kind == "dir" { file.remove_dir() } else { file.unlink() }
+        match removed {
+          Ok(_) => {}
+          Err(failure) => {
+            gnu.error(f"cannot remove current {shown(name)}: {gnu.strerror(failure)}")
+            return {name: name, st: state}
           }
         }
       }
@@ -2108,7 +2139,13 @@ proc read_tty_line(descriptor: Int) [process, net] -> Str? {
 
 # Runs the list or extract pass over archive bytes already read.
 proc copy_in(opts: Options, data: Bytes, patterns: List[Bytes], chown_enabled: Bool, batch_names: List[Str], tty: Int, tty_out: Int) [fs, io, error, process, env, time] -> Result[Bool, CpioError] {
-  var st = fresh_run()
+  let extracting = ! (opts.table or opts.only_verify_crc or opts.to_stdout)
+  let root: FsRoot? = if extracting {
+    fs.open_root(p".") ?? { |failure| fail .Fatal(f"cannot open the current directory: {gnu.strerror(failure)}") }
+  } else {
+    null
+  }
+  var st = fresh_run(root)
   var position = 0
   var format = opts.format
   var consumed = 0
@@ -2168,7 +2205,11 @@ proc copy_in(opts: Options, data: Bytes, patterns: List[Bytes], chown_enabled: B
         }
         if let target = adopted {
           st = {...st, deferred: waiting}
-          st = extract_regular(st, opts, format, {...header, name: target.name}, content, chown_enabled)
+          if let Err(failure) = confined_path(st, target.name, true) {
+            st = call_error(st, "open", target.name, failure)
+          } else {
+            st = extract_regular(st, opts, format, {...header, name: target.name}, content, chown_enabled)
+          }
         }
       }
     } else if opts.table {
@@ -2316,7 +2357,7 @@ proc read_names(opts: Options) [io, error, process, env] -> List[Bytes] {
 proc copy_out(opts: Options, format: Str, target: Path?, start: Int, padding_start: Int) [fs, io, error, process, env, time] -> Result[Bool, CpioError] {
   let names = read_names(opts)
   var sink: Sink = Sink(file: target, offset: start, pending: [], pending_size: 0, total: padding_start)
-  var st = fresh_run()
+  var st = fresh_run(null)
   var deferred: List[Deferred] = []
   var translated: Map[Int] = {}
   var next_inode = 0
@@ -2448,7 +2489,7 @@ proc copy_out(opts: Options, format: Str, target: Path?, start: Int, padding_sta
 
 proc copy_pass(opts: Options, destination: Bytes, chown_enabled: Bool) [fs, io, error, process, env, time] -> Result[Bool, CpioError] {
   let names = read_names(opts)
-  var st = fresh_run()
+  var st = fresh_run(null)
   for raw in names {
     if raw.is_empty() {
       gnu.error("blank line ignored")

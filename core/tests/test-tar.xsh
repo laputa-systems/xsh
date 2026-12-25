@@ -154,3 +154,85 @@ test test_tar_long_names_split_into_ustar_prefix { |ctx|
   run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- -xf $tarball -C $out
   assert fp"{out}/{directory}/{leaf}".read_text()? == "long"
 }
+
+type Entry = {name: Str, flag: Str, mode: Str, link: Str, body: Str}
+
+pure digits(value: Int, base: Int, width: Int) -> Str {
+  var text = ""
+  var left = value
+  for _ in range(width) {
+    text = "0123456789ABCDEF".byte_slice(left % base, length: 1) + text
+    left /= base
+  }
+  text
+}
+
+proc padded(text: Str, width: Int) [error] -> Result[Bytes] {
+  Ok(bytes.concat([bytes.from_text(text), bytes.zero(width - text.byte_len())?]))
+}
+
+# A ustar archive of members tar itself would not write in this order.
+proc crafted(target: Path, entries: List[Entry]) [fs, error] {
+  var chunks: List[Bytes] = []
+  for entry in entries {
+    let size = digits(entry.body.byte_len(), 8, 11)
+    let start = [padded(entry.name, 100)?, padded(entry.mode, 8)?, padded("0000000", 8)?, padded("0000000", 8)?, padded(size, 12)?, padded(digits(981173106, 8, 11), 12)?]
+    let end = [padded(entry.flag, 1)?, padded(entry.link, 100)?, padded("ustar", 6)?, b"00", padded("", 247)?]
+    var sum = 0
+    let unsigned = bytes.concat([@start, b"        ", @end])
+    for index in range(unsigned.len()) { sum += unsigned.byte_at(index) ?? 0 }
+    chunks += [@start, padded(digits(sum, 8, 6), 8)?, @end]
+    if entry.body != "" { chunks += [padded(entry.body, 512)?] }
+  }
+  target.write(bytes.concat([@chunks, bytes.zero(1024)?]))
+}
+
+test test_tar_extraction_stays_below_the_destination { |ctx|
+  let base = test.temp_dir(ctx, name: "tar-confined")?
+  let outside = fp"{base}/outside"
+  outside.mkdir()
+  fp"{outside}/secret".write("secret")
+  outside.chmod(0o700)
+  let link: Entry = {name: "link", flag: "2", mode: "0000777", link: "../outside", body: ""}
+  let directory: Entry = {name: "link", flag: "5", mode: "0000777", link: "", body: ""}
+  let attacks: List[List[Entry]] = [
+    [link, {name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}],
+    [link, {name: "link/planted", flag: "5", mode: "0000777", link: "", body: ""}],
+    [link, directory],
+    [link, {...directory, name: "link/."}],
+    [link, {name: "stolen", flag: "1", mode: "0000644", link: "link/secret", body: ""}],
+    [directory, link],
+  ]
+  for index in range(attacks.len()) {
+    let tarball = test.temp_path(ctx, name: "attack.tar")
+    crafted(tarball, attacks[index])
+    let out = fp"{base}/out-{index}"
+    out.mkdir()
+    let err = test.temp_path(ctx, name: "attack.err")
+    let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- --overwrite -xf $tarball -C $out 2> $err
+    assert status.exited_with(1), f"attack {index}"
+    assert "link is a symbolic link" in err.read_text()?, f"attack {index}"
+    assert [entry.path.name() for entry in fs.children(outside)?] == ["secret"], f"attack {index}"
+    assert fs.stat(outside)?.mode.bit_and(0o7777) == 0o700, f"attack {index}"
+    assert ! fp"{out}/stolen".exists()?
+  }
+}
+
+test test_tar_extracts_ordinary_links_modes_and_times { |ctx|
+  let tarball = test.temp_path(ctx, name: "ordinary.tar")
+  crafted(tarball, [
+    {name: "./d/", flag: "5", mode: "0000555", link: "", body: ""},
+    {name: "./d/file", flag: "0", mode: "0000640", link: "", body: "data"},
+    {name: "./d/near", flag: "2", mode: "0000777", link: "file", body: ""},
+    {name: "/e/up", flag: "2", mode: "0000777", link: "../d/file", body: ""},
+    {name: "/hard", flag: "1", mode: "0000640", link: "./d/file", body: ""},
+  ])
+  let out = test.temp_dir(ctx, name: "tar-ordinary")?
+  run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- -xf $tarball -C $out
+  assert fp"{out}/d/near".read_text()? == "data"
+  assert fp"{out}/e/up".read_text()? == "data"
+  assert fs.stat(fp"{out}/hard")?.ino == fs.stat(fp"{out}/d/file")?.ino
+  assert fs.stat(fp"{out}/d")?.mode.bit_and(0o7777) == 0o555
+  assert fs.stat(fp"{out}/d")?.mtime_ns == 981173106000000000
+  fp"{out}/d".chmod(0o755)
+}
