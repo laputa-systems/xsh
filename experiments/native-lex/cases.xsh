@@ -1,0 +1,142 @@
+error Case = Failed(message: Str, code: Int)
+
+type Kept = {first: Result[Int], second: Int}
+
+type Copies = {before: List[Int], after: List[Int], kept: Map[Int, Int], counts: Map[Int, Int], total: Int}
+
+# Two failing operands show which one is evaluated first; copies taken before a write keep their values.
+proc case_copies(n: Int, text: Str) [] -> Result[Copies] {
+  let chars = text.split("")
+  var items = []
+  var cursor = 0
+  while cursor < chars.len() { items += [cursor]; cursor += 1 }
+  if n == 1 { items[cursor + 1] = 9223372036854775807 + cursor }
+  if n == 2 { items[9223372036854775807 + cursor] = items[cursor + 1] }
+  if n == 3 { cursor = items[cursor + 1] - items[cursor + 2] }
+  let before = items
+  items[0] = 100
+  items += [200]
+  var counts: Map[Int, Int] = {}
+  counts[1] = 1
+  let kept = counts
+  counts[1] = 2
+  counts[2] = 3
+  var total = 0
+  for item in items { items[1] = item; total += item }
+  {before: before, after: items, kept: kept, counts: counts, total: total}
+}
+
+pure checked(n: Int) -> Result[Int] {
+  return Err(Case.Failed(message: "low", code: n)) when n < 2
+  Ok(n)
+}
+
+# A Result that is kept is a value: only `?` and a discarded call propagate its error.
+pure case_kept_result(n: Int, text: Str) -> Result[Int] {
+  let kept = checked(n)
+  let other = checked(text.byte_len())?
+  return kept when n == 7
+  Ok(other)
+}
+
+pure case_result_items(n: Int, text: Str) -> Result[Int] {
+  var items = []
+  items += [checked(n)]
+  items += [checked(text.byte_len())]
+  Ok(items.len() + (items[0] ?? 40))
+}
+
+pure case_result_choice(n: Int, text: Str) -> Result[Int] {
+  let chosen = if text == "" { checked(n) } else { checked(3) }
+  Ok((chosen ?? 100) + 1)
+}
+
+pure case_result_record(n: Int, text: Str) -> Kept {
+  {first: checked(n), second: text.byte_len()}
+}
+
+pure case_unsigned_let(n: Int, text: Str) -> Int {
+  let size: UInt = n - 2
+  size + text.byte_len()
+}
+
+pure case_unsigned_assign(n: Int, text: Str) -> Int {
+  var size: UInt = text.byte_len()
+  size = n
+  size -= 1
+  size
+}
+
+pure case_parts(n: Int, text: Str) -> Int {
+  text.split("").len() + text.split(",").len() * n
+}
+
+# The two calls fail with different codes, so the error names the one that ran first.
+pure case_call_order(n: Int, text: Str) -> Result[Int] {
+  Ok(checked(n)? + checked(text.byte_len() - 1)?)
+}
+
+# The loop runs over the list as it was before the body wrote to it.
+pure case_written_list(n: Int, text: Str) -> List[Int] {
+  var values = [n, 2]
+  for value in values {
+    values += [value + text.byte_len()]
+    values[0] = 9
+  }
+
+  values
+}
+
+pure case_kept_items(n: Int, text: Str) -> List[Str] {
+  let rows = [text.split(","), [text]]
+  [item for row in rows for item in row if item.byte_len() != n]
+}
+
+pure case_guard(n: Int, text: Str) -> Str {
+  let parts = text.split(",")
+  guard let part = parts.get(n) else { return "none" }
+  part
+}
+
+pure case_find(n: Int, text: Str) -> Int {
+  match text.find("b") {
+    null => n
+    at => (at ?? 0) * 2
+  }
+}
+
+# "ab" starts with "a" and ends with "b", so exchanging the two predicates changes the result.
+pure case_edges(n: Int, text: Str) -> Int {
+  let first = if text.starts_with("a") { 1 } else { 0 }
+  let last = if text.ends_with("b") { 2 } else { 0 }
+  first + last + n
+}
+
+pure case_spin(n: Int, text: Str) -> Int {
+  var turn = 0
+  while text == "spin" or (turn < n and turn < 3) { turn = if turn < 1000 { turn + 1 } else { 0 } }
+  turn
+}
+
+test test_cases_keep_their_results {
+  let result = case_copies(0, "abc")?
+  assert result.before == [0, 1, 2]
+  assert result.after == [100, 200, 2, 200]
+  assert (result.kept.get(1) ?? 0) == 1
+  assert (result.counts.get(1) ?? 0) == 2
+  assert case_kept_result(1, "ab")? == 2
+  assert case_result_items(1, "")? == 42
+  assert case_result_choice(1, "")? == 101
+  assert (case_result_record(1, "").first ?? 9) == 9
+  assert case_unsigned_let(3, "a") == 2
+  assert case_unsigned_assign(3, "") == 2
+  assert case_parts(2, "a,b") == 7
+  assert case_call_order(2, "abc")? == 4
+  assert case_written_list(1, "a") == [9, 2, 2, 3]
+  assert case_kept_items(0, "a,b") == ["a", "b", "a,b"]
+  assert case_guard(1, "a,b") == "b"
+  assert case_find(9, "ab") == 2
+  assert case_edges(0, "ab") == 3
+  assert case_edges(1, "ba") == 1
+  assert case_spin(2, "") == 2
+}
