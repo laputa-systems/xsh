@@ -155,7 +155,7 @@ a space: `f"{ {a: 1}.a }"`. Command words keep `${expr}` and `$name`.
   `check.type-mismatch`; convert the enum at the call site.
 
 A plain `"..."` or `p"..."` whose `{name}` or `{name.field}` names a binding in
-scope is probably missing its prefix; `lint.missing-f-prefix` warns and adds
+scope, or whose `{module.name}` names an imported module, is probably missing its prefix; `lint.missing-f-prefix` warns and adds
 `f` or `fp`.
 
 **Triple-quoted strings.** `"""..."""`, `r"""..."""`, and `f"""..."""` may
