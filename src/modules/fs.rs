@@ -2876,13 +2876,7 @@ fn readlink_unnamed(path: PathBuf, span: Span) -> Result<Value, RuntimeError> {
     ))
 }
 
-pub(crate) fn lock_path(
-    path: PathBuf,
-    shared: bool,
-    nonblocking: bool,
-    mode: i64,
-    span: Span,
-) -> Result<std::fs::File, RuntimeError> {
+pub(crate) fn open_lock_file(path: PathBuf, mode: i64, span: Span) -> Result<std::fs::File, RuntimeError> {
     if !(0..=0o7777).contains(&mode) {
         return Err(RuntimeError::new("fs-lock", "mode is out of range").with_span(span));
     }
@@ -2899,32 +2893,38 @@ pub(crate) fn lock_path(
     } else {
         opened
     };
-    let file = match opened {
-        Ok(descriptor) => std::fs::File::from(descriptor),
+    match opened {
+        Ok(descriptor) => Ok(std::fs::File::from(descriptor)),
         Err(rustix::io::Errno::LOOP | rustix::io::Errno::NOTDIR)
             if std::fs::symlink_metadata(lock_path).is_ok_and(|entry| entry.file_type().is_symlink()) => {
             let error = std::io::Error::from(rustix::io::Errno::LOOP);
-            return Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
+            Err(RuntimeError::new("fs-lock", format!("lock path is a symlink: {error}"))
                 .with_host_facet(&error)
-                .with_span(span));
+                .with_span(span))
         }
-        Err(error) => return Err(RuntimeError::host("fs-lock", &error).with_span(span)),
-    };
-    let operation = match (shared, nonblocking) {
-        (true, true) => FlockOperation::NonBlockingLockShared,
-        (true, false) => FlockOperation::LockShared,
-        (false, true) => FlockOperation::NonBlockingLockExclusive,
-        (false, false) => FlockOperation::LockExclusive,
-    };
-    if let Err(error) = rfs::flock(&file, operation) {
-        let mut failure = RuntimeError::host("fs-lock", &error).with_span(span);
-        if nonblocking && std::io::Error::from(error).kind() == std::io::ErrorKind::WouldBlock {
-            failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
-        }
-        Err(failure)
-    } else {
-        Ok(file)
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
     }
+}
+
+/// Takes the lock on `file` unless another open file holds it, which is
+/// `Ok(false)`.
+pub(crate) fn try_lock_file(file: &std::fs::File, shared: bool, span: Span) -> Result<bool, RuntimeError> {
+    let operation = if shared {
+        FlockOperation::NonBlockingLockShared
+    } else {
+        FlockOperation::NonBlockingLockExclusive
+    };
+    match rfs::flock(file, operation) {
+        Ok(()) => Ok(true),
+        Err(rustix::io::Errno::WOULDBLOCK) => Ok(false),
+        Err(error) => Err(RuntimeError::host("fs-lock", &error).with_span(span)),
+    }
+}
+
+pub(crate) fn lock_held_elsewhere(span: Span) -> RuntimeError {
+    let mut failure = RuntimeError::host("fs-lock", &rustix::io::Errno::WOULDBLOCK).with_span(span);
+    failure.facets.push(ErrorFacet::WouldBlock.name().to_string());
+    failure
 }
 
 pub(crate) fn lock_identity(file: &std::fs::File, span: Span) -> Result<Value, RuntimeError> {

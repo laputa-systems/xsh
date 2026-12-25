@@ -543,7 +543,9 @@ the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
 `use stdlib.git` is an ordinary dotted import of a library whose source every
-XSH executable carries; `git` is the only one. The search above still runs: a
+XSH executable carries. There are two: `git`, and `redact`, which hides secrets in
+text for display. `redact` reduces accidental exposure and is not a security
+boundary. The search above still runs: a
 file it finds at `stdlib/git.xsh` with other contents is an error that names
 both, so neither replaces the other unnoticed. A byte-identical file passes,
 because XSH's own source tree holds the library there. Every other `stdlib.`
@@ -4324,8 +4326,8 @@ The deadline is noticed at checkpoints, not at an arbitrary instant:
 - A foreground child process (any `run` form) that is still running at the
   deadline is stopped the way a cancelled one is: its process group gets
   `SIGTERM`, and `SIGKILL` 150 ms later if it is still running.
-- `time.sleep`, `retry` delays, `wait` on a process handle, network
-  operations, and the wait for `par-map` workers poll, and stop at the
+- `time.sleep`, `retry` delays, `wait` on a process handle, the wait for
+  `fs.lock`, network operations, and the wait for `par-map` workers poll, and stop at the
   deadline. Workers obey the deadline of the scope that started them.
 - Computation is checked before each statement, at each iteration of a loop,
   within a stage or comprehension, and when a failure starts to propagate. A
@@ -4917,7 +4919,7 @@ not manage descendants that move to another process group or session.
 
 OS signal handlers only record that a signal arrived. XSH code runs only at
 checkpoints: between statements, at loop iterations, around deferred actions,
-while waiting on processes, pipelines, and network jobs, during `time.sleep`
+while waiting on processes, pipelines, network jobs, and `fs.lock`, during `time.sleep`
 and `unix.poll_fds`, and while scheduling or collecting parallel stream work.
 While `fs.copy_file` reads a FIFO or device, a recorded signal ends the copy
 with a `canceled` error before its next read. CPU-bound expression evaluation

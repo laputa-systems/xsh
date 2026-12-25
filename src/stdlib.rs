@@ -132,11 +132,18 @@ pub struct StdlibLibrary {
     pub source: &'static str,
 }
 
-const LIBRARIES: &[StdlibLibrary] = &[StdlibLibrary {
-    name: "git",
-    key: "<xsh-library:git>",
-    source: include_str!("../stdlib/git.xsh"),
-}];
+const LIBRARIES: &[StdlibLibrary] = &[
+    StdlibLibrary {
+        name: "git",
+        key: "<xsh-library:git>",
+        source: include_str!("../stdlib/git.xsh"),
+    },
+    StdlibLibrary {
+        name: "redact",
+        key: "<xsh-library:redact>",
+        source: include_str!("../stdlib/redact.xsh"),
+    },
+];
 
 /// The library an import path names, if XSH ships it.
 pub(crate) fn imported_library(path: &[Name]) -> Option<&'static StdlibLibrary> {
