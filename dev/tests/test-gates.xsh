@@ -1050,6 +1050,47 @@ test test_harness_selection_matches_any_exact_filter_unless_skipped {
   assert ! gates.harness_selects("beta::two_extra", argv)
 }
 
+proc ignored_library_tests(repository: Path) [fs, error] -> Result[List[Str], Error] {
+  let source_root = fp"{repository}/src"
+  let ids: List[Str] = collect {
+    for entry in fs.walk(source_root)? {
+      continue when entry.kind != "file" or ! entry.name.ends_with(".rs")
+      let text = entry.path.read_text()?
+      continue when "#[ignore" not in text
+      let owner = entry.path.relative_to(source_root).display().replace("/mod.rs", with: "").replace(".rs", with: "").replace("/", with: "::")
+      var ignored = false
+      for line in text.split("\n") {
+        if line.trim().starts_with("#[ignore") {
+          ignored = true
+        } else if ignored and line.trim().starts_with("fn ") {
+          let name = line.trim().split("(")[0].byte_slice(3)
+          yield if line.starts_with("fn ") { f"{owner}::{name}" } else { f"{owner}::tests::{name}" }
+          ignored = false
+        }
+      }
+    }
+  }
+  ids
+}
+
+test test_rust_cases_select_no_ignored_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.lane_plan(ctx, tests.Verification, gates.select([@harness_owner_paths, "formal/Xsh/Runtime/Codes.lean"])?)?
+  let library = ignored_library_tests(fs.cwd()?)?
+  assert "trace::lean::tests::write_lean_runtime_codes" in library
+  let selected: List[Str] = collect {
+    for spec in plan {
+      continue when spec.executable != "cargo" or spec.argv[1] != "test" or "xsh" not in spec.argv
+      let harness = [spec.stage, @gates.harness_arguments(spec.argv)]
+      for id in library {
+        yield f"{spec.stage} {id}" when "--lib" in spec.argv and gates.harness_selects(id, harness)
+      }
+      yield f"{spec.stage} writes the grammar corpus" when "integration" in spec.argv and gates.harness_selects("grammar::write_lean_grammar_corpus", harness)
+    }
+  }
+  assert selected.is_empty(), selected.join("\n")
+}
+
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(harness_owner_paths)?)?
