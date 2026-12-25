@@ -1,6 +1,7 @@
 //! Translates the tree of a function and its callees to Rust that calls the runtime.
 //!
-//! Integers and booleans are unboxed, every other value keeps the evaluator's representation.
+//! Integers and booleans are unboxed. Exact concrete records use native structs;
+//! their other fields keep the evaluator's value representation.
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;

@@ -198,6 +198,22 @@ pure case_layout_pair(n: Int, text: Str) -> LayoutPair {
   row
 }
 
+type LayoutTriple = {left: Int, middle: Int, right: Int}
+
+pure layout_triple(row: LayoutTriple) -> LayoutTriple {
+  {right: row.right + 1, left: row.left + 1, middle: row.middle + 1}
+}
+
+pure case_layout_triple(n: Int, text: Str) -> LayoutTriple {
+  layout_triple({right: text.byte_len(), middle: n, left: n})
+}
+
+# At MAX both operands fail. The error belongs to the first source field,
+# although the physical layout sorts field names in the opposite order.
+pure case_layout_field_order(n: Int, text: Str) -> LayoutPair {
+  {right: n + 1, left: n + text.byte_len() + 2}
+}
+
 type LayoutMixed = {left: Int, flag: Bool, word: Str, right: Int}
 
 pure layout_mixed(row: LayoutMixed) -> LayoutMixed {
@@ -222,6 +238,10 @@ pure layout_narrow(row: LayoutNarrow) -> LayoutNarrow { row }
 test test_native_layout_controls {
   let pair = case_layout_pair(2, "abc")
   assert pair.left == 8 and pair.right == 6
+  let triple = case_layout_triple(2, "abc")
+  assert triple.left == 3 and triple.middle == 3 and triple.right == 4
+  let ordered = case_layout_field_order(2, "abc")
+  assert ordered.left == 7 and ordered.right == 3
   let mixed = case_layout_mixed(3, "abc")
   assert mixed.left == 3 and mixed.right == 3 and mixed.flag and mixed.word == "abc"
   assert case_layout_boxed_field(2, "a") == 6
