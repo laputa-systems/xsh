@@ -1849,16 +1849,18 @@ field, `?`, records, optionals and comprehensions. It passed as well.
 
 | `parse_repository`, arm64 macOS, `verification` profile | Interpreter | Native | Share |
 | --- | ---: | ---: | ---: |
-| Instructions for a 5.7 MB inventory, millions | 5,389 | 614 | 11.4% |
-| Instructions for a 1.7 MB inventory, millions | 1,094 | 127 | 11.6% |
-| `lex` in the same build, millions | 3,985 | 186 | 4.7% |
+| Instructions for a 5.7 MB inventory, millions | 5,138 | 385 | 7.5% |
+| Instructions for a 1.7 MB inventory, millions | 1,043 | 80 | 7.7% |
+| `lex` in the same build, millions | 3,968 | 184 | 4.6% |
 
-- 64% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
-  before a few keys are read from it. Dropping values takes 4%, lists 4% and records 3%.
+- 44% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
+  before a few keys are read from it. Dropping values takes 8% and building records 8%.
+- A faster runtime helps native code most. When `require` of an object became cheaper on master, native
+  code went from 11.4% to 7.5% of the interpreter.
 - Copies do not dominate. Borrowing loop items and lists, and moving a value at its last use, saves 2.5% of
-  the instructions here and 3% in `lex`. A cheaper `require` of an object would gain more, and the
-  interpreter would gain it too.
-- These figures come from a Mac because the Linux host was busy. The x86-64 figures are pending.
+  the instructions here and 3% in `lex`.
+- These figures come from a Mac because the Linux host was busy. The x86-64 figures are pending, as is a
+  Linux build of the current translator.
 
 **Correctness.** `experiments/native-lex/programs.xsh` writes random programs from the accepted
 constructs. Ten seeds gave 600 programs: 577 were translated and agreed with the interpreter on 16,156
