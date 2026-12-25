@@ -208,7 +208,7 @@ macro_rules! with_unix_call_rows {
                     unix_module::poll::deadline(timeout, $span).map(|deadline| (interests, deadline))
                 });
                 match prepared {
-                    Ok((interests, deadline)) => $this.poll_fds_until(&interests, deadline, $span),
+                    Ok((interests, deadline)) => $this.poll_fds_until(&interests, deadline, unix_module::poll::CapturedSignal::EndsWait, $span),
                     Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
                 }
             }
@@ -593,7 +593,7 @@ impl Evaluator {
                                 None => RuntimeError::new("canceled", "unix.connect_stream was canceled by shutdown"),
                             }.with_span(span));
                         }
-                        match unix_module::poll::step(&interest, Some(deadline), span) {
+                        match unix_module::poll::step(&interest, Some(deadline), unix_module::poll::CapturedSignal::Stays, span) {
                             Ok(unix_module::poll::PollStep::Ready(_)) => match net::sockopt::socket_error(&socket) {
                                 Ok(Ok(())) => return Ok(Value::ok(Value::Int(i64::from(socket.into_raw_fd())))),
                                 Ok(Err(error)) | Err(error) => return Ok(fail(error)),
@@ -607,7 +607,7 @@ impl Evaluator {
                 Err(rustix::io::Errno::AGAIN) => {
                     drop(socket);
                     let retry = Instant::now().checked_add(Duration::from_millis(10)).unwrap_or(deadline).min(deadline);
-                    match self.poll_fds_until(&[], Some(retry), span) {
+                    match self.poll_fds_until(&[], Some(retry), unix_module::poll::CapturedSignal::Stays, span) {
                         Ok(result @ Value::Result(crate::runtime::value::ResultValue::Err(_))) => return Ok(result),
                         Err(error) => return Err(error),
                         _ => {},
@@ -637,7 +637,7 @@ impl Evaluator {
         };
         let interest = [unix_module::poll::PollInterest::new(listener.as_raw_fd(), &[unix_module::poll::Request::Readable])];
         loop {
-            match self.poll_fds_until(&interest, deadline, span)? {
+            match self.poll_fds_until(&interest, deadline, unix_module::poll::CapturedSignal::Stays, span)? {
                 Value::Result(ResultValue::Ok(ready)) if matches!(&*ready, Value::List(ready) if ready.is_empty()) => {
                     return failed(RuntimeError::new("timeout", "unix.accept_stream timed out")
                         .with_host_facet(&std::io::Error::from(std::io::ErrorKind::TimedOut)).with_span(span));
@@ -664,7 +664,7 @@ impl Evaluator {
             Ok(prepared) => prepared,
             Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
         };
-        Ok(match self.poll_fds_until(&[interest], deadline, span)? {
+        Ok(match self.poll_fds_until(&[interest], deadline, unix_module::poll::CapturedSignal::EndsWait, span)? {
             Value::Result(crate::runtime::value::ResultValue::Ok(ready)) => Value::ok(match *ready {
                 Value::List(entries) => entries.first().and_then(|entry| match entry {
                     Value::Record(record) => record.get("events").cloned(),
@@ -680,6 +680,7 @@ impl Evaluator {
         &mut self,
         interests: &[unix_module::poll::PollInterest],
         deadline: Option<Instant>,
+        captured: unix_module::poll::CapturedSignal,
         span: Span,
     ) -> Result<Value, RuntimeError> {
         use unix_module::poll::{PollStep, report, step};
@@ -693,7 +694,7 @@ impl Evaluator {
                     None => RuntimeError::new("canceled", "unix.poll_fds was canceled by shutdown"),
                 }.with_span(span));
             }
-            match step(interests, deadline, span) {
+            match step(interests, deadline, captured, span) {
                 Ok(PollStep::Ready(ready)) => return Ok(Value::ok(report(interests, &ready))),
                 Ok(PollStep::TimedOut) => return Ok(Value::ok(Value::List(Vec::new()))),
                 Ok(PollStep::Interrupted) => {}

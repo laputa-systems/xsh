@@ -4968,7 +4968,9 @@ with the remaining `defer` actions in their usual order (8.7).
 `unix.signal_setup(signals)` installs evaluator-owned capture before unblocking
 those signals inherited from a daemon launcher. `unix.take_signals()` returns
 `Result[List[Str]]`, draining canonical signal names while preserving distinct
-signal kinds and coalescing repeats. Without installed capture it returns
+signal kinds and coalescing repeats. An undrained signal ends `unix.poll_fds`
+and `unix.poll_fd` waits, which then report only what is ready. Without
+installed capture `unix.take_signals()` returns
 `Err` with kind `unix-signal`. The daemon-start, signal-setup, and signal-drain
 APIs cannot be combined with entry-script signal hooks; daemon-start rejects
 hooks before spawning a child or replacing handlers. Capture restores the

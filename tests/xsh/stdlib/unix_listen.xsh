@@ -253,6 +253,21 @@ tempdir root {
   assert result.stdout == "" and result.stderr == "", result.stderr
 }
 
+test test_unix_accept_waits_past_a_captured_signal { |ctx|
+  let result = test.expect(ctx, r"""unix.signal_setup(["HUP"])?
+tempdir root {
+  let listener = unix.listen_stream(fp"{root}/s")?
+  process.kill(process.current_pid()?, signal: "HUP")?
+  let started = time.monotonic()?
+  assert unix.accept_stream(listener, 60ms) is Err(is Timeout)
+  assert time.monotonic()? - started >= 60000000
+  assert unix.poll_fds([{fd: listener, events: ["readable"]}], null)? == []
+  assert unix.take_signals()? == ["HUP"]
+}
+""", status: 0)?
+  assert result.stdout == "" and result.stderr == "", result.stderr
+}
+
 test test_unix_accept_ends_on_a_handled_signal { |ctx|
   let result = test.expect(ctx, r"""defer { print "cleanup" }
 tempdir root {

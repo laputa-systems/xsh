@@ -724,7 +724,8 @@ struct SignalWake {
     _writer: OwnedFd,
 }
 
-fn ring_signal_wake() {
+/// Ends a wait on `signal_wake_reader`. Safe to call from a signal handler.
+pub(crate) fn ring_signal_wake() {
     let writer = SIGNAL_WAKE_WRITER.load(Ordering::SeqCst);
     if writer >= 0 {
         // SAFETY: the descriptor is stored only after it is open and stays open

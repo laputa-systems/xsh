@@ -1,3 +1,4 @@
+use super::daemon::captured_signal_pending;
 use crate::runtime::process::{drain_signal_wake, signal_wake_reader};
 use crate::runtime::value::{RecordMap, RuntimeError, Value};
 use crate::source::Span;
@@ -36,6 +37,13 @@ impl PollInterest {
 
 pub(crate) fn writable(fd: libc::c_int) -> PollInterest {
     PollInterest { fd, requested: PollFlags::OUT }
+}
+
+/// What an untaken `unix.signal_setup` signal does to a wait.
+#[derive(Clone, Copy)]
+pub(crate) enum CapturedSignal {
+    EndsWait,
+    Stays,
 }
 
 pub(crate) enum PollStep {
@@ -95,9 +103,14 @@ pub(crate) fn interests(entries: &Value, span: Span) -> Result<Vec<PollInterest>
 pub(crate) fn step(
     interests: &[PollInterest],
     deadline: Option<Instant>,
+    captured: CapturedSignal,
     span: Span,
 ) -> Result<PollStep, RuntimeError> {
     let wake = signal_wake_reader().map_err(|error| host(error, span))?;
+    let deadline = match captured {
+        CapturedSignal::EndsWait if captured_signal_pending() => Some(Instant::now()),
+        CapturedSignal::EndsWait | CapturedSignal::Stays => deadline,
+    };
     // SAFETY: the numbers are only addressed by value; the kernel reports a
     // descriptor that is not open as an invalid-descriptor event.
     let borrowed: Vec<BorrowedFd<'_>> = interests.iter()

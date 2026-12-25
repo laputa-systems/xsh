@@ -15,7 +15,8 @@ static PENDING: AtomicU64 = AtomicU64::new(0);
 
 extern "C" fn capture(signal: libc::c_int) {
     if (1..64).contains(&signal) {
-        PENDING.fetch_or(1u64 << signal, Ordering::Relaxed);
+        PENDING.fetch_or(1u64 << signal, Ordering::Release);
+        crate::runtime::process::ring_signal_wake();
     }
 }
 
