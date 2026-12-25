@@ -33,6 +33,7 @@ mutual
     | .filesystemRoot reference => [⟨.filesystemRoot, reference⟩]
     | .filesystemLock reference => [⟨.filesystemLock, reference⟩]
     | .filesystemFile reference => [⟨.filesystemFile, reference⟩]
+    | .filesystemSharedMap reference => [⟨.filesystemSharedMap, reference⟩]
     | .sshSession reference => [⟨.sshSession, reference⟩]
   termination_by sizeOf candidate
 

@@ -372,6 +372,7 @@ impl Analyzer<'_> {
             Type::NetJob => ManagedResource::NetJob,
             Type::FsRoot => ManagedResource::FsRoot,
             Type::FsFile => ManagedResource::FsFile,
+            Type::SharedMap => ManagedResource::SharedMap,
             Type::FsLock => ManagedResource::FsLock,
             Type::SshSession => ManagedResource::SshSession,
             Type::SqliteDb => ManagedResource::SqliteDb,

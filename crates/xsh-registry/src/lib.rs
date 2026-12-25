@@ -60,6 +60,7 @@ pub const CORE_BUILTIN_SYMBOLS: &[&str] = &[
     "FsTree",
     "HttpStream",
     "Http2Connection",
+    "SharedMap",
 ];
 
 pub const FIXED_SEMANTIC_SYMBOLS: &[&str] =

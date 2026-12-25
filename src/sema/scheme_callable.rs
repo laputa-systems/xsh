@@ -266,7 +266,7 @@ impl SchemeCallableRebaser {
                 | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex | Type::Path | Type::ErasedRecord
                 | Type::DynamicModule | Type::Status | Type::EnvPathList | Type::Error | Type::ErrorFamily(_)
                 | Type::ErrorVariant { .. } | Type::ErrorFacet(_) | Type::ProcessError | Type::Function(_)
-                | Type::Command | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::FsLock
+                | Type::Command | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock
                 | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection | Type::Unit | Type::Tag(_))
             { return; }
             match self.ty_at_depth(ty, source, depth + 1) {

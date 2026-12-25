@@ -1338,6 +1338,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
             | (LoweredType::NetJob, LoweredValue::NetJob(_))
             | (LoweredType::FsRoot, LoweredValue::FsRoot(_))
             | (LoweredType::FsFile, LoweredValue::FsFile(_))
+            | (LoweredType::SharedMap, LoweredValue::SharedMap(_))
             | (LoweredType::FsLock, LoweredValue::FsLock(_))
             | (LoweredType::SshSession, LoweredValue::SshSession(_))
             | (LoweredType::SqliteDb, LoweredValue::SqliteDb(_))
@@ -1410,6 +1411,7 @@ pub(super) fn lowered_type_name(kind: LoweredType) -> &'static str {
         LoweredType::NetJob => "NetJob",
         LoweredType::FsRoot => "FsRoot",
         LoweredType::FsFile => "FsFile",
+        LoweredType::SharedMap => "SharedMap",
         LoweredType::FsLock => "FsLock",
         LoweredType::SshSession => "SshSession",
         LoweredType::SqliteDb => "SqliteDb",
@@ -1468,6 +1470,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
         (LoweredType::NetJob, Value::NetJob(value)) => Some(LoweredValue::NetJob(value.clone())),
         (LoweredType::FsRoot, Value::FsRoot(value)) => Some(LoweredValue::FsRoot(value.clone())),
         (LoweredType::FsFile, Value::FsFile(value)) => Some(LoweredValue::FsFile(value.clone())),
+        (LoweredType::SharedMap, Value::SharedMap(value)) => Some(LoweredValue::SharedMap(value.clone())),
         (LoweredType::FsLock, Value::FsLock(value)) => Some(LoweredValue::FsLock(value.clone())),
         (LoweredType::SshSession, Value::SshSession(value)) => Some(LoweredValue::SshSession(*value)),
         (LoweredType::SqliteDb, Value::SqliteDb(value)) => Some(LoweredValue::SqliteDb(value.clone())),
@@ -1526,6 +1529,7 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
         Value::NetJob(value) => Some(LoweredValue::NetJob(value.clone())),
         Value::FsRoot(value) => Some(LoweredValue::FsRoot(value.clone())),
         Value::FsFile(value) => Some(LoweredValue::FsFile(value.clone())),
+        Value::SharedMap(value) => Some(LoweredValue::SharedMap(value.clone())),
         Value::FsLock(value) => Some(LoweredValue::FsLock(value.clone())),
         Value::SshSession(value) => Some(LoweredValue::SshSession(*value)),
         Value::SqliteDb(value) => Some(LoweredValue::SqliteDb(value.clone())),
@@ -1696,6 +1700,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
         | (LoweredType::NetJob, LoweredValue::NetJob(_))
         | (LoweredType::FsRoot, LoweredValue::FsRoot(_))
         | (LoweredType::FsFile, LoweredValue::FsFile(_))
+        | (LoweredType::SharedMap, LoweredValue::SharedMap(_))
         | (LoweredType::FsLock, LoweredValue::FsLock(_))
         | (LoweredType::SshSession, LoweredValue::SshSession(_))
         | (LoweredType::SqliteDb, LoweredValue::SqliteDb(_))
@@ -1872,7 +1877,7 @@ pub(crate) fn registered_method_receiver_executes(domain: crate::modules::Method
         domain,
         Domain::Str | Domain::Bytes | Domain::Int | Domain::Float | Domain::Path | Domain::RelPath | Domain::Digest | Domain::FsTree
             | Domain::Regex | Domain::Status | Domain::List | Domain::NonEmpty | Domain::Map | Domain::Set
-            | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::FsFile | Domain::SqliteDb
+            | Domain::Result | Domain::Record | Domain::Stream | Domain::FsRoot | Domain::FsFile | Domain::SharedMap | Domain::SqliteDb
             | Domain::TcpListener | Domain::TcpConnection | Domain::UdpSocket | Domain::HttpStream
             | Domain::Http2Connection | Domain::ProcessHandle
     )

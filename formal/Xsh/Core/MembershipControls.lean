@@ -104,6 +104,7 @@ private def cases : List (TestType × TestValue × Bool) := [
   (.primitive .filesystemRoot, .filesystemRoot ⟨0⟩, true),
   (.primitive .filesystemLock, .filesystemLock ⟨0⟩, true),
   (.primitive .filesystemFile, .filesystemFile ⟨0⟩, true),
+  (.primitive .filesystemSharedMap, .filesystemSharedMap ⟨0⟩, true),
   (.primitive .sshSession, .sshSession ⟨0⟩, true),
   (.primitive .unit, .scalar .unit, true),
   (.list integer, .list [one, text], false),
