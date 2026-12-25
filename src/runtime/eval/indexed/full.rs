@@ -9724,26 +9724,29 @@ impl<'a> FullDecoder<'a> {
         if matches!(tag, FullTag::ExprRequire | FullTag::ExprCodecSchema) { self.expression_view(index)?; }
         if let Some(proof) = &self.instruction_proof {
             let binding_dependent_value = if tag == FullTag::ExprCheckedValue {
-                let schema::ExprView::CheckedValue { check, .. } = self.expression_view(index)? else { unreachable!() };
+                let view = self.expression_view_ref(index)?;
+                let schema::ExprView::CheckedValue { check, .. } = &*view else { unreachable!() };
                 match check {
                     ValueCheckView::MembershipKey(_) | ValueCheckView::MapKey(_) | ValueCheckView::FatalUIntKey | ValueCheckView::Materialization(_) | ValueCheckView::RecordConstructor(_) => true,
                     ValueCheckView::Ground(_) => self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok(),
                 }
             } else { false };
             let binding_dependent_index = if tag == FullTag::ExprIndex {
-                let schema::ExprView::Index { index: operand, .. } = self.expression_view(index)? else { unreachable!() };
+                let view = self.expression_view_ref(index)?;
+                let schema::ExprView::Index { index: operand, .. } = &*view else { unreachable!() };
                 matches!(operand, crate::runtime::eval::IndexOperand::NegativeLiteral(_)) || self.store.sealed_operation_site(self.owner, index as u32)?.is_some()
             } else { false };
             let scheduled_factory = match tag {
                 FullTag::ExprMethod => {
-                    let schema::ExprView::Method { name, .. } = self.expression_view(index)? else { unreachable!() };
+                    let view = self.expression_view_ref(index)?;
+                    let schema::ExprView::Method { name, .. } = &*view else { unreachable!() };
                     !xsh_registry::signature::api_spec().named_method_can_evaluate_in_place(name)
                         || self.needs_factory_frame(index)?
                 }
                 _ => false,
             };
             let scheduled_binary = tag == FullTag::ExprBinary && matches!(
-                self.expression_view(index)?,
+                *self.expression_view_ref(index)?,
                 schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback, .. }
             );
             let class = if tag == FullTag::ExprParam
@@ -9783,7 +9786,7 @@ impl<'a> FullDecoder<'a> {
                 }
             } else {
                 let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
-                let lazy = immediate && scheduled_binary && matches!(self.expression_view(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
+                let lazy = immediate && scheduled_binary && matches!(*self.expression_view_ref(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
                 proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
             }
         }
@@ -9794,11 +9797,12 @@ impl<'a> FullDecoder<'a> {
     /// moves no resource out of the block, so evaluating the value is
     /// evaluating the block.
     fn gives_single_value(&self, index: usize) -> Result<bool, IrVerifyError> {
-        let schema::ExprView::ValueBlock { mut body, .. } = self.expression_view(index)? else {
+        let view = self.expression_view_ref(index)?;
+        let schema::ExprView::ValueBlock { body, .. } = &*view else {
             unreachable!("value block tag and generated view disagree")
         };
         if body.len() != 1 { return Ok(false); }
-        let Some(statement) = body.next().transpose()? else { return Ok(false) };
+        let Some(statement) = body.clone().next().transpose()? else { return Ok(false) };
         let statement = statement.raw() as usize;
         Ok(self.store.tags.get(statement) == Some(&FullTag::StmtValue) && self.store.resource_transfers.get(statement) == Some(&false))
     }
@@ -9831,8 +9835,9 @@ impl<'a> FullDecoder<'a> {
         let row = match tag {
             FullTag::StmtLet | FullTag::StmtLetInt | FullTag::StmtLetBool | FullTag::StmtAssignInt | FullTag::StmtAssignBool
             | FullTag::StmtAssign | FullTag::StmtIf | FullTag::StmtIfBool | FullTag::StmtStrMatch | FullTag::StmtTagMatch | FullTag::StmtReturn => {
-                match self.statement_view(index)? {
-                schema::StmtView::Let { slot: target, value, .. } => {
+                let view = self.statement_view_ref(index)?;
+                match &*view {
+                &schema::StmtView::Let { slot: target, value, .. } => {
                     if !self.slot_holds_plain_data(target)? {
                         return Ok(None);
                     }
@@ -9845,37 +9850,37 @@ impl<'a> FullDecoder<'a> {
                         ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                     }
                 }
-                schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw()) => {
+                &schema::StmtView::LetInt { slot: target, value } if self.calls_in_statement(value.raw()) => {
                     call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?
                 }
-                schema::StmtView::LetInt { slot: target, value } => {
+                &schema::StmtView::LetInt { slot: target, value } => {
                     if may_call(value.raw()) {
                         fallback = Some(call(CallStore::Let, target, AssignOp::Set, value.raw(), None)?);
                     }
                     ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? }
                 }
-                schema::StmtView::AssignInt { slot: target, op, value, span }
+                &schema::StmtView::AssignInt { slot: target, op, value, span }
                     if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::AssignInt, target, op, value.raw(), Some(span))?
                 }
-                schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
-                schema::StmtView::AssignInt { slot: target, op, value, span } => {
+                &schema::StmtView::LetBool { slot: target, value } => ImmediateRow::Let { slot: slot(target)?, value: self.immediate_operand(value.raw())? },
+                &schema::StmtView::AssignInt { slot: target, op, value, span } => {
                     if may_call(value.raw()) {
                         fallback = Some(call(CallStore::AssignInt, target, op, value.raw(), Some(span))?);
                     }
                     ImmediateRow::Assign { slot: slot(target)?, op, value: self.immediate_operand(value.raw())?, singleton: false, span: Some(span) }
                 }
-                schema::StmtView::AssignBool { slot: target, value } => ImmediateRow::Assign {
+                &schema::StmtView::AssignBool { slot: target, value } => ImmediateRow::Assign {
                     slot: slot(target)?, op: AssignOp::Set, value: self.immediate_operand(value.raw())?, singleton: false, span: None,
                 },
                 schema::StmtView::Assign { check: Some(_), .. } => return Ok(None),
-                schema::StmtView::Assign { slot: target, op, value, check: None, span }
+                &schema::StmtView::Assign { slot: target, op, value, check: None, span }
                     if self.calls_in_statement(value.raw()) =>
                 {
                     call(CallStore::Assign, target, op, value.raw(), Some(span))?
                 }
-                schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
+                &schema::StmtView::Assign { slot: target, op, value, check: None, span } => {
                     let value = value.raw();
                     if may_call(value) {
                         fallback = Some(call(CallStore::Assign, target, op, value, Some(span))?);
@@ -9892,9 +9897,10 @@ impl<'a> FullDecoder<'a> {
                             }
                         }
                         (AssignOp::Set, Some(FullTag::ExprBinary)) => {
-                            let schema::ExprView::Binary { op: sum, left, right, span: sum_span } = self.expression_view(value as usize)? else { unreachable!() };
+                            let view = self.expression_view_ref(value as usize)?;
+                            let &schema::ExprView::Binary { op: sum, left, right, span: sum_span } = &*view else { unreachable!() };
                             let reads_target = self.store.tags.get(left.raw() as usize) == Some(&FullTag::ExprParam)
-                                && matches!(self.expression_view(left.raw() as usize)?, schema::ExprView::Param(read) if read == target);
+                                && matches!(*self.expression_view_ref(left.raw() as usize)?, schema::ExprView::Param(read) if read == target);
                             if sum == BinaryOp::Add && reads_target {
                                 ImmediateRow::AssignSum {
                                     slot: slot(target)?, value: self.immediate_operand(value)?, right: self.immediate_operand(right.raw())?, sum_span, span,
@@ -9906,33 +9912,33 @@ impl<'a> FullDecoder<'a> {
                         _ => ImmediateRow::Assign { slot: slot(target)?, op, value: self.immediate_operand(value)?, singleton: false, span: Some(span) },
                     }
                 }
-                schema::StmtView::If { branches: mut arms, else_body } => {
-                    for arm in &mut arms {
+                schema::StmtView::If { branches: arms, else_body } => {
+                    for arm in arms.clone() {
                         let (condition, body) = arm?;
                         branches.push(ImmediateBranch { condition: self.immediate_operand(condition.raw())?, body: body.block_identity().index() as u32 });
                     }
-                    let else_body = else_body.map_or(IR_NONE, |body| body.block_identity().index() as u32);
+                    let else_body = else_body.as_ref().map_or(IR_NONE, |body| body.block_identity().index() as u32);
                     ImmediateRow::If { branches: 0, count: 0, else_body }
                 }
-                schema::StmtView::IfBool { branches: mut arms, else_body } => {
-                    for arm in &mut arms {
+                schema::StmtView::IfBool { branches: arms, else_body } => {
+                    for arm in arms.clone() {
                         let (condition, body) = arm?;
                         branches.push(ImmediateBranch { condition: self.immediate_operand(condition.raw())?, body: body.block_identity().index() as u32 });
                     }
-                    let else_body = else_body.map_or(IR_NONE, |body| body.block_identity().index() as u32);
+                    let else_body = else_body.as_ref().map_or(IR_NONE, |body| body.block_identity().index() as u32);
                     ImmediateRow::If { branches: 0, count: 0, else_body }
                 }
-                schema::StmtView::StrMatch { value, arms: mut candidates, fallback, span }
-                | schema::StmtView::TagMatch { value, arms: mut candidates, fallback, span } => {
-                    for candidate in &mut candidates {
+                schema::StmtView::StrMatch { value, arms: candidates, fallback, span }
+                | schema::StmtView::TagMatch { value, arms: candidates, fallback, span } => {
+                    for candidate in candidates.clone() {
                         let (key, body) = candidate?;
                         let key = self.store.string_pool_range(key)
                             .ok_or_else(|| IrVerifyError::new("immediate match arm key is outside the string pool"))?;
                         arms.push(ImmediateArm { key, body: body.block_identity().index() as u32 });
                     }
-                    let fallback = fallback.map_or(IR_NONE, |body| body.block_identity().index() as u32);
+                    let fallback = fallback.as_ref().map_or(IR_NONE, |body| body.block_identity().index() as u32);
                     ImmediateRow::Select {
-                        tag: tag == FullTag::StmtTagMatch, value: self.immediate_operand(value.raw())?, arms: 0, count: 0, fallback, span,
+                        tag: tag == FullTag::StmtTagMatch, value: self.immediate_operand(value.raw())?, arms: 0, count: 0, fallback, span: *span,
                     }
                 }
                 schema::StmtView::Return { value } => {
@@ -10029,7 +10035,7 @@ impl<'a> FullDecoder<'a> {
             .ok_or_else(|| IrVerifyError::new("immediate statement operand is out of bounds"))?;
         if tag == FullTag::ExprBinary
             && height > 0
-            && let schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = self.expression_view(instruction as usize)?
+            && let &schema::ExprView::Binary { op: op @ (BinaryOp::And | BinaryOp::Or), left, right, span } = &*self.expression_view_ref(instruction as usize)?
             && let Some(proof) = &self.instruction_proof
         {
             if !proof.borrow_mut().visit_operand() {
@@ -10130,8 +10136,8 @@ impl<'a> FullDecoder<'a> {
                     _ => return None,
                 }
             }
-            FullTag::ExprBinary if kind == NodeKind::Value => match self.expression_view(index).ok()? {
-                schema::ExprView::Binary { op, left, right, span } if !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback) => {
+            FullTag::ExprBinary if kind == NodeKind::Value => match &*self.expression_view_ref(index).ok()? {
+                &schema::ExprView::Binary { op, left, right, span } if !matches!(op, BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback) => {
                     ImmediateNode::Binary {
                         op,
                         left: self.decoded_operand(left.raw(), NodeKind::Value, None, height)?,
@@ -10141,14 +10147,14 @@ impl<'a> FullDecoder<'a> {
                 }
                 _ => return None,
             },
-            FullTag::ExprParam if kind == NodeKind::Value => match self.expression_view(index).ok()? {
-                schema::ExprView::Param(slot) if self.slot_holds_plain_data(slot).ok()? => ImmediateNode::Param(u32::try_from(slot).ok()?),
+            FullTag::ExprParam if kind == NodeKind::Value => match &*self.expression_view_ref(index).ok()? {
+                &schema::ExprView::Param(slot) if self.slot_holds_plain_data(slot).ok()? => ImmediateNode::Param(u32::try_from(slot).ok()?),
                 _ => return None,
             },
-            FullTag::ExprInt | FullTag::ExprUInt | FullTag::ExprBool | FullTag::ExprStr if kind == NodeKind::Value => match self.expression_view(index).ok()? {
-                schema::ExprView::Int(value) | schema::ExprView::UInt(value) => ImmediateNode::Int(value),
-                schema::ExprView::Bool(value) => ImmediateNode::Bool(value),
-                schema::ExprView::Str(value) => ImmediateNode::Str(Arc::from(value)),
+            FullTag::ExprInt | FullTag::ExprUInt | FullTag::ExprBool | FullTag::ExprStr if kind == NodeKind::Value => match &*self.expression_view_ref(index).ok()? {
+                &schema::ExprView::Int(value) | &schema::ExprView::UInt(value) => ImmediateNode::Int(value),
+                &schema::ExprView::Bool(value) => ImmediateNode::Bool(value),
+                &schema::ExprView::Str(value) => ImmediateNode::Str(Arc::from(value)),
                 _ => return None,
             },
             _ => return None,
