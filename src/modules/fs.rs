@@ -3421,7 +3421,7 @@ fn copy_tree_inner(
                 return Err(RuntimeError::host("fs-copy-tree", &error).with_span(span));
             }
         }
-        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode() | 0o700))
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
         let mut children = std::fs::read_dir(source)
             .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?
@@ -3442,6 +3442,8 @@ fn copy_tree_inner(
                 stats,
             )?;
         }
+        std::fs::set_permissions(dest, std::fs::Permissions::from_mode(metadata.mode()))
+            .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     } else if metadata.file_type().is_file() {
         copy_regular_file(source, dest, &metadata, overwrite, span)?;
         stats.files += 1;

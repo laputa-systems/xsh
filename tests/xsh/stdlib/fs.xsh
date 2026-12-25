@@ -991,6 +991,23 @@ test test_remove_manifest_does_not_follow_linked_directories { |ctx|
   assert fp"{outside}/victim".read_text()? == "kept"
 }
 
+test test_copy_tree_copies_read_only_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "copy-tree-read-only")?
+  let locked = fp"{base}/source/parent/locked"
+  locked.mkdir()
+  fp"{locked}/file".write("data")
+  locked.chmod(0o555)
+  defer locked.chmod(0o755)
+  let copied = fp"{base}/copy/parent/locked"
+  let counts = fs.copy_tree(fp"{base}/source", fp"{base}/copy")?
+  assert counts.files == 1 and counts.dirs == 3
+  assert fp"{copied}/file".read_text()? == "data"
+  assert copied.metadata()?.mode % 512 == 0o555
+  let _ = fs.copy_tree(fp"{base}/source", fp"{base}/copy", overwrite: true)?
+  assert copied.metadata()?.mode % 512 == 0o555
+  copied.chmod(0o755)
+}
+
 test test_rooted_operations_do_not_wait_on_a_fifo { |ctx|
   let base = test.temp_dir(ctx, name: "rooted-fifo")?
   fs.mkfifo(fp"{base}/pipe", 0o600)
