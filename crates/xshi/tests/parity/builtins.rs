@@ -354,8 +354,9 @@ parity!(
     Fixture::new().executable("bin/nil", "#!/bin/sh\ncat >/dev/null\n"),
     |sh: &mut Live| {
         sh.line_until("sh -c 'kill -STOP $$' | ./bin/nil", "stopped:");
+        sh.wait_prompt();
         sh.frame("stopped");
-        sh.line_until("fg", "resuming:");
+        sh.line("fg");
         sh.frame("resumed");
         sh.keys_to_prompt(key::CTRL_C);
         sh.frame("after_interrupt");
