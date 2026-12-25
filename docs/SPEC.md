@@ -3737,8 +3737,9 @@ the destination's directory, where `NAME` is the destination's final component
 and `RANDOM` is drawn anew each time the statement runs, the way `write_atomic`
 names its own temporary file. `NAME` is shortened when the full name would not
 fit: the name is at most 255 bytes, so a `NAME` longer than 243 bytes is cut
-from its end, by bytes. Nothing is at the path when the body starts, and
-nothing is created there for it, so the body may produce a file or a directory.
+to its first 243, and a UTF-8 character that this would split is left out as a
+whole. Nothing is at the path when the body starts, and nothing is created
+there for it, so the body may produce a file or a directory.
 The local that holds the destination has no spelling in source, and `xsht
 desugar` prints it under a fresh name. "Atomically" means visibility by rename
 within one directory: another process sees the old destination or the complete
