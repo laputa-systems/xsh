@@ -286,6 +286,12 @@ export const lane_exclusions: List[Exclusion] = [
   Exclusion(missing: other_platform, tests: [
     "core/tests/test-mdev.xsh::test_mdev_reports_linux_platform_requirement",
     "tests/xsh/stdlib/fs_durability.xsh::test_fs_durability_reaches_the_requested_macos_fcntl",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_auto_clone_respects_sparse_and_existing_destination",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_copies_only_the_creation_mode",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_declines_flagged_source",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_declines_immutable_source",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_clone_reports_the_kernel_errno_across_volumes_and_off_apfs",
+    "tests/xsh/stdlib/fs_prims.xsh::test_copy_file_reflink_clones_on_apfs_and_keeps_destination_semantics",
     "tests/xsh/stdlib/linux_storage.xsh::test_storage_primitives_report_unsupported_off_linux",
     "tests/xsh/tooling-trace.xsh::test_trace_rejects_syscalls_outside_linux",
   ]),

@@ -105,5 +105,5 @@ export proc publish(root: Path, tag: Str) [fs, process, error, io] -> Result[Uni
   let tags = run.text gh api f"repos/{repository}/git/matching-refs/tags/{portable_tag}" --jq length
   refuse(f"the tag {portable_tag} exists") when tags.trim() != "0"
   run gh release create $portable_tag $binary $checksum --repo $repository --target $sha --prerelease \
-    --title $portable_tag --notes f"The xsh of {tag} for x86-64 processors without x86-64-v3, such as a Core 2. TLS, SSH and HMAC still need a processor with AES, PCLMULQDQ, ADX and AVX2."
+    --title $portable_tag --notes f"The xsh of {tag} for x86-64 processors without x86-64-v3, such as a Core 2. HTTP requests (plain http included), SSH, HMAC and Ed25519 still need a processor with AES, PCLMULQDQ, ADX and AVX2."
 }

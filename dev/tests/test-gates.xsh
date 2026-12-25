@@ -1050,6 +1050,47 @@ test test_harness_selection_matches_any_exact_filter_unless_skipped {
   assert ! gates.harness_selects("beta::two_extra", argv)
 }
 
+proc ignored_library_tests(repository: Path) [fs, error] -> Result[List[Str], Error] {
+  let source_root = fp"{repository}/src"
+  let ids: List[Str] = collect {
+    for entry in fs.walk(source_root)? {
+      continue when entry.kind != "file" or ! entry.name.ends_with(".rs")
+      let text = entry.path.read_text()?
+      continue when "#[ignore" not in text
+      let owner = entry.path.relative_to(source_root).display().replace("/mod.rs", with: "").replace(".rs", with: "").replace("/", with: "::")
+      var ignored = false
+      for line in text.split("\n") {
+        if line.trim().starts_with("#[ignore") {
+          ignored = true
+        } else if ignored and line.trim().starts_with("fn ") {
+          let name = line.trim().split("(")[0].byte_slice(3)
+          yield if line.starts_with("fn ") { f"{owner}::{name}" } else { f"{owner}::tests::{name}" }
+          ignored = false
+        }
+      }
+    }
+  }
+  ids
+}
+
+test test_rust_cases_select_no_ignored_test {
+  let ctx = fixtures.linux_context(p"/repo")?
+  let plan = gates.lane_plan(ctx, tests.Verification, gates.select([@harness_owner_paths, "formal/Xsh/Runtime/Codes.lean"])?)?
+  let library = ignored_library_tests(fs.cwd()?)?
+  assert "trace::lean::tests::write_lean_runtime_codes" in library
+  let selected: List[Str] = collect {
+    for spec in plan {
+      continue when spec.executable != "cargo" or spec.argv[1] != "test" or "xsh" not in spec.argv
+      let harness = [spec.stage, @gates.harness_arguments(spec.argv)]
+      for id in library {
+        yield f"{spec.stage} {id}" when "--lib" in spec.argv and gates.harness_selects(id, harness)
+      }
+      yield f"{spec.stage} writes the grammar corpus" when "integration" in spec.argv and gates.harness_selects("grammar::write_lean_grammar_corpus", harness)
+    }
+  }
+  assert selected.is_empty(), selected.join("\n")
+}
+
 test test_compile_residual_cases_skip_only_prefixes_another_case_runs {
   let ctx = fixtures.linux_context(p"/repo")?
   let plan = gates.lane_plan(ctx, tests.Verification, gates.select(harness_owner_paths)?)?
@@ -1831,6 +1872,31 @@ test test_other_platform_tests_do_not_leave_linux_scope_unresolved {
   assert [entry.id for entry in by_case.cases] == [f"native-{file}"]
 }
 
+test test_macos_only_native_tests_are_outside_the_linux_lane {
+  let repository = fs.cwd()?
+  var other_platform = []
+  for exclusion in gate_lane.lane_exclusions {
+    other_platform += exclusion.tests when exclusion.missing == gate_lane.other_platform
+  }
+  let macos_only: List[Str] = collect {
+    for folder in ["core/tests", "tests/xsh"] {
+      for entry in fs.walk(fp"{repository}/{folder}")? {
+        continue when entry.kind != "file" or ! entry.name.ends_with(".xsh")
+        let lines = entry.path.read_text()?.split("\n")
+        var name = ""
+        for index in range(lines.len() - 1) {
+          name = lines[index].fields()[1] when lines[index].starts_with("test ")
+          let leaves_linux = lines[index].starts_with("  guard system.uname()?.sysname == \"Darwin\" else {") or lines[index].starts_with("  if system.uname()?.sysname != \"Darwin\"")
+          yield f"{entry.path.relative_to(repository)}::{name}" when leaves_linux and lines[index + 1].starts_with("    test.skip(")
+        }
+      }
+    }
+  }
+  assert macos_only.len() >= 7
+  let selected = [id for id in macos_only if id not in other_platform]
+  assert selected.is_empty(), selected.join("\n")
+}
+
 test test_evidence_is_current_only_for_the_target_and_profile_it_ran_on { |ctx|
   let root = test.temp_dir(ctx, name: "evidence-profile")?
   let on_linux = fixtures.linux_context(root)?
@@ -2310,8 +2376,10 @@ test test_cargo_harness_reports_required_results { |ctx|
   let mode_file = fp"{root}/tools/mode"
   let harness = fp"{root}/target/prepared-test"
   harness.write(f"""#!{ctx.xsh_bin}
-let mode = p"{mode_file}".read_text()?.trim()
-let name = if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
+let inherited = "runtime_env_route_witness_tests" in args
+let requested = p"{mode_file}".read_text()?.trim()
+let mode = if requested not in ["skip-then-pass", "skip-then-fail"] {{ requested }} else if ! inherited {{ "skip" }} else if requested == "skip-then-pass" {{ "pass" }} else {{ "fail" }}
+let name = if inherited {{ "runtime_env_route_witness_tests::selected" }} else if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
 if "--list" in args {{
   print json.encode({{type: "suite", event: "discovery"}})?
   print json.encode({{type: "test", event: "discovered", name: name, ignore: false}})?
@@ -2350,6 +2418,17 @@ main()?
     test.expect(ctx, request, status: case.status, args: [], env: {{
       PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
     }})?
+  }
+  let both = request.replace("\"test-route-witness-unit\"", with: "\"test-route-witness-unit\", \"--case\", \"test-route-witness-inherited-env\"")
+  for case in [{mode: "skip-then-pass", status: 2}, {mode: "skip-then-fail", status: 1}] {
+    mode_file.write(case.mode)
+    let result = test.expect(ctx, both, status: case.status, args: [], env: {
+      PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
+    })?
+    assert "incomplete: test-route-witness-unit raw_status=2" in result.stdout, result.stdout
+    let evidence = fp"{root}/.work/gate/cases"
+    assert ! fp"{evidence}/test-route-witness-unit.json".exists()?
+    assert fp"{evidence}/test-route-witness-inherited-env.json".exists()? == (case.mode == "skip-then-pass")
   }
   mode_file.write("excluded")
   test.expect(ctx, f"""
