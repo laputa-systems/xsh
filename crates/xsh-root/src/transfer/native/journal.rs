@@ -548,6 +548,20 @@ pub(super) fn validate_directory(fd: BorrowedFd<'_>) -> io::Result<()> {
     Ok(())
 }
 
+/// Removes a session directory that has no header and no journal entry: a
+/// crash left it while the session was created or finished.
+fn discard_unstarted_session(
+    root: BorrowedFd<'_>,
+    directory: BorrowedFd<'_>,
+    name: &OsStr,
+) -> io::Result<bool> {
+    if read_names(directory)?.iter().any(|entry| entry != "pending-header") {
+        return Ok(false);
+    }
+    abandon_fresh_session(root, name)?;
+    Ok(true)
+}
+
 fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
     let (root_identity, mount) = directory_state(root)?;
     let mut recovered = false;
@@ -580,6 +594,11 @@ fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
         let directory = retry(|| fs::openat(root, &name, DIRECTORY_FLAGS, Mode::empty()))
             .map_err(|error| retained(&name, None, error))?;
         validate_directory(directory.as_fd()).map_err(|error| retained(&name, None, error))?;
+        if discard_unstarted_session(root, directory.as_fd(), &name)
+            .map_err(|error| retained(&name, None, error))?
+        {
+            continue;
+        }
         let header = read(directory.as_fd(), OsStr::new("header")).map_err(|error| {
             retained(
                 &name,
@@ -1598,5 +1617,62 @@ impl Session {
         sync(self.directory.as_fd())?;
         fs::unlinkat(&self.root, &self.name, AtFlags::REMOVEDIR)?;
         sync(self.root.as_fd())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn directory(path: &std::path::Path) -> OwnedFd {
+        fs::open(path, DIRECTORY_FLAGS, Mode::empty()).unwrap()
+    }
+
+    fn interrupted_creation(root: BorrowedFd<'_>) -> (OwnedFd, OsString) {
+        let name = create_session_directory(root, random_bytes).unwrap();
+        (fs::openat(root, &name, DIRECTORY_FLAGS, Mode::empty()).unwrap(), name)
+    }
+
+    fn interrupted_finish(root: BorrowedFd<'_>) -> (OwnedFd, OsString) {
+        let session = Session::start(root).unwrap();
+        fs::unlinkat(&session.directory, c"header", AtFlags::empty()).unwrap();
+        (session.directory, session.name)
+    }
+
+    #[test]
+    fn a_session_interrupted_around_its_header_does_not_block_the_next() {
+        let pending = OsStr::new("pending-header");
+        for (interrupted, header) in [
+            (interrupted_creation as fn(BorrowedFd<'_>) -> (OwnedFd, OsString), None),
+            (interrupted_creation, Some(&b""[..])),
+            (interrupted_creation, Some(&MAGIC[..4])),
+            (interrupted_finish, None),
+        ] {
+            let base = tempfile::tempdir().unwrap();
+            let root = directory(base.path());
+            let (session, name) = interrupted(root.as_fd());
+            if let Some(header) = header {
+                write_pending(session.as_fd(), pending, header).unwrap();
+            }
+            let next = Session::start(root.as_fd()).unwrap();
+            assert!(!base.path().join(name).exists());
+            next.finish().unwrap();
+            assert!(read_names(root.as_fd()).unwrap().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_session_without_a_header_that_holds_an_entry_is_refused() {
+        let base = tempfile::tempdir().unwrap();
+        let root = directory(base.path());
+        let (session, name) = interrupted_creation(root.as_fd());
+        write_pending(session.as_fd(), OsStr::new("pending-header"), b"").unwrap();
+        write_pending(session.as_fd(), OsStr::new("0.entry"), b"kept").unwrap();
+        let error = Session::start(root.as_fd()).unwrap_err().to_string();
+        assert!(error.contains("ambiguous quarantine directory"), "{error}");
+        let mut names = read_names(session.as_fd()).unwrap();
+        names.sort();
+        assert_eq!(names, ["0.entry", "pending-header"]);
+        assert_eq!(std::fs::read(base.path().join(name).join("0.entry")).unwrap(), b"kept");
     }
 }
