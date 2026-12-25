@@ -8,7 +8,7 @@ use super::{
     ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
-    fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
     fs_root_type, group_record_type, hash_check_line_type, linux_blkid_type,
     linux_block_device_type, linux_disk_usage_type, linux_file_attrs_type, linux_fsck_type,
     linux_loop_device_type, linux_meminfo_type, linux_modinfo_type,
@@ -2307,6 +2307,48 @@ fn fs_module() -> ModuleSig {
             ),
         ),
         (
+            "open_file",
+            sig(
+                vec![
+                    param("path", Type::Path),
+                    default_param("writable", Type::Bool),
+                    default_param("create", Type::Bool),
+                    default_param("exclusive", Type::Bool),
+                ],
+                result(fs_file_type()),
+                false,
+                RuntimeOp::FsOpenFile,
+            ),
+        ),
+        (
+            "set_range",
+            sig(
+                vec![
+                    param("file", fs_file_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Unit),
+                false,
+                RuntimeOp::FsSetRange,
+            ),
+        ),
+        (
+            "range_blocked",
+            sig(
+                vec![
+                    param("file", fs_file_type()),
+                    param("offset", Type::UInt),
+                    param("length", Type::UInt),
+                    param("mode", Type::Enum(crate::enums::FS_RANGE_MODE)),
+                ],
+                result(Type::Bool),
+                false,
+                RuntimeOp::FsRangeBlocked,
+            ),
+        ),
+        (
             "rewrite_locked",
             sig(
                 vec![param("lock", fs_lock_type()), param("data", Type::Bytes)],
@@ -3443,6 +3485,8 @@ fn unix_module() -> ModuleSig {
         ("take_signals", sig(Vec::new(), result(Type::List(Box::new(Type::Str))), false, RuntimeOp::UnixTakeSignals)),
         ("cpu_features", sig(Vec::new(), Type::List(Box::new(Type::Str)), false, RuntimeOp::UnixCpuFeatures)),
         ("connect_stream", sig(vec![param("path", Type::Path), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixConnectStream)),
+        ("listen_stream", sig(vec![param("path", Type::Path)], result(Type::Int), false, RuntimeOp::UnixListenStream)),
+        ("accept_stream", sig(vec![param("fd", Type::Int), param("timeout", Type::Duration)], result(Type::Int), false, RuntimeOp::UnixAcceptStream)),
         ("read_fd", sig(vec![param("fd", Type::Int), param("max_bytes", Type::Int)], result(Type::Bytes), false, RuntimeOp::UnixReadFd)),
         ("write_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Int), false, RuntimeOp::UnixWriteFd)),
         ("write_all_fd", sig(vec![param("fd", Type::Int), param("data", Type::Bytes)], result(Type::Unit), false, RuntimeOp::UnixWriteAllFd)),

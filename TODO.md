@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 652
+Next: 660
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -97,24 +97,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-636 · P3 · A `try` with a narrow error type captures any error from `collect` and `flat-map`
-
-- **Area:** Checker, verifier
-- **Where:** the callers of `check_pull_propagation` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** With `stream bad()` failing with `Other.Unread`, `proc f() -> Result[List[Int], Narrow] { try { bad().collect() } }` is accepted and returns the `Other` error as a `Narrow`. So does `try { [1] |> flat-map { |x| bad() } }`. A `for` loop, a comprehension, a pipeline source and a `zip` side are refused with `check.type-mismatch`. `check_pull_propagation` returns early in a `try`, because the checker decides from the stages whether the pull can leave the block, and these two pulls are never charged.
-- **Recommendation:** Charge both as pipeline sources are (`check_pipeline_source_propagation`), and count them in the verifier in the same change, because it compares the two lists of errors exactly.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-640 · P3 · An atomic write to a long name can fail on macOS because the staged name ends inside a character
-
-- **Area:** Filesystem, macOS
-- **Where:** `atomic_temp_prefix` in `crates/xsh-root/src/staging.rs` and its copy in `src/modules/fs.rs`; `docs/templates/SPEC.md` ("cut from its end, by bytes")
-- **Problem:** The staged name `.NAME.RANDOM.tmp` keeps the first 243 bytes of `NAME`. APFS refuses a name that is not UTF-8 with EILSEQ (errno 92), so a cut inside a character makes the staged file impossible to create. APFS allows 255 characters rather than 255 bytes: a file named with 200 `é` (400 bytes) can be created there (measured on macOS arm64, 2026-12-24), but its staged name would end in half an `é`, so an atomic write or a download to that name fails. Linux filesystems take any bytes.
-- **Recommendation:** When the cut falls inside a valid UTF-8 character, drop the whole character, on every host, and keep cutting other bytes as now. The SPEC states the cut by bytes, so change its sentence too. Keep one builder: `src/modules/fs.rs` can use the one in `xsh-root`.
-- **Fix with:** single-source-of-truth
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
@@ -127,26 +109,71 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 ### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
 
 - **Area:** Lowering
-- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`
+- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`; the receiver binding in `src/runtime/eval/lower/calls.rs`
 - **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
-- **Recommendation:** Find what the lowering of a call on `EXPR?` asks of its receiver that a bound receiver satisfies, and give both one path.
+- **Recommendation:** Do not wrap the call in a value block, as befe87fdc did: leaving the block released the stream, database or root handle that an export returned, also for exports that are not generic. Bind the receiver only for a generic export whose result can hold no resource, and test exports that return a stream, a list of streams, a `SqliteDb` and an `FsRoot`.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-650 · P3 · A null list comprehension passed straight to a native call is refused at load
+### XSH-653 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
 
-- **Area:** Runtime, IR verifier
-- **Where:** the ground native argument proof in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `db.query("SELECT ?", [null for _ in range(1)])` passes the checker and is refused at load with `ground native operation arguments have no matching contract`. With the list first bound to a `let` of the declared parameter type it works, and `check` in `stdlib/sqlite.xsh` does that. XSH-635 was the same defect for `extend` and stream arguments.
-- **Recommendation:** Prove a comprehension's items against the parameter's item type, as the verifier does for a list literal and for a declared return. Then pass the list directly in `stdlib/sqlite.xsh`.
+- **Area:** Build tooling
+- **Where:** `test-registry-runtime-codes`, `test-formal-runtime-codes`, `test-trace-unit`, `test-runtime-unit` and `test-formal-grammar-export` in `dev/gates.xsh`; the `skipped` rule in `dev/performance/cli/results.xsh`
+- **Problem:** `cargo dev gate PATH...` for a change in `crates/xsh-registry` or `src` selected 82 cases on Linux and ended with exit 2 at `test-registry-runtime-codes`: `trace::lean::tests::write_lean_runtime_codes` matches the filter, is ignored because it writes the generated module, and an ignored test makes the case incomplete. No later case ran. `test-trace-unit` and `test-runtime-unit` each hold one ignored test and `test-formal-grammar-export` has four, and `native-tests/xsh/stdlib` is incomplete on Linux for six macOS-only skips.
+- **Recommendation:** Pass `--skip` with the writer's name in these cases, as `test-modules-unit` does for its replay test, so the selection names only the tests it needs. Keep the incomplete status for a test that a case does require, and run the remaining cases after an incomplete one.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-654 · P3 · A type-tested union member cannot be used as its optional
+
+- **Area:** Verifier
+- **Where:** `declared_read_type` and the `Type::Any | Type::Union(_)` arm of `narrowed_read` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `pure f(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }` is refused at load with "ground producer value disagrees with its checked contract". The same function over `Any` loads, because a runtime-tested read also reaches the optional of the proven type. A union read must equal the required type.
+- **Recommendation:** When the members that survive the tests are one type, accept an optional whose payload equals it, one level deep, as the `Any` arm does. Prove with forged programs that another member, a wider integer, a nested optional and a read outside the branch stay refused.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-655 · P3 · A generic function cannot use a value after testing its type
+
+- **Area:** Verifier, generic bodies
+- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** `pure f(v: Any, w) -> Int { let _ = w; if v is Int { v } else { 0 } }` is refused at load. Without the inferred parameter `w` it loads. The body of a scheme is checked without the type-test evidence that a ground body has. `v.require(Int)` works in both.
+- **Recommendation:** Give the scheme body the evidence of `tested_read_type` for reads of a parameter with a closed type, with the same conditions on writes and scope. Do not accept the read because the checker typed it.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-656 · P4 · A generic `try` is refused when a callback in it is never called
+
+- **Area:** Checker, verifier, captures
+- **Where:** "capture contributions disagree with its actual body" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** In `proc f(x) { let r = try { let _ = x?; (range(0) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }` the checker counts the error of the `map` callback, but the verifier counts only what can run, and nothing is pulled from `range(0)`. A ground body may declare more errors than it has. A generic capture whose error is inferred must list exactly the same ones, so this program is refused at load.
+- **Recommendation:** Use one rule for a callback that cannot run on both sides. The checker cannot see every empty source, so let the verifier count the callback too rather than accept a longer list.
+- **Fix with:** single-source-of-truth
+- **Effort:** S
+
+### XSH-657 · P4 · A generic function cannot bind a stream from a native call
+
+- **Area:** Verifier, generic bodies
+- **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
+- **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-651 · P4 · The grammar refuses a trailing comma that the parser accepts in a `fail .Variant(...)` over several lines
+### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
 
-- **Area:** Grammar, formal
-- **Where:** the rules reached from `fail_statement` in `formal/Xsh/Syntax/Grammar/Productions.lean` and its copy `src/syntax/grammar/productions.rs`
-- **Problem:** The parser accepts `fail .Newer(`, a line of named arguments that ends with a comma, and `)` on a line of its own. `grammar_recognizes_every_parsed_repository_source` refused the first source that was written so, at the newline after the comma. `stdlib/sqlite.xsh` now puts these calls on one line.
-- **Recommendation:** Find which argument list rule the shorthand uses and let it end like the ordinary call's. Change the Lean rule first, then its Rust copy, with one sentence of this form in the grammar tests.
+- **Area:** Checker, verifier
+- **Where:** `src/sema/check/method.rs` (the native stream arguments); `captured_drain_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** Both sides look for exactly `Stream`. In `proc f() -> Result[Int, ArchiveError] { let c = true; try { let _ = archive.list(if c { badb() } else { b"" }, .Tar)?; 1 } }`, with `badb()` a byte stream that fails with another family after one item, `f` returns that error typed as `ArchiveError`.
+- **Recommendation:** Count a union that has a stream member as a stream in the one rule that checker and verifier share since XSH-636.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-658 · P3 · Two `xsh-fs` gate cases never complete because a child test prints into their results
+
+- **Area:** Build tooling
+- **Where:** `a_deep_and_wide_tree_needs_few_descriptors` in `crates/xsh-fs/tests/discover.rs`, `concurrent_walks_of_deep_trees_share_the_default_descriptor_limit` in `crates/xsh-fs/tests/remove.rs`; `test-fs-engine-discover` and `test-fs-engine-remove` in `dev/gates.xsh`
+- **Problem:** Both tests run their own binary again under a descriptor limit, and the child writes its plain test report to the inherited stdout. The gate reads that stream as JSON events and ends with "malformed event stream", exit 2, although every test passes. `cargo dev gate PATH...` for a change in `src` stops at `test-fs-engine-discover`, before the cases of XSH-653.
+- **Recommendation:** Capture the child's output in the test and print it only when the child fails.
 - **Fix with:** none
 - **Effort:** S

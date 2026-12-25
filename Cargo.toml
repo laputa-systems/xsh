@@ -106,7 +106,7 @@ deser-ini = { package = "laputa-deser-ini", version = "=0.10.3", registry = "myc
 deser-csv = { package = "laputa-deser-csv", version = "=0.10.3", registry = "mycrates" }
 deser-value = { package = "laputa-deser-value", version = "=0.10.3", registry = "mycrates" }
 regex-lite = "0.1.9"
-fz = { git = "https://github.com/laputa-systems/fz", rev = "da1b2ff6aebe2705318f77cb9c82d52460ae6989" }
+fz = { package = "laputa-fz", version = "=0.1.0", registry = "mycrates" }
 rusqlite = { version = "=0.43.0", default-features = false, features = ["bundled", "hooks"] }
 indexmap = "2.14.0"
 rustc-hash = "2.1.3"

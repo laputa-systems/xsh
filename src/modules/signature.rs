@@ -116,6 +116,7 @@ impl ApiSpec {
         for receiver in &methods {
             let receiver_name = match receiver.receiver {
                 MethodReceiver::FsRoot => "FsRoot",
+                MethodReceiver::FsFile => "FsFile",
                 MethodReceiver::SqliteDb => "SqliteDb",
                 MethodReceiver::TcpListener => "TcpListener",
                 MethodReceiver::TcpConnection => "TcpConnection",
@@ -520,6 +521,7 @@ pub(crate) fn method_receiver_for_type(ty: &Type) -> Option<MethodReceiver> {
         Type::ProcessHandle => MethodReceiver::ProcessHandle,
         Type::NetJob => MethodReceiver::NetJob,
         Type::FsRoot => MethodReceiver::FsRoot,
+        Type::FsFile => MethodReceiver::FsFile,
         Type::SqliteDb => MethodReceiver::SqliteDb,
         Type::TcpListener => MethodReceiver::TcpListener,
         Type::TcpConnection => MethodReceiver::TcpConnection,
@@ -582,6 +584,20 @@ pub struct ModuleFnSig {
 }
 
 impl ModuleFnSig {
+    /// Whether the failure of a stream that this call pulls from the parameter
+    /// at `position` can lie outside the error that the call declares.
+    pub(crate) fn pull_fails_beyond_result(&self, position: usize) -> bool {
+        fn admits_stream(ty: &Type) -> bool {
+            match ty.unvalidated() {
+                Type::Stream(_) => true,
+                Type::Union(members) => members.iter().any(admits_stream),
+                _ => false,
+            }
+        }
+        self.params.get(position).is_some_and(|parameter| admits_stream(&parameter.ty))
+            && !matches!(self.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error))
+    }
+
     /// The embedded implementation this entry routes to, if any.
     pub fn script_impl(&self) -> Option<ScriptImpl> {
         match self.binding {
@@ -672,7 +688,7 @@ fn native_operation_index(op: RuntimeOp) -> Option<&'static NativeOperationContr
             }
         }
         for (receiver, methods) in api_spec().method_entries() {
-            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
+            if !matches!(receiver, MethodReceiver::PathConstructor | MethodReceiver::Path | MethodReceiver::FsRoot | MethodReceiver::FsFile | MethodReceiver::SqliteDb | MethodReceiver::EnvPathList
                 | MethodReceiver::TcpListener | MethodReceiver::TcpConnection | MethodReceiver::UdpSocket | MethodReceiver::HttpStream| MethodReceiver::Http2Connection) { continue; }
             for method in methods {
                 for overload in &method.overloads {
@@ -1047,6 +1063,7 @@ pub(crate) fn convert_type(ty: &xsh_registry::types::Type) -> Type {
         xsh_registry::types::Type::NetJob => Type::NetJob,
         xsh_registry::types::Type::FsRoot => Type::FsRoot,
         xsh_registry::types::Type::FsLock => Type::FsLock,
+        xsh_registry::types::Type::FsFile => Type::FsFile,
         xsh_registry::types::Type::SshSession => Type::SshSession,
         xsh_registry::types::Type::SqliteDb => Type::SqliteDb,
         xsh_registry::types::Type::TcpListener => Type::TcpListener,
@@ -1353,6 +1370,7 @@ mod tests {
                                 super::MethodReceiver::ProcessHandle => super::Type::ProcessHandle,
                                 super::MethodReceiver::NetJob => super::Type::NetJob,
                                 super::MethodReceiver::FsRoot => super::Type::FsRoot,
+                                super::MethodReceiver::FsFile => super::Type::FsFile,
                                 super::MethodReceiver::SqliteDb => super::Type::SqliteDb,
                                 super::MethodReceiver::TcpListener => super::Type::TcpListener,
                                 super::MethodReceiver::TcpConnection => super::Type::TcpConnection,

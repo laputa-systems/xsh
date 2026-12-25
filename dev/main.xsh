@@ -13,6 +13,7 @@ use images
 use install as installations
 use internal as container_internal
 use lean
+use portable
 use prose
 use release as releases
 use stage as stages
@@ -42,6 +43,8 @@ enum ReleaseOperation {
     Validate,
     Archive,
     TestRunner,
+    Portable,
+    PublishPortable,
 }
 
 enum RunnerPlatform {
@@ -69,6 +72,8 @@ pure release_operation(value: Str) -> Result[ReleaseOperation] {
     "validate" => Validate
     "archive" => Archive
     "test-runner" => TestRunner
+    "portable" => Portable
+    "publish-portable" => PublishPortable
     else => Err(usage(f"unsupported release action {value}"))
   }
 }
@@ -146,6 +151,7 @@ commands:
   dist [--target TRIPLE] [--docker auto|always|never] [--ci]
   install
   release smoke|package|core|validate|archive|test-runner [linux|darwin] [--tag RELEASE-TAG] [--targets TRIPLE,...]
+  release portable|publish-portable --tag release-SHA  the xsh of a release for x86-64 processors older than v3
 
 internal container commands are intentionally omitted from public help.
 """
@@ -387,6 +393,8 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
         Core => return releases.package_core(ctx, options.tag)
         Validate => return releases.validate_artifacts(ctx, options.tag, triples)
         Archive => return releases.package_archives(ctx.artifact_dir, options.tag, triples)
+        Portable => return portable.build(ctx.root, options.tag)
+        PublishPortable => return portable.publish(ctx.root, options.tag)
         TestRunner => {
           match runner_platform(options.platform)? {
             LinuxRunner => return releases.test_runner_linux(ctx)

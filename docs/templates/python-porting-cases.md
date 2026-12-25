@@ -232,8 +232,9 @@ the pinned test image, the util-linux ones inside private namespaces.
 - **Keep what must stay narrow.** When one scenario needs a host call that XSH
   lacks, move the others to XSH and leave the Python with that scenario only,
   naming its ticket. `net.listen` and `net.udp_bind` are IP sockets: they
-  replace a Python TCP or UDP peer. For a Unix socket that carries descriptors,
-  use `linux.socket` and `linux.sendto` with `rights:`.
+  replace a Python TCP or UDP peer. `unix.listen_stream` replaces a Unix socket
+  server. For a Unix socket that carries descriptors, use `linux.socket` and
+  `linux.sendto` with `rights:`.
   `tls_accept` on an accepted `TcpConnection` replaces a Python TLS server.
   `tls_connect` starts TLS on a connection that a protocol opened in the clear.
   `http2_client` and `http2_server` then speak HTTP/2 on it, for streaming and gRPC.

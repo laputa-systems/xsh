@@ -338,8 +338,9 @@ impl Name {
     pub const NET_JOB: Self = Self(Symbol::from_raw(25));
     pub const FS_ROOT: Self = Self(Symbol::from_raw(26));
     pub const FS_LOCK: Self = Self(Symbol::from_raw(27));
-    pub const REL_PATH: Self = Self(Symbol::from_raw(29));
-    pub const RESULT: Self = Self(Symbol::from_raw(30));
+    pub const FS_FILE: Self = Self(Symbol::from_raw(28));
+    pub const REL_PATH: Self = Self(Symbol::from_raw(30));
+    pub const RESULT: Self = Self(Symbol::from_raw(31));
 
     pub(crate) fn lookup_owned(text: &str) -> Option<Self> {
         if let Some(symbol) = preloaded_symbol(text) {
@@ -1152,6 +1153,9 @@ mod tests {
         assert_eq!(Name::FS_LOCK, Name::intern("FsLock"));
         assert_eq!(Name::FS_LOCK.as_str(), "FsLock");
         assert!(Name::FS_LOCK.is_builtin());
+        assert_eq!(Name::FS_FILE, Name::intern("FsFile"));
+        assert_eq!(Name::FS_FILE.as_str(), "FsFile");
+        assert!(Name::FS_FILE.is_builtin());
         assert_eq!(Name::REL_PATH, Name::intern("RelPath"));
         assert_eq!(Name::REL_PATH.as_str(), "RelPath");
         assert!(Name::REL_PATH.is_builtin());
@@ -1165,10 +1169,10 @@ mod tests {
         );
         assert_eq!(
             Name::RESULT.symbol().raw() as usize,
-            30
+            31
         );
-        assert_eq!(Name::intern("SqliteDb").symbol().raw() as usize, 31);
-        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 38);
+        assert_eq!(Name::intern("SqliteDb").symbol().raw() as usize, 32);
+        assert_eq!(CORE_BUILTIN_SYMBOLS.len(), 39);
     }
 
     #[test]

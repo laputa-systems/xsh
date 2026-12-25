@@ -1147,6 +1147,76 @@ test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
   fs.unlock(again)
 }
 
+test test_fs_lock_wait_stops_at_a_within_deadline { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-deadline")?}/held"
+  for case in [{held: false, wanted: false}, {held: false, wanted: true}, {held: true, wanted: false}] {
+    let held = fs.lock(path, shared: case.held)?
+    let started = time.now()
+    var entered = false
+    let result = within 50ms {
+      with waited = fs.lock(path, shared: case.wanted)? { entered = true }
+    }
+    assert result is Err(is Timeout)
+    assert ! entered
+    assert time.now() - started < 10000
+    fs.unlock(held)
+    fs.unlock(fs.lock(path, nonblocking: true)?)
+  }
+}
+
+test test_fs_lock_wait_is_granted_when_the_holder_lets_go { |ctx|
+  let root = test.temp_dir(ctx, name: "lock-handover")?
+  let path = fp"{root}/lock"
+  let count = fp"{root}/count"
+  count.write("0")
+  let result = within 30s {
+    [0, 1, 2, 3] |> par-map(jobs: 4) { |_|
+      with held = fs.lock(path)? {
+        let seen = count.read_text()?.parse_int()?
+        time.sleep(20ms)
+        count.write(f"{seen + 1}")
+      }?
+    }
+  }
+  assert result is Ok(_)
+  assert count.read_text()? == "4"
+}
+
+test test_fs_lock_wait_leaves_no_descriptor_open { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-descriptors")?}/lock"
+  let output = test.expect(
+    ctx,
+    """let path = Path(args[0])
+let held = fs.lock(path)?
+let before = fs.children(p"/dev/fd")? |> count()
+for _ in range(5) {
+  assert within 1ms { fs.lock(path)?.shared } is Err(is Timeout)
+}
+let after = fs.children(p"/dev/fd")? |> count()
+print f"{after - before}"
+fs.unlock(held)
+""",
+    status: 0,
+    args: [path],
+  )?
+  assert output.stdout == "0\n"
+}
+
+test test_fs_lock_wait_stops_for_a_signal { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-signal")?}/lock"
+  let script = """let path = Path(args[0])
+let held = fs.lock(path)?
+defer { print "cleanup" }
+run sh -c "(sleep 0.1; kill -TERM $1) > /dev/null 2>&1 &" sh (process.current_pid()?)
+let second = fs.lock(path)?
+print "taken"
+"""
+  let unhooked = test.expect(ctx, script, status: 3, args: [path])?
+  assert unhooked.stdout == "cleanup\n"
+  let hooked = test.expect(ctx, "on TERM [] { print \"hook\" }\n" + script, status: 3, args: [path])?
+  assert hooked.stdout == "hook\ncleanup\n"
+}
+
 test test_fs_lock_directory_contends_on_the_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-directory")?
   let exclusive = fs.lock(dir)?
@@ -1189,4 +1259,236 @@ test test_fs_lock_refuses_a_symlink_and_leaves_its_target_alone { |ctx|
   let again = fs.lock(victim)?
   fs.unlock(again)
   assert victim.read_text()? == "keep"
+}
+
+proc foreign_open_file(path: Path) [fs, error] -> Result[FsFile] {
+  let files = [path, fp"{path}.other"] |> par-map(jobs: 2) { |open_path| fs.open_file(open_path, create: true)? }
+  files[0]
+}
+
+test test_fs_file_positioned_io_resize_sync_and_inode_lifetime { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-io")?
+  let path = fp"{dir}/data"
+  let file = fs.open_file(path, create: true, exclusive: true)?
+  assert file.size()? == 0
+  file.write_at(0, "hello")
+  assert file.read_at(0, 3)? == b"hel"
+  assert file.read_at(3, 10)? == b"lo"
+  assert file.read_at(5, 4)? == b""
+  assert file.read_at(100, 4)? == b""
+  assert file.read_at(0, 0)? == b""
+  file.write_at(5, b" world")
+  assert file.size()? == 11
+  assert file.read_at(0, 100)? == b"hello world"
+  file.resize(5)
+  assert file.size()? == 5
+  assert file.read_at(0, 100)? == b"hello"
+  file.resize(8)
+  assert file.size()? == 8
+  assert file.read_at(5, 4)?.len() == 3
+  let id = file.identity()?
+  assert id.ino > 0
+  assert id == file.identity()?
+  file.sync(durability: .Barrier)
+  file.sync(durability: .Full)
+  file.sync()
+  file.sync_data()
+  let renamed = fp"{dir}/renamed"
+  path.rename(to: renamed)
+  assert ! path.exists()?
+  file.write_at(0, b"HELLO")
+  assert file.read_at(0, 5)? == b"HELLO"
+  file.resize(13)
+  file.write_at(13, "tail")
+  assert file.read_at(13, 10)? == b"tail"
+  assert file.size()? == 17
+  file.sync(durability: .Full)
+  assert file.identity()? == id
+  renamed.unlink()
+  assert ! renamed.exists()?
+  file.write_at(0, b"still")
+  assert file.read_at(0, 5)? == b"still"
+  file.resize(2)
+  assert file.read_at(0, 10)? == b"st"
+  file.sync_data()
+  assert file.identity()? == id
+  let alias = file
+  file.close()
+  test.error_kind(alias.read_at(0, 1), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.write_at(0, "x"), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.size(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.identity(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.resize(1), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.sync(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.sync_data(), "fs-file", message: "file handle is not active")
+  test.error_kind(alias.close(), "fs-file", message: "file handle is not active")
+}
+
+test test_fs_file_create_modes_read_only_errors_and_scope_release { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-open")?
+  let missing = fp"{dir}/missing"
+  test.error_kind(fs.open_file(missing), "fs-file")
+  let existing = fp"{dir}/existing"
+  existing.write("keep")
+  let first = fs.open_file(existing)?
+  assert first.read_at(0, 10)? == b"keep"
+  first.close()
+  let created_existing = fs.open_file(existing, create: true)?
+  assert created_existing.read_at(0, 10)? == b"keep"
+  created_existing.close()
+  let excluded = fs.open_file(existing, create: true, exclusive: true)
+  test.error_kind(excluded, "fs-file")
+  if let Err(failure) = fs.open_file(existing, create: true, exclusive: true) { assert failure.errno == 17 }
+  test.error_kind(fs.open_file(fp"{dir}/bad", exclusive: true), "fs-file", message: "exclusive requires create")
+
+  let ro = fs.open_file(existing, writable: false)?
+  assert ro.read_at(0, 10)? == b"keep"
+  let denied = ro.write_at(0, "no")
+  test.error_kind(denied, "fs-file")
+  if let Err(failure) = ro.write_at(0, "no") { assert failure.errno == 9 }
+  test.error_kind(ro.resize(1), "fs-file")
+  # A descriptor not open for writing is not a resize target: EINVAL on
+  # both macOS and Linux.
+  if let Err(failure) = ro.resize(1) { assert failure.errno == 22 }
+  fs.set_range(ro, 0, 4, .Shared)
+  test.error_kind(fs.set_range(ro, 0, 4, .Exclusive), "fs-file")
+  ro.close()
+
+  test.error_kind(fs.open_file(dir), "fs-file", message: "open_file requires a regular file")
+  fp"{dir}/link".symlink(to: p"existing")
+  let eloop = if system.uname()?.sysname == "Linux" { 40 } else { 62 }
+  let linked = fs.open_file(fp"{dir}/link")
+  test.error_kind(linked, "fs-file", message: "file path is a symlink")
+  if let Err(failure) = linked { assert failure.errno == eloop }
+
+  let held_path = fp"{dir}/held"
+  let other = fs.open_file(held_path, create: true)?
+  var closed = null
+  with held = fs.open_file(held_path)? {
+    held.write_at(0, "scoped")
+    fs.set_range(held, 0, 0, .Exclusive)
+    assert fs.range_blocked(other, 0, 1, .Shared)?
+    closed = held
+  }?
+  fs.set_range(other, 0, 1, .Exclusive)
+  fs.set_range(other, 0, 1, .Unlocked)
+  if let released = closed {
+    test.error_kind(released.read_at(0, 1), "fs-file", message: "file handle is not active")
+  } else {
+    fail "scope did not keep the closed handle alias"
+  }
+  other.close()
+}
+
+test test_fs_file_foreign_evaluator_rejects_handle { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-foreign")?
+  let foreign = foreign_open_file(fp"{dir}/foreign")?
+  test.error_kind(foreign.read_at(0, 1), "fs-file", message: "file handle is not active")
+  test.error_kind(foreign.size(), "fs-file", message: "file handle is not active")
+  test.error_kind(foreign.close(), "fs-file", message: "file handle is not active")
+}
+
+test test_fs_file_range_locks_release_and_killed_holder { |ctx|
+  let dir = test.temp_dir(ctx, name: "file-ranges")?
+  let path = fp"{dir}/data"
+  path.write("0123456789abcdefghijklmnopqrstuvwxyz")
+  let a = fs.open_file(path)?
+  let b = fs.open_file(path)?
+
+  fs.set_range(a, 0, 10, .Shared)
+  fs.set_range(b, 0, 10, .Shared)
+  assert fs.range_blocked(b, 0, 10, .Shared)? == false
+  assert fs.range_blocked(b, 0, 10, .Exclusive)?
+  assert fs.range_blocked(b, 0, 10, .Unlocked)? == false
+  assert fs.set_range(b, 0, 10, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 20, 10, .Exclusive)
+  assert fs.range_blocked(b, 20, 10, .Shared)?
+  assert fs.range_blocked(b, 20, 10, .Exclusive)?
+  assert fs.range_blocked(b, 30, 10, .Shared)? == false
+  fs.set_range(b, 30, 10, .Shared)
+  let _ = path.read_text()?
+  let unrelated = fs.open_file(path)?
+  let _ = unrelated.read_at(0, 1)?
+  unrelated.close()
+  assert fs.range_blocked(b, 20, 10, .Shared)?
+
+  fs.set_range(b, 0, 10, .Unlocked)
+  fs.set_range(b, 30, 10, .Unlocked)
+  fs.set_range(a, 0, 30, .Exclusive)
+  assert fs.range_blocked(b, 5, 1, .Shared)?
+  assert fs.set_range(b, 5, 1, .Shared) is Err(is WouldBlock)
+  fs.set_range(a, 0, 30, .Shared)
+  assert fs.range_blocked(b, 5, 1, .Shared)? == false
+  assert fs.set_range(b, 5, 1, .Exclusive) is Err(is WouldBlock)
+
+  fs.set_range(a, 25, 0, .Exclusive)
+  assert fs.range_blocked(b, 25, 1, .Shared)?
+  assert fs.range_blocked(b, 100, 1, .Shared)?
+  assert fs.set_range(b, 30, 0, .Exclusive) is Err(is WouldBlock)
+  fs.set_range(a, 25, 0, .Unlocked)
+  assert fs.range_blocked(b, 25, 1, .Shared)? == false
+  fs.set_range(b, 50, 5, .Unlocked)
+
+  let readonly = fs.open_file(path, writable: false)?
+  fs.set_range(readonly, 45, 5, .Shared)
+  test.error_kind(fs.set_range(readonly, 45, 5, .Exclusive), "fs-file")
+  readonly.close()
+
+  fs.set_range(a, 0, 0, .Unlocked)
+  let c = fs.open_file(path)?
+  fs.set_range(c, 0, 0, .Exclusive)
+  c.close()
+  fs.set_range(b, 0, 0, .Exclusive)
+  fs.set_range(b, 0, 0, .Unlocked)
+
+  let a_alias = a
+  let b_alias = b
+  a.close()
+  b.close()
+  test.error_kind(fs.set_range(a_alias, 0, 1, .Shared), "fs-file", message: "file handle is not active")
+  test.error_kind(fs.range_blocked(b_alias, 0, 1, .Shared), "fs-file", message: "file handle is not active")
+
+  let other = fs.open_file(path)?
+  let ready = fp"{dir}/ready"
+  let script = fp"{dir}/holder.xsh"
+  script.write("""
+let path = Path(args[0])
+let ready = Path(args[1])
+let file = fs.open_file(path)?
+fs.set_range(file, 0, 0, .Exclusive)?
+ready.write("ready")
+time.sleep(30s)
+""")
+  let stderr = fp"{dir}/stderr"
+  let holder = spawn process.command_argv(
+    ctx.xsh_bin,
+    [ctx.xsh_bin, script, path, ready],
+    dir,
+    {},
+    b"",
+    fp"{dir}/stdout",
+    stderr,
+  )?
+  defer {
+    if let Ok(_) = process.kill(holder.pid, signal: "0") {
+      holder.cancel(signal: "KILL", kill_after: 0ms)
+    }
+  }
+  let started = time.now()
+  while ! ready.exists() {
+    if time.now() - started > 10000 {
+      test.fail(f"range lock holder did not start: {stderr.read_text()?}")
+    }
+    time.sleep(10ms)
+  }
+  assert fs.range_blocked(other, 0, 1, .Shared)?
+  assert fs.set_range(other, 0, 1, .Exclusive) is Err(is WouldBlock)
+  process.kill(holder.pid, signal: "KILL")
+  let finished = process.wait_timeout([holder], 5s)?
+  guard let done = finished else { fail "range lock holder did not exit" }
+  assert done.status.signaled()
+  fs.set_range(other, 0, 1, .Exclusive)
+  assert ! fs.range_blocked(other, 0, 1, .Shared)?
+  other.close()
 }

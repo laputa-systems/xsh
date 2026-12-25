@@ -74,6 +74,7 @@ inductive MethodReceiver where
   | processHandle
   | netJob
   | fsRoot
+  | fsFile
   | nonEmpty
   | relPath
   | set
@@ -124,7 +125,7 @@ def moduleCallRows : List ModuleCallRow := [
       "link_down", "set_ipv4_address", "flush_ipv4_addresses", "add_default_ipv4_route",
       "del_default_ipv4_route"],
     linuxOnly := false, effects := [.process, .net] },
-  { modules := ["unix"], functions := .named ["connect_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
+  { modules := ["unix"], functions := .named ["connect_stream", "listen_stream", "accept_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"],
     linuxOnly := false, effects := [.process, .net] },
   { modules := ["process", "unix", "linux"], functions := .any, linuxOnly := false, effects := [.process] },
   { modules := ["codec"], functions := .named ["read", "read_as", "read_all", "write"], linuxOnly := false,
@@ -155,7 +156,7 @@ def methodRows : List MethodRow := [
   { receivers := [.envPathList], impureOnly := false, effects := [.env] },
   { receivers := [.processHandle], impureOnly := false, effects := [.process] },
   { receivers := [.netJob, .tcpListener, .tcpConnection, .udpSocket, .httpStream, .http2Connection], impureOnly := false, effects := [.net] },
-  { receivers := [.fsRoot, .sqliteDb], impureOnly := false, effects := [.fs] }
+  { receivers := [.fsRoot, .fsFile, .sqliteDb], impureOnly := false, effects := [.fs] }
 ]
 
 /-- Whether a row's function list covers `function`. -/
@@ -285,7 +286,7 @@ theorem method_effects_follow_the_receiver :
     methodEffects .path false = some [.fs] ∧ methodEffects .path true = some [] ∧
       methodEffects .relPath true = some [] ∧ methodEffects .envPathList true = some [.env] ∧
       methodEffects .processHandle true = some [.process] ∧ methodEffects .netJob false = some [.net] ∧
-      methodEffects .fsRoot true = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
+      methodEffects .fsRoot true = some [.fs] ∧ methodEffects .fsFile false = some [.fs] ∧ methodEffects .sqliteDb false = some [.fs] ∧
       methodEffects .tcpListener true = some [.net] ∧ methodEffects .tcpConnection true = some [.net] ∧
       methodEffects .udpSocket true = some [.net] ∧ methodEffects .httpStream true = some [.net] ∧
       methodEffects .http2Connection true = some [.net] ∧

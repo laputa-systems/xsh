@@ -193,9 +193,8 @@ test test_unix_datagram_send_control_preserves_sender_descriptors { |ctx|
   assert bytes.unpack_le(identity, 4, 4)? == ids.uid and bytes.unpack_le(identity, 4, 8)? == ids.gid
   assert unix.read_fd(fd, 16)? == b"owned"
   assert linux.sendto(client, b"not sent", target, rights: [fd for _ in range(254)]) is Err(_)
-  let stale = unix.open_fd(path)?
-  unix.close_fd(stale)
-  assert errno_of(linux.sendto(client, b"not sent", target, rights: [fd, stale])) == 9
+  let never_open = 2147483647
+  assert errno_of(linux.sendto(client, b"not sent", target, rights: [fd, never_open])) == 9
   let datagrams = linux.socket(c.AF_INET, c.SOCK_DGRAM)?
   defer unix.close_fd(datagrams)
   assert errno_of(linux.sendto(datagrams, b"not sent", null, rights: [fd])) == 97

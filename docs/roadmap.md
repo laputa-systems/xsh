@@ -28,6 +28,12 @@ reversible templates were considered and not started. A function with typed inpu
 found no mistake in Stuff's dashboard for 7% more code. A program that has to parse HTML reopens the
 question.
 
+**Library ideas (owner, 2026-12-25).** Approved: a deadline stops a wait for a file lock, decoding can
+refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
+structured logging, progress output, a persistent result cache, a binary layout library, and browser
+control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
+host effects stays rejected, for the reasons in [XSH-530](rfc/XSH-530-host-effect-handlers.md).
+
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
 and a compiler rewrite. All of it stays within the feature freeze below.
@@ -49,21 +55,31 @@ Open tickets by area:
 | Performance | XSH-558, XSH-483 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
-The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
-runtime-integrity defect is resolved, each deferred platform issue has an explicit disposition, and
-representative consumer acceptance tests pass. Defects found after that revision do not reopen the
-gate. Profiling and read-only compiler research may proceed during stabilization.
 
-**What is left before the phase ends (owner, 2026-12-24).** Performance, size and macOS tickets
-don't hold it open.
+**Stabilization is complete (2026-12-25).** The qualified revision is `36d6927d6`, published as
+[`release-36d6927d`](https://github.com/laputa-systems/xsh/releases/tag/release-36d6927d690a1cff29f300c1b5cd4e19c5e3b39f).
+Its x86-64 and AArch64 Linux packages passed every release test, and it contains the fix of XSH-633.
+The acceptance tests ran on the published x86-64 files, on a native Linux host:
 
-1. Fix XSH-633, an `Err` source of a pipeline that ends the script inside `try`.
-2. Publish a release whose Linux packages all pass, with that fix.
-3. Run the acceptance tests of Stuff, Buildlib and Laputa on that release, and write down what
-   happens to each deferred platform issue.
+| Consumer | Passed | Failed | Skipped |
+| --- | ---: | ---: | --- |
+| Stuff `a8cd4c7c` | 1,715 | 0 | 0 |
+| Buildlib `c01da19d` | 543 | 0 | 0 |
+| Laputa `067e119f` | 1,290 | 0 | 7, which need Tailscale's source, a Debian image or Firecracker |
 
-That release is then the qualified revision, and [native compilation](#campaign-native-compilation)
-starts with its baseline measurement and one small program.
+Defects found later are ordinary tickets and don't reopen the phase. The feature freeze above stays
+until the owner lifts it. What happens to each deferred platform issue:
+
+| Issue | Disposition |
+| --- | --- |
+| No macOS files in this release: one test used `/bin/true`, which macOS keeps elsewhere | Fixed in the test (#1577). The next release has all three platforms |
+| XSH-640: an atomic write to a long name can fail on macOS | Being fixed on `fix/macos-open-files` |
+| The full `xsht` run on macOS can exhaust its 256 open files | Being investigated on the same branch |
+| XSH-221: the development gate on macOS loses test programs that Kache collected | Stays open. It costs a rerun and touches nothing that ships |
+| XSH-35: physical suspend | Waits for real hardware |
+| Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
+
+XSH-631 and XSH-632 are missing Linux capabilities, not defects. Laputa's service manager needs them.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
@@ -1654,6 +1670,10 @@ directly. Several interpreter optimizations (scalar fast paths, static call
 binding, specialized collection operations) are hand-written versions of what a
 compiler does systematically.
 
+**No profile-guided optimization (owner, 2026-12-25)** in any shipped build, and no tuning for it, until
+native compilation has landed. It would hide structural costs and make builds harder to compare.
+Profiling, counting instructions and ordinary compiler optimization stay in use.
+
 ### Prerequisites from stabilization
 
 The stabilization tickets are compiler groundwork, not chores before it:
@@ -1747,12 +1767,16 @@ Buildlib runs, so those rows are rough. XSH code includes pulling from native st
   alone. Fewer patterns per line would help there without a compiler.
 - Buildlib and `bench/catalog.xsh` gain more from cheaper preparation, and so does every cold run of
   Laputa's planner and usr's generator. A cold `repomod` prepares for 2.1 s, a warm one for 0.1 s.
-- The prepared cache declined to store some programs (`store_declined`), which then start cold:
-  `pm.xsh` by relative path, as Laputa's Makefile starts it, and a two-line script that imports
-  `stdlib.git`. The cause is not known; look for it before starting compiler work.
+- On this build the prepared cache declined some programs, which then always started cold. A relative
+  entry could reach one module as `lib/a.xsh` and `./lib/a.xsh`, which counted as a conflict; Laputa's
+  Makefile starts `pm.xsh` that way. An import of `stdlib.git` declined when an identical copy of the
+  library was on the search path, as in this checkout. Both are fixed after the baseline.
 - The cost is in calls and data, not arithmetic. The integer call plan ran 2,207 of the 9 million
   function calls. The dashboard makes 7.6 million calls at about 13,000 instructions each, mostly
-  short helpers that read a key from an `Any` map and check its type. The scanner loops over a list
+  short helpers that read a key from an `Any` map and check its type. Passing a map (3,600), reading
+  a key (5,000) and requiring a `Str` (2,300) cost nearly the same at 10 and 100,000 entries. Only
+  `require(Map[Any])` grew with the map; doing that in one pass afterwards saved the dashboard 1.7%. No
+  function of the interpreter takes over 7% of the run. The scanner loops over a list
   of characters: `List.get`, `Str` comparison, small calls. The profile does not separate closures.
 - Allocation is unlikely to be the main cost: the four heaviest users of XSH code allocate once per
   2,100 to 3,500 instructions (41 million times in the dashboard).
@@ -1896,7 +1920,7 @@ every pure expression. This exposes runtime-integration and deployment mistakes
 while they are cheap.
 
 1. **Stabilize XSH:** canonical storage, route equivalence, verifier
-   integrity, liveness and consumer correctness ([Status](#status)).
+   integrity, liveness and consumer correctness. [Done](#status) on 2026-12-25.
 2. **Baseline:** measure preparation, execution, allocation and host-operation
    costs separately on real consumer workloads. [Done](#baseline) on 2026-12-25.
 3. **Minimal native vertical slice:** typed SSA, scalar computation, direct

@@ -557,6 +557,21 @@ impl Checker {
                 self.schema_expectation_for_expr(arena, base),
             );
         }
+        if base_ty == Type::FsFile {
+            return self.check_registered_method_arena(
+                arena,
+                source,
+                call_source.clone(),
+                MethodReceiver::FsFile,
+                name,
+                args,
+                span,
+                &base_ty,
+                DiagnosticCode::CheckUnknownMethod,
+                expected,
+                self.schema_expectation_for_expr(arena, base),
+            );
+        }
         if base_ty == Type::Digest {
             return self.check_registered_method_arena(
                 arena,
@@ -1005,22 +1020,12 @@ impl Checker {
         checked_argument: Option<&super::args::CheckedCallArgument<'_>>,
         sig: &ModuleFnSig,
     ) {
-        fn admits_stream(ty: &Type) -> bool {
-            match ty.unvalidated() {
-                Type::Stream(_) => true,
-                Type::Union(members) => members.iter().any(admits_stream),
-                _ => false,
-            }
-        }
-        if matches!(sig.return_ty.unvalidated(), Type::Result(_, error) if matches!(error.unvalidated(), Type::Error)) {
+        if !(0..sig.params.len()).any(|position| sig.pull_fails_beyond_result(position)) {
             return;
         }
         let params = crate::sema::builtin_templates::callable_parameters(sig);
-        if !params.iter().any(|parameter| admits_stream(&parameter.ty)) {
-            return;
-        }
         if let Some(argument) = checked_argument {
-            if params.first().is_some_and(|parameter| admits_stream(&parameter.ty))
+            if sig.pull_fails_beyond_result(0)
                 && matches!(argument.ty.unvalidated(), Type::Stream(_))
             {
                 self.check_stream_pull_failure(argument.span);
@@ -1036,7 +1041,7 @@ impl Checker {
             return;
         };
         for (argument, &slot) in expanded.iter().zip(&binding.argument_slots) {
-            if !admits_stream(&params[slot].ty) {
+            if !sig.pull_fails_beyond_result(slot) {
                 continue;
             }
             match argument.value {

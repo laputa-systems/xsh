@@ -38,8 +38,9 @@ fn detected(_feature: &str) -> bool {
     false
 }
 
-fn first_missing(required: &[&'static str], has: impl Fn(&str) -> bool) -> Option<&'static str> {
-    required.iter().copied().find(|feature| !has(feature))
+fn missing(required: &[&'static str], has: impl Fn(&str) -> bool) -> Option<String> {
+    let absent: Vec<_> = required.iter().copied().filter(|feature| !has(feature)).collect();
+    (!absent.is_empty()).then(|| absent.join(", "))
 }
 
 /// Fail with a typed error before the cryptographic provider asserts on missing CPU features.
@@ -47,12 +48,12 @@ pub fn require() -> Result<(), Error> {
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
     {
         return Err(Error::UnsupportedHardware {
-            feature: "a supported processor architecture",
+            features: "a supported processor architecture".into(),
         });
     }
     #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
-    match first_missing(REQUIRED, detected) {
-        Some(feature) => Err(Error::UnsupportedHardware { feature }),
+    match missing(REQUIRED, detected) {
+        Some(features) => Err(Error::UnsupportedHardware { features }),
         None => Ok(()),
     }
 }
@@ -62,9 +63,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_first_missing_feature_is_named() {
-        assert_eq!(first_missing(&["aes", "avx2"], |feature| feature == "aes"), Some("avx2"));
-        assert_eq!(first_missing(&["aes"], |_| true), None);
+    fn every_missing_feature_is_named() {
+        assert_eq!(missing(&["aes", "adx", "avx2"], |feature| feature == "aes").as_deref(), Some("adx, avx2"));
+        assert_eq!(missing(&["aes"], |_| true), None);
     }
 
     #[test]

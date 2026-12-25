@@ -1937,7 +1937,7 @@ fn tls_config_for_key(key: &NetAgentKey, trust: Arc<trust::TrustGuard>) -> NetRe
     Ok(config)
 }
 
-fn hardware_error(error: graviola_cpu::MissingFeature) -> NetError {
+fn hardware_error(error: graviola_cpu::MissingFeatures) -> NetError {
     NetError::new("net-hardware", error.to_string())
 }
 

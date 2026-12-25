@@ -358,6 +358,7 @@ export pure internal_argv(
     }
   }
   let target_environment = ["-e", f"{target_flags_variable}={target_rustflags}"]
+  let portable = if targets.is_portable(ctx.target) { ["-e", f"{targets.portable_variable}=1"] } else { [] }
   let target_dir = internal_target_dir(ctx, operation)
   let root_native = host_uid == 0 and linux_test_operation(operation)
   let test_uid = if root_native { 1000 } else { host_uid }
@@ -442,6 +443,7 @@ export pure internal_argv(
     @forge_arguments,
     @libc_arguments,
     @target_environment,
+    @portable,
     @git_mount,
     @lease_mount,
     image,

@@ -2305,7 +2305,7 @@ impl Checker {
         }
         if matches!(
             expected,
-            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb
+            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb
                 | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
         ) {
             for field in fields {
@@ -2346,6 +2346,10 @@ impl Checker {
             }
             if matches!(expected, Some(Type::FsRoot)) {
                 self.error(span, "`FsRoot` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from a filesystem root factory", DiagnosticCode::CheckTypeMismatch);
+                return Type::Unknown;
+            }
+            if matches!(expected, Some(Type::FsFile)) {
+                self.error(span, "`FsFile` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from `fs.open_file`", DiagnosticCode::CheckTypeMismatch);
                 return Type::Unknown;
             }
             if matches!(expected, Some(Type::NetJob)) {

@@ -119,7 +119,7 @@ pub(super) const MODULE_CALL_ROWS: [ModuleCallRow; 35] = [
     },
     ModuleCallRow {
         modules: &["unix"],
-        functions: Functions::Named(&["connect_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"]),
+        functions: Functions::Named(&["connect_stream", "listen_stream", "accept_stream", "read_fd", "write_fd", "write_all_fd", "notify_ready", "poll_fds"]),
         linux_only: false,
         effects: &[Effect::Process, Effect::Net],
     },
@@ -244,7 +244,7 @@ pub(super) const METHOD_ROWS: [MethodRow; 5] = [
         effects: &[Effect::Net],
     },
     MethodRow {
-        receivers: &[MethodReceiver::FsRoot, MethodReceiver::SqliteDb],
+        receivers: &[MethodReceiver::FsRoot, MethodReceiver::FsFile, MethodReceiver::SqliteDb],
         impure_only: false,
         effects: &[Effect::Fs],
     },

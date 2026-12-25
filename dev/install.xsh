@@ -28,7 +28,7 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
   let inherited_rustflags = env.get_or("RUSTFLAGS", "")?
   let inherited_cflags = env.get_or("CFLAGS_aarch64_apple_darwin", "")?
   let environment = targets.distribution_env(
-    ctx.target.triple,
+    ctx.target,
     inherited_rustflags,
     inherited_cflags,
     ctx.darwin_deployment_target,

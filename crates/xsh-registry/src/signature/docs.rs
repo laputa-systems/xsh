@@ -27,6 +27,7 @@ pub fn associated_module_functions(
             ("fs", "project_root"),
             ("fs", "user_root"),
         ],
+        MethodReceiver::FsFile => &[("fs", "open_file")],
         _ => &[],
     }
 }
@@ -52,6 +53,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
+        MethodReceiver::FsFile => "FsFile",
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
@@ -417,6 +419,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
         )),
+        ("fs", "open_file") => Some((
+            "Opens an existing regular file, or creates one, and returns an opaque FsFile.",
+            "The descriptor backs positioned I/O, size, identity, resize, sync and advisory byte-range locks without reopening the path. writable defaults to true and opens read-write; false opens read-only. create creates a missing file with mode 0666 under the process umask; existing files keep their mode. exclusive requires create and fails if the path exists. A final symlink fails with ELOOP and a non-regular file fails with fs-file. No flock is taken on the descriptor. Methods read_at, write_at, size, identity, resize, sync, sync_data and close operate on the handle; fs.set_range and fs.range_blocked take FsFile. The owning scope closes the handle after its defers; close releases it early and every close releases all ranges. Renaming or unlinking the path after open does not change the open file. Range locks belong to the open file description and conflict with POSIX fcntl record locks held by other processes; do not combine range locks with fs.lock on the same file, because on macOS flock and fcntl locks conflict with each other.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "set_range") => Some((
+            "Sets, changes or clears one byte range's mode on a handle from fs.open_file.",
+            "offset and length are bytes from the start of the file; length 0 extends to the end of the file. mode is fs.RangeMode: Shared, Exclusive or Unlocked. Uses open file description locks on the handle's descriptor, so closing another descriptor of the file in this process leaves the held ranges in place. Changing a range is atomic and never conflicts with ranges the same handle holds. A conflicting lock held by another open file description, in this process or another, makes the nonblocking call return Err(is WouldBlock) and keep the host errno; other failures are host or fs-file errors. A released or foreign handle fails with fs-file. Closing the handle releases every range.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "range_blocked") => Some((
+            "Reports whether another lock would block a mode on a byte range without changing any lock.",
+            "Uses F_OFD_GETLK on a handle from fs.open_file with the same offset and length rules as fs.set_range, where length 0 extends to the end of the file. It returns true when a conflicting lock held by another open file description exists and false otherwise; Unlocked has nothing to acquire and always returns false. A released or foreign handle fails with fs-file.",
+            &["filesystem", "locking", "ownership"],
+        )),
         ("fs", "rewrite_locked") => Some((
             "Rewrites and syncs the regular file behind an active exclusive lock.",
             "Writes the bytes at offset zero, removes any old suffix and syncs the file through the locked descriptor without reopening its path or releasing the lock. The rewrite is not an atomic replacement and errors can leave partial changes. A shared, directory, released or foreign lock fails with fs-lock.",
@@ -429,7 +446,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("fs", "lock") => Some((
             "Acquires a filesystem lock and returns an opaque FsLock.",
-            "An existing directory is locked directly; a missing path is created as a file. mode accepts 0o0 through 0o7777 and defaults to 0o666. The process umask applies at creation; locking an existing path does not change its mode. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; contention during nonblocking acquisition returns Err(is WouldBlock) and keeps the host errno. Path open and other failures do not acquire this facet.",
+            "An existing directory is locked directly; a missing path is created as a file. mode accepts 0o0 through 0o7777 and defaults to 0o666. The process umask applies at creation; locking an existing path does not change its mode. A symlink at path fails with fs-lock and ELOOP, and neither its target nor a missing target is opened or created. path and shared are readable, immutable metadata. fs.lock_identity reads the locked object's device and inode. Its owning scope unlocks the handle after its defers; use fs.unlock for early release or a with scope when a release failure must be reported. Unlock fails after release or in a foreign evaluator; contention during nonblocking acquisition returns Err(is WouldBlock) and keeps the host errno. Path open and other failures do not acquire this facet. A blocking acquisition waits like time.sleep: a within deadline, a cancellation or a signal ends the wait, and the lock is not taken.",
             &["filesystem", "locking", "ownership"],
         )),
         ("fs", "tempdir") => Some((
@@ -1809,19 +1826,29 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
 
         ("unix", "cpu_features") => Some(("Lists supported host CPU features used by hardware-accelerated utilities.", "Feature names are avx512 (AVX512F and AVX512BW together), avx2, avx, vpclmulqdq, pclmul and sse2 on x86; asimd and vmull on little-endian AArch64. Unsupported features are omitted. Android and other targets return an empty list.", &["unix", "cpu"])),
-        ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path is a filesystem socket path. Linux and macOS only; timeout is a finite Duration. Shutdown interrupts a pending connection and releases its descriptor. A listener whose backlog is full keeps a Linux connection waiting until the deadline (Timeout); macOS refuses it at once (HostIo, ECONNREFUSED).", &["unix", "net"])),
+        ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path names a filesystem socket and may be longer than a socket address holds, as for unix.listen_stream. Linux and macOS only; timeout is a finite Duration. Shutdown interrupts a pending connection and releases its descriptor. A listener whose backlog is full keeps a Linux connection waiting until the deadline (Timeout); macOS refuses it at once (HostIo, ECONNREFUSED).", &["unix", "net"])),
+        ("unix", "listen_stream") => Some((
+            "Creates a Unix stream socket file and listens on it.",
+            "Returns a nonblocking close-on-exec listener owned by the caller, who must close it with unix.close_fd; pass it to unix.poll_fds and unix.accept_stream. The new file has mode 0600, less any owner bits the umask clears, before a client can connect, so only its owner and root can connect. An existing file of any kind fails with HostIo and errno EADDRINUSE and stays untouched, also when it is a socket whose server is gone: the caller decides that it is stale and removes it. The caller also removes the file after use, because closing the listener does not. The path may be longer than a socket address holds (107 bytes on Linux, 103 on macOS). Such a socket is bound under a temporary name in its directory and renamed into place, which needs /proc on Linux and an APFS or HFS+ volume on macOS; where that is missing the error names the limit. A relative path starts at the enclosing cd scope. The backlog is 128. Linux and macOS only.",
+            &["unix", "net", "listen"],
+        )),
+        ("unix", "accept_stream") => Some((
+            "Takes the next connection from a Unix listener before a deadline.",
+            "fd comes from unix.listen_stream. Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. Fails with Timeout when no connection arrives in time; a zero timeout only takes one that is already waiting. A client that connected and left before this call may still be returned: its data is readable, then read_fd reports end of file. A closed fd fails with HostIo and errno EBADF. Shutdown interrupts the wait, but a signal captured by unix.signal_setup does not: poll the listener with unix.poll_fds first, then accept with a zero timeout.",
+            &["unix", "net", "listen"],
+        )),
         ("unix", "read_fd") => Some(("Reads one bounded chunk from a descriptor.", "max_bytes must be positive. A single descriptor read returns short reads as they occur and empty bytes at EOF, without read-ahead; EINTR retries and host errors retain errno.", &["unix", "io"])),
         ("unix", "write_fd") => Some(("Writes one chunk to a descriptor.", "Returns the number of bytes written, which may be less than data.len(); callers must handle short writes. EINTR retries and host errors retain errno.", &["unix", "io"])),
         ("unix", "write_all_fd") => Some(("Writes all of data to a descriptor.", "Retries short writes and EINTR, and waits while a nonblocking descriptor is full. Calls for one descriptor number in one process run one at a time, so records written by par-map workers do not interleave. After an error part of data may have been written. Host errors retain errno.", &["unix", "io"])),
         ("unix", "seek_fd") => Some(("Moves a descriptor relative to its start, current position, or end.", "whence defaults to start; current and end permit negative offsets. The resulting position must be nonnegative and representable by Int. Only seekable descriptors succeed; EINTR retries and host errors retain errno.", &["unix", "io", "file"])),
         ("unix", "poll_fd") => Some((
             "Waits for descriptor readiness and reports terminal conditions.",
-            "Requested events are readable and writable; returned events may also include error, hangup, and invalid. An empty request observes terminal conditions. Timeout defaults to zero, -1 waits indefinitely, and nonnegative millisecond deadlines survive interruptions that need no handling. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait as in unix.poll_fds: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success.",
+            "Requested events are readable and writable; returned events may also include error, hangup, and invalid. An empty request observes terminal conditions. Timeout defaults to zero, -1 waits indefinitely, and nonnegative millisecond deadlines survive interruptions that need no handling. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait as in unix.poll_fds: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success. A signal captured by unix.signal_setup also ends the wait: until unix.take_signals drains it, the call reports only what is ready now, which may be an empty result.",
             &["unix", "io", "poll", "signal"],
         )),
         ("unix", "poll_fds") => Some((
             "Waits for readiness on up to 64 descriptors and for a handled signal.",
-            "Each entry names a distinct descriptor and requests readable and writable; an empty request observes terminal conditions. The result lists only entries that have events, in input order, with events ordered readable, writable, error, hangup, invalid. An empty result means the timeout elapsed; a null timeout waits indefinitely and a zero timeout only observes. A descriptor that is not open reports invalid. Duplicate descriptors, more than 64 entries, unknown events and a negative descriptor fail with unix-poll-fds. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait through the same checkpoint as time.sleep: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success. A signal that needs no handling does not end the wait, and EINTR resumes toward the original deadline. The wait uses no timer: an idle call makes no wakeups until a descriptor, the deadline or a signal fires. Readiness is level-triggered and a readable datagram or stream is not consumed by the poll. On macOS a wait that includes a FIFO re-polls every 20 ms, because Darwin does not wake a FIFO reader for a write larger than the FIFO's buffer, and end of file on a FIFO whose last writer closed is reported as hangup, as on Linux, although Darwin's poll omits it.",
+            "Each entry names a distinct descriptor and requests readable and writable; an empty request observes terminal conditions. The result lists only entries that have events, in input order, with events ordered readable, writable, error, hangup, invalid. An empty result means the timeout elapsed or a captured signal waits; a null timeout waits indefinitely and a zero timeout only observes. A descriptor that is not open reports invalid. Duplicate descriptors, more than 64 entries, unknown events and a negative descriptor fail with unix-poll-fds. A signal the evaluator handles (SIGINT, SIGTERM and signals with an on hook) ends the wait through the same checkpoint as time.sleep: the hook runs, and the script then stops with the shutdown status (or the canceled error when none is set); the call never reports success. A signal captured by unix.signal_setup also ends the wait: until unix.take_signals drains it, the call reports only what is ready now, which may be an empty result. Any other signal does not end the wait, and EINTR resumes toward the original deadline. The wait uses no timer: an idle call makes no wakeups until a descriptor, the deadline or a signal fires. Readiness is level-triggered and a readable datagram or stream is not consumed by the poll. On macOS a wait that includes a FIFO re-polls every 20 ms, because Darwin does not wake a FIFO reader for a write larger than the FIFO's buffer, and end of file on a FIFO whose last writer closed is reported as hangup, as on Linux, although Darwin's poll omits it.",
             &["unix", "io", "poll", "signal"],
         )),
         ("set", "empty") => Some((
@@ -2050,7 +2077,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("unix", "signal_setup") => Some((
             "Captures selected signals for a daemon worker before unblocking them.",
-            "Installs capture before unblocking inherited signals on the evaluator thread. Captured signal kinds coalesce individually until take_signals drains them. Capture belongs to the evaluator and restores previous dispositions and its thread signal mask when it ends. Rejects uncatchable signals, CHLD, an existing capture, and entry-script signal hooks. Names use the process.signal_info parser.",
+            "Installs capture before unblocking inherited signals on the evaluator thread. Captured signal kinds coalesce individually until take_signals drains them. A captured signal ends a unix.poll_fds or unix.poll_fd wait, so a service loop polls, then calls take_signals. Capture belongs to the evaluator and restores previous dispositions and its thread signal mask when it ends. Rejects uncatchable signals, CHLD, an existing capture, and entry-script signal hooks. Names use the process.signal_info parser.",
             &["unix", "signals", "lifecycle"],
         )),
         ("unix", "take_signals") => Some((
@@ -2287,6 +2314,52 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             contract: "The executable is resolved beneath the root's descriptor, refusing escapes, and opened when the plan is built; the child starts that open file with execveat, so replacing the path, an ancestor or the root path afterwards cannot change what runs. It must be a readable executable regular file; an interpreter script (#!) is refused. The child's argv[0] is path; cwd, env and the other arguments are those of process.command_argv. Run the plan with spawn, process.run or process.spawn. Linux only. The kernel still resolves an ELF interpreter by host path, and the program resolves its own arguments and libraries by host path. It returns Result[Command]. argv includes argv[0]. A #! interpreter script fails with interpreted-executable, because the kernel would resolve its interpreter by host path, and any other entry that is not a readable executable regular file fails with not-executable. time.measure also starts the plan; a consumer that would resolve the executable by pathname, such as unix.exec, fails with rooted-executable-unsupported. Other hosts fail with unsupported-platform.",
             tags: &["process", "rooted", "exec"],
         });
+    }
+    if receiver == "FsFile" {
+        let (summary, contract, tags): (&'static str, &'static str, &'static [&'static str]) = match method {
+            "close" => (
+                "Closes the open file descriptor and releases every byte-range lock on it.",
+                "Close consumes the handle's live slot and releases every range on the open file description. A second close, a released handle or a handle from another evaluator fails with fs-file; a with scope's release tolerates an already closed handle. Host close failures keep errno and the host facet.",
+                &["filesystem", "locking", "ownership"],
+            ),
+            "read_at" => (
+                "Reads at most length bytes at a byte offset through the handle's descriptor.",
+                "The positioned read uses the open descriptor and never reopens the path: offset and length are nonnegative byte counts and length bounds the request. Short reads before end of file are retried and end of file returns fewer bytes, or an empty Bytes value past it. EINTR is retried. A read-only or closed handle and other host failures keep errno and facets under fs-file. Renaming or unlinking the path keeps the open file.",
+                &["filesystem", "read", "positioned"],
+            ),
+            "write_at" => (
+                "Writes all bytes at a byte offset through the handle's descriptor.",
+                "The positioned write uses the open descriptor and never reopens the path, retrying EINTR and short writes until all bytes are written and extending the file when needed. A negative offset is rejected. A read-only handle fails with EBADF and the host errno; every host failure keeps errno and facets under fs-file. Renaming or unlinking the path keeps the open file.",
+                &["filesystem", "write", "positioned"],
+            ),
+            "size" => (
+                "Reads the current byte size of the open file.",
+                "The size comes from the open descriptor, not the path, and reflects writes and resize. Renaming or unlinking the path keeps the same inode and size. Host failures keep errno and facets under fs-file.",
+                &["filesystem", "metadata"],
+            ),
+            "identity" => (
+                "Reads the device and inode of the open file.",
+                "dev and ino come from the open descriptor and do not change when the path is renamed or unlinked; compare them with FsRoot.stat or fs.stat. Host failures keep errno and facets under fs-file.",
+                &["filesystem", "identity"],
+            ),
+            "resize" => (
+                "Resizes the open file to size bytes through the handle's descriptor.",
+                "The resize truncates or extends through the open descriptor, never reopening the path; extending fills with zero bytes. A negative size is rejected. A read-only handle fails with the host errno under fs-file, and renaming or unlinking the path keeps the inode.",
+                &["filesystem", "write", "metadata"],
+            ),
+            "sync" => (
+                "Syncs the open file's data and metadata with the requested durability.",
+                "Uses fs.Durability meanings on the open descriptor: Barrier is F_BARRIERFSYNC and Full is F_FULLFSYNC on macOS, both are fsync elsewhere, and Full is the default. EINTR is retried. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
+                &["filesystem", "durability"],
+            ),
+            "sync_data" => (
+                "Syncs the open file's data without requiring metadata durability.",
+                "Calls fdatasync on the open descriptor and retries EINTR. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
+                &["filesystem", "durability"],
+            ),
+            _ => return None,
+        };
+        return Some(DocRow { summary, contract, tags });
     }
     if receiver == "FsRoot" {
         let legacy = match method {
