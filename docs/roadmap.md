@@ -1871,8 +1871,10 @@ constructs. Two sets of ten seeds gave 1,200 programs on Linux: 1,150 were trans
 interpreter on 32,200 inputs, half of which end in an error, and 50 were refused by name. The second set
 adds `ends_with` and a `match` on null. One seed of the first set caught seven of nine errors planted in
 the generated code. It missed a swapped operand order and `ends_with` in place of `starts_with`;
-`cases.xsh` now checks both. A `UInt` parameter, result or field, a module-level `var` and
-recursion are refused.
+`cases.xsh` now checks both. Twenty later seeds, whose programs also pass errors through several calls,
+compared tracebacks as well: 1,152 of 1,200 programs were translated and agreed on 32,256 inputs, 17,186 of
+which end in an error. Six errors planted in the recorded frames and spans were all caught. A `UInt`
+parameter, result or field, a module-level `var` and recursion are refused.
 
 **Build cost of a runnable program.** The runtime is built once, without LTO, which takes about 11 minutes
 of CPU. Each program is then a small crate linked to it. For `lex` on x86-64:
@@ -1900,17 +1902,20 @@ which this campaign rules out for now.
 
 **Interruption and observability.** Every native loop checks for signals and deadlines, as the interpreter
 does. The comparison stops an endless loop of each engine with a deadline and with a signal, and both
-report the same error. Nothing else about a running program is visible in native code yet:
+report the same error. A failing native run also reports the interpreter's traceback. Nothing else about a
+running program is visible in native code yet:
 
 | Today | In native code | What it should do |
 | --- | --- | --- |
 | `xsht test --cov` | counts nothing | Keep interpreting. Coverage never runs native code. |
 | `xsht trace` | shows no calls | Keep interpreting. Effects in the runtime still appear. |
 | `xsht profile` | shows no calls | Keep interpreting, and use `perf` with symbol names for native code. |
-| Tracebacks | keep the error and its span, lose the frames | Match the interpreter. Each `?` and call knows its span when it is compiled, so the frames can be recorded on the error path alone. |
 
-Tracebacks are the one gap a user of a compiled program would see, so they must be equal, and compared,
-before any product runs native code.
+**Tracebacks.** They have the interpreter's frames, spans and text. A `?` or a statement that propagates an
+error records its span, and each call the error leaves then adds a frame. This happens on the error path
+alone. Against the build before it, `lex` needs 0.09% more instructions and the two inventories 0.16% and
+0.14% fewer: medians of five interleaved runs, on Linux x86-64. Handling an error drops its record, as in
+the interpreter.
 
 CI does not build the feature. After a change to the evaluator or the verified IR,
 `cargo check --features native-lex --bin native-lex` shows whether it still compiles. Once built,
