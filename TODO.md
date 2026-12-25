@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 690
+Next: 696
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -39,15 +39,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
+### XSH-692 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
 
 - **Area:** Checker, IR verifier
-- **Where:** the parameter and value checks in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` ("ground producer parameter disagrees with its signature", "ground producer value disagrees with its checked contract")
-- **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
-- **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
-- **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
-- **Fix with:** root-cause
-- **Effort:** S
+- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
+- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-688 · P2 · cli.commands rejects separated short option value like -n 4 while -n4 works
 
@@ -106,34 +105,23 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
-
-- **Area:** IR verifier, checker
-- **Where:** `captured_loop_source_errors` and the "capture contributions disagree with its actual body" check in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `check_comp_qualifiers_arena` in `src/sema/check`
-- **Problem:** In a `try` of a generic function, `[nar(n)? for n in range(2)]` or `[nar(n)? for n in bad()]`, where `nar` has another typed error than the source, passes `xsht check` and is refused at load. A map comprehension does the same. The checker records the source's error first; the IR holds the element before the qualifiers, so the verifier derives the errors in the other order. Older than #1613.
-- **Recommendation:** Order a comprehension's errors by evaluation, qualifiers before the element, in the verifier. Do not compare the lists as sets: the forged-order tests `wrapper_capture_*_order` need the order.
-- **Acceptance:** List and map comprehensions with two different errors run, and the forged-order tests still pass.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
+### XSH-693 · P3 · A bounded literal in a generic body or call is refused at load
 
 - **Area:** Checker, IR verifier
-- **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
-- **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
+- **Where:** "generic body expression disagrees with its checked type" and "generic call argument does not match its checked parameter slot" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** With `type Port = Int range 1..=65535`, `var w: Port = 5` in a body with an inferred parameter, and `f(3, 1)` for `proc f(v: Port, g)`, pass `xsht check` and are refused at load. Both run when every parameter has a type.
+- **Recommendation:** Accept an integer literal inside the bounds where the verifier compares the literal with its slot.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
+### XSH-694 · P3 · A few checked forms in generic code have no proof at load
 
-- **Area:** Checker, diagnostics
-- **Where:** `untyped_empty_lists` and "callable generalization failed" in `src/sema/check/decl.rs`
-- **Problem:** In a generic body, `map.empty().len()`, `for k in map.empty()` or a returned `map.empty()` reports `callable generalization failed: Build(UnresolvedType)` over the whole body. The message names an internal state and not the expression that needs a type.
-- **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
-- **Acceptance:** Each form reports the position of the constructor and says to declare its type.
-- **Fix with:** error-model
-- **Effort:** S
+- **Area:** IR verifier, lowering
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/` and `src/runtime/eval/lower.rs`
+- **Problem:** Each of these passes `xsht check` and is refused at load. (1) `let v: Any = [1]` and then `same(v)`, with `pure same(v) { v }`: "local initializer disagrees with its declaration annotation". (2) `pure f(k) { {[k]: 1} }`: "generic expression could not be lowered"; the map comprehension runs. (3) A `tempdir d { … }` in a `try` that also propagates an error of an inferred parameter (`let _ = x?`): "capture contributions disagree with its actual body". (4) `try { for n in [thru(w)?] { … } }` with an inferred `thru` that returns `Ok(x)` or a declared error: "generic call result has no checked instantiation fact"; it runs when the item is bound first.
+- **Recommendation:** Fix each on its own; they share no cause.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
@@ -163,3 +151,11 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
+### XSH-695 · P4 · Items partly typed by an empty list are refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** `enter_untyped_items` in `src/sema/check/local_inference.rs`
+- **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
+- **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
+- **Fix with:** none
+- **Effort:** S

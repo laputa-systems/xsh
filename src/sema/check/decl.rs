@@ -259,6 +259,21 @@ impl Checker {
             .collect()
     }
 
+    fn untyped_empty_maps(
+        &self,
+        program: &ArenaProgram,
+        owner: super::EffectDeclarationId,
+        component: &std::collections::BTreeSet<super::EffectDeclarationId>,
+        body_types: &BTreeMap<ExprId, Type>,
+        formals: &[Type],
+    ) -> Vec<Span> {
+        body_types.iter()
+            .filter(|&(&expression, ty)| self.is_checked_empty_map_constructor(program, expression)
+                && matches!(self.type_constraints.unresolved_local_holes_are_input_bound(owner, component, std::slice::from_ref(ty), formals), Ok(false)))
+            .map(|(&expression, _)| program.arena.expr_span(expression))
+            .collect()
+    }
+
     fn report_unanchored_call_types(
         &mut self,
         program: &ArenaProgram,
@@ -626,17 +641,20 @@ impl Checker {
                         }
                     }
                 }
-                let untyped = if matches!(error, crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::RecoveryType)) {
-                    Self::untyped_empty_lists(program, &body_types)
-                } else { Vec::new() };
-                if untyped.is_empty() {
-                    self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
+                let before = self.diagnostics.len();
+                match error {
+                    crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::RecoveryType) => {
+                        for span in Self::untyped_empty_lists(program, &body_types) { self.report_untyped_empty_list(span); }
+                    }
+                    crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::UnresolvedType) => {
+                        for span in self.untyped_empty_maps(program, declaration.effect_declaration(), component, &body_types, &types[..types.len() - 1]) {
+                            self.report_untyped_empty_map(span);
+                        }
+                    }
+                    _ => {}
                 }
-                for span in untyped {
-                    self.diagnostics.push(crate::diagnostic::Diagnostic::error("the item type of this empty list is not known")
-                        .with_code(DiagnosticCode::CheckLocalInference)
-                        .with_label(crate::diagnostic::Label::primary(span, "nothing in this function gives it an item type"))
-                        .with_note("bind it with its type first, such as `let items: List[Int] = []`"));
+                if self.diagnostics.len() == before {
+                    self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
                 }
                 return None;
             }

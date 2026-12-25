@@ -5301,8 +5301,7 @@ fn verify_instantiated_call_arguments(
         }
         if let CheckedArgumentType::Known(stored) = &actual
             && !stored.matches_expected(&expected)
-            && (producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
-                || producer_proof.validated_argument(decoder.owner, value.raw() as usize, stored, &expected)?)
+            && producer_proof.narrowed_argument(decoder.owner, value.raw() as usize, stored, &expected)?
         {
             materialization.charge_clone(&expected)?;
             producer_contract = Some(expected.clone());
