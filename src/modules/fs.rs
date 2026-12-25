@@ -3052,25 +3052,18 @@ pub(crate) fn read_at(
         let request = (length - total).min(64 * 1024) as usize;
         let start = output.len();
         output.resize(start + request, 0);
-        // SAFETY: the descriptor is open for the call and each buffer range
-        // is valid for writes of its length at the given file offset.
-        let read = unsafe {
-            libc::pread(
-                file.as_raw_fd(),
-                output[start..].as_mut_ptr().cast(),
-                request,
-                position as libc::off_t,
-            )
-        };
-        if read < 0 {
-            let error = std::io::Error::last_os_error();
-            output.truncate(start);
-            if error.raw_os_error() == Some(libc::EINTR) {
+        let read = match rustix::io::pread(file, &mut output[start..], position as u64) {
+            Ok(read) => read,
+            Err(rustix::io::Errno::INTR) => {
+                output.truncate(start);
                 continue;
             }
-            return Err(file_error(&error, span));
-        }
-        output.truncate(start + read as usize);
+            Err(error) => {
+                output.truncate(start);
+                return Err(file_error(&std::io::Error::from(error), span));
+            }
+        };
+        output.truncate(start + read);
         if read == 0 {
             break;
         }
@@ -3093,27 +3086,15 @@ pub(crate) fn write_at(
     }
     let mut written = 0usize;
     while written < data.len() {
-        // SAFETY: the descriptor is open for the call and the unread slice is
-        // valid for reads of its length at the given file offset.
-        let count = unsafe {
-            libc::pwrite(
-                file.as_raw_fd(),
-                data[written..].as_ptr().cast(),
-                data.len() - written,
-                (base + written as i64) as libc::off_t,
-            )
+        let count = match rustix::io::pwrite(file, &data[written..], (base + written as i64) as u64) {
+            Ok(count) => count,
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
         };
-        if count < 0 {
-            let error = std::io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            return Err(file_error(&error, span));
-        }
         if count == 0 {
             return Err(file_error(&std::io::Error::from_raw_os_error(libc::EIO), span));
         }
-        written += count as usize;
+        written += count;
     }
     Ok(())
 }
@@ -3136,17 +3117,11 @@ pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value
 pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
     let size = byte_count(size, "size", span)?;
     loop {
-        // SAFETY: the descriptor is open for the call and the length is a
-        // converted signed 64-bit byte count.
-        let result = unsafe { libc::ftruncate(file.as_raw_fd(), size as libc::off_t) };
-        if result == 0 {
-            return Ok(());
+        match rustix::fs::ftruncate(file, size as u64) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
         }
-        let error = std::io::Error::last_os_error();
-        if error.raw_os_error() == Some(libc::EINTR) {
-            continue;
-        }
-        return Err(file_error(&error, span));
     }
 }
 
@@ -3159,12 +3134,16 @@ pub(crate) fn sync_file(
 }
 
 pub(crate) fn sync_data(file: &std::fs::File, span: Span) -> Result<(), RuntimeError> {
+    #[cfg(not(target_os = "macos"))]
     loop {
-        #[cfg(not(target_os = "macos"))]
-        // SAFETY: the descriptor is open for the call and fdatasync takes no
-        // pointer arguments.
-        let result = unsafe { libc::fdatasync(file.as_raw_fd()) };
-        #[cfg(target_os = "macos")]
+        match rustix::fs::fdatasync(file) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    loop {
         // SAFETY: the descriptor is open for the call and F_BARRIERFSYNC
         // takes no third argument.
         let result = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_BARRIERFSYNC) };
@@ -3184,11 +3163,9 @@ pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeE
     let descriptor = file.into_raw_fd();
     // SAFETY: `descriptor` was just taken from the owning File and is closed
     // exactly once here; closing also releases every open file description lock.
-    let result = unsafe { libc::close(descriptor) };
-    if result == 0 {
-        Ok(())
-    } else {
-        Err(file_error(&std::io::Error::last_os_error(), span))
+    match unsafe { rustix::io::try_close(descriptor) } {
+        Ok(()) => Ok(()),
+        Err(error) => Err(file_error(&std::io::Error::from(error), span)),
     }
 }
 
