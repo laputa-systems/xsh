@@ -222,6 +222,12 @@ not model subcommands, or flag arguments beyond `value-flags`.
     HelpSection {
         title: "Rule notes",
         text: r#"
+Lint reports findings in the selected files and in the modules they import from
+the same project, the one the nearest `xsht-config.ini` governs. An imported
+module of another project, such as a pinned dependency on `XSH_MODULE_PATH`, is
+checked but reports no lint finding, and `--fix` does not write it; select its
+files to lint it.
+
 `lint.unused-callable` reports an unexported callable that no bundle entry
 reaches. A `proc main` or `cli main` is an entry in every module, also in an
 imported one, because the same file may run as a script; native tests are

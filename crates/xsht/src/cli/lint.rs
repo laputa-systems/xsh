@@ -347,10 +347,11 @@ struct LintWorkspaceRootPending {
     modules: Vec<(String, crate::xsht::lint::LintOutput)>,
 }
 
-/// A library XSH ships, such as `stdlib.git`. The program that imports it
-/// cannot edit it, so its own findings are not that program's.
-fn is_embedded_library(key: &str) -> bool {
-    xsh::frontend::load::library_by_key(key).is_some()
+/// A library XSH ships, such as `stdlib.git`, or a module of a project the
+/// command did not select, such as a pinned dependency. The program that
+/// imports it cannot edit it, so its own findings are not that program's.
+fn is_foreign(key: &str, module: &WorkspaceModule) -> bool {
+    module.config.foreign || xsh::frontend::load::library_by_key(key).is_some()
 }
 
 enum ImportedModuleOwnership<'a> {
@@ -398,6 +399,10 @@ struct ResolvedLintConfig {
     /// `[dead-code] public-api`: this module's exports are a published
     /// interface, so the workspace unused-export rule reports nothing in it.
     public_api: bool,
+    /// The directory of the nearest project config, if the file has one.
+    project: Option<PathBuf>,
+    /// The file is not selected and no selected file shares its project.
+    foreign: bool,
 }
 
 struct WorkspaceModule {
@@ -593,6 +598,15 @@ fn lint_workspace_with_parallelism(
     for module in modules.values_mut() {
         module.config.lint_options.only.clone_from(&discovery.only);
         module.config.exact = discovery.exact;
+    }
+    let selected_projects = candidate_keys
+        .iter()
+        .filter_map(|key| modules.get(key))
+        .map(|module| module.config.project.clone())
+        .collect::<FxHashSet<_>>();
+    for (key, module) in &mut modules {
+        module.config.foreign = candidate_keys.binary_search(key).is_err()
+            && !selected_projects.contains(&module.config.project);
     }
     let explicit_roots = discovery
         .explicit_roots
@@ -805,6 +819,11 @@ fn lint_workspace_root(
         .relevant_diagnostics
         .iter()
         .chain(&ready.checked.diagnostics)
+        .filter(|diagnostic| {
+            !ready.reachable.iter().filter_map(|key| workspace.modules.get(key)).any(|module| {
+                module.config.foreign && diagnostic_mentions_source(diagnostic, module.source_id)
+            })
+        })
         .any(|diagnostic| {
             migration_lint_code(diagnostic.code).is_some_and(|code| {
                 lint_code_selected(
@@ -942,7 +961,7 @@ fn lint_checked_workspace_root(
             continue;
         };
         let collect_callable_edges = callable_edge_facts.claim(module.source_id);
-        if key != root && (is_embedded_library(&key) || !imported_module_ownership.includes(&key)) {
+        if key != root && (is_foreign(&key, module) || !imported_module_ownership.includes(&key)) {
             if collect_callable_edges {
                 let view = workspace.module_view(&key);
                 let facts = collect_workspace_module_callable_edges(
@@ -1248,7 +1267,7 @@ fn migrate_workspace_syntax(
                 })
                 .cloned(),
         );
-        let text = if migration_diagnostics.is_empty() {
+        let text = if migration_diagnostics.is_empty() || module.config.foreign {
             module.text.clone()
         } else {
             let fixes = collect_fix_spans_for_source(&migration_diagnostics, module.source_id);
@@ -1318,6 +1337,7 @@ fn migrate_workspace_syntax(
     let diagnostics = candidate
         .modules
         .values()
+        .filter(|module| !module.config.foreign)
         .flat_map(|module| module.diagnostics.iter().cloned())
         .collect::<Vec<_>>();
     if !diagnostics.is_empty() {
@@ -1592,7 +1612,7 @@ impl LintWorkspace {
                     test_file: options.native_test_file,
                     public_api: module.config.public_api,
                     enabled: options.dead_code
-                        && !is_embedded_library(key)
+                        && !is_foreign(key, module)
                         && !options
                             .excluded_rules
                             .contains(&DiagnosticCode::LintUnusedExport),
@@ -1798,7 +1818,11 @@ fn lint_config_for_file(
     runless: bool,
     config_cache: &ConfigCache,
 ) -> Result<ResolvedLintConfig, String> {
-    let tool_config = FileToolConfig::new(config_cache.nearest_config_for_file(Path::new(file))?);
+    let nearest = config_cache.nearest_config_for_file(Path::new(file))?;
+    let project = nearest
+        .as_ref()
+        .map(|(dir, _)| dir.canonicalize().unwrap_or_else(|_| dir.clone()));
+    let tool_config = FileToolConfig::new(nearest);
     let line_width = tool_config.line_width();
     let module_roots = tool_config.module_roots();
     let configured_return_annotations = tool_config
@@ -1914,6 +1938,8 @@ fn lint_config_for_file(
             Path::new(file),
             &tool_config.config.dead_code.public_api,
         ),
+        project,
+        foreign: false,
     })
 }
 
@@ -2492,6 +2518,8 @@ mod tests {
             line_width: DEFAULT_LINE_WIDTH,
             module_roots: Vec::<PathBuf>::new(),
             public_api: false,
+            project: None,
+            foreign: false,
         }
     }
 
@@ -2723,6 +2751,69 @@ mod tests {
         for path in paths {
             assert_eq!(fs::read_to_string(path).unwrap(), source);
         }
+    }
+
+    #[test]
+    fn lint_reports_an_imported_project_only_when_it_is_selected() {
+        let fixture = TempDir::new().unwrap();
+        let app = fixture.path().join("app");
+        let library = fixture.path().join("library");
+        fs::create_dir(&app).unwrap();
+        fs::create_dir(&library).unwrap();
+        let config = format!("module_path = .\n  {}\n", library.display());
+        fs::write(app.join("xsht-config.ini"), config).unwrap();
+        fs::write(library.join("xsht-config.ini"), "").unwrap();
+        let pinned = library.join("pinned.xsh");
+        let pinned_source = "##! Pinned.\n## One.\nexport pure one() -> Int { return 1 }\n## Two.\nexport pure two() -> Int { return 2 }\n";
+        fs::write(&pinned, pinned_source).unwrap();
+        let own = app.join("own.xsh");
+        fs::write(&own, "##! Own.\n## Three.\nexport pure three() -> Int { return 3 }\n").unwrap();
+        let entry = app.join("entry.xsh");
+        fs::write(&entry, "use own\nuse pinned\nprint own.three()\nprint pinned.one()\n").unwrap();
+        let run = |paths: &[&PathBuf], fix| {
+            let paths = paths
+                .iter()
+                .map(|path| path.to_string_lossy().into_owned())
+                .collect::<Vec<_>>();
+            let discovery =
+                discover_lint_files(&paths, &crate::xsht::cli::XshConfig::default()).unwrap();
+            super::lint_workspace(&discovery, fix, false, &ConfigCache::default(), &StageTimings::start())
+        };
+        let findings = |paths: &[&PathBuf]| {
+            run(paths, false)
+                .into_iter()
+                .flat_map(|result| match result.kind {
+                    LintResultKind::Clean => Vec::new(),
+                    LintResultKind::Diagnostics { status, diagnostics } => {
+                        assert_eq!(status, 1);
+                        diagnostics
+                            .into_iter()
+                            .map(|diagnostic| (diagnostic.key, diagnostic.text))
+                            .collect()
+                    }
+                    _ => panic!("read-only valid workspace must only return lint diagnostics"),
+                })
+                .collect::<std::collections::BTreeMap<_, _>>()
+                .into_values()
+                .collect::<Vec<_>>()
+        };
+
+        let importer = findings(&[&entry]);
+        assert_eq!(importer.len(), 1, "{importer:?}");
+        assert!(importer[0].contains("own.xsh"), "{importer:?}");
+
+        let both = findings(&[&entry, &pinned]);
+        assert_eq!(both.iter().filter(|text| text.contains("pinned.xsh")).count(), 3, "{both:?}");
+        assert!(both.iter().any(|text| text.contains("lint.unused-export")), "{both:?}");
+
+        let written = run(&[&entry], true)
+            .into_iter()
+            .filter_map(|result| match result.kind {
+                LintResultKind::Write { file, .. } => Some(file),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(written, [own.to_string_lossy()]);
     }
 
     #[test]
