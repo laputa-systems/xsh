@@ -1,4 +1,4 @@
-use super::{signal_info, spawn_command_from_invocation};
+use super::{launch_error, signal_info, spawn_command_from_invocation};
 use crate::runtime::process::{ProcessInvocation, ProcessStatus};
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
@@ -213,7 +213,7 @@ pub(crate) fn daemon_start(
         if let Err(mask_error) = &mask_restored {
             eprintln!("unix-daemon: cannot restore startup signal mask: {}", mask_error.message);
         }
-        host(error, span)
+        launch_error("unix-daemon", error, span)
     })?;
     let pid = rp::Pid::from_raw(child.id() as i32).expect("spawn returns a positive pid");
     let result = mask_restored.and_then(|()| wait_ready(&reader, pid, &capture, span));
@@ -332,6 +332,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

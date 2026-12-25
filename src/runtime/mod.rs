@@ -2,6 +2,7 @@ pub(crate) mod cgroup;
 pub mod eval;
 pub(crate) mod map;
 pub mod confinement;
+pub mod credentials;
 pub mod namespace;
 pub mod process;
 pub mod run;

@@ -1152,6 +1152,7 @@ pub struct CommandPlan {
     /// Contradicts `detach` and `new_session`, which create a group or session.
     pub same_group: bool,
     pub rooted_executable: Option<crate::runtime::process::RootedExecutable>,
+    pub credentials: Option<crate::runtime::credentials::Credentials>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2313,7 +2314,7 @@ impl RunError {
             "invalid-utf8" => "InvalidUtf8",
             "pipeline-failure" => "PipelineFailure",
             "exec-failure" | "exec-format" => "ExecFailure",
-            "spawn" | crate::runtime::confinement::KIND => "Spawn",
+            "spawn" | crate::runtime::confinement::KIND | crate::runtime::credentials::KIND => "Spawn",
             "io" => "Io",
             "redirection" => "Redirection",
             "nul-target" | "empty-command" => "InvalidTarget",

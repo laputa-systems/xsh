@@ -570,6 +570,10 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ("module.process.io_priority", &["calling thread", "negative or missing pid"]),
     ("module.process.set_signal_action", &["survive unix.exec", "disables the runtime's cancellation"]),
     ("module.process.wait_timeout", &["consumes nothing"]),
+    (
+        "module.process.with_credentials",
+        &["exactly groups", "never starts the program as the caller", "failure after the change leaves it changed", "Only Linux"],
+    ),
     // Standard streams
     ("module.io", &["EBADF", "unix.redirect_fd and unix.dup_fd can reopen"]),
     ("module.io.flush_stdout", &["EPIPE", "process.set_signal_action(\"PIPE\", \"default\")"]),
