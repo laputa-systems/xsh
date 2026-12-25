@@ -13,7 +13,7 @@ const TS_SPAWN = rx"\b(?:execFile|execFileSync|spawn|spawnSync)\(\s*[\x22\x27\x6
 const XSH_DIAGNOSTIC = rx"(?m)^(?:err|warn)\[([a-z0-9_.-]+)\]"
 const TS_DIAGNOSTIC = rx"error (TS\d+)"
 const CASE_DISTINCT_TASKS = ["pre-rename-batch", "pre-symlink-audit"]
-# The splits whose reviewed fixtures run on the host, as their recorded runs did. Every other split's fixtures run contained.
+# The splits whose reviewed fixtures run on the host, as their recorded runs did.
 const HOST_FIXTURE_SPLITS = ["dev", "held", "session", "pre", "pre2", "pre3", "pre4"]
 const TIME_LIMIT = "the program did not finish before the time limit"
 const TSCONFIG_HEAD = r"""
@@ -236,10 +236,15 @@ export pure snapshot_json(found: Snapshot) -> Result[Str, Error] {
   Ok("{" + members.join(", ") + "}")
 }
 
+## Whether a split's fixtures run on the host. Any split that is not listed runs contained.
+export pure host_fixtures(split: Str) -> Bool {
+  split in HOST_FIXTURE_SPLITS
+}
+
 proc fixture_host(judge: Judge, command: Str, task: Task, variant: Str, work: Path, extra: Path) [fs, process, time, error] -> Result[Any, Error] {
   let host = judge.host
   let directory = task.directory
-  if directory.parent().name() in HOST_FIXTURE_SPLITS {
+  if host_fixtures(directory.parent().name()) {
     let ran = run.capture --text python3 -I -B $host $command $directory $variant $work $extra
     guard ran.status.ok else {
       fail f"fixture {command} for {task.id} {variant} failed:\n{ran.stderr}"

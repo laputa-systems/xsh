@@ -12,6 +12,7 @@
 ##!                            [--route ROUTE] [--limit N] [--resume] [--retry-infra]
 ##!        xsh codemode.xsh -- feedback-replay --cases DIR --variant NAME... --out DIR [--samples N] [--jobs N]
 ##!        xsh codemode.xsh -- guide-trials --guides DIR --split SPLIT --out DIR [--task ID]... [--samples N] [--jobs N] [--repair]
+##! guide-trials needs the vault entry CODEX_API_KEY and ~/.local/bin/pi.
 ##! --route muse-ember asks muse-ember-1.1 through muse exec instead of Luna through pi; only --split explore takes it.
 ##! luna-report is luna_report.xsh.
 

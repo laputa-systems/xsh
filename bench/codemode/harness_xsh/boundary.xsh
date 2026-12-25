@@ -179,15 +179,19 @@ export proc check_ts(program: Path) [fs, process, time, error] -> Result[Executi
   execute(command, name, CHECK_TIMEOUT, null)
 }
 
-## A task fixture's setup or judge, with no network and no view of the host beyond the task, `work` and `extra`'s directory.
-export proc run_fixture(command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [fs, process, time, error] -> Result[Execution, Error] {
-  let name = container_name("fixture")?
-  let argv = [
+## The container command of run_fixture.
+export proc fixture_command(name: Str, command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [process, error] -> Result[List[Str], Error] {
+  Ok([
     @base_flags(name, "none")?, "-v", f"{harness}:/codemode/harness:ro", "-v", f"{host}:/codemode/harness_xsh/fixture_host.py:ro",
     "-v", f"{task}:/task:ro", "-v", f"{work}:/fixture/work", "-v", f"{extra.parent()}:/fixture/extra", XSH_IMAGE,
     "python3", "-I", "-B", "/codemode/harness_xsh/fixture_host.py", command, "/task", variant, "/fixture/work", f"/fixture/extra/{extra.name()}",
-  ]
-  execute(argv, name, FIXTURE_TIMEOUT, null)
+  ])
+}
+
+## A task fixture's setup or judge, with no network and no view of the host beyond the task, `work` and `extra`'s directory.
+export proc run_fixture(command: Str, task: Path, variant: Str, work: Path, extra: Path, harness: Path, host: Path) [fs, process, time, error] -> Result[Execution, Error] {
+  let name = container_name("fixture")?
+  execute(fixture_command(name, command, task, variant, work, extra, harness, host)?, name, FIXTURE_TIMEOUT, null)
 }
 
 proc ledger(file: Path) [fs, error] -> Result[List[Str]] {
