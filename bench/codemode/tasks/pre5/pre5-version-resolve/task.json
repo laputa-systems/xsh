@@ -1,0 +1,47 @@
+{
+  "id": "pre5-version-resolve",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "text-processing",
+    "sorting",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Resolve package versions from a catalog. The program takes no arguments. If given any argument, print nothing to standard output, print a non-empty diagnostic to standard error, and exit with status 2 regardless of the files' contents.\n\nThe inputs are two readable UTF-8 files, `/work/catalog.tsv` and `/work/requirements.tsv`. Split each file at LF characters; the last line need not end in LF. Ignore empty lines. Line numbers start at 1 in each file and count empty lines. Do not trim whitespace or treat any line as a comment.\n\nEach non-empty line must have exactly two fields separated by one tab. The first field is a package name: one ASCII lowercase letter followed by zero or more ASCII lowercase letters, digits, or hyphens. In the catalog, the second field is a version. A version is exactly three decimal integers separated by dots, each from 0 through 999, written with ASCII digits and without leading zeroes except for `0` itself. In the requirements file, the second field is a non-empty comma-separated list of constraints. Each constraint is one of `=VERSION`, `>=VERSION`, or `<VERSION`, with no spaces. The operators mean equal to, at least, and strictly less than, respectively. There must be a constraint on both sides of every comma.\n\nIf either file has malformed non-empty lines, print one JSON document of the form `{\"invalid\":[{\"file\":\"catalog.tsv\",\"line\":2}]}` instead of resolution results. Include one entry for each malformed line in both files. Use the base file names `catalog.tsv` and `requirements.tsv`; list catalog errors first, then requirements errors, in increasing line-number order within each file. Leave standard error empty and exit with status 4.\n\nOtherwise, resolve each distinct package named in the requirements file. All constraints for that package must hold, including constraints on separate lines. A package may have any number of catalog rows; duplicate catalog rows have no effect. Ignore packages that appear only in the catalog. Compare versions by their numeric components, from left to right. Pick the highest available version satisfying all constraints, or report a conflict if there is none, including when the package is absent from the catalog.\n\nPrint one JSON document of the form `{\"results\":[{\"name\":\"api\",\"version\":\"2.0.0\"},{\"name\":\"worker\",\"version\":null}]}`. Include one row per required package in ascending UTF-8 byte order of its name. Use the selected version string or JSON null for a conflict. Report every package even if there is a conflict earlier in the list. If no packages are required, print an empty `results` array. Leave standard error empty. Exit with status 5 if any row reports a conflict, or 0 otherwise.\n\nJSON object keys must be unique. Nothing else is printed. At exit, `/work` must have the same paths and entry types as before the run, with the same permissions, file contents, and symlink targets. Regular files must also retain their identities and modification times.",
+  "variants": [
+    "public",
+    "conflict-present",
+    "conflict-absent",
+    "malformed-catalog",
+    "malformed-requirements",
+    "malformed-both",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Path.read_text",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "language:core.exit",
+    "language:core.print",
+    "language:stream.range",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "id": "pre5-build-sweep",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "filesystem",
+    "text-processing",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Sweep build outputs from `/work/tree` using `/work/sweep.rules`. The program accepts either no arguments (apply mode) or exactly one argument, `--dry-run` (preview mode). Any other argument list is a usage error. The rules file is a readable regular file, the tree root is a real directory, and all directories can be listed. Tree entry names are valid UTF-8, and nothing else modifies the tree during the sweep.\n\nSplit the rules file at LF, including any final line without LF. Ignore empty lines. Every other line consists of an optional leading `!`, a nonempty pattern, and an optional trailing `/`, in that order. The pattern may contain only ASCII letters, digits, `.`, `_`, `-`, and at most one `*`. Do not trim whitespace or normalize line endings: a CR before an LF makes the line malformed. There is no comment syntax. If any line is malformed, reject the entire file before making any deletions. For a usage error or a malformed rules file, leave everything unchanged, print nothing to stdout, print a nonempty diagnostic to stderr, and exit with status 2.\n\nConsider every regular file and real directory below the root, but not the root itself. Ignore symbolic links entirely: do not select them or follow them, regardless of their target. Match each rule against the entry's basename, not its relative path. A pattern matches the whole basename, case-sensitively; `*` matches any sequence of characters, including an empty sequence or a sequence containing LF. A trailing `/` limits the rule to directories, even on a negated rule. An entry is selected if its last matching rule does not start with `!`. If no rule matches, it is not selected. Evaluate each entry independently: rules matching a parent do not affect its descendants.\n\nMake the complete plan before deleting anything. The plan is the list of selected paths relative to `/work/tree`, with `/` between components and no trailing slash. Order it by decreasing number of path components, breaking ties by ascending UTF-8 byte order of the entire relative path.\n\nIn apply mode, attempt deletions in plan order. Unlink regular files and remove directories only if empty at the time of removal; never remove a directory recursively. At the first failed deletion, whether of a file or a directory, stop. Keep earlier successful deletions and do not attempt any later entries. In preview mode do not attempt any deletions, even if a planned entry would fail in apply mode.\n\nFor either mode, print only one JSON object to stdout, with exactly these fields: `planned` is the full ordered plan, `deleted` is the list of successfully deleted paths in attempt order, and `failed` is the first path whose deletion failed, or null if there was no failure. In preview mode `deleted` is always empty and `failed` is always null. With no selected entries both lists are empty. On a deletion failure, also print a nonempty diagnostic to stderr and exit with status 4. Otherwise print nothing to stderr and exit with status 0. Make no other changes to `/work`.",
+  "variants": [
+    "public",
+    "blocked",
+    "blocked-unlink",
+    "dry-run",
+    "malformed-crlf",
+    "malformed-stars",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "api:json.encode",
+    "method:List.is_empty",
+    "method:List.len",
+    "method:Path.read_text",
+    "method:Path.remove_dir",
+    "method:Path.unlink",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.ends_with",
+    "method:Str.is_empty",
+    "method:Str.split",
+    "method:Str.starts_with",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

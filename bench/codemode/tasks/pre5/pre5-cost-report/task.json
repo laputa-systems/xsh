@@ -1,0 +1,75 @@
+{
+  "id": "pre5-cost-report",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "pagination",
+    "grouped-aggregation",
+    "input-validation"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Report billing totals for one month. The program takes exactly one argument. When exactly one argument is supplied, it is guaranteed to have `YYYY-MM` shape: four ASCII digits, a hyphen, and two ASCII digits. A year of `0000`, a month outside `01` through `12`, or any argument count other than one is a usage error. On a usage error, make no service calls, print nothing to standard output, print a nonempty diagnostic to standard error, and exit with status 2.\n\nFirst call `teams_list` (`svc.teamsList` in TypeScript) once, passing the argument as `month`. This always succeeds and returns the distinct team names recognized for that month. Then read the billing feed with `billing_page` (`svc.billingPage`), passing `cursor` as the empty string on the first call. Each successful call returns `{records, next}`. If `next` is nonempty, pass it unchanged as the cursor for the next call, even if `records` is empty. An empty `next` ends the feed, but the records on that page still count. Cursors are opaque and do not repeat within a feed. Make one call at a time. If any page call fails, do not retry or make any more calls. Print nothing to standard output, even if earlier pages contained usable records. Print a nonempty diagnostic to standard error and exit with status 4.\n\nEach record is `{month, team, service, cents}`. Its `month` is a valid month string, all team and service names are nonempty ASCII strings, and `cents` is text. Ignore records whose month is not the requested month before doing anything else with them. For a record in the requested month, `cents` must consist of one or more ASCII digits with an optional single leading minus sign. Leading zeros are allowed; whitespace, plus signs, decimal points, and exponent notation are not. Count each record with invalid cents in `malformed` and ignore it otherwise, including its team. Valid amounts and all running totals fit in exact integers below 2^53 in absolute value.\n\nFor each remaining record, if its team is absent from the roster, list that team in `unknownTeams` but do not include the record in any total. List each unknown team only once. Otherwise add the signed amount in cents to the total for that exact team and service; negative amounts are refunds. Count each record occurrence. Include every team-service pair with a valid record for a known team, even if its total is zero. Do not include pairs with no such records. Compare names exactly, without case folding.\n\nWhen the feed ends successfully, print one JSON object to standard output: `{\"month\": MONTH, \"totals\": [{\"team\": TEAM, \"service\": SERVICE, \"cents\": INTEGER}, ...], \"unknownTeams\": [TEAM, ...], \"malformed\": COUNT}`. The `cents` and `malformed` fields must be JSON numbers with integer values; they are compared after parsing, so the spelling of a number does not matter. Sort the totals by team, then by service, both in ascending UTF-8 byte order. Sort `unknownTeams` in the same byte order. If there are no entries for an array, print an empty array. Exit with status 0, including for an empty feed or a report with malformed records or unknown teams, and print nothing to standard error. Print nothing beyond the specified output and diagnostics. In all cases, leave all files unchanged.",
+  "variants": [
+    "public",
+    "page-failure",
+    "malformed",
+    "empty",
+    "usage-month",
+    "usage-year",
+    "usage-extra",
+    "usage-missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Charge": {
+      "type": "{month: Str, team: Str, service: Str, cents: Str}",
+      "doc": "One billing record with a raw amount in cents."
+    },
+    "ChargePage": {
+      "type": "{records: List[Charge], next: Str}",
+      "doc": "A page of billing records and its continuation cursor, empty at the end."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "teams.list",
+      "effect": "read",
+      "input": {
+        "month": "Str"
+      },
+      "output": "List[Str]",
+      "description": "Lists the team names recognized for the given month."
+    },
+    {
+      "id": "billing.page",
+      "effect": "read",
+      "input": {
+        "cursor": "Str"
+      },
+      "output": "ChargePage",
+      "description": "Reads one page of the billing feed, which can contain records for multiple months."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Map.keys",
+    "method:Str.byte_at",
+    "method:Str.byte_len",
+    "method:Str.starts_with",
+    "language:core.exit",
+    "language:core.print",
+    "language:stream.range",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:buffer"
+  ]
+}
