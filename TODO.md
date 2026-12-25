@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 652
+Next: 654
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -151,7 +151,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-652 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
+### XSH-653 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
 
 - **Area:** Build tooling
 - **Where:** `test-registry-runtime-codes`, `test-formal-runtime-codes`, `test-trace-unit`, `test-runtime-unit` and `test-formal-grammar-export` in `dev/gates.xsh`; the `skipped` rule in `dev/performance/cli/results.xsh`
