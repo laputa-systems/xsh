@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 654
+Next: 658
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -122,4 +122,40 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `cargo dev gate PATH...` for a change in `crates/xsh-registry` or `src` selected 82 cases on Linux and ended with exit 2 at `test-registry-runtime-codes`: `trace::lean::tests::write_lean_runtime_codes` matches the filter, is ignored because it writes the generated module, and an ignored test makes the case incomplete. No later case ran. `test-trace-unit` and `test-runtime-unit` each hold one ignored test and `test-formal-grammar-export` has four, and `native-tests/xsh/stdlib` is incomplete on Linux for six macOS-only skips.
 - **Recommendation:** Pass `--skip` with the writer's name in these cases, as `test-modules-unit` does for its replay test, so the selection names only the tests it needs. Keep the incomplete status for a test that a case does require, and run the remaining cases after an incomplete one.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-654 · P3 · A type-tested union member cannot be used as its optional
+
+- **Area:** Verifier
+- **Where:** `declared_read_type` and the `Type::Any | Type::Union(_)` arm of `narrowed_read` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `pure f(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }` is refused at load with "ground producer value disagrees with its checked contract". The same function over `Any` loads, because a runtime-tested read also reaches the optional of the proven type. A union read must equal the required type.
+- **Recommendation:** When the members that survive the tests are one type, accept an optional whose payload equals it, one level deep, as the `Any` arm does. Prove with forged programs that another member, a wider integer, a nested optional and a read outside the branch stay refused.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-655 · P3 · A generic function cannot use a value after testing its type
+
+- **Area:** Verifier, generic bodies
+- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** `pure f(v: Any, w) -> Int { let _ = w; if v is Int { v } else { 0 } }` is refused at load. Without the inferred parameter `w` it loads. The body of a scheme is checked without the type-test evidence that a ground body has. `v.require(Int)` works in both.
+- **Recommendation:** Give the scheme body the evidence of `tested_read_type` for reads of a parameter with a closed type, with the same conditions on writes and scope. Do not accept the read because the checker typed it.
+- **Fix with:** none
+- **Effort:** M
+
+### XSH-656 · P4 · A generic `try` is refused when a callback in it is never called
+
+- **Area:** Checker, verifier, captures
+- **Where:** "capture contributions disagree with its actual body" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** In `proc f(x) { let r = try { let _ = x?; (range(0) |> map { |n| "x".parse_int()? } |> collect()).len() }; r is Err(_) }` the checker counts the error of the `map` callback, but the verifier counts only what can run, and nothing is pulled from `range(0)`. A ground body may declare more errors than it has. A generic capture whose error is inferred must list exactly the same ones, so this program is refused at load.
+- **Recommendation:** Use one rule for a callback that cannot run on both sides. The checker cannot see every empty source, so let the verifier count the callback too rather than accept a longer list.
+- **Fix with:** single-source-of-truth
+- **Effort:** S
+
+### XSH-657 · P4 · A generic function cannot bind a stream from a native call
+
+- **Area:** Verifier, generic bodies
+- **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
+- **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
+- **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
+- **Fix with:** root-cause
 - **Effort:** S
