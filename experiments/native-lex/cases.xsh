@@ -105,6 +105,13 @@ pure case_find(n: Int, text: Str) -> Int {
   }
 }
 
+# "ab" starts with "a" and ends with "b", so exchanging the two predicates changes the result.
+pure case_edges(n: Int, text: Str) -> Int {
+  let first = if text.starts_with("a") { 1 } else { 0 }
+  let last = if text.ends_with("b") { 2 } else { 0 }
+  first + last + n
+}
+
 pure case_spin(n: Int, text: Str) -> Int {
   var turn = 0
   while text == "spin" or (turn < n and turn < 3) { turn = if turn < 1000 { turn + 1 } else { 0 } }
@@ -129,5 +136,7 @@ test test_cases_keep_their_results {
   assert case_kept_items(0, "a,b") == ["a", "b", "a,b"]
   assert case_guard(1, "a,b") == "b"
   assert case_find(9, "ab") == 2
+  assert case_edges(0, "ab") == 3
+  assert case_edges(1, "ba") == 1
   assert case_spin(2, "") == 2
 }

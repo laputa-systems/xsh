@@ -635,7 +635,7 @@ impl Translator<'_> {
         let (left_ty, right_ty) = (self.ty(left)?, self.ty(right)?);
         if matches!(op, BinaryOp::In | BinaryOp::NotIn) {
             let found = match (right, &right_ty) {
-                (Expr::List(items), _) if left_ty == Ty::Str && matches!(literal(right), Some(_)) => {
+                (Expr::List(items), _) if left_ty == Ty::Str && literal(right).is_some() => {
                     let items: Vec<String> = items.iter().filter_map(|item| match item {
                         Expr::Str(value) => Some(format!("{value:?}")),
                         _ => None,

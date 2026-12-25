@@ -122,9 +122,15 @@ pub fn xsh_case_find(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> 
 return Ok(match find(s1, "b") { None => { s0 }, Some(value) => { let s3 = value; { rt.mul({ let s4 = s3; s4 }, (2_i64), At(2953, 2966))? } } });
 }
 
+pub fn xsh_case_edges(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = (if s1.starts_with("a") { { (1_i64) } } else { { (0_i64) } });
+let mut s4 = (if s1.ends_with("b") { { (2_i64) } } else { { (0_i64) } });
+return Ok(rt.add(rt.add(s3, s4, At(3224, 3236))?, s0, At(3224, 3240))?);
+}
+
 pub fn xsh_case_spin(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
 let mut s3 = (0_i64);
-while ((s1 == "spin") || ((s3 < s0) && (s3 < (3_i64)))) { rt.poll(At(3034, 3131))?; s3 = (if (s3 < (1000_i64)) { { rt.add(s3, (1_i64), At(3108, 3116))? } } else { { (0_i64) } });
+while ((s1 == "spin") || ((s3 < s0) && (s3 < (3_i64)))) { rt.poll(At(3304, 3401))?; s3 = (if (s3 < (1000_i64)) { { rt.add(s3, (1_i64), At(3378, 3386))? } } else { { (0_i64) } });
  }
 return Ok(s3);
 }
@@ -143,5 +149,6 @@ pub const CASES: &[Case<Image>] = &[
     Case { name: "case_kept_items", fallible: false, run: |rt, image, number, text| xsh_case_kept_items(rt, image, number, text) },
     Case { name: "case_guard", fallible: false, run: |rt, image, number, text| xsh_case_guard(rt, image, number, text) },
     Case { name: "case_find", fallible: false, run: |rt, image, number, text| xsh_case_find(rt, image, number, text).map(V::int) },
+    Case { name: "case_edges", fallible: false, run: |rt, image, number, text| xsh_case_edges(rt, image, number, text).map(V::int) },
     Case { name: "case_spin", fallible: false, run: |rt, image, number, text| xsh_case_spin(rt, image, number, text).map(V::int) },
 ];

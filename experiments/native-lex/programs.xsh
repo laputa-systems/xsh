@@ -49,7 +49,7 @@ proc place(scope: List[Name]) [] -> Str { if below(6) == 0 { known(scope, "Int")
 proc int(scope: List[Name], depth: Int, fails: Bool) [] -> Str {
   return known(scope, "Int") when depth < 1 or below(4) == 0
   let next = depth - 1
-  match below(if fails and below(3) == 0 { 17 } else { 15 }) {
+  match below(if fails and below(3) == 0 { 18 } else { 16 }) {
     0 => one(["0", "1", "2", "3", "5", "7", if below(8) == 0 { "9223372036854775807" } else { "4" }])
     1 => f"({int(scope, next, fails)} + {int(scope, next, fails)})"
     2 => f"({int(scope, next, fails)} - {int(scope, next, fails)})"
@@ -65,7 +65,12 @@ proc int(scope: List[Name], depth: Int, fails: Bool) [] -> Str {
     12 => f"({known(scope, "Int?")} ?? {int(scope, next, fails)})"
     13 => f"twice({int(scope, next, fails)})"
     14 => f"{texts(scope, next, fails)}.len()"
-    15 => f"half({int(scope, next, fails)})?"
+    15 => {
+      let found = fresh()
+      let inner = scope + [Name(text: found, ty: "Int?", writable: false)]
+      f"(match {known(scope, "Int?")} {{\nnull => {int(scope, next, fails)}\n{found} => {int(inner, next, fails)}\n}})"
+    }
+    16 => f"half({int(scope, next, fails)})?"
     else => f"{known(scope, "Result[Int]")}?"
   }
 }
@@ -80,7 +85,7 @@ proc bool(scope: List[Name], depth: Int, fails: Bool) [] -> Str {
     3 => f"({text(scope, next, fails)} == {text(scope, next, fails)})"
     4 => f"({int(scope, next, fails)} in {known(scope, "List[Int]")})"
     5 => f"({text(scope, next, fails)} not in {known(scope, "List[Str]")})"
-    6 => f"{text(scope, next, fails)}.starts_with({text(scope, next, fails)})"
+    6 => f"{text(scope, next, fails)}.{one(["starts_with", "ends_with"])}({text(scope, next, fails)})"
     else => f"({int(scope, next, fails)} {one(["<", "<=", ">", ">=", "==", "!="])} {int(scope, next, fails)})"
   }
 }
