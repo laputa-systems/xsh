@@ -1816,25 +1816,77 @@ error of `lex`, spans included.
   the signal check of every loop.
 - About 94% of those instructions are in the runtime: copying and dropping values, list appends,
   records, allocation and the map. Faster machine code would gain little. Fewer copies would gain more.
-- The translator unboxes integers and booleans and knows record layouts, because the IR carries those
-  types. It refuses a function with a record parameter: the function header says only `Record`. It also
-  refuses `?`. These two block most of the rest of the module, so they come next.
-- `rustc` takes 2.2 s of CPU for these 160 lines with LLVM and 1.6 s with Forge, and `lex` is 25 to 34 KB
-  of machine code.
+- The translator unboxes integers and booleans and knows record layouts, because the verified program
+  carries those types.
+
+**Second program: work that is mostly in the runtime.** `parse_repository` reads the dependency
+inventories of the dashboard, the largest workload of the baseline: decoded JSON, a `require` for every
+field, `?`, records, optionals and comprehensions. It passed as well.
+
+| `parse_repository`, arm64 macOS, `verification` profile | Interpreter | Native | Share |
+| --- | ---: | ---: | ---: |
+| Instructions for a 5.7 MB inventory, millions | 5,389 | 614 | 11.4% |
+| Instructions for a 1.7 MB inventory, millions | 1,094 | 127 | 11.6% |
+| `lex` in the same build, millions | 3,985 | 186 | 4.7% |
+
+- 64% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
+  before a few keys are read from it. Dropping values takes 4%, lists 4% and records 3%.
+- Copies do not dominate. Borrowing loop items and lists, and moving a value at its last use, saves 2.5% of
+  the instructions here and 3% in `lex`. A cheaper `require` of an object would gain more, and the
+  interpreter would gain it too.
+- These figures come from a Mac because the Linux host was busy. The x86-64 figures are pending.
+
+**Correctness.** `experiments/native-lex/programs.xsh` writes random programs from the accepted
+constructs. Ten seeds gave 600 programs: 577 were translated and agreed with the interpreter on 16,156
+inputs, half of which end in an error, and 23 were refused by name. One seed caught seven of nine errors
+planted in the generated code; it missed a swapped operand order, which `cases.xsh` checks, and
+`ends_with` in place of `starts_with`. A `UInt` parameter, result or field, a module-level `var` and
+recursion are refused.
+
+**Build cost of a runnable program.** The runtime is built once, without LTO, which takes about 11 minutes
+of CPU. Each program is then a small crate linked to it. For `lex` on x86-64:
+
+| Program compiled with | Instructions to compile and link, billions | CPU, s, on a busy host | `lex`, millions |
+| --- | ---: | ---: | ---: |
+| LLVM, `-O2` | 31.0 | 8.8 | 283 |
+| Forge, `-O2`, runtime included | 9.3 | 5.5 | 297 |
+| LLVM, `-O0` | 10.6 | 2.9 | 749 |
+
+With thin LTO the same program takes 23.5 minutes of CPU, because the release library holds only bitcode.
+It then needs 253 million instructions, 11% fewer than without LTO. Cranelift 0.128 compiles code of the
+same shape in about 20 ms on arm64: the same branches, runtime calls and drops, without linking. The speed
+of its output is not measured. It cannot inline the runtime's small operations, and the `-O0` row shows
+what that costs.
 
 **Code generator.** Recommended: keep generating Rust and compile it with Forge, for programs that are
 compiled when they are built or released. It needs no unsafe code and no new dependency, `Drop` cleans up
-on every error path, and it gives a static musl binary. Its price is a Rust toolchain and seconds of
-compile time. Revisit Cranelift when a machine without that toolchain has to compile XSH. Cranelift
-would need stable layouts for the evaluator's values, unsafe code where compiled code meets the runtime,
-and our own cleanup on errors; its size in `xsh` and its compile time are not measured, because
-the registry mirror does not carry it. Bun wrote its own instruction selection and register allocation,
+on every error path, and it gives a static musl binary. Its price is a Rust toolchain, a prebuilt runtime
+library and seconds of compile time. Revisit Cranelift when a machine without that toolchain has to
+compile XSH, or when seconds are too slow. Cranelift would need stable layouts for the evaluator's
+values, unsafe code where compiled code meets the runtime, and our own cleanup on errors; its size in
+`xsh` is not measured. Bun wrote its own instruction selection and register allocation,
 which this campaign rules out for now.
 
-To reproduce, build with `cargo build --release --features native-lex --bin native-lex`. Then
-`native-lex compare FILE..` checks results against the interpreter, `native-lex run ENGINE COUNT FILE..`
-under `perf stat` measures one (subtract a run with count 0), and `native-lex translate MODULE FUNCTION`
-prints the Rust or names the construct it refuses.
+**Interruption and observability.** Every native loop checks for signals and deadlines, as the interpreter
+does. The comparison stops an endless loop of each engine with a deadline and with a signal, and both
+report the same error. Nothing else about a running program is visible in native code yet:
+
+| Today | In native code | What it should do |
+| --- | --- | --- |
+| `xsht test --cov` | counts nothing | Keep interpreting. Coverage never runs native code. |
+| `xsht trace` | shows no calls | Keep interpreting. Effects in the runtime still appear. |
+| `xsht profile` | shows no calls | Keep interpreting, and use `perf` with symbol names for native code. |
+| Tracebacks | keep the error and its span, lose the frames | Match the interpreter. Each `?` and call knows its span when it is compiled, so the frames can be recorded on the error path alone. |
+
+Tracebacks are the one gap a user of a compiled program would see, so they must be equal, and compared,
+before any product runs native code.
+
+To reproduce, build with `cargo build --profile verification --features native-lex --bin native-lex`. Then
+`native-lex compare FILE..` checks results against the interpreter for Rust files and JSON inventories.
+`native-lex run ENGINE COUNT FILE..` under `perf stat` measures one engine; subtract a run with count 0.
+`native-lex translate MODULE FUNCTION` prints the Rust or names the construct it refuses. For random
+programs, write `xsh experiments/native-lex/programs.xsh -- SEED COUNT` to a file, put the output of
+`native-lex translate-cases FILE` in `generated_cases.rs`, rebuild, and run `native-lex compare-cases FILE`.
 
 ### Sequence
 
