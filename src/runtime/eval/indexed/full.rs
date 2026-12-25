@@ -17896,14 +17896,15 @@ impl<'a> FullDecoder<'a> {
         use_site: usize,
         target: &(usize, Vec<Name>),
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
-    ) -> Result<Option<(TestedType, TypeTestOutcome)>, IrVerifyError> {
-        Ok(match self.checked_type_test_alternatives(condition, when_true, is_boolean, use_site, target, charge)? {
-            Some((tested, outcome)) if tested.len() == 1 => Some((tested[0], outcome)),
-            _ => None,
-        })
+    ) -> Result<Option<TestedType>, IrVerifyError> {
+        for (tested, outcome) in self.checked_type_tests(condition, when_true, is_boolean, use_site, target, charge)? {
+            charge(1)?;
+            if outcome == TypeTestOutcome::Accepted && tested.len() == 1 { return Ok(Some(tested[0])); }
+        }
+        Ok(None)
     }
 
-    fn checked_type_test_alternatives(
+    fn checked_type_tests(
         &self,
         mut condition: usize,
         mut when_true: bool,
@@ -17911,7 +17912,7 @@ impl<'a> FullDecoder<'a> {
         use_site: usize,
         target: &(usize, Vec<Name>),
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
-    ) -> Result<Option<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
+    ) -> Result<Vec<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
         for _ in self.instruction_range.clone() {
             charge(1)?;
             if is_boolean {
@@ -17919,8 +17920,8 @@ impl<'a> FullDecoder<'a> {
                 let payload = FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data[condition].range())?) };
                 match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                     schema::BoolView::Slot(slot) => {
-                        let Some(prefix) = &self.producer_prefix else { return Ok(None) };
-                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(None) };
+                        let Some(prefix) = &self.producer_prefix else { return Ok(Vec::new()) };
+                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
                         (condition, is_boolean) = initializer;
                         continue;
                     }
@@ -17930,46 +17931,46 @@ impl<'a> FullDecoder<'a> {
                         continue;
                     }
                     schema::BoolView::And(left, right) if when_true => {
-                        return self.checked_type_test_in_either(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
                     }
                     schema::BoolView::Or(left, right) if !when_true => {
-                        return self.checked_type_test_in_either(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                        return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
                     }
-                    _ => return Ok(None),
+                    _ => return Ok(Vec::new()),
                 }
             }
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
-                    let Some(prefix) = &self.producer_prefix else { return Ok(None) };
-                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(None) };
+                    let Some(prefix) = &self.producer_prefix else { return Ok(Vec::new()) };
+                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
                     (condition, is_boolean) = initializer;
                 }
                 schema::ExprView::Binary { op: BinaryOp::And, left, right, .. } if when_true => {
-                    return self.checked_type_test_in_either(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
                 }
                 schema::ExprView::Binary { op: BinaryOp::Or, left, right, .. } if !when_true => {
-                    return self.checked_type_test_in_either(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
+                    return self.checked_type_tests_in_both(left.raw() as usize, right.raw() as usize, when_true, use_site, target, charge);
                 }
                 // `!test` encodes as `if test { false } else { true }`.
                 schema::ExprView::IfExpr { mut branches, else_value, .. } => {
                     charge(3)?;
-                    if branches.len() != 1 { return Ok(None); }
+                    if branches.len() != 1 { return Ok(Vec::new()); }
                     let (nested, value) = branches.next().unwrap()?;
                     let (schema::ExprView::Bool(yes), schema::ExprView::Bool(no)) =
                         (self.expression_view(value.raw() as usize)?, self.expression_view(else_value.raw() as usize)?)
-                    else { return Ok(None) };
-                    if yes == no { return Ok(None); }
+                    else { return Ok(Vec::new()) };
+                    if yes == no { return Ok(Vec::new()); }
                     condition = nested.raw() as usize;
                     when_true = when_true == yes;
                 }
                 schema::ExprView::MatchExpr { value, mut arms, .. } => {
                     charge(2)?;
-                    if arms.len() != 2 { return Ok(None); }
+                    if arms.len() != 2 { return Ok(Vec::new()); }
                     let (pattern, guard, accepted) = arms.next().unwrap()?;
                     let (fallback, fallback_guard, rejected) = arms.next().unwrap()?;
-                    if guard.is_some() || fallback_guard.is_some() { return Ok(None); }
-                    let (schema::ExprView::Bool(yes), schema::ExprView::Bool(no)) = (self.expression_view(accepted.raw() as usize)?, self.expression_view(rejected.raw() as usize)?) else { return Ok(None) };
-                    if yes == no { return Ok(None); }
+                    if guard.is_some() || fallback_guard.is_some() { return Ok(Vec::new()); }
+                    let (schema::ExprView::Bool(yes), schema::ExprView::Bool(no)) = (self.expression_view(accepted.raw() as usize)?, self.expression_view(rejected.raw() as usize)?) else { return Ok(Vec::new()) };
+                    if yes == no { return Ok(Vec::new()); }
                     let mut tested = Vec::new();
                     match self.checked_pattern_view(pattern.raw())? {
                         schema::PatternView::Type { ty, .. } => tested.push(TestedType::Semantic(ty.id)),
@@ -17980,27 +17981,27 @@ impl<'a> FullDecoder<'a> {
                         schema::PatternView::Alternation { mut patterns } => {
                             for alternative in &mut patterns {
                                 charge(1)?;
-                                let schema::PatternView::Type { ty, slot: None } = self.checked_pattern_view(alternative?.raw())? else { return Ok(None) };
+                                let schema::PatternView::Type { ty, slot: None } = self.checked_pattern_view(alternative?.raw())? else { return Ok(Vec::new()) };
                                 let ty = TestedType::Semantic(ty.id);
                                 if !tested.contains(&ty) { tested.push(ty); }
                             }
-                            if tested.is_empty() { return Ok(None); }
+                            if tested.is_empty() { return Ok(Vec::new()); }
                         }
-                        _ => return Ok(None),
+                        _ => return Ok(Vec::new()),
                     }
                     if !matches!(self.checked_pattern_view(fallback.raw())?, schema::PatternView::Wildcard)
                         || self.checked_binding_path(value.raw() as usize, charge)?.as_ref() != Some(target)
-                    { return Ok(None); }
+                    { return Ok(Vec::new()); }
                     let outcome = if yes == when_true { TypeTestOutcome::Accepted } else { TypeTestOutcome::Rejected };
-                    return Ok(Some((tested, outcome)));
+                    return Ok(vec![(tested, outcome)]);
                 }
-                _ => return Ok(None),
+                _ => return Ok(Vec::new()),
             }
         }
         Err(IrVerifyError::new("type-test condition has a cyclic initializer path"))
     }
 
-    fn checked_type_test_in_either(
+    fn checked_type_tests_in_both(
         &self,
         left: usize,
         right: usize,
@@ -18008,13 +18009,16 @@ impl<'a> FullDecoder<'a> {
         use_site: usize,
         target: &(usize, Vec<Name>),
         charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
-    ) -> Result<Option<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
+    ) -> Result<Vec<(Vec<TestedType>, TypeTestOutcome)>, IrVerifyError> {
+        let mut found = Vec::new();
         for operand in [left, right] {
             charge(1)?;
             let boolean = self.store.tags.get(operand).is_some_and(|tag| tag.kind() == schema::InstructionKind::Bool);
-            if let Some(found) = self.checked_type_test_alternatives(operand, when_true, boolean, use_site, target, charge)? { return Ok(Some(found)); }
+            let tests = self.checked_type_tests(operand, when_true, boolean, use_site, target, charge)?;
+            charge(tests.len())?;
+            found.extend(tests);
         }
-        Ok(None)
+        Ok(found)
     }
 
     fn checked_optional_value_matches_path(

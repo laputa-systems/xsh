@@ -1162,6 +1162,33 @@ fn a_type_tested_read_reaches_the_optional_only_where_the_test_holds() {
     assert_eq!(refusal(&moved), "ground producer value disagrees with its checked contract");
 }
 
+const TWO_TESTS_IN_A_CONDITION: &str = "pure both(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }\n\
+pure neither(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }\n\
+assert both(1) == 1\n\
+assert neither(1) == 1\n";
+
+#[test]
+fn a_condition_with_two_type_tests_proves_the_read_by_the_one_that_holds() {
+    let program = checked_program("two-tests-in-a-condition.xsh", TWO_TESTS_IN_A_CONDITION);
+    FullVerifier::verify(&program).unwrap();
+    for function in ["both", "neither"] {
+        let owner = function_index(&program, function);
+        let decoder = function_view_decoder(&program.store, owner);
+        let tests = program.store.function_instruction_range(owner).unwrap().filter_map(|instruction| {
+            let Ok(schema::ExprView::MatchExpr { mut arms, .. }) = decoder.expression_view(instruction) else { return None };
+            let (_, _, accepted) = arms.next()?.unwrap();
+            let (_, _, rejected) = arms.next()?.unwrap();
+            Some((accepted.raw() as usize, rejected.raw() as usize))
+        }).collect::<Vec<_>>();
+        assert_eq!(tests.len(), 2, "{function} tests the value for Str and for Int");
+        for (accepted, rejected) in tests {
+            let mut forged = program.clone();
+            forged.store.data.swap(accepted, rejected);
+            assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{function}");
+        }
+    }
+}
+
 const COMPREHENSION_TO_A_NATIVE: &str = "proc inline(db: SqliteDb, item: Union[Int, Float, Str, Bytes, Bool]?, wrong: Path) -> Int {\n\
   let _ = wrong\n\
   db.query(\"SELECT ?\", [if n == 0 { null } else { item } for n in range(2)])?.rows.len()\n}\n\

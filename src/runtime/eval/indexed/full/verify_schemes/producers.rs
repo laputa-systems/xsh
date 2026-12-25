@@ -799,8 +799,7 @@ impl<'a> ProducerPrefixContext<'a> {
         let snapshot = self.evidence.binding_path_is_snapshot(decoder, binding, target.0, &mut charge)? || self.immutable_driver_definition(decoder, binding)?;
         let matched = RefCell::new(None);
         let accepts = |condition: usize, when_true: bool, is_boolean: bool, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>| -> Result<bool, IrVerifyError> {
-            let found = decoder.checked_type_test_contract(condition, when_true, is_boolean, instruction, &target, charge)?
-                .and_then(|(ty, outcome)| (outcome == super::super::TypeTestOutcome::Accepted).then_some(ty));
+            let found = decoder.checked_type_test_contract(condition, when_true, is_boolean, instruction, &target, charge)?;
             let accepted = found.is_some();
             if accepted { *matched.borrow_mut() = found; }
             Ok(accepted)
@@ -892,28 +891,31 @@ impl<'a> ProducerPrefixContext<'a> {
         let proven = self.evidence.guarded_binding_read_is_narrowed(decoder, instruction, target.0, binding,
             |guard, charge| {
                 let BindingReadGuard::Condition { condition, when_true, is_boolean, .. } = guard else { return Ok(false) };
-                let Some((alternatives, outcome)) = decoder.checked_type_test_alternatives(condition, when_true, is_boolean, instruction, &target, charge)? else { return Ok(false) };
+                let tests = decoder.checked_type_tests(condition, when_true, is_boolean, instruction, &target, charge)?;
+                if tests.is_empty() { return Ok(false); }
                 if self.evidence.visible_binding(decoder.store, decoder.owner, condition, target.0)? != Some(binding) { return Ok(false); }
                 let mut work = self.evidence.work.borrow_mut();
-                let mut tested = Vec::with_capacity(alternatives.len());
-                for alternative in alternatives {
-                    let super::super::TestedType::Semantic(alternative) = alternative else { return Ok(false) };
-                    let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
-                    let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { return Ok(false) };
-                    tested.push((alternative, kind));
-                }
-                let mut surviving = remaining.clone();
-                for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
-                    let mut accepted = false;
-                    for (alternative, tested_kind) in &tested {
-                        work.charge(1)?;
-                        let fits = member.matches_expected(alternative);
-                        if fits != (*kind == *tested_kind) { return Ok(false); }
-                        accepted |= fits;
+                'tests: for (alternatives, outcome) in tests {
+                    let mut tested = Vec::with_capacity(alternatives.len());
+                    for alternative in alternatives {
+                        let super::super::TestedType::Semantic(alternative) = alternative else { continue 'tests };
+                        let alternative = decoder.store.semantic.to_type_with_budget(alternative, &mut work.semantic_types)?;
+                        let Some(kind) = Self::narrowing_runtime_kind(&alternative, &mut work)? else { continue 'tests };
+                        tested.push((alternative, kind));
                     }
-                    *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
+                    let mut surviving = remaining.clone();
+                    for ((member, kind), survives) in members.iter().zip(&kinds).zip(&mut surviving) {
+                        let mut accepted = false;
+                        for (alternative, tested_kind) in &tested {
+                            work.charge(1)?;
+                            let fits = member.matches_expected(alternative);
+                            if fits != (*kind == *tested_kind) { continue 'tests; }
+                            accepted |= fits;
+                        }
+                        *survives &= accepted == (outcome == super::super::TypeTestOutcome::Accepted);
+                    }
+                    remaining = surviving;
                 }
-                remaining = surviving;
                 Ok(remaining.iter().filter(|survives| **survives).count() == 1)
             }, None, &mut charge)?;
         let survivors = remaining.iter().enumerate().filter(|(_, survives)| **survives).map(|(index, _)| index).collect::<Vec<_>>();

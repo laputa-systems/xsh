@@ -281,12 +281,16 @@ proc fault(v: Any) [] -> Str {
   if !(v is Error) { "none" } else { v.message }
 }
 pure other(v: Any) -> Int { if !(v is Str) and v is Int { v } else { 0 } }
+pure either(v: Any) -> Int { if v is Str or !(v is Int) { 0 } else { v } }
+pure member(v: Union[Int, Str, Bool]) -> Int { if !(v is Str) and !(v is Bool) { v } else { 0 } }
 print ${int(1)} ${int("x")}
 print ${text("a") ?? "none"} ${text(1) ?? "none"}
 print ${guarded(2)} ${guarded("x")}
 print ${fault(Fault.Bad("bad"))} ${fault(1)}
 print ${other(3)} ${other("x")}
-""", "1 0\na none\n2 0\nbad none\n3 0\n")
+print ${either(4)} ${either("x")} ${either(true)}
+print ${member(5)} ${member("x")} ${member(true)}
+""", "1 0\na none\n2 0\nbad none\n3 0\n4 0 0\n5 0 0\n")
 }
 
 test a_comprehension_reaches_a_native_list_parameter { |ctx|
