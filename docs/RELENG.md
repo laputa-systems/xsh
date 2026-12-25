@@ -489,6 +489,30 @@ failures:
   daemon is overloaded. Set `CARGO_BUILD_RUSTC_WRAPPER=` for release builds
   on such hosts.
 
+### The portable release
+
+A standard x86-64 Linux product needs an x86-64-v3 processor. Some releases also have a
+prerelease `portable-<sha>`, which holds the `xsh` of `release-<sha>` built for every x86-64
+processor, down to a Core 2, and its checksum. It is built by hand from a clean checkout of the
+released commit on an x86-64 Linux host with Docker and `qemu-system-x86_64`:
+
+```sh
+cargo dev release portable --tag release-<sha>
+cargo dev release publish-portable --tag release-<sha>
+```
+
+The first command builds with `XSH_PORTABLE=1` under `target/portable`, runs the release smoke
+checks, boots the binary alone in an emulated Core 2 (`dev/portable_guest.xsh`; `XSH_GUEST_KERNEL`
+names a kernel other than the first `/boot/vmlinuz*`) and writes the two assets to
+`target/portable/assets`. `XSH_PORTABLE` changes only the processor flags of Rust, the rebuilt
+standard library and C, and the Cargo target directory. Run the native suite on the result with
+`XSH_PORTABLE=1 cargo dev release test-runner linux`. The second command publishes the assets, and
+refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the
+`portable-<sha>` tag exists.
+
+TLS, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2. On an
+older processor they fail with an error that names what is missing.
+
 ## Linux test image lock
 
 `dev/images.lock` contains the published image reference and the SHA-256 of

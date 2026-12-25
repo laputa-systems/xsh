@@ -748,7 +748,7 @@ mod tests {
             (SshError::InvalidEnvironment { detail: detail() }, "Options", not_submitted),
             (SshError::Rejected { request: "env" }, "Rejected", not_submitted),
             (SshError::OutputLimit { stream: "stdout" }, "OutputLimit", submitted),
-            (SshError::UnsupportedHardware { feature: "aes" }, "Hardware", not_submitted),
+            (SshError::UnsupportedHardware { features: "aes, avx2".into() }, "Hardware", not_submitted),
             (SshError::Unusable, "Unusable", not_submitted),
         ];
         let mut covered: Vec<usize> = rows.iter().map(|(error, _, _)| kind(error)).collect();

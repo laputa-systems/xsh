@@ -16,8 +16,8 @@ export proc checksum_line(artifact_path: Path) [fs, error] -> Result[Str, Error]
 """
 }
 
-## Packages all products for the selected target into stable release artifact names.
-export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error, io] -> Result[Unit, Error] {
+## Packages `products`, by default all of them, for the selected target into stable release artifact names.
+export proc package_binaries(ctx: context.Context, tag: Str, products = targets.products) [fs, process, error, io] -> Result[Unit, Error] {
   if tag.trim() == "" {
     return Err(
       stages.StageError.Failed(stage: "release-package", target: ctx.target.triple, detail: "missing release tag"),
@@ -28,7 +28,7 @@ export proc package_binaries(ctx: context.Context, tag: Str) [fs, process, error
   let suffix = targets.release_suffix(ctx.target.triple)?
   stages.ensure_dir(ctx.artifact_dir)
 
-  for product in targets.products {
+  for product in products {
     let source = fp"{ctx.target_dir}/{ctx.target.triple}/dist/{product}".resolve()?
     let artifact = fp"{ctx.artifact_dir}/{product}-{tag}-{suffix}"
     fs.install(source, artifact, 0o755, parents: true, overwrite: true)

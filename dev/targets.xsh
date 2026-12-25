@@ -67,6 +67,11 @@ export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=
 ## accept; lld rejects `sha256`.
 export const build_id_link_argument = "--build-id=sha1"
 
+## The variable that selects the portable x86-64 build when it is `1`.
+export const portable_variable = "XSH_PORTABLE"
+
+const portable_cflags = ["-march=x86-64"]
+
 const linux_test_rustflags = "-C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol"
 
 ## Returns the host-native target triple used when TARGET is unset.
@@ -176,6 +181,20 @@ export pure resolve(triple: Str) -> Result[Target, Error] {
   }
 }
 
+## The x86-64 Linux target built for every x86-64 processor instead of x86-64-v3.
+export pure portable(target: Target) -> Result[Target, Error] {
+  guard target.id == X86_64LinuxMusl else {
+    return Err(TargetError.Unsupported(target: f"portable {target.triple}"))
+  }
+
+  {...target, cpu_rustflags: ["-C", "target-cpu=x86-64"], cpu_cflags: portable_cflags}
+}
+
+## Reports whether `portable` selected this target's processor flags.
+export pure is_portable(target: Target) -> Bool {
+  target.cpu_cflags == portable_cflags
+}
+
 ## Reports whether a target can execute directly on a classified host.
 export pure can_execute_natively(target: Target, os: HostOs, arch: HostArch) -> Bool {
   match target.id {
@@ -236,13 +255,11 @@ export pure darwin_rustflags(target: Target, inherited: Str) -> Str {
 
 ## Produces target-specific Cargo environment overrides without mutating the parent environment.
 export pure distribution_env(
-  triple: Str,
+  target: Target,
   inherited_rustflags: Str,
   inherited_cflags: Str,
   deployment_target: Str,
 ) -> Result[Record, Error] {
-  let target = resolve(triple)?
-
   if target.os == "linux" and target.arch == "x86_64" {
     return {
       CFLAGS_x86_64_unknown_linux_musl: ([
@@ -286,7 +303,7 @@ export pure distribution_env(
     }
   }
 
-  Err(TargetError.Unsupported(target: triple))
+  Err(TargetError.Unsupported(target: target.triple))
 }
 
 ## Reports whether selected tagged target and host policies can execute directly.

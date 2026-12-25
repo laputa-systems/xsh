@@ -572,7 +572,7 @@ test test_the_newest_release_is_a_published_release_sha_tag {
   assert changes.newest_release([released(other, T2), released(sha, T1)]) == f"release-{other}"
   assert changes.newest_release([released(other, T3, draft: true), released(sha, T1)]) == f"release-{sha}"
   assert changes.newest_release([released(sha, null)]) == null
-  for tag in ["v1", "release-", f"release-{sha}0", f"release-{sha.byte_slice(1)}", f"release-{sha.upper()}", f"nightly-{sha}", f"xrelease-{sha}"] {
+  for tag in ["v1", "release-", f"release-{sha}0", f"release-{sha.byte_slice(1)}", f"release-{sha.upper()}", f"nightly-{sha}", f"portable-{sha}", f"xrelease-{sha}"] {
     assert changes.newest_release([tagged(tag, T3), released(sha, T1)]) == f"release-{sha}", tag
   }
   assert changes.release_commit(f"release-{sha}") == sha
