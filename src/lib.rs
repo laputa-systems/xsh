@@ -53,6 +53,9 @@ pub mod host {
     }
 }
 pub mod ir;
+#[cfg(feature = "native-lex")]
+#[doc(hidden)]
+pub use runtime::eval::native_lex;
 pub mod frontend;
 #[cfg(test)]
 mod lean_corpus;

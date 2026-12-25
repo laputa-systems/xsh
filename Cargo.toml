@@ -73,6 +73,7 @@ doctest = false
 default = ["allocator-bun", "native-tests", "net", "ssh", "tools"]
 allocator-bun = ["dep:xsh-allocator"]
 benchmark = []
+native-lex = []
 native-tests = ["xsh-registry/native-tests"]
 net = [
     "dep:xsh-net",
@@ -155,6 +156,13 @@ xsh-allocator = { path = "crates/xsh-allocator", optional = true }
 [[bin]]
 name = "xsh"
 path = "src/entrypoints/xsh_main.rs"
+test = false
+
+[[bin]]
+# The native compilation experiment; no product enables its feature.
+name = "native-lex"
+path = "experiments/native-lex/main.rs"
+required-features = ["native-lex"]
 test = false
 
 [[bin]]
