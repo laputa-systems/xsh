@@ -2,7 +2,7 @@ use super::{
     Evaluator, Arc, BTreeMap, CancellationPolicy, ChildWaitOutcome, ControlFlow, Duration, Instant,
     LoweredValue, NativeArgumentValues, ProcessInvocation, RunError, RuntimeError, RuntimeOp, Span,
     SpawnOptions, display_spawn_argv, lowered_command_arg, lowered_duration_arg,
-    lowered_int_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
+    lowered_int_arg, lowered_int_list_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
     path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
@@ -11,6 +11,7 @@ use crate::runtime::process::{
     CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
     cancel_managed, open_child_exit_fd, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
 };
+use crate::runtime::credentials::Credentials;
 use crate::runtime::value::ProcessHandleValue;
 use crate::trace::{TraceKind, TracePayload};
 use std::os::fd::OwnedFd;
@@ -21,6 +22,24 @@ pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunErr
         RunError::new("spawn", "umask must be in 0..=0o777")
     })?;
     Ok(Some(mask))
+}
+
+pub(super) fn with_credentials(mut values: NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+    const OP: &str = "process.with_credentials";
+    let identity = |id: i64| u32::try_from(id).ok().filter(|id| *id != u32::MAX);
+    let groups = lowered_int_list_arg(values.pop(), OP, span)?;
+    let gid = lowered_int_arg(values.pop(), OP, span)?;
+    let uid = lowered_int_arg(values.pop(), OP, span)?;
+    let mut plan = lowered_command_arg(values.remove(0), OP, span)?;
+    let (Some(uid), Some(gid), Some(groups)) =
+        (identity(uid), identity(gid), groups.into_iter().map(identity).collect::<Option<Arc<[u32]>>>())
+    else {
+        return Ok(lowered_result_err_value(
+            RuntimeError::new("process-credentials", "uid, gid and groups must be between 0 and 4294967294").with_span(span),
+        ));
+    };
+    plan.credentials = Some(Credentials { uid, gid, groups });
+    Ok(lowered_result_ok(LoweredValue::Command(Box::new(plan))))
 }
 
 impl Evaluator {
@@ -96,6 +115,7 @@ impl Evaluator {
                     cpu_max: None,
                     child_umask: None,
                     address_space: None,
+                    credentials: None,
                     accepted_exit_codes: None,
                     namespaces: None,
                     confinement: None,

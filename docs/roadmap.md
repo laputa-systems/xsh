@@ -79,7 +79,7 @@ until the owner lifts it. What happens to each deferred platform issue:
 | XSH-35: physical suspend | Waits for real hardware |
 | Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
 
-XSH-631 and XSH-632 are missing Linux capabilities, not defects. Laputa's service manager needs them.
+XSH-632 is a missing Linux capability, not a defect. Laputa's service manager needs it.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the

@@ -312,6 +312,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
+            credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
