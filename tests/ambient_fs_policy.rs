@@ -306,6 +306,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "lowered Linux calls perform host operations on explicit device and destination paths",
     ),
     (
+        "src/runtime/eval/lowered_run/module_unix.rs",
+        "a logged child writes to the log paths its caller names",
+    ),
+    (
         "src/runtime/eval/stream.rs",
         "lowered runtime line streams wrap files opened from explicit path methods",
     ),
