@@ -48,6 +48,30 @@ test xsh_resolves_use_through_the_project_module_path { |ctx|
   assert check_output.status.exited_with(0), check_output.stderr
 }
 
+test xsh_runs_a_script_below_a_config_it_may_not_read { |ctx|
+  if unix.id()?.euid == 0 { test.skip("root reads every config") }
+  let root = project(ctx, "unreadable-config", "module_path = lib\n")?
+  let config = fp"{root}/xsht-config.ini"
+  let importing = fp"{root}/bin/entry.xsh"
+  let alone = fp"{root}/bin/alone.xsh"
+  alone.write("print \"ran\"\n")
+  config.chmod(0)
+  defer { config.chmod(0o600) }
+
+  let ran = run.capture --text "xsh" $alone
+  assert ran.status.exited_with(0), ran.stderr
+  assert ran.stdout == "ran\n" and ran.stderr == "", ran.stderr
+
+  # The import fails, and the config that would have named its root is why.
+  let failed = run.capture --text "xsh" $importing
+  assert failed.status.exited_with(2), failed.stderr
+  assert "xsht-config.ini" in failed.stderr and "its module roots were not searched" in failed.stderr, failed.stderr
+
+  let checked = run.capture --text "xsht" check $alone
+  assert ! checked.status.ok
+  assert "xsht-config.ini" in checked.stderr, checked.stderr
+}
+
 test a_same_name_entry_imports_the_project_module { |ctx|
   let root = test.temp_dir(ctx, name: "same-name-entry")?
   fp"{root}/tools".mkdir()

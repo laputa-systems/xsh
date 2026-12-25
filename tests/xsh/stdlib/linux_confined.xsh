@@ -98,6 +98,33 @@ match linux.connect(fd, {{family: "inet", address: "127.0.0.1", port: {port}}}) 
   assert connect_probe(ctx, w, client, true)? == "no_new_privs true\nconnected\n"
 }
 
+test test_linux_run_confined_xsh_starts_below_an_unreadable_project_config { |ctx|
+  guard landlock_available() else { return }
+  let w = workspace(ctx, "confined-config")?
+  let config = fp"{w.declared.parent()}/xsht-config.ini"
+  config.write("module_path = declared\n")
+  fp"{w.declared}/helper.xsh".write("##! One word.\n\n## The word.\nexport const word = \"loaded\"\n")
+  fp"{w.declared}/tools".mkdir()
+  let plain = fp"{w.declared}/tools/plain.xsh"
+  plain.write("print \"ran\"\n")
+  let importing = fp"{w.declared}/tools/importing.xsh"
+  importing.write("use helper\nprint (helper.word)\n")
+  let loaded = run.text $ctx.xsh_bin $importing
+  assert loaded == "loaded\n"
+
+  let out = fp"{w.writable}/out"
+  let read = [@system_paths()?, ctx.xsh_bin, w.declared]
+  let started = linux.run_confined(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, plain], w.declared, {}, b"", out, out), read:)?
+  assert started.exited_with(0), out.read_text()?
+  assert out.read_text()? == "ran\n"
+
+  let refused = linux.run_confined(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, importing], w.declared, {}, b"", out, out), read:)?
+  let reported = out.read_text()?
+  assert refused.exited_with(2), reported
+  assert "check.unknown-module" in reported, reported
+  assert f"xsh: failed to read xsht-config.ini '{config}'" in reported, reported
+}
+
 test test_linux_run_confined_closes_inherited_descriptors { |ctx|
   guard landlock_available() else { return }
   let w = workspace(ctx, "confined-fd")?
