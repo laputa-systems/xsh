@@ -261,6 +261,19 @@ test test_full_inference_names_an_empty_list_without_an_item_type { |ctx|
   }
 }
 
+test test_full_inference_names_an_empty_map_without_its_types { |ctx|
+  for body in ["map.empty().len()", "{ for k in map.empty() { let _ = k }; 1 }", "map.empty()"] {
+    let line = f"proc g(x) {{ let _ = x; {body} }}"
+    let refused = test.expect(
+      ctx,
+      f"{line}\nlet _ = g(1)\n",
+      status: 2,
+      stderr: ["[check.local-inference]", "the key and value types of this empty map are not known", f":1:{(line.find("map.empty") ?? 0) + 1}"],
+    )?
+    assert "generalization" not in refused.stderr, refused.stderr
+  }
+}
+
 test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
   for body in [
     "([] |> map { |n| n + 1 } |> collect()).len()",

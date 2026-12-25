@@ -249,11 +249,21 @@ impl Checker {
     }
 
     pub(super) fn report_untyped_empty_list(&mut self, span: Span) {
+        self.report_untyped_constructor(span, "the item type of this empty list is not known", "nothing gives it an item type",
+            "bind it with its type first, such as `let items: List[Int] = []`");
+    }
+
+    pub(super) fn report_untyped_empty_map(&mut self, span: Span) {
+        self.report_untyped_constructor(span, "the key and value types of this empty map are not known", "nothing gives it a key and a value type",
+            "bind it with its type first, such as `let ages: Map[Str, Int] = map.empty()`");
+    }
+
+    fn report_untyped_constructor(&mut self, span: Span, message: &str, label: &str, note: &str) {
         if self.covered_by_specific_error(span) { return; }
-        self.diagnostics.push(Diagnostic::error("the item type of this empty list is not known")
+        self.diagnostics.push(Diagnostic::error(message)
             .with_code(DiagnosticCode::CheckLocalInference)
-            .with_label(Label::primary(span, "nothing gives it an item type"))
-            .with_note("bind it with its type first, such as `let items: List[Int] = []`"));
+            .with_label(Label::primary(span, label))
+            .with_note(note));
     }
 
     fn drop_follow_on_material_types(&mut self, first_new: usize) {

@@ -75,16 +75,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
-
-- **Area:** Checker, diagnostics
-- **Where:** `untyped_empty_lists` and "callable generalization failed" in `src/sema/check/decl.rs`
-- **Problem:** In a generic body, `map.empty().len()`, `for k in map.empty()` or a returned `map.empty()` reports `callable generalization failed: Build(UnresolvedType)` over the whole body. The message names an internal state and not the expression that needs a type.
-- **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
-- **Acceptance:** Each form reports the position of the constructor and says to declare its type.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
 - **Area:** Formal, build
