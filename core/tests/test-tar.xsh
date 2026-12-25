@@ -173,16 +173,17 @@ proc padded(text: Str, width: Int) [error] -> Result[Bytes] {
 
 # A ustar archive of members tar itself would not write in this order.
 proc crafted(target: Path, entries: List[Entry]) [fs, error] {
-  var chunks: List[Bytes] = []
-  for entry in entries {
-    let size = digits(entry.body.byte_len(), 8, 11)
-    let start = [padded(entry.name, 100)?, padded(entry.mode, 8)?, padded("0000000", 8)?, padded("0000000", 8)?, padded(size, 12)?, padded(digits(981173106, 8, 11), 12)?]
-    let end = [padded(entry.flag, 1)?, padded(entry.link, 100)?, padded("ustar", 6)?, b"00", padded("", 247)?]
-    var sum = 0
-    let unsigned = bytes.concat([@start, b"        ", @end])
-    for index in range(unsigned.len()) { sum += unsigned.byte_at(index) ?? 0 }
-    chunks += [@start, padded(digits(sum, 8, 6), 8)?, @end]
-    if entry.body != "" { chunks += [padded(entry.body, 512)?] }
+  let chunks = collect {
+    for entry in entries {
+      let size = digits(entry.body.byte_len(), 8, 11)
+      let start = [padded(entry.name, 100)?, padded(entry.mode, 8)?, padded("0000000", 8)?, padded("0000000", 8)?, padded(size, 12)?, padded(digits(981173106, 8, 11), 12)?]
+      let end = [padded(entry.flag, 1)?, padded(entry.link, 100)?, padded("ustar", 6)?, b"00", padded("", 247)?]
+      var sum = 0
+      let unsigned = bytes.concat([@start, b"        ", @end])
+      for index in range(unsigned.len()) { sum += unsigned.byte_at(index) ?? 0 }
+      yield @[@start, padded(digits(sum, 8, 6), 8)?, @end]
+      yield padded(entry.body, 512)? when entry.body != ""
+    }
   }
   target.write(bytes.concat([@chunks, bytes.zero(1024)?]))
 }
@@ -193,8 +194,8 @@ test test_tar_extraction_stays_below_the_destination { |ctx|
   outside.mkdir()
   fp"{outside}/secret".write("secret")
   outside.chmod(0o700)
-  let link: Entry = {name: "link", flag: "2", mode: "0000777", link: "../outside", body: ""}
-  let directory: Entry = {name: "link", flag: "5", mode: "0000777", link: "", body: ""}
+  let link = Entry(name: "link", flag: "2", mode: "0000777", link: "../outside", body: "")
+  let directory = Entry(name: "link", flag: "5", mode: "0000777", link: "", body: "")
   let attacks: List[List[Entry]] = [
     [link, {name: "link/planted", flag: "0", mode: "0000644", link: "", body: "planted"}],
     [link, {name: "link/planted", flag: "5", mode: "0000777", link: "", body: ""}],
@@ -243,7 +244,7 @@ test test_tar_extracts_ordinary_links_modes_and_times { |ctx|
 }
 
 test test_tar_follows_directory_links_inside_the_destination { |ctx|
-  let link: Entry = {name: "lib", flag: "2", mode: "0000777", link: "usr/lib", body: ""}
+  let link = Entry(name: "lib", flag: "2", mode: "0000777", link: "usr/lib", body: "")
   let members: List[Entry] = [
     {name: "lib/foo", flag: "0", mode: "0000640", link: "", body: "data"},
     {name: "lib/sub", flag: "5", mode: "0000750", link: "", body: ""},

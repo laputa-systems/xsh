@@ -597,14 +597,15 @@ pure digits(value: Int, base: Int, width: Int) -> Str {
 
 # A newc archive of members GNU cpio itself would not write in this order.
 proc crafted(members: List[Member]) [error] -> Result[Bytes] {
-  var chunks: List[Bytes] = []
-  for member in [@members, {name: "TRAILER!!!", mode: 0, ino: 0, nlink: 1, body: ""}] {
-    let size = member.body.byte_len()
-    let name_size = member.name.byte_len() + 1
-    var header = "070701"
-    for value in [member.ino, member.mode, 0, 0, member.nlink, 981173106, size, 0, 0, 0, 0, name_size, 0] { header += digits(value, 16, 8) }
-    chunks += [bytes.from_text(header + member.name + "\0"), bytes.zero((4 - (110 + name_size) % 4) % 4)?]
-    chunks += [bytes.from_text(member.body), bytes.zero((4 - size % 4) % 4)?]
+  let chunks = collect {
+    for member in [@members, {name: "TRAILER!!!", mode: 0, ino: 0, nlink: 1, body: ""}] {
+      let size = member.body.byte_len()
+      let name_size = member.name.byte_len() + 1
+      var header = "070701"
+      for value in [member.ino, member.mode, 0, 0, member.nlink, 981173106, size, 0, 0, 0, 0, name_size, 0] { header += digits(value, 16, 8) }
+      yield @[bytes.from_text(header + member.name + "\0"), bytes.zero((4 - (110 + name_size) % 4) % 4)?]
+      yield @[bytes.from_text(member.body), bytes.zero((4 - size % 4) % 4)?]
+    }
   }
   Ok(bytes.concat(chunks))
 }
@@ -613,8 +614,8 @@ test test_cpio_extraction_stays_below_the_destination { |ctx|
   let outside = test.temp_dir(ctx, name: "cpio-outside")?
   fp"{outside}/secret".write("secret")
   outside.chmod(0o700)
-  let link: Member = {name: "link", mode: 0o120777, ino: 1, nlink: 1, body: outside.display()}
-  let directory: Member = {name: "link", mode: 0o040777, ino: 2, nlink: 2, body: ""}
+  let link = Member(name: "link", mode: 0o120777, ino: 1, nlink: 1, body: outside.display())
+  let directory = Member(name: "link", mode: 0o040777, ino: 2, nlink: 2, body: "")
   let attacks: List[List[Member]] = [
     [link, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
     [link, {name: "link/planted", mode: 0o040777, ino: 3, nlink: 2, body: ""}],
