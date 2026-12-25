@@ -42,7 +42,8 @@ and a compiler rewrite. All of it stays within the feature freeze below.
 [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
 and takes its largest share of engineering. A temporary feature freeze holds. The exceptions are
 capabilities that Stuff, Buildlib or Laputa need, deficiencies that any approved fleet migration
-demonstrates, and fixes those consumers find, which proceed immediately. XSH is to become the
+demonstrates, and fixes those consumers find, which proceed immediately. The owner also lifted it on
+2026-12-25 for [native compilation](#campaign-native-compilation), and for nothing else. XSH is to become the
 fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
 the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
@@ -1659,7 +1660,11 @@ XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
 as a major architectural research priority. It starts after the
 [stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
 how much time native code could remove from real programs. How much of that a compiler
-would reach is measured for [one function](#native-lex); the production code generator is not chosen.
+would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner lifted the feature
+freeze for this campaign and approved its basis: translate verified IR to Rust and compile that with
+Forge when a program is built or released. The interpreter gets no compiler: no JIT, and no embedded
+Cranelift or LLVM. [The first native program](#the-first-native-program) is the current step.
+[XSH in XSH](#xsh-in-xsh) stays parked.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1823,11 +1828,11 @@ time, and `perf record -e instructions:u -c 2000003` with `perf report --sort co
 
 ### Native `lex`
 
-The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh` runs as native
-code on Linux x86-64, translated from its verified IR to Rust by `experiments/native-lex`. No product
-contains that code: it sits behind the `native-lex` Cargo feature, which is off by default. The
-results equal the interpreter's on every Rust file in `src` and `crates` and on texts that reach every
-error of `lex`, spans included.
+The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh`, which is
+`lex_scalars` there now, runs as native code on Linux x86-64, translated from its verified IR to Rust by
+`experiments/native-lex`. No product contains that code: it sits behind the `native-lex` Cargo feature,
+which is off by default. The results equal the interpreter's on every Rust file in `src` and `crates`
+and on texts that reach every error of `lex`, spans included.
 
 | `lex` on `crates/xsh-fs/src`, `release` profile | Interpreter | Native |
 | --- | ---: | ---: |
@@ -1928,6 +1933,133 @@ To reproduce, build with `cargo build --profile verification --features native-l
 programs, write `xsh experiments/native-lex/programs.xsh -- SEED COUNT` to a file, put the output of
 `native-lex translate-cases FILE` in `generated_cases.rs`, rebuild, and run `native-lex compare-cases FILE`.
 
+### The first native program
+
+One command builds a program: `cargo dev native PROGRAM.xsh [--out FILE]`. The first one is
+`experiments/native-lex/inventory.xsh`, which reads a dependency inventory of the dashboard. No product
+contains native code, and no consumer runs it by default.
+
+**Build.**
+
+1. The builder prepares the program with the code `xsh` runs: the same loader, checker, lowering and full
+   verifier. It keeps the prepared image, which is what the prepared cache stores, and the sources.
+2. It translates every function of that image that it covers to Rust and writes the Rust, the image and
+   the sources to one directory.
+3. Cargo compiles that directory with Forge into one static executable, which links the runtime of this
+   checkout.
+
+The build runs where the program is built or released, on a machine that has the Rust toolchain and an
+XSH checkout. A machine that runs the program needs neither.
+
+**The program is interpreted, except for what is compiled.** The executable starts like `xsh`: the same
+signal handlers, stack, output buffering and driver. It takes the image from itself instead of from the
+prepared cache and verifies it in full. When the interpreter calls a function that has native code, the
+native code runs in place of the body, and then the call returns as any other call does.
+
+**One XSH revision.** The generated Rust uses private types of the runtime, so it compiles only against the
+checkout that wrote it, and image, Rust and runtime end up in one file. Nothing is looked up at run time, so
+nothing can be out of date. The image names each native function by its index, and the start checks the name
+that belongs to it.
+
+**What the translator refuses is interpreted.** A function is native only if the translator covers it and
+every function it calls. The build prints each other function with the construct that stopped it. It fails
+when it can compile none.
+
+**What stays equal, and how.**
+
+| | How it stays equal |
+| --- | --- |
+| Effects | A function that performs an effect is refused, so the interpreter performs all of them, in order |
+| Limits | Recursion is refused. A native function is interpreted when the calls below it could pass the limit on open calls |
+| Cancellation, deadlines, signals | Every native loop checks for them, as the interpreter's loops do. While one is pending, a call is interpreted |
+| Tracebacks | The call is on the interpreter's call stack, and the native frames below it are added when an error propagates |
+| Coverage, trace, profile | They run `xsh`, which has no native code |
+
+**Rejected.**
+
+- A loadable unit: it needs a dynamic loader in a static binary, a stable interface and unsafe code.
+- Native code beside the prepared cache: it needs the Rust toolchain wherever a script runs.
+- A crate of its own for each program: a second lock file, and Cargo already rebuilds one binary target.
+- Native `main`: it gains nothing while the calls below it are native, and it needs every effect.
+- Native code that calls back into the interpreter for a refused function: useful later, not needed here.
+- Trusting the embedded image without verifying it: this program doesn't need it. The Git hook below does.
+
+**The second program: startup instead of throughput.** After the inventory, the owner approved the fleet's
+Git hook, `tools/owned-git-hook/hook.xsh` in usr, which runs on every commit. Compiling its functions would
+not make it noticeably faster. With nothing staged it took 10.8 ms on a busy x86-64 host on 2026-12-25, with the pinned
+release and a warm prepared cache (medians of 41 interleaved runs):
+
+| Part | ms | What native code changes |
+| --- | ---: | --- |
+| The two `git` commands it runs | 5.4 | Nothing |
+| The shell launcher that finds the pinned `xsh` | 2.8 | Nothing, unless Git runs the executable directly |
+| `xsh`: process and runtime start | 1.1 | Nothing |
+| `xsh`: the rest, of which 1.1 is decoding and checking the image | 1.5 | The few statements that run are a small part of it |
+
+As designed for the inventory, an executable would be slower than today's warm start: the full verifier takes
+the `xsh` process from 7.3 to 22.0 million instructions and adds 2.6 ms. It would still beat a cold start, 60.4
+million, and it would never be cold. So the hook needs two more steps:
+
+1. The build embeds the proof that the prepared cache stores beside an image, and the start checks it instead
+   of running the full verifier. That matches the warm start.
+2. The start decodes only what the interpreter runs. With `main` native too, that is nothing, and at most about
+   1.5 ms of the 10.8 goes away.
+
+Running the executable without the launcher could save more, up to 2.8 ms, and so could one `git` command fewer.
+Neither needs native code. Those numbers decide whether the hook is worth compiling.
+
+**State on 2026-12-25: designed, not built.** `cargo dev native` does not exist yet. The inventory stays the
+end-to-end test, and is dropped as a product if native code makes the whole run less than about twice as
+fast. A bound from its profile is 2.5 to 3 times.
+
+**The first program to ship: `dev/ratchets.xsh check`.** It was approved from this table, on the conditions
+below it:
+
+| Program, x86-64, pinned release | User instructions, billions | What limits a gain |
+| --- | ---: | --- |
+| `dev/ratchets.xsh check`, before the fix below | 1,355 | 94% runs in XSH code; the translator covers 67% |
+| repomod lint of xsh, Laputa and Stuff | 1,353, 464 and 415 | Repeated scans in the lint's own source come first |
+| Dashboard render of one repository | 11 | Already short |
+| XTS on its external corpus | 8.4 | 98% runs in XSH code, 44% of it in recursive functions |
+| XTS check | 0.24 | Already short |
+| Current dependency inventory of Stuff | 0.51 | Already about 60 ms |
+
+1. Wasteful source is fixed first, and the fixed source is the interpreted baseline. One pass is done:
+   `lex` now splits a file with one regex, and `lex_scalars`, the old lexer, reads what the regex does not cover
+   and reports every lexical error. The check went from 1,353 to 541 billion user instructions, 181 to 76 s of CPU, with the same report.
+   Seven files of `src` still need `lex_scalars`.
+2. The gate's total decides: native build and run against the interpreted run, for a cold build and for a
+   rerun with unchanged source. Under twice as fast, stop and report instead of widening the translator.
+   Building the runtime takes about 11 minutes of CPU and the interpreted check now 76 s, so a build
+   that compiles the runtime loses. The runtime has to come prebuilt.
+3. A stale binary never judges new source. The binary's key is the hash of the program's sources and of the
+   revision of its builder and runtime. That runtime is pinned: `src` changes in most pull requests, and a key over
+   the checkout would make every build cold.
+4. Output, exit status and error text are identical on the real tree and on a planted failure of each kind of
+   ratchet.
+5. The translator gains five constructs and no more: indexing a map by integer, constant records, paths with
+   interpolation, integer division, and the optional joins and pipelines of small functions.
+
+**Decisions for the implementation.**
+
+- The table of native functions belongs to the loaded program, so the workers of a parallel map share it. An
+  entry has the function's index and name, the depth of the calls below it and whether it can fail.
+- The interpreter enters native code in `push_resolved_target` of `explicit_run.rs`, before it tries a leaf call.
+  It does so only when no signal, deadline or coverage needs the slower path, the calls fit the limit
+  on open calls, and the function captures nothing.
+- The interpreter keeps the traceback of a caught error until the next call. Native code has to record
+  one where it catches an error, and only functions that catch need to follow their calls for that.
+- The program that starts the image prepares it with every entry lowered and refuses a program that loads
+  modules at run time.
+
+**Next.** Give `experiments/native-lex/read.rs` functions by program index instead of by name, so that one
+translation covers a whole program. The branch `wip/native-program` has that file and does not compile. Its
+callers in `runtime.rs`, `translate.rs` and `main.rs` follow, then the five constructs, the entry in the
+interpreter, the program that starts the image, and `cargo dev native`.
+
+**Later: XTS.** It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000 open
+calls, and a native stack reserved for that depth. The larger part is enum values and `match` patterns.
+
 ### Sequence
 
 Deliver one end-to-end vertical slice early rather than building horizontal
@@ -1939,8 +2071,8 @@ while they are cheap.
    integrity, liveness and consumer correctness. [Done](#status) on 2026-12-25.
 2. **Baseline:** measure preparation, execution, allocation and host-operation
    costs separately on real consumer workloads. [Done](#baseline) on 2026-12-25.
-3. **Minimal native vertical slice:** typed SSA, scalar computation, direct
-   calls, one host operation, checked failure with cleanup, and an executable.
+3. **Minimal native vertical slice:** one real program as an executable that behaves like the
+   interpreter: [the first native program](#the-first-native-program).
 4. **Qualify on fleet workloads:** interpreter parity, generated code quality,
    startup, throughput, memory and binary size.
 5. **Expand optimization:** generics, native layouts, escape analysis,
@@ -1956,8 +2088,8 @@ for the backend and does not replace the Rust lexer; see
 [XSH in XSH](#xsh-in-xsh) for what would have to hold first.
 
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
-backend. The [native `lex`](#native-lex) experiment recommends generated Rust first; the owner has not
-chosen a production backend. Do not write an
+backend. The owner chose generated Rust compiled with Forge, as the [native `lex`](#native-lex)
+experiment recommends. Do not write an
 assembler, register allocator or optimizer from scratch before the semantics and
 representation model have shown the gains.
 

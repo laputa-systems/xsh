@@ -97,8 +97,8 @@ impl<I> Compiled<I> {
 impl Compiled<generated::Image> {
     fn run(&mut self, engine: Engine, path: &str, source: &str) -> Outcome {
         match engine {
-            Engine::Interpreter => self.program.interpret("lex", vec![V::str(path), V::str(source)]),
-            Engine::Native => self.program.native("lex", true, |runtime| generated::xsh_lex(runtime, &self.image, path, source)),
+            Engine::Interpreter => self.program.interpret("lex_scalars", vec![V::str(path), V::str(source)]),
+            Engine::Native => self.program.native("lex_scalars", true, |runtime| generated::xsh_lex_scalars(runtime, &self.image, path, source)),
         }
     }
 }
@@ -221,7 +221,7 @@ fn compare(paths: &[String]) -> Result<(), String> {
     let (cases, refusals) = translate_cases(CASES)?;
     if !refusals.is_empty() { return Err(refusals.join("\n")); }
     for (name, translated, committed) in [
-        ("lex", translate_function(LEX, "lex")?, include_str!("generated.rs")),
+        ("lex_scalars", translate_function(LEX, "lex_scalars")?, include_str!("generated.rs")),
         ("parse_repository", translate_function(INVENTORY, "parse_repository")?, include_str!("generated_inventory.rs")),
         ("the cases", cases, include_str!("generated_cases.rs")),
     ] {
