@@ -1859,15 +1859,22 @@ pub fn resolve_user_module(
 pub(crate) struct EntryProbes {
     pub missing: BTreeSet<PathBuf>,
     pub found: Vec<ImportObservation>,
+    pub library_copies: BTreeMap<PathBuf, &'static str>,
     pub uncacheable: bool,
 }
 
-#[derive(Eq, PartialEq)]
 pub(crate) struct ImportObservation {
     pub path: PathBuf,
     pub canonical: PathBuf,
     identity: Option<SourceIdentity>,
     digest: blake3::Hash,
+}
+
+impl ImportObservation {
+    /// Whether both imports read the same version of one file, however each spelled its path.
+    pub(crate) fn same_source(&self, other: &Self) -> bool {
+        (&self.canonical, self.identity, self.digest) == (&other.canonical, other.identity, other.digest)
+    }
 }
 
 impl EntryProbes {
@@ -2040,7 +2047,7 @@ fn resolve_library(
     for candidate in candidates {
         match fs::read(&candidate) {
             Ok(bytes) if bytes == library.source.as_bytes() => {
-                if let Some(probes) = probes.as_deref_mut() { probes.uncacheable = true; }
+                if let Some(probes) = probes.as_deref_mut() { probes.library_copies.insert(candidate, library.key); }
             }
             Ok(_) => return Err(format!(
                 "`stdlib.{0}` is `stdlib/{0}.xsh` inside this XSH executable, and `{1}` is another module of that name; rename the file",
@@ -2239,6 +2246,28 @@ mod tests {
         let program = builder.finish_with_statements(root.statements);
         assert!(crate::prepared_cache::entry_manifest(&sources, &program, &probes, EntryScope::Complete).is_none(),
             "one lexical path had two winners while preparing this entry");
+    }
+
+    #[test]
+    fn import_observations_agree_on_the_file_and_its_version_not_on_the_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = dir.path().join("module.xsh");
+        let link = dir.path().join("link.xsh");
+        let copy = dir.path().join("copy.xsh");
+        fs::write(&module, "export const value = 1\n").unwrap();
+        fs::write(&copy, "export const value = 1\n").unwrap();
+        std::os::unix::fs::symlink(&module, &link).unwrap();
+        let mut probes = EntryProbes::default();
+        let mut observe = |path: &Path, bytes: &[u8]| {
+            let identity = path.metadata().ok().map(|metadata| SourceIdentity::of(&metadata));
+            probes.record_winner(path, bytes, identity);
+        };
+        observe(&module, b"export const value = 1\n");
+        observe(&link, b"export const value = 1\n");
+        observe(&copy, b"export const value = 1\n");
+        observe(&module, b"export const value = 2\n");
+        let same = probes.found.iter().map(|observation| probes.found[0].same_source(observation)).collect::<Vec<_>>();
+        assert_eq!(same, [true, true, false, false], "itself, a link to it, an equal copy, and other bytes read from it");
     }
 
     #[test]

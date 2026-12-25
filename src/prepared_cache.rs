@@ -4,6 +4,7 @@ use crate::source::{SourceId, SourceMap};
 use crate::syntax::arena::{ArenaProgram, CliEntryProjection};
 use rustix::fd::OwnedFd;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+use std::collections::btree_map::Entry;
 use std::fs::File;
 use std::io::{Read, Write};
 #[cfg(target_os = "linux")]
@@ -367,6 +368,11 @@ fn manifest_bytes(
         bytes.push(b'-');
         put_path(&mut bytes, path);
     }
+    for (path, library) in &probes.library_copies {
+        bytes.push(b'c');
+        put_path(&mut bytes, path);
+        put_path(&mut bytes, Path::new(library));
+    }
     let mut files = std::collections::BTreeMap::new();
     let mut repeated = Vec::new();
     for observation in &probes.found {
@@ -374,11 +380,10 @@ fn manifest_bytes(
             return None;
         }
         let name = crate::loader::workspace_source_name(&observation.path);
-        if let Some(previous) = files.insert(name, observation) {
-            if previous != observation {
-                return None;
-            }
-            repeated.push(observation);
+        match files.entry(name) {
+            Entry::Vacant(first) => { first.insert(observation); }
+            Entry::Occupied(first) if first.get().same_source(observation) => repeated.push(observation),
+            Entry::Occupied(_) => return None,
         }
     }
     let modules = program.modules.iter().map(|module| (module.source_id, module)).collect::<rustc_hash::FxHashMap<_, _>>();
@@ -475,6 +480,12 @@ fn replay_sources(mut sources: SourceMap, bytes: &[u8], requested: EntryScope, r
                     file.read_to_end(&mut content).ok()?;
                     let id = sources.add_file_from_utf8(path.to_string_lossy(), content).ok()?;
                     sources.record_origin(id, canonical.to_owned());
+                }
+            }
+            b'c' => {
+                let library = crate::stdlib::library_by_key(take_path(&mut rows)?.to_str()?)?;
+                if !std::fs::metadata(path).ok()?.is_file() || std::fs::read(path).ok()? != library.source.as_bytes() {
+                    return None;
                 }
             }
             b's' => {
