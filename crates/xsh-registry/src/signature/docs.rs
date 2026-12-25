@@ -27,6 +27,7 @@ pub fn associated_module_functions(
             ("fs", "project_root"),
             ("fs", "user_root"),
         ],
+        MethodReceiver::FsFile => &[("fs", "open_file")],
         _ => &[],
     }
 }
@@ -52,6 +53,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::ProcessHandle => "ProcessHandle",
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
+        MethodReceiver::FsFile => "FsFile",
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
@@ -416,6 +418,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Makes a path absolute using the evaluator's current working directory.",
             "The conversion is lexical and does not require the target to exist or resolve symlinks.",
             &["path", "absolute", "cwd"],
+        )),
+        ("fs", "open_file") => Some((
+            "Opens an existing regular file, or creates one, and returns an opaque FsFile.",
+            "The descriptor backs positioned I/O, size, identity, resize, sync and advisory byte-range locks without reopening the path. writable defaults to true and opens read-write; false opens read-only. create creates a missing file with mode 0666 under the process umask; existing files keep their mode. exclusive requires create and fails if the path exists. A final symlink fails with ELOOP and a non-regular file fails with fs-file. No flock is taken on the descriptor. Methods read_at, write_at, size, identity, resize, sync, sync_data and close operate on the handle; fs.set_range and fs.range_blocked take FsFile. The owning scope closes the handle after its defers; close releases it early and every close releases all ranges. Renaming or unlinking the path after open does not change the open file. Range locks belong to the open file description and conflict with POSIX fcntl record locks held by other processes; do not combine range locks with fs.lock on the same file, because on macOS flock and fcntl locks conflict with each other.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "set_range") => Some((
+            "Sets, changes or clears one byte range's mode on a handle from fs.open_file.",
+            "offset and length are bytes from the start of the file; length 0 extends to the end of the file. mode is fs.RangeMode: Shared, Exclusive or Unlocked. Uses open file description locks on the handle's descriptor, so closing another descriptor of the file in this process leaves the held ranges in place. Changing a range is atomic and never conflicts with ranges the same handle holds. A conflicting lock held by another open file description, in this process or another, makes the nonblocking call return Err(is WouldBlock) and keep the host errno; other failures are host or fs-file errors. A released or foreign handle fails with fs-file. Closing the handle releases every range.",
+            &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "range_blocked") => Some((
+            "Reports whether another lock would block a mode on a byte range without changing any lock.",
+            "Uses F_OFD_GETLK on a handle from fs.open_file with the same offset and length rules as fs.set_range, where length 0 extends to the end of the file. It returns true when a conflicting lock held by another open file description exists and false otherwise; Unlocked has nothing to acquire and always returns false. A released or foreign handle fails with fs-file.",
+            &["filesystem", "locking", "ownership"],
         )),
         ("fs", "rewrite_locked") => Some((
             "Rewrites and syncs the regular file behind an active exclusive lock.",
@@ -2297,6 +2314,52 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
             contract: "The executable is resolved beneath the root's descriptor, refusing escapes, and opened when the plan is built; the child starts that open file with execveat, so replacing the path, an ancestor or the root path afterwards cannot change what runs. It must be a readable executable regular file; an interpreter script (#!) is refused. The child's argv[0] is path; cwd, env and the other arguments are those of process.command_argv. Run the plan with spawn, process.run or process.spawn. Linux only. The kernel still resolves an ELF interpreter by host path, and the program resolves its own arguments and libraries by host path. It returns Result[Command]. argv includes argv[0]. A #! interpreter script fails with interpreted-executable, because the kernel would resolve its interpreter by host path, and any other entry that is not a readable executable regular file fails with not-executable. time.measure also starts the plan; a consumer that would resolve the executable by pathname, such as unix.exec, fails with rooted-executable-unsupported. Other hosts fail with unsupported-platform.",
             tags: &["process", "rooted", "exec"],
         });
+    }
+    if receiver == "FsFile" {
+        let (summary, contract, tags): (&'static str, &'static str, &'static [&'static str]) = match method {
+            "close" => (
+                "Closes the open file descriptor and releases every byte-range lock on it.",
+                "Close consumes the handle's live slot and releases every range on the open file description. A second close, a released handle or a handle from another evaluator fails with fs-file; a with scope's release tolerates an already closed handle. Host close failures keep errno and the host facet.",
+                &["filesystem", "locking", "ownership"],
+            ),
+            "read_at" => (
+                "Reads at most length bytes at a byte offset through the handle's descriptor.",
+                "The positioned read uses the open descriptor and never reopens the path: offset and length are nonnegative byte counts and length bounds the request. Short reads before end of file are retried and end of file returns fewer bytes, or an empty Bytes value past it. EINTR is retried. A read-only or closed handle and other host failures keep errno and facets under fs-file. Renaming or unlinking the path keeps the open file.",
+                &["filesystem", "read", "positioned"],
+            ),
+            "write_at" => (
+                "Writes all bytes at a byte offset through the handle's descriptor.",
+                "The positioned write uses the open descriptor and never reopens the path, retrying EINTR and short writes until all bytes are written and extending the file when needed. A negative offset is rejected. A read-only handle fails with EBADF and the host errno; every host failure keeps errno and facets under fs-file. Renaming or unlinking the path keeps the open file.",
+                &["filesystem", "write", "positioned"],
+            ),
+            "size" => (
+                "Reads the current byte size of the open file.",
+                "The size comes from the open descriptor, not the path, and reflects writes and resize. Renaming or unlinking the path keeps the same inode and size. Host failures keep errno and facets under fs-file.",
+                &["filesystem", "metadata"],
+            ),
+            "identity" => (
+                "Reads the device and inode of the open file.",
+                "dev and ino come from the open descriptor and do not change when the path is renamed or unlinked; compare them with FsRoot.stat or fs.stat. Host failures keep errno and facets under fs-file.",
+                &["filesystem", "identity"],
+            ),
+            "resize" => (
+                "Resizes the open file to size bytes through the handle's descriptor.",
+                "The resize truncates or extends through the open descriptor, never reopening the path; extending fills with zero bytes. A negative size is rejected. A read-only handle fails with the host errno under fs-file, and renaming or unlinking the path keeps the inode.",
+                &["filesystem", "write", "metadata"],
+            ),
+            "sync" => (
+                "Syncs the open file's data and metadata with the requested durability.",
+                "Uses fs.Durability meanings on the open descriptor: Barrier is F_BARRIERFSYNC and Full is F_FULLFSYNC on macOS, both are fsync elsewhere, and Full is the default. EINTR is retried. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
+                &["filesystem", "durability"],
+            ),
+            "sync_data" => (
+                "Syncs the open file's data without requiring metadata durability.",
+                "Calls fdatasync on the open descriptor and retries EINTR. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
+                &["filesystem", "durability"],
+            ),
+            _ => return None,
+        };
+        return Some(DocRow { summary, contract, tags });
     }
     if receiver == "FsRoot" {
         let legacy = match method {

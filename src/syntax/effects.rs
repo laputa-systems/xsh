@@ -77,7 +77,7 @@ pub fn method_effects(receiver: MethodReceiver, pure: bool) -> Option<&'static [
 
 /// Every method receiver, in the order of the Lean `MethodReceiver`.
 #[cfg(test)]
-const RECEIVERS: [MethodReceiver; 28] = [
+const RECEIVERS: [MethodReceiver; 29] = [
     MethodReceiver::PathConstructor,
     MethodReceiver::Result,
     MethodReceiver::EnvPathList,
@@ -97,6 +97,7 @@ const RECEIVERS: [MethodReceiver; 28] = [
     MethodReceiver::ProcessHandle,
     MethodReceiver::NetJob,
     MethodReceiver::FsRoot,
+    MethodReceiver::FsFile,
     MethodReceiver::NonEmpty,
     MethodReceiver::RelPath,
     MethodReceiver::Set,
@@ -133,6 +134,7 @@ fn receiver_lean_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::ProcessHandle => "processHandle",
         MethodReceiver::NetJob => "netJob",
         MethodReceiver::FsRoot => "fsRoot",
+        MethodReceiver::FsFile => "fsFile",
         MethodReceiver::NonEmpty => "nonEmpty",
         MethodReceiver::RelPath => "relPath",
         MethodReceiver::Set => "set",

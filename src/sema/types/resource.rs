@@ -9,7 +9,7 @@ impl Type {
         let mut current = self;
         loop {
             match current {
-                Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection | Self::Stream(_) => {
+                Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsFile | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection | Self::Stream(_) => {
                     return true;
                 }
                 Self::List(item) | Self::Set(item) | Self::Optional(item) => {
@@ -116,7 +116,7 @@ mod tests {
 
     #[test]
     fn may_hold_resource_covers_exact_handles_containers_and_erased_payloads() {
-        for ty in [Type::ProcessHandle, Type::NetJob, Type::FsRoot, Type::FsLock] {
+        for ty in [Type::ProcessHandle, Type::NetJob, Type::FsRoot, Type::FsFile, Type::FsLock] {
             assert!(ty.may_hold_resource());
         }
         assert!(Type::Stream(Box::new(Type::Int)).may_hold_resource());

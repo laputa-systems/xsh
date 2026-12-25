@@ -987,6 +987,7 @@ pub enum Value {
     ProcessHandle(Box<ProcessHandleValue>),
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
+    FsFile(FsFileValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -1212,6 +1213,22 @@ impl PartialEq for FsRootValue {
     }
 }
 impl Eq for FsRootValue {}
+
+/// Opaque open-file capability identity. Aliases share explicit close state;
+/// the owner token prevents a capability passed between evaluators from
+/// selecting an unrelated slot.
+#[derive(Clone, Debug)]
+pub struct FsFileValue {
+    pub(crate) id: i64,
+    pub(crate) owner: Arc<()>,
+}
+
+impl PartialEq for FsFileValue {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+impl Eq for FsFileValue {}
 
 #[derive(Clone, Debug)]
 pub struct SqliteDbValue {

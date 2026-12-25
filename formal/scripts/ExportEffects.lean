@@ -44,7 +44,7 @@ private def receiverName : MethodReceiver → String
   | .path => "path" | .int => "int" | .float => "float" | .list => "list" | .map => "map"
   | .record => "record" | .stream => "stream" | .str => "str" | .bytes => "bytes"
   | .status => "status" | .digest => "digest" | .fsTree => "fsTree" | .regex => "regex"
-  | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot"
+  | .processHandle => "processHandle" | .netJob => "netJob" | .fsRoot => "fsRoot" | .fsFile => "fsFile"
   | .nonEmpty => "nonEmpty" | .relPath => "relPath" | .set => "set" | .sqliteDb => "sqliteDb"
   | .tcpListener => "tcpListener" | .tcpConnection => "tcpConnection"
   | .udpSocket => "udpSocket" | .httpStream => "httpStream" | .http2Connection => "http2Connection"
