@@ -522,7 +522,7 @@ proc extract_members(opts: Options) [fs, io, error, process, env] {
   if let missing = first_missing(members, opts.members) {
     return Err(TarError.Invalid(f"{missing}: Not found in archive"))
   }
-  guard let destination = opened else { return Ok() }
+  guard let destination = opened else { return }
   for index in range(fixups.len()) {
     let fixup = fixups[fixups.len() - 1 - index]
     let target = member_path(destination, fixup.name, true)?

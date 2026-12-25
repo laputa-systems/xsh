@@ -18,7 +18,7 @@ export proc confine(root: FsRoot, member: Path, leaf: Bool) [fs] -> Result[Unit,
         reached = followed(root, reached) ?? { |failure| return Err(failure) }
       }
       Err(failure) => {
-        return Ok() when gnu.errno(failure) == 2
+        return when gnu.errno(failure) == 2
         return Err(failure)
       }
     }
