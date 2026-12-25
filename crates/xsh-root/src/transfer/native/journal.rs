@@ -562,9 +562,11 @@ fn discard_unstarted_session(
     Ok(true)
 }
 
-fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
+/// Fails once after recovering a journal, so the caller rescans before acting.
+fn recover(root: BorrowedFd<'_>) -> io::Result<()> {
     let (root_identity, mount) = directory_state(root)?;
     let mut recovered = false;
+    let mut displaced = String::new();
     for name in read_names(root)? {
         let bytes = name.as_bytes();
         if bytes.starts_with(b".ish-fs-stage-")
@@ -640,14 +642,53 @@ fn recover(root: BorrowedFd<'_>) -> io::Result<bool> {
                 invalid("quarantine root identity or mount changed"),
             ));
         }
-        recover_directory(root, directory.as_fd(), &name, &mount)?;
+        if let Some(notice) = recover_directory(root, directory.as_fd(), &name, &mount)? {
+            displaced = format!("; {notice}");
+        }
         fs::unlinkat(&directory, c"header", AtFlags::empty())?;
         sync(directory.as_fd())?;
         fs::unlinkat(root, &name, AtFlags::REMOVEDIR)?;
         sync(root)?;
         recovered = true;
     }
-    Ok(recovered)
+    if recovered {
+        return Err(io::Error::other(format!(
+            "interrupted filesystem operation state recovered; rescan before continuing{displaced}"
+        )));
+    }
+    Ok(())
+}
+
+/// Whether the destination name of a replacement holds the object it published.
+/// The record names the destination directory by identity alone, so this is
+/// known only for a destination in `root` itself.
+fn replacement_published(root: BorrowedFd<'_>, publication: &Publication) -> io::Result<bool> {
+    if directory_state(root)?.0 != publication.destination_parent {
+        return Ok(false);
+    }
+    match retry(|| fs::statat(root, &publication.destination_name, AtFlags::SYMLINK_NOFOLLOW)) {
+        Ok(stat) => Ok(entry_identity(&stat) == publication.source),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+/// Removes a displaced object, or reports `false` for a directory that has
+/// entries, which the replacement would have put back too.
+fn retire_displaced(parent: BorrowedFd<'_>, name: &OsStr, kind: FileKind) -> io::Result<bool> {
+    let flags = if kind == FileKind::Directory { AtFlags::REMOVEDIR } else { AtFlags::empty() };
+    match fs::unlinkat(parent, name, flags) {
+        Ok(()) => Ok(true),
+        Err(Errno::NOTEMPTY) => Ok(false),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn swapped(name: &OsStr, publication: &Publication) -> String {
+    format!(
+        "{name:?} now holds the object that {:?} held before an interrupted replacement",
+        publication.destination_name
+    )
 }
 
 fn recover_directory(
@@ -655,7 +696,8 @@ fn recover_directory(
     directory: BorrowedFd<'_>,
     workspace: &OsStr,
     mount: &MountIdentity,
-) -> io::Result<()> {
+) -> io::Result<Option<String>> {
+    let mut displaced = None;
     for name in read_names(directory)? {
         let bytes = name.as_bytes();
         if bytes == b"header" {
@@ -706,6 +748,18 @@ fn recover_directory(
             intent
                 .parent(root, mount)
                 .map_err(|error| retained(workspace, Some(&capture), error))?;
+        let live_replacement = match &intent.kind {
+            RecordKind::Replacement(publication)
+                if directory_state(parent.as_fd())?.0 != directory_state(directory)?.0 =>
+            {
+                Some(publication)
+            }
+            _ => None,
+        };
+        let published = match live_replacement {
+            Some(publication) => replacement_published(root, publication)?,
+            None => false,
+        };
         match retry(|| fs::statat(directory, &capture, AtFlags::SYMLINK_NOFOLLOW)) {
             Ok(stat) => {
                 if matches!(intent.kind, RecordKind::Stage) {
@@ -724,31 +778,52 @@ fn recover_directory(
                         invalid("captured object identity or kind changed"),
                     ));
                 }
-                fs::renameat_with(
-                    directory,
-                    &capture,
-                    &parent,
-                    &intent.name,
-                    fs::RenameFlags::NOREPLACE,
-                )
-                .map_err(|error| retained(workspace, Some(&capture), error.into()))?;
+                let retired = published
+                    && retire_displaced(directory, &capture, entry_identity(&stat).kind)
+                        .map_err(|error| retained(workspace, Some(&capture), error))?;
+                if !retired {
+                    fs::renameat_with(
+                        directory,
+                        &capture,
+                        &parent,
+                        &intent.name,
+                        fs::RenameFlags::NOREPLACE,
+                    )
+                    .map_err(|error| retained(workspace, Some(&capture), error.into()))?;
+                    if let Some(publication) = live_replacement {
+                        displaced = Some(swapped(&intent.name, publication));
+                    }
+                }
                 sync(parent.as_fd()).map_err(|error| retained(workspace, None, error))?;
                 sync(directory).map_err(|error| retained(workspace, None, error))?;
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
                 if let RecordKind::Replacement(publication) = &intent.kind {
-                    let source = retry(|| {
+                    match retry(|| {
                         fs::statat(parent.as_fd(), &intent.name, AtFlags::SYMLINK_NOFOLLOW)
-                    })
-                    .map(|stat| entry_identity(&stat));
-                    if !source.is_ok_and(|source| source == publication.source) {
-                        return Err(retained(
-                            workspace,
-                            Some(&name),
-                            invalid(
-                                "replacement interrupted before capture; publication is not replayed",
-                            ),
-                        ));
+                    }) {
+                        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(retained(workspace, Some(&name), error)),
+                        Ok(stat) => {
+                            let found = entry_identity(&stat);
+                            if found != publication.source && live_replacement.is_none() {
+                                return Err(retained(
+                                    workspace,
+                                    Some(&name),
+                                    invalid(
+                                        "replacement interrupted before capture; publication is not replayed",
+                                    ),
+                                ));
+                            }
+                            if Some(found) == intent.expected {
+                                let retired = published
+                                    && retire_displaced(parent.as_fd(), &intent.name, found.kind)
+                                        .map_err(|error| retained(workspace, Some(&name), error))?;
+                                if !retired {
+                                    displaced = Some(swapped(&intent.name, publication));
+                                }
+                            }
+                        }
                     }
                 }
                 sync(parent.as_fd())?;
@@ -759,7 +834,7 @@ fn recover_directory(
         fs::unlinkat(directory, &name, AtFlags::empty())?;
         sync(directory)?;
     }
-    Ok(())
+    Ok(displaced)
 }
 
 fn random_bytes() -> io::Result<[u8; 16]> {
@@ -798,11 +873,7 @@ impl Session {
     pub fn start(root: BorrowedFd<'_>) -> io::Result<Self> {
         host::check_creation_mask().map_err(start_failure)?;
         let root_lock = lock(root)?;
-        if recover(root_lock.as_fd())? {
-            return Err(io::Error::other(
-                "interrupted filesystem operation state recovered; rescan before continuing",
-            ));
-        }
+        recover(root_lock.as_fd())?;
         let mount = super::mount_identity(root_lock.as_fd())?;
         let active_root = ActiveRoot::register(directory_state(root_lock.as_fd())?.0);
         let name = create_session_directory(root_lock.as_fd(), random_bytes)?;
@@ -876,12 +947,7 @@ impl Session {
             return Ok(());
         }
         let root_lock = lock(root)?;
-        if recover(root_lock.as_fd())? {
-            return Err(io::Error::other(
-                "interrupted filesystem operation state recovered; rescan before continuing",
-            ));
-        }
-        Ok(())
+        recover(root_lock.as_fd())
     }
 
     /// The open private session directory.
@@ -955,7 +1021,9 @@ impl Session {
     /// Captures and removes the displaced object of an atomic replacement.
     ///
     /// The replacement intent names both objects before `publish_entry`
-    /// exchanges them; recovery never exchanges them again.
+    /// exchanges them. Recovery never exchanges them again: it finishes the
+    /// removal when it finds the published object at a destination in the root,
+    /// and otherwise keeps both objects and says which name holds which.
     pub fn remove_after_publication(
         &self,
         parent: BorrowedFd<'_>,
