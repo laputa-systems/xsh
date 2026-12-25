@@ -39,16 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-688 · P2 · cli.commands rejects separated short option value like -n 4 while -n4 works
-
-- **Area:** stdlib / cli
-- **Where:** src/modules/cli.rs (`parse_commands`)
-- **Problem:** `cli.commands` rejects a short option followed by a separate argument value (for example `-n 4`), while accepting the attached form (`-n4`). Callers using standard POSIX short-option syntax fail unexpectedly.
-- **Recommendation:** Fix short-option value parsing in `cli.commands` so both `-n 4` and `-n4` parse identically and add regression tests covering separated and attached short option values.
-- **Acceptance:** `cli.commands` accepts both `-n 4` and `-n4` with identical parsed values, verified by unit tests.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-689 · P2 · Debug build of xsh running as PID 1 can crash guest during shutdown
 
 - **Area:** runtime / unix
