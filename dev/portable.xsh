@@ -79,7 +79,11 @@ export proc build(root: Path, tag: Str) [fs, process, env, time, error, io] -> R
   }) {
     let ctx = {...context.create()?, artifact_dir: asset(root, sha).parent()}
     dist.build_distribution(ctx, dist.parse_docker_policy("always")?, true)
-    release.smoke(ctx)
+    stages.ensure_dir(fp"{root}/.work/tmp")
+    let home = fs.tempdir_in(fp"{root}/.work/tmp")?
+    env ({HOME: home.host_path()?.display()}) {
+      release.smoke(ctx)
+    }
     boot_guest(root, fp"{ctx.target_dir}/{ctx.target.triple}/dist/xsh")
     release.package_binaries(ctx, f"portable-{sha}", ["xsh"])
   }

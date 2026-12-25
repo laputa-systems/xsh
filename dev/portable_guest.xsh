@@ -23,11 +23,12 @@ proc files_and_processes() [fs, process, env, error, io] {
       let file = fp"{tree}/{index % 7}/{index}.txt"
       file.parent().mkdir()
       file.write_atomic(f"line {index}\n".repeat(index + 1)?)
-      yield Row(name: file.display(), size: file.metadata()?.size)
+      yield Row(file.display(), file.metadata()?.size)
     }
   }
-  let decoded = json.decode(json.encode(rows)?)?.require(List[Row])?
-  assert decoded == rows
+  let listing = p"/tmp/rows.json"
+  listing.write(json.encode(rows)?)
+  assert json.decode(listing.read_text()?)?.require(List[Row])? == rows
   let walked = [entry.path.display() for entry in fs.walk(tree)? if entry.kind == "file"] |> sort
   assert walked == (rows |> map .name |> sort)
   assert hash.sha256(b"abc").hex() == abc_sha256
