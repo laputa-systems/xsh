@@ -974,6 +974,23 @@ test test_filesystem_package_policy_apis { |ctx|
   test.error_kind(fs.copy_tree(src, fp"{root}/copy"), "fs-copy-tree")
 }
 
+test test_remove_manifest_does_not_follow_linked_directories { |ctx|
+  let base = test.temp_dir(ctx, name: "remove-manifest-links")?
+  let root = fp"{base}/root"
+  let outside = fp"{base}/outside"
+  root.mkdir()
+  outside.mkdir()
+  fp"{outside}/victim".write("kept")
+  fp"{root}/link".symlink(to: outside)
+  for prune_dirs in [true, false] {
+    test.error_kind(fs.remove_manifest(root, [p"link/victim"], missing_ok: true, prune_dirs:), "fs-remove-manifest")
+    assert fp"{outside}/victim".read_text()? == "kept"
+  }
+  assert fs.remove_manifest(root, [p"link"])?.removed == 1
+  test.error_kind(fp"{root}/link".is_symlink(), "fs-metadata")
+  assert fp"{outside}/victim".read_text()? == "kept"
+}
+
 test test_stable_tables_sort_files_and_process_records { |ctx|
   let root = test.temp_dir(ctx, name: "table-sort-process")?
   fp"{root}/small".write("a")

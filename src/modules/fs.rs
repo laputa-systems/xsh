@@ -2560,21 +2560,22 @@ pub(crate) fn remove_manifest(
             RuntimeError::new("fs-remove-manifest", "root is not a directory").with_span(span),
         );
     }
+    let root = Root::open(&root)
+        .map_err(|error| RuntimeError::host("fs-remove-manifest", &error).with_span(span))?;
     let mut stats = RemoveManifestStats::default();
     let mut parent_dirs = Vec::new();
     for entry in manifest {
         let relative = clean_relative_manifest_path(&pathbuf_from_path_value(&entry), span)?;
-        let target = root.join(&relative);
-        match std::fs::symlink_metadata(&target) {
-            Ok(metadata) if metadata.file_type().is_dir() => {
-                std::fs::remove_dir(&target).map_err(|error| {
+        match root.metadata(&relative) {
+            Ok(metadata) if metadata.kind == xsh_root::FileKind::Directory => {
+                root.remove_dir(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
                 collect_manifest_parents(&relative, &mut parent_dirs);
             }
             Ok(_) => {
-                std::fs::remove_file(&target).map_err(|error| {
+                root.remove_file(&relative).map_err(|error| {
                     RuntimeError::host("fs-remove-manifest", &error).with_span(span)
                 })?;
                 stats.removed += 1;
@@ -2599,7 +2600,7 @@ pub(crate) fn remove_manifest(
         });
         parent_dirs.dedup();
         for relative in parent_dirs {
-            match std::fs::remove_dir(root.join(relative)) {
+            match root.remove_dir(relative) {
                 Ok(()) => stats.pruned_dirs += 1,
                 Err(error)
                     if matches!(
