@@ -115,14 +115,22 @@ expect_rejected() {
 }
 
 self_test() {
-  local custom_control native_control sorry_control
+  local custom_control native_control sorry_control unsafe_control tag_control index_control
   custom_control=$'namespace OutsideXsh\naxiom forbidden : True\ntheorem customRoot : True := forbidden\nend OutsideXsh'
   native_control=$'namespace OutsideXsh\ntheorem nativeRoot : 7 = 7 := by native_decide\nend OutsideXsh'
   sorry_control=$'namespace OutsideXsh\ntheorem sorryRoot : True := by sorry\nend OutsideXsh'
 
+  unsafe_control=$'namespace OutsideXsh\nunsafe def forbidden : Nat := 0\nend OutsideXsh'
+  tag_control=$'set_option genCtorIdx false\nnamespace OutsideXsh\ninductive Pair where | left | right\ndef Pair.ctorIdx (x : Pair) : Nat := Pair.casesOn x 0 1\nunsafe def Pair.ctorIdx._impl (_ : Pair) : Nat := 0\nattribute [implemented_by Pair.ctorIdx._impl] Pair.ctorIdx\nend OutsideXsh'
+  index_control=${tag_control/'casesOn x 0 1'/'casesOn x 1 0'}
+  index_control=${index_control/'(_ : Pair) : Nat := 0'/'(x : Pair) : Nat := getObjTagNat x'}
+
   expect_rejected custom 'project axiom declaration rejected: OutsideXsh.forbidden' "$custom_control"
   expect_rejected native 'project axiom declaration rejected: OutsideXsh.nativeRoot._native.native_decide.' "$native_control"
   expect_rejected sorry 'sorryRoot depends on forbidden axioms' "$sorry_control"
+  expect_rejected unsafe 'unsafe project declaration rejected: OutsideXsh.forbidden' "$unsafe_control"
+  expect_rejected constructor-tag 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$tag_control"
+  expect_rejected constructor-index 'unsafe project declaration rejected: OutsideXsh.Pair.ctorIdx._impl' "$index_control"
   expect_rejected missing-root 'closed proof root is not a declaration: Xsh.Absent.root' '' 'Xsh.Absent.root'
   expect_rejected non-theorem-root 'closed proof root is not a theorem: Xsh.Foundation.Word32.decode?' '' 'Xsh.Foundation.Word32.decode?'
   expect_rejected outside-root 'closed proof root is outside the project modules: Nat.add_comm' '' 'Nat.add_comm'

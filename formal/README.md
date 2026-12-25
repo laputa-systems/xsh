@@ -2952,7 +2952,9 @@ The fresh check's [tests](tests/scripts/test-check-fresh.xsh) run from the
 repository root with `xsht test formal/tests/scripts/test-check-fresh.xsh`.
 
 The audit rejects unsafe declarations, project axioms, `native_decide`, and
-`sorry`; its permitted dependency list is defined in the linked script. The
+`sorry`; its permitted dependency list is defined in the linked script. The one
+unsafe definition it accepts is `T.ctorIdx._impl`, which Lean generates to
+compile `T.ctorIdx`, and only with the type and body that Lean gives it. The
 Test workflow's `formal` job runs the audit and its self-test on every pull
 request and every push to master; the audit builds every module first. The
 fresh check is separate, and no CI job runs it. It builds a temporary
