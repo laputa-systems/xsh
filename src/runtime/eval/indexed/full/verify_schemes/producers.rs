@@ -3563,6 +3563,7 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
                 actual.push((instruction, crate::sema::wrapper_operation::WrapperErrorContribution::Explicit(crate::sema::schemes::SchemeType::Ground(error))));
             }
             charged_capture_event_sort(&mut actual, &mut proof.budget)?;
+            proof.order_comprehension_events(&decoder, request.instruction, &mut actual)?;
             proof.budget.charge(actual.len() + expected.len())?;
             if actual.len() != expected.len() || !actual.iter().zip(expected.iter()).all(|((_, actual), expected)| match (actual, expected) {
                 (crate::sema::wrapper_operation::WrapperErrorContribution::Source(actual), crate::sema::wrapper_operation::WrapperErrorContribution::Source(expected))
@@ -8907,6 +8908,30 @@ impl<'a> ProducerProof<'a> {
         // A source fails after its own operand, and before the code that consumes its items runs.
         events.append(&mut source_events);
         Ok(events)
+    }
+
+    /// Orders the events of each comprehension as it runs: its qualifiers
+    /// before its element, which has the lower instructions.
+    fn order_comprehension_events<T>(&mut self, decoder: &FullDecoder<'a>, capture: usize, events: &mut [(usize, T)]) -> Result<(), IrVerifyError> {
+        if events.len() < 2 { return Ok(()); }
+        let mut comprehensions = BTreeMap::<usize, std::ops::Range<usize>>::new();
+        for (position, &(mut instruction, _)) in events.iter().enumerate() {
+            while instruction != capture && let Some(parent) = decoder.instruction_parent_of(instruction)? {
+                self.budget.charge(1)?;
+                if matches!(self.store.tags[parent], FullTag::ExprListComp | FullTag::ExprMapComp) {
+                    comprehensions.entry(parent).or_insert(position..position).end = position + 1;
+                }
+                instruction = parent;
+            }
+        }
+        for (comprehension, positions) in comprehensions {
+            let (schema::ExprView::ListComp { value: element, .. } | schema::ExprView::MapComp { value: element, .. }) = decoder.expression_view(comprehension)? else { unreachable!() };
+            let events = &mut events[positions];
+            self.budget.charge(events.len())?;
+            let from_element = events.iter().filter(|(instruction, _)| *instruction <= element.raw() as usize).count();
+            events.rotate_left(from_element);
+        }
+        Ok(())
     }
 
     fn verify_noncompleting_retry(&mut self, decoder: &FullDecoder<'a>, instruction: usize) -> Result<bool, IrVerifyError> {

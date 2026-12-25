@@ -75,16 +75,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
-### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
-
-- **Area:** IR verifier, checker
-- **Where:** `captured_loop_source_errors` and the "capture contributions disagree with its actual body" check in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `check_comp_qualifiers_arena` in `src/sema/check`
-- **Problem:** In a `try` of a generic function, `[nar(n)? for n in range(2)]` or `[nar(n)? for n in bad()]`, where `nar` has another typed error than the source, passes `xsht check` and is refused at load. A map comprehension does the same. The checker records the source's error first; the IR holds the element before the qualifiers, so the verifier derives the errors in the other order. Older than #1613.
-- **Recommendation:** Order a comprehension's errors by evaluation, qualifiers before the element, in the verifier. Do not compare the lists as sets: the forged-order tests `wrapper_capture_*_order` need the order.
-- **Acceptance:** List and map comprehensions with two different errors run, and the forged-order tests still pass.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
 
 - **Area:** Checker, IR verifier

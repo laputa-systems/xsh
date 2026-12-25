@@ -3635,14 +3635,6 @@ impl Checker {
                 if self.boundary.retry_attempt_depth == 0 {
                     self.assertion_effect_spans.insert(stmt.span);
                 }
-                self.check_propagation_by(
-                    &Type::Result(
-                        Box::new(Type::Unit),
-                        Box::new(Type::ErrorFamily(Type::assertion_error_family())),
-                    ),
-                    stmt.span,
-                    "`assert`",
-                );
                 let condition_ty = self.check_expr_with_schema_arena(
                     arena,
                     source,
@@ -3680,6 +3672,14 @@ impl Checker {
                         );
                     }
                 }
+                self.check_propagation_by(
+                    &Type::Result(
+                        Box::new(Type::Unit),
+                        Box::new(Type::ErrorFamily(Type::assertion_error_family())),
+                    ),
+                    stmt.span,
+                    "`assert`",
+                );
                 let facts = self.infer_condition_narrowings_arena(arena, condition);
                 self.apply_narrowings(&facts.when_true);
             }
