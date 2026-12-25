@@ -3464,7 +3464,9 @@ fn verify_body_expression(
                 let checked_accumulator = !source_matches && matches!(&expected, Type::List(_)) && expected.has_unsigned_constraint()
                     && actual.closed_ground_type().is_some_and(|actual| matches!(actual, Type::List(_)) && !actual.contains_any() && !actual.contains_recovery());
                 let source_type = actual.closed_ground_type();
-                let complete_storage = runtime_complete_value_check_type(&expected, budget, 0)?
+                // A source already proven to have the checked type leaves the runtime check nothing to establish.
+                let complete_storage = source_type.as_ref() == Some(&expected)
+                    || runtime_complete_value_check_type(&expected, budget, 0)?
                     || match source_type.as_ref() {
                         Some(source) => runtime_complete_check_type(&expected, budget, 0, false, Some(source))?,
                         None => false,

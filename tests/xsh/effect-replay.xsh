@@ -374,6 +374,18 @@ print ${mapped(failed)?} ${flattened(failed)?} ${source(failed)?} ${counted(fail
 """, "false false false false false false true\ntrue true true true true true true\n")
 }
 
+test a_generic_body_binds_a_stream_of_unsigned_items { |ctx|
+  check_replay(ctx, r"""
+type Row = {size: UInt}
+stream sizes() [] -> Stream[UInt] { yield 1 }
+stream rows() [] -> Stream[Row] { yield {size: 2} }
+proc entries(x) { let _ = x; let s = archive.list(b"", .Tar)?; s.collect().len() }
+proc numbers(x) { let _ = x; let s = sizes(); s.collect().len() }
+proc records(x) { let _ = x; let s = rows(); s.collect().len() }
+print ${entries(1) is Err(_)} ${numbers(1)?} ${records(1)?}
+""", "true 1 1\n")
+}
+
 test a_negated_type_test_narrows_its_other_branch { |ctx|
   check_replay(ctx, r"""
 error Fault = Bad

@@ -124,15 +124,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-657 · P4 · A generic function cannot bind a stream from a native call
-
-- **Area:** Verifier, generic bodies
-- **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
-- **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
 
 - **Area:** Checker, verifier
