@@ -122,8 +122,8 @@ let flags = [true, false, true]
 print (flags |> where { |flag| flag } |> count())
 print (flags |> map { |flag| !flag } |> where { |flag| flag } |> count())
 print (flags |> reduce(true) { |all, flag| all and flag })
-let statuses = [process.run(process.command_argv(p"/bin/true", ["true"], p"/"))?,
-  process.run(process.command_argv(p"/bin/false", ["false"], p"/"))?]
+let statuses = [process.run(process.command_argv(p"/bin/sh", ["sh", "-c", "exit 0"], p"/"))?,
+  process.run(process.command_argv(p"/bin/sh", ["sh", "-c", "exit 1"], p"/"))?]
 print (statuses |> where { |status| status.ok } |> count())
 print (statuses |> map { |status| status.exited_with(1) } |> where { |flag| flag } |> count())
 """, "2\n1\nfalse\n1\n1\n")
