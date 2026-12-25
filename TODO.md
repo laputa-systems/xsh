@@ -106,15 +106,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
-
-- **Area:** Lowering
-- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`; the receiver binding in `src/runtime/eval/lower/calls.rs`
-- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
-- **Recommendation:** Do not wrap the call in a value block, as befe87fdc did: leaving the block released the stream, database or root handle that an export returned, also for exports that are not generic. Bind the receiver only for a generic export whose result can hold no resource, and test exports that return a stream, a list of streams, a `SqliteDb` and an `FsRoot`.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-653 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
 
 - **Area:** Build tooling
