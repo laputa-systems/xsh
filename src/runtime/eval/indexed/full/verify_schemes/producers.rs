@@ -197,16 +197,15 @@ impl<T> InstructionTable<T> {
 }
 
 pub(in crate::runtime::eval::indexed::full) struct GroundProducerIndex {
-    demand: crate::runtime::eval::ProducerDemand,
     scheme_scopes: OnceCell<super::VerifiedSchemeScopes>,
     checked_contract_types: OnceCell<Option<Vec<Option<TypeId>>>>,
     checked_producers: Vec<usize>,
     capture_retry_roots: Vec<usize>,
+    direct_calls: Vec<usize>,
     driver_outputs: Vec<usize>,
     effect_operations: Vec<usize>,
     conditions: Vec<(usize, ConditionRole)>,
     storage_reads: Vec<(u32, usize, TypeId)>,
-    effect_demand_work: usize,
     owners: OwnerTable<ProducerOwner>,
     scheme_owners: OwnerTable<VerifiedSchemeOwner>,
     starts: BTreeMap<usize, u32>,
@@ -694,8 +693,8 @@ impl<'a> ProducerPrefixContext<'a> {
             return Err(IrVerifyError::new("driver condition step disagrees with its structural proof"));
         }
         decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
-        decoder.producer_prefix = self.index.prefix_context(owner, &decoder.instruction_range)?;
-        decoder.producer_demand = self.index.demand;
+        decoder.producer_prefix = Some(self.index.prefix_context(owner, &decoder.instruction_range)?);
+        decoder.reads_outer_slots = true;
         decoder.function_signature_index.clone_from(&self.index.function_signatures);
         *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
         Ok((decoder, evidence))
@@ -1610,10 +1609,6 @@ pub(super) struct SchemeProducerRequests {
     pub(super) callable_projections: Vec<(u32, usize, Type)>,
 }
 
-impl SchemeProducerRequests {
-    fn is_empty(&self) -> bool { self.streams.is_empty() && self.capture_writers.is_empty() && self.captures.is_empty() && self.applications.is_empty() && self.ground_arguments.is_empty() && self.checked_accumulators.is_empty() && self.methods.is_empty() && self.completions.is_empty() && self.callable_projections.is_empty() }
-}
-
 pub(super) fn process_option_contract(name: &str, actual: Option<&Type>, budget: &mut SchemeInstantiationBudget) -> Result<Arc<Type>, IrVerifyError> {
     let mut signatures = crate::modules::signature::native_static_operation_signatures(super::super::RuntimeOp::ProcessCommandArgv);
     let first = signatures.next().ok_or_else(|| IrVerifyError::new("process command has no canonical option contracts"))?;
@@ -2258,13 +2253,13 @@ impl GroundProducerIndex {
         budget: &mut SchemeInstantiationBudget,
     ) -> Result<bool, IrVerifyError> {
         budget.charge(1)?;
-        let Some(prefix) = self.prefix_context(decoder.owner, &decoder.instruction_range)? else { return Ok(false) };
+        let prefix = self.prefix_context(decoder.owner, &decoder.instruction_range)?;
         decoder.checked_guarded_record_read_matches_type_with_prefix(instruction, actual, expected, Some(&prefix), &mut |amount| budget.charge(amount))
     }
 
     fn guarded_callee_is_nonnull(&self, decoder: &FullDecoder<'_>, callee: usize, budget: &mut SchemeInstantiationBudget) -> Result<bool, IrVerifyError> {
         budget.charge(1)?;
-        let Some(prefix) = self.prefix_context(decoder.owner, &decoder.instruction_range)? else { return Ok(false) };
+        let prefix = self.prefix_context(decoder.owner, &decoder.instruction_range)?;
         prefix.guarded_nonnull_read(decoder, callee, callee, &mut |amount| budget.charge(amount))
     }
 
@@ -2273,10 +2268,7 @@ impl GroundProducerIndex {
         budget: &mut SchemeInstantiationBudget,
     ) -> Result<bool, IrVerifyError> {
         budget.charge(1)?;
-        let Some(owner) = self.owners.get(&decoder.owner) else {
-            return if self.demand == crate::runtime::eval::ProducerDemand::Absent { Ok(false) }
-                else { Err(IrVerifyError::new("mutable guard source has no producer owner")) };
-        };
+        let owner = self.owners.get(&decoder.owner).ok_or_else(|| IrVerifyError::new("mutable guard source has no producer owner"))?;
         if !owner.range.contains(&instruction)
             || !matches!(decoder.expression_view(instruction)?, schema::ExprView::Param(actual) if actual == slot)
         { return Err(IrVerifyError::new("mutable guard source is not its owner's slot read")); }
@@ -2318,93 +2310,7 @@ impl GroundProducerIndex {
                 || fact.authenticates_result_constructor(tag, &ty)?
             { checked_producers.push(index); }
         }
-        let mut effect_demand_work = 0usize;
-        let mut selected_demand = !store.registered_calls.is_empty() || !checked_producers.is_empty() || !store.links.is_empty()
-            || !store.value_materializations.is_empty();
-        if !selected_demand {
-            selected_demand = store.call_instantiations.iter().any(|call| {
-                effect_demand_work += 1;
-                matches!(store.tags.get(call.instruction as usize), Some(FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall | FullTag::ExprField | FullTag::ExprParam))
-            });
-        }
-        if !selected_demand {
-            for instruction in 0..store.tags.len() {
-                effect_demand_work += 1;
-                if has_condition_inputs(store.tags[instruction])
-                    || matches!(store.tags[instruction], FullTag::ExprCapture | FullTag::ExprRetry)
-                    || super::super::verify_effects::needs_operand_proof(store, instruction)?
-                {
-                    selected_demand = true;
-                    break;
-                }
-            }
-        }
-        if !selected_demand {
-            selected_demand = store.captures.iter().any(|capture| { effect_demand_work += 1; capture.slot_and_flags & (1 << 31) != 0 })
-                || store.driver_slots.iter().any(|slot| { effect_demand_work += 1; slot.flags & super::super::DRIVER_SLOT_MUTABLE != 0 && slot.flags & (super::super::DRIVER_SLOT_TEMPORARY | super::super::DRIVER_SLOT_DEFINITION) == 0 && slot.binding_identity != IR_NONE });
-        }
-        if !selected_demand {
-            for function in &store.functions {
-                effect_demand_work += 1;
-                let FullCallableContract::Scheme(scheme_id) = function.contract else { continue };
-                let scheme = store.scheme(scheme_id)?;
-                for wrapper in bounded(scheme.wrappers, &store.scheme_wrappers, "scheme wrapper range is invalid")? {
-                    effect_demand_work += 1;
-                    if matches!(wrapper, super::super::schemes::FullWrapper::ProcCompletion { .. }) {
-                        selected_demand = true;
-                        break;
-                    }
-                }
-                if selected_demand { break; }
-            }
-        }
-        if !selected_demand {
-            for function in &store.functions {
-                effect_demand_work += 1;
-                if !matches!(function.contract, FullCallableContract::Scheme(_)) { continue; }
-                for capture in bounded(function.captures, &store.captures, "generic capture range is invalid")? {
-                    effect_demand_work += 1;
-                    if capture.slot_and_flags & (1 << 31) == 0 && store.semantic.type_tag(capture.type_id)? == super::super::super::semantic::TypeTag::Record {
-                        selected_demand = true;
-                        break;
-                    }
-                }
-                if selected_demand { break; }
-            }
-        }
-        if !selected_demand {
-            selected_demand = store.functions.iter().enumerate().any(|(index, _)| {
-                effect_demand_work += 1;
-                store.function_metadata.get(index).is_some_and(|metadata| metadata.callable_kind == CallableKind::Stream)
-            });
-        }
-        if !selected_demand {
-            for (index, function) in store.functions.iter().enumerate() {
-                effect_demand_work += 1;
-                if !matches!(function.contract, FullCallableContract::Scheme(_)) { continue; }
-                let range = store.function_instruction_range(index)?;
-                let decoder = super::decoder_for_function(store, index)?;
-                for instruction in range {
-                    effect_demand_work += 1;
-                    if store.tags[instruction] == FullTag::StmtForRecord { selected_demand = true; break; }
-                    if store.tags[instruction] != FullTag::ExprCheckedValue { continue; }
-                    if let schema::ExprView::CheckedValue { value, check: ValueCheckView::Ground(check), .. } = decoder.expression_view(instruction)?
-                        && check.schema.is_none()
-                            && matches!(store.semantic.to_type(check.ty.id)?, Type::List(item) if item.has_unsigned_constraint())
-                            && store.tags[value.raw() as usize] == FullTag::ExprValueBlock
-                        { selected_demand = true; break; }
-                }
-                if selected_demand { break; }
-            }
-        }
-        let driver_output_demand = !selected_demand && store.driver_steps.iter().any(|step| {
-            effect_demand_work += 1;
-            step.tag == super::super::FullDriverTag::LetRecord
-        });
-        let demand = if driver_output_demand || selected_demand {
-            crate::runtime::eval::ProducerDemand::Needed
-        } else { crate::runtime::eval::ProducerDemand::Absent };
-        Ok(Self { demand, scheme_scopes: OnceCell::new(), checked_contract_types: OnceCell::new(), checked_producers, capture_retry_roots: Vec::new(), driver_outputs: Vec::new(), effect_operations: Vec::new(), conditions: Vec::new(), storage_reads: Vec::new(), effect_demand_work, owners: OwnerTable::new(), scheme_owners: OwnerTable::new(), starts: BTreeMap::new(),
+        Ok(Self { scheme_scopes: OnceCell::new(), checked_contract_types: OnceCell::new(), checked_producers, capture_retry_roots: Vec::new(), direct_calls: Vec::new(), driver_outputs: Vec::new(), effect_operations: Vec::new(), conditions: Vec::new(), storage_reads: Vec::new(), owners: OwnerTable::new(), scheme_owners: OwnerTable::new(), starts: BTreeMap::new(),
             binding_writers: Vec::new(), storage_writers: BTreeMap::new(), module_exports: BTreeMap::new(), function_signatures: None, work: None })
     }
 
@@ -2434,19 +2340,13 @@ impl GroundProducerIndex {
         }
     }
 
-    pub(in crate::runtime::eval::indexed::full) fn prefix_context(&self, owner: u32, range: &std::ops::Range<usize>) -> Result<Option<ProducerPrefixContext<'_>>, IrVerifyError> {
-        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(None); }
+    pub(in crate::runtime::eval::indexed::full) fn prefix_context(&self, owner: u32, range: &std::ops::Range<usize>) -> Result<ProducerPrefixContext<'_>, IrVerifyError> {
         let evidence = self.owners.get(&owner).ok_or_else(|| IrVerifyError::new("producer prefix owner was not structurally verified"))?;
         if evidence.range != *range { return Err(IrVerifyError::new("producer prefix owner range differs from its structural proof")); }
-        Ok(Some(ProducerPrefixContext { owner, evidence, index: self }))
-    }
-
-    pub(in crate::runtime::eval::indexed::full) fn demand(&self) -> crate::runtime::eval::ProducerDemand {
-        self.demand
+        Ok(ProducerPrefixContext { owner, evidence, index: self })
     }
 
     pub(in crate::runtime::eval::indexed::full) fn verify_callable_facts<'a>(&'a self, store: &'a FullStore, tables: &'a super::super::VerificationTables<'a>) -> Result<(), IrVerifyError> {
-        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
         let mut proof = ProducerProof::new(store, self, ProducerContexts::Published, BTreeSet::new(), Some(tables));
         proof.scheme_arguments_follow = true;
         proof.budget.charge(store.checked_call_targets.len() + self.owners.len())?;
@@ -2472,7 +2372,6 @@ impl GroundProducerIndex {
     }
 
     pub(in crate::runtime::eval::indexed::full) fn verify_driver_pattern_bindings<'a>(&'a self, store: &'a FullStore, tables: &'a super::super::VerificationTables<'a>) -> Result<(), IrVerifyError> {
-        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
         for (owner, evidence) in self.owners.iter().filter(|(owner, _)| super::super::driver_owner_index(*owner).is_some()) {
             self.published_owner_decoder(owner, evidence, store, tables)?.verify_driver_pattern_bindings()?;
         }
@@ -2489,8 +2388,8 @@ impl GroundProducerIndex {
         }
         tables.share(&mut decoder);
         decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: evidence.range.clone(), parents: &evidence.parents, statements: &evidence.statements, children: &evidence.children, siblings: &evidence.siblings });
-        decoder.producer_prefix = self.prefix_context(owner, &decoder.instruction_range)?;
-        decoder.producer_demand = self.demand;
+        decoder.producer_prefix = Some(self.prefix_context(owner, &decoder.instruction_range)?);
+        decoder.reads_outer_slots = true;
         decoder.function_signature_index.clone_from(&self.function_signatures);
         *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&evidence.return_analysis)));
         decoder.prepared_constant_work.set(evidence.prepared_constant_work);
@@ -2510,19 +2409,13 @@ impl GroundProducerIndex {
     pub(in crate::runtime::eval::indexed::full) fn record(&mut self, decoder: &FullDecoder<'_>) -> Result<(), IrVerifyError> {
         if IrFunctionId::from_raw(decoder.owner).and_then(|owner| decoder.store.functions.get(owner.index())).is_some_and(|function| matches!(function.contract, FullCallableContract::Scheme(_))) {
             let analysis = decoder.share_return_analysis()?;
-            if self.demand == crate::runtime::eval::ProducerDemand::Absent {
-                let work = self.work.get_or_insert_with(|| Rc::new(RefCell::new(SchemeInstantiationBudget::new(decoder.store))));
-                work.borrow_mut().charge(decoder.instruction_range.len() + analysis.loop_exit_count())?;
-            }
             if self.scheme_owners.insert(decoder.owner, VerifiedSchemeOwner { return_analysis: analysis, prepared_constant_work: decoder.prepared_constant_work.get() })?.is_some() { return Err(IrVerifyError::new("generic return analysis has multiple owners")); }
         }
-        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
         if let Some(step) = super::super::driver_owner_index(decoder.owner)
             && decoder.store.driver_steps[step].tag == super::super::FullDriverTag::LetRecord
         { self.driver_outputs.push(step); }
         if self.function_signatures.is_none() { self.function_signatures.clone_from(&decoder.function_signature_index); }
         let work = Rc::clone(self.work.get_or_insert_with(|| Rc::new(RefCell::new(SchemeInstantiationBudget::new(decoder.store)))));
-        work.borrow_mut().charge(std::mem::take(&mut self.effect_demand_work))?;
         let range = decoder.instruction_range.clone();
         let return_analysis = decoder.share_return_analysis()?;
         work.borrow_mut().charge(range.len() + return_analysis.uncaught_try_roots.len() + return_analysis.loop_transfers.len() + return_analysis.loop_exit_count())?;
@@ -2550,6 +2443,7 @@ impl GroundProducerIndex {
             if matches!(tag, FullTag::ExprCapture | FullTag::ExprRetry) {
                 self.capture_retry_roots.push(instruction);
             }
+            if matches!(tag, FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) { self.direct_calls.push(instruction); }
             if tag == FullTag::ExprTypedCall { owner.typed_calls.push(instruction); }
             if kind == schema::InstructionKind::Stmt { physical_statements += 1; }
             if matches!(tag, FullTag::StmtMatch | FullTag::ExprMatch
@@ -2997,7 +2891,6 @@ impl GroundProducerIndex {
     }
 
     pub(in crate::runtime::eval::indexed::full) fn record_module_exports(&mut self, store: &FullStore, owner: u32, exports: &[super::super::LoweredModuleExport]) -> Result<(), IrVerifyError> {
-        if self.demand == crate::runtime::eval::ProducerDemand::Absent { return Ok(()); }
         self.work.get_or_insert_with(|| Rc::new(RefCell::new(SchemeInstantiationBudget::new(store)))).borrow_mut().charge(exports.len())?;
         let values = exports.iter().filter_map(|export| match export {
             super::super::LoweredModuleExport::Value { name, binding: super::super::LoweredModuleExportBinding::Encoded(binding) } => Some((*name, *binding)),
@@ -3273,15 +3166,6 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
     if let Some(probe) = PROOF_PROBE.with(|probe| probe.borrow_mut().take()) { probe(&mut proof)?; }
     let store = proof.store;
     let index = proof.index;
-    if index.demand == crate::runtime::eval::ProducerDemand::Absent
-        && store.checked_expr_types.iter().any(|fact| !fact.is_contract())
-    {
-        return Err(IrVerifyError::new("producer context has no selected operation"));
-    }
-    if index.demand == crate::runtime::eval::ProducerDemand::Absent {
-        if !requests.is_empty() || !proof.scheme_applications.is_empty() || !proof.pending.is_empty() || !proof.unreceived_static_modules.is_empty() { return Err(IrVerifyError::new("generic body requests have no mandatory producer demand")); }
-        return Ok(Vec::new());
-    }
     proof.budget.charge(requests.applications.len())?;
     proof.scheme_applications.extend(requests.applications);
     proof.budget.charge(requests.capture_writers.len())?;
@@ -3593,6 +3477,13 @@ pub(super) fn verify(mut proof: ProducerProof<'_>, requests: SchemeProducerReque
     }
     if !scheme_methods.is_empty() { return Err(IrVerifyError::new("generic method site has no producer method root")); }
     proof.finish()?;
+    for &instruction in &index.direct_calls {
+        proof.budget.charge(1)?;
+        let decoder = proof.owner(index.instruction_owner(instruction)?)?;
+        let function = call_target(&decoder, instruction)?;
+        proof.static_call_arguments(instruction, function)?;
+    }
+    proof.finish()?;
     if !proof.unreceived_static_modules.is_empty() { proof.request_static_module_receivers()?; }
     if !proof.unreceived_static_modules.is_empty() { return Err(super::materializations::invalid()); }
     if let Some(work) = &index.work {
@@ -3629,13 +3520,16 @@ enum ProducerArgument {
     Default(usize),
 }
 
+fn call_target(decoder: &FullDecoder<'_>, instruction: usize) -> Result<usize, IrVerifyError> {
+    match decoder.expression_view(instruction)? {
+        schema::ExprView::Call { function, .. } | schema::ExprView::DirectPureCall { function, .. } => Ok(function.id.index()),
+        schema::ExprView::SelfCall { .. } if super::super::driver_owner_index(decoder.owner).is_none() => function_index(decoder.owner),
+        _ => Err(IrVerifyError::new("ground producer call has no static function target")),
+    }
+}
+
 fn call_parts(decoder: &FullDecoder<'_>, instruction: usize) -> Result<(usize, Vec<ProducerArgument>), IrVerifyError> {
-    let function = match decoder.expression_view(instruction)? {
-        schema::ExprView::Call { function, .. } | schema::ExprView::DirectPureCall { function, .. } => function.id.index(),
-        schema::ExprView::SelfCall { .. } if super::super::driver_owner_index(decoder.owner).is_none() => function_index(decoder.owner)?,
-        _ => return Err(IrVerifyError::new("ground producer call has no static function target")),
-    };
-    Ok((function, call_values(decoder, instruction)?))
+    Ok((call_target(decoder, instruction)?, call_values(decoder, instruction)?))
 }
 
 /// The value of an integer literal, or of a negated one, which lowers as
@@ -3754,11 +3648,9 @@ impl ConditionalProducerType {
 impl<'a> ProducerProof<'a> {
     pub(super) fn new(store: &'a FullStore, index: &'a GroundProducerIndex, contexts: ProducerContexts<'a>, applications: BTreeSet<(u32, usize)>, tables: Option<&'a super::super::VerificationTables<'a>>) -> Self {
         let mut proof = Self { store, tables, index, contexts, used_contexts: BTreeMap::new(), pending: Vec::new(), functions: BTreeSet::new(), contract_owners: rustc_hash::FxHashSet::default(), expressions: InstructionTable::new(store.tags.len()), conditions: BTreeSet::new(), operand_expansions: InstructionTable::new(store.tags.len()), pipeline_outputs: BTreeMap::new(), slots: rustc_hash::FxHashMap::default(), prefixes: rustc_hash::FxHashMap::default(), storage: rustc_hash::FxHashMap::default(), decoders: OwnerTable::new(), types: rustc_hash::FxHashMap::default(), names: rustc_hash::FxHashMap::default(), declared_types: InstructionTable::new(store.tags.len()), driver_output_types: BTreeMap::new(), pattern_types: rustc_hash::FxHashMap::default(), binding_types: rustc_hash::FxHashMap::default(), driver_scoped_argument_bindings: rustc_hash::FxHashSet::default(), fresh_lists: rustc_hash::FxHashMap::default(), contextual_sources: rustc_hash::FxHashMap::default(), deferred_sources: BTreeMap::new(), contextual_reads: rustc_hash::FxHashMap::default(), captured_errors: rustc_hash::FxHashMap::default(), runtime_checked_inputs: InstructionTable::new(store.tags.len()), scheme_applications: applications, scheme_captures: rustc_hash::FxHashSet::default(), incoming: rustc_hash::FxHashMap::default(), incoming_arguments: rustc_hash::FxHashSet::default(), callable_targets: rustc_hash::FxHashMap::default(), callable_target_incoming_reads: rustc_hash::FxHashSet::default(), typed_call_results: rustc_hash::FxHashSet::default(), unreceived_static_modules: BTreeSet::new(), producer_target_query_active: false, scheme_arguments_follow: false, budget: SchemeInstantiationBudget::for_prepared_constants(store, index.owners.values().fold(0usize, |work, owner| work.saturating_add(owner.prepared_constant_work))) };
-        if index.demand == crate::runtime::eval::ProducerDemand::Needed {
-            for call in &store.checked_call_targets {
-                if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
-                    proof.incoming.entry(call.function.index()).or_default().push(call.instruction as usize);
-                }
+        for call in &store.checked_call_targets {
+            if matches!(store.tags[call.instruction as usize], FullTag::ExprCall | FullTag::ExprDirectPureCall | FullTag::ExprSelfCall) {
+                proof.incoming.entry(call.function.index()).or_default().push(call.instruction as usize);
             }
         }
         proof
@@ -3812,7 +3704,7 @@ impl<'a> ProducerProof<'a> {
     }
 
     pub(super) fn pipeline_item_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        if self.index.demand == crate::runtime::eval::ProducerDemand::Absent || self.store.tags.get(instruction) != Some(&FullTag::ExprParam) { return Ok(None); }
+        if self.store.tags.get(instruction) != Some(&FullTag::ExprParam) { return Ok(None); }
         let decoder = self.owner(owner)?;
         let schema::ExprView::Param(slot) = decoder.expression_view(instruction)? else { unreachable!() };
         let binding = self.binding(owner, instruction, slot)?;
@@ -4135,9 +4027,6 @@ impl<'a> ProducerProof<'a> {
     }
 
     pub(super) fn derived_argument_type(&mut self, owner: u32, instruction: usize) -> Result<Option<Type>, IrVerifyError> {
-        if self.index.demand == crate::runtime::eval::ProducerDemand::Absent {
-            return Err(IrVerifyError::new("derived argument proof has no mandatory producer demand"));
-        }
         let decoder = self.owner(owner)?;
         if let schema::ExprView::Slice { base, .. } = decoder.expression_view(instruction)? {
             let Some(base_type) = self.derived_argument_type(owner, base.raw() as usize)? else { return Ok(None) };
@@ -4338,8 +4227,8 @@ impl<'a> ProducerProof<'a> {
         }
         if let Some(tables) = self.tables { tables.share(&mut decoder); }
         decoder.borrowed_instruction_parents = Some(super::super::InstructionParentContext { owner, range: parent_owner.range.clone(), parents: &parent_owner.parents, statements: &parent_owner.statements, children: &parent_owner.children, siblings: &parent_owner.siblings });
-        decoder.producer_prefix = self.index.prefix_context(owner, &decoder.instruction_range)?;
-        decoder.producer_demand = self.index.demand;
+        decoder.producer_prefix = Some(self.index.prefix_context(owner, &decoder.instruction_range)?);
+        decoder.reads_outer_slots = true;
         decoder.function_signature_index.clone_from(&self.index.function_signatures);
         *decoder.return_analysis.borrow_mut() = Some(super::super::ReturnAnalysisSource::Shared(Rc::clone(&self.index.owners[&owner].return_analysis)));
         let decoder = Rc::new(decoder);
@@ -6591,6 +6480,13 @@ impl<'a> ProducerProof<'a> {
         Ok(ProducerWalkOutcome::Complete(total))
     }
 
+    fn static_call_arguments(&mut self, instruction: usize, function: usize) -> Result<(), IrVerifyError> {
+        if !self.incoming_arguments.insert((instruction, function)) { return Ok(()); }
+        let caller = self.owner(self.index.instruction_owner(instruction)?)?;
+        let arguments = call_values(&caller, instruction)?;
+        self.call_arguments(&caller, function, &arguments)
+    }
+
     fn call_arguments(&mut self, decoder: &FullDecoder<'a>, function: usize, arguments: &[ProducerArgument]) -> Result<(), IrVerifyError> {
         if super::super::driver_owner_index(decoder.owner).is_none() && matches!(self.store.functions[function_index(decoder.owner)?].contract, FullCallableContract::Scheme(_)) { return Ok(()); }
         let FullCallableContract::Ground(signature) = self.store.functions[function].contract else { return Ok(()) };
@@ -7227,10 +7123,11 @@ impl<'a> ProducerProof<'a> {
                 Ok(())
             }
             schema::ExprView::Call { .. } | schema::ExprView::DirectPureCall { .. } | schema::ExprView::SelfCall { .. } => {
-                let (function, arguments) = call_parts(&decoder, instruction)?;
+                let function = call_target(&decoder, instruction)?;
                 match self.store.functions[function].contract {
-                    FullCallableContract::Ground(_) => { self.ground_function(function)?; self.call_arguments(&decoder, function, &arguments)?; }
+                    FullCallableContract::Ground(_) => { self.ground_function(function)?; self.static_call_arguments(instruction, function)?; }
                     FullCallableContract::Scheme(_) => {
+                        let arguments = call_values(&decoder, instruction)?;
                         let scopes = self.index.scheme_scopes(self.store)?;
                         if let Some(result) = super::scoped_expression_type(self.store, &decoder, instruction as u32, &scopes.scopes, &mut self.budget)? {
                             if self.store.call_instantiations.binary_search_by_key(&(instruction as u32), |instance| instance.instruction).is_err() {
@@ -10718,11 +10615,7 @@ impl<'a> ProducerProof<'a> {
             let (_, parameter, _) = self.store.semantic.signature_param(signature, slot)?;
             if !self.contract_type(parameter)?.matches_expected(&expected) { return Err(IrVerifyError::new("ground producer parameter disagrees with its signature")); }
             for instruction in self.incoming.get(&function_index(owner)?).cloned().unwrap_or_default() {
-                if !self.incoming_arguments.insert((instruction, function_index(owner)?)) { continue; }
-                let caller = self.index.instruction_owner(instruction)?;
-                let caller_decoder = self.owner(caller)?;
-                let arguments = call_values(&caller_decoder, instruction)?;
-                self.call_arguments(&caller_decoder, function_index(owner)?, &arguments)?;
+                self.static_call_arguments(instruction, function_index(owner)?)?;
             }
         }
         if let ProducerBinding::HeaderCapture(identity) = binding {

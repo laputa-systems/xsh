@@ -3264,7 +3264,7 @@ assert choose(false) == 3
         decoder.instruction_proof = Some(RefCell::new(in_place::InstructionProof::new(range.clone())));
         decoder.block_states = Some(OwnedBlockStates::new(decoder.owner, &owned_block_counts(&program.store)));
         let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
-        decoder.producer_demand = index.demand();
+        decoder.reads_outer_slots = true;
         let body = [program.store.functions[owner].body];
         let mut cursor = FullCursor::new(&body);
         Vec::<BuildStmtId>::verify(&decoder, &mut cursor).unwrap();
@@ -3294,7 +3294,7 @@ fn producer_context_census_bounds_mixed_instruction_patterns() {
                 decoder.instruction_proof = Some(RefCell::new(in_place::InstructionProof::new(range)));
                 decoder.block_states = Some(OwnedBlockStates::new(decoder.owner, &owned_block_counts(&program.store)));
                 let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
-                decoder.producer_demand = index.demand();
+                decoder.reads_outer_slots = true;
                 let body = [program.store.functions[keep].body];
                 let mut cursor = FullCursor::new(&body);
                 Vec::<BuildStmtId>::verify(&decoder, &mut cursor).unwrap();

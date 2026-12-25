@@ -4450,7 +4450,7 @@ impl FullProgram {
             decoded_views: DecodedViews::default(),
             function_signature_index: Some(function_signature_index.clone()),
             return_analysis: RefCell::default(),
-            producer_demand: producer_index.demand(),
+            reads_outer_slots: true,
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
@@ -4619,12 +4619,6 @@ impl FullProgram {
         decoder.finish_function()?;
         decoder.verify_driver_module_slots(registered_module_types)?;
         producer_index.record(&decoder)?;
-        if producer_index.demand() == crate::runtime::eval::ProducerDemand::Absent {
-            decoder.verify_checked_expression_facts()?;
-            decoder.verify_callable_slot_initializers()?;
-            decoder.verify_temporary_driver_slot_types()?;
-            decoder.verify_driver_pattern_bindings()?;
-        }
         decoder.copy_in_place_marks_into(in_place_marks)?;
         Ok(registered_import)
     }
@@ -5623,7 +5617,6 @@ pub(in crate::runtime::eval) struct FullBuilder {
     current_owner: Option<u32>,
     current_slot_count: u32,
     active_scratch: Option<Rc<RefCell<BuildScratch>>>,
-    producer_demand: crate::runtime::eval::ProducerDemand,
     producer_contexts: Vec<(u32, ExecutableOwner, Arc<Type>)>,
     active_scheme: Option<FullSchemeId>,
     active_scheme_body_types: BTreeMap<BuildExprId, SchemeType>,
@@ -6034,9 +6027,7 @@ impl FullBuilder {
     ) -> Result<FullProgram, IrBuildError> {
         let mut builder = Self::new(source_id);
         builder.source_scheme_callables = Some(Arc::clone(&declarations.scheme_callables));
-        let selection = super::super::lower::compact_function_selection(program, declarations, scope);
-        builder.producer_demand = selection.producer_demand;
-        builder.reserve_function_keys(selection.keys)?;
+        builder.reserve_function_keys(super::super::lower::compact_function_keys(program, scope))?;
         let mut pures = rustc_hash::FxHashSet::default();
         let mut procs = rustc_hash::FxHashSet::default();
         let mut streams = rustc_hash::FxHashSet::default();
@@ -6051,7 +6042,6 @@ impl FullBuilder {
             &sources,
             scope,
             stdlib_linkage,
-            selection.producer_demand,
             |mut unit| {
                 builder.predeclare(&[&unit])?;
                 let body = unit.take_lowered_body().ok_or_else(|| {
@@ -6117,7 +6107,6 @@ impl FullBuilder {
             &sources,
             &functions,
             scope,
-            selection.producer_demand,
         );
         builder.register_checked_pattern_variants(&driver.scratch.borrow(), declarations)?;
         let source_statements = program
@@ -8676,7 +8665,7 @@ impl<'p> FullExecution<'p> {
             decoded_views: DecodedViews::default(),
             function_signature_index: None,
             return_analysis: RefCell::default(),
-            producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+            reads_outer_slots: false,
             prepared_constant_work: Cell::new(0),
             verified: self.verified,
         }
@@ -9172,7 +9161,8 @@ pub(in crate::runtime::eval) struct FullDecoder<'a> {
     decoded_views: DecodedViews<'a>,
     function_signature_index: Option<Rc<FunctionSignatureIndex>>,
     return_analysis: RefCell<Option<ReturnAnalysisSource>>,
-    producer_demand: crate::runtime::eval::ProducerDemand,
+    /// Whether a slot with no type of its own takes the type of the mutable outer binding it reads.
+    reads_outer_slots: bool,
     prepared_constant_work: Cell<usize>,
     verified: bool,
 }
@@ -10484,7 +10474,7 @@ impl<'a> FullDecoder<'a> {
 
     fn checked_slot_type(&self, slot: usize) -> Result<Option<TypeId>, IrVerifyError> {
         let fact = self.slot_type_fact(slot)?;
-        let fact = if fact.is_none() && self.producer_demand == crate::runtime::eval::ProducerDemand::Needed {
+        let fact = if fact.is_none() && self.reads_outer_slots {
             self.store.mutable_outer_slot(self.owner, slot)?.map(|(_, ty)| ty)
         } else { fact };
         if driver_owner_index(self.owner).is_some()
@@ -10830,7 +10820,7 @@ impl<'a> FullDecoder<'a> {
             decoded_views: DecodedViews::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
-            producer_demand: self.producer_demand,
+            reads_outer_slots: self.reads_outer_slots,
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
@@ -12073,7 +12063,7 @@ impl<'a> FullDecoder<'a> {
             decoded_views: DecodedViews::default(),
             function_signature_index: self.function_signature_index.clone(),
             return_analysis: RefCell::default(),
-            producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+            reads_outer_slots: false,
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
@@ -16599,10 +16589,6 @@ impl<'a> FullDecoder<'a> {
         Ok(())
     }
 
-    fn verify_checked_expression_facts(&self) -> Result<(), IrVerifyError> {
-        self.verify_checked_expression_facts_with_producers(&mut |_, _, _| Ok(false), &mut |_| Ok(None))
-    }
-
     fn verify_checked_expression_facts_with_producers(&self,
         stream_read: &mut dyn FnMut(usize, usize, &Type) -> Result<bool, IrVerifyError>,
         receiver_proof: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
@@ -16689,7 +16675,7 @@ impl<'a> FullDecoder<'a> {
 
     fn needs_scoped_callable_initializer_proof(&self, slot: usize, value: usize, ty: &Type) -> Result<bool, IrVerifyError> {
         let Type::SchemeCallable(id) = ty else { return Ok(false); };
-        if self.producer_demand != crate::runtime::eval::ProducerDemand::Needed || driver_owner_index(self.owner).is_some() { return Ok(false); }
+        if !self.reads_outer_slots || driver_owner_index(self.owner).is_some() { return Ok(false); }
         let function = IrFunctionId::from_raw(self.owner).ok_or_else(|| IrVerifyError::new("callable projection writer has no function owner"))?;
         let FullCallableContract::Scheme(scheme_id) = self.store.functions[function.index()].contract else { return Ok(false); };
         if self.local_immutable_let_initializer(slot)?.1 != Some(value) { return Ok(false); }
@@ -23425,7 +23411,7 @@ impl FullVerifier {
                 decoded_views: DecodedViews::default(),
                 function_signature_index: Some(function_signature_index.clone()),
                 return_analysis: RefCell::default(),
-                producer_demand: producer_index.demand(),
+                reads_outer_slots: true,
                 prepared_constant_work: Cell::new(0),
                 verified: false,
             };
@@ -23464,10 +23450,6 @@ impl FullVerifier {
             verify_effects::verify_owner(&decoder, index, producer_index.scheme_scopes(store)?)?;
             drop(decoder.return_analysis()?);
             producer_index.record(&decoder)?;
-            if producer_index.demand() == crate::runtime::eval::ProducerDemand::Absent {
-                decoder.verify_checked_expression_facts()?;
-                decoder.verify_callable_slot_initializers()?;
-            }
             decoder.copy_in_place_marks_into(&mut in_place_marks)?;
             let body_payload = store.payload(body_block.instructions)?;
             let mut default_slots = BTreeSet::new();
@@ -25588,7 +25570,7 @@ macro_rules! impl_build_id_codec {
                         crate::runtime::eval::CheckedExprPurpose::ProducerContext => {
                             let owner = builder.current_owner.ok_or_else(|| IrBuildError::format("producer_context_owner", None, 0, instruction))?;
                             let owner = ExecutableOwner::from_raw(owner).map_err(|error| IrBuildError::format("producer_context_owner", None, 0, instruction).with_detail(Some(error.message.clone())))?;
-                            if builder.producer_demand == crate::runtime::eval::ProducerDemand::Needed { builder.producer_contexts.push((instruction as u32, owner, Arc::new(ty.ty.clone()))); }
+                            builder.producer_contexts.push((instruction as u32, owner, Arc::new(ty.ty.clone())));
                             None
                         }
                     };
@@ -26104,7 +26086,7 @@ fn stage_view_decoder(store: &FullStore) -> FullDecoder<'_> {
         decoded_views: DecodedViews::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
-        producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+        reads_outer_slots: false,
         prepared_constant_work: Cell::new(0),
         verified: false,
     }
@@ -30355,7 +30337,6 @@ assert hits == 2
                         instruction: constructor as u32, type_id: ty,
                         purpose: FullCheckedExprPurpose::CheckedContract { function_ref: None },
                     });
-                    assert_eq!(verify_schemes::GroundProducerIndex::new(&prepared.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
                     FullVerifier::verify(&prepared).expect("a closed constructor contract on a noncompleting driver context has no function return owner");
                 }
             }
@@ -30573,7 +30554,6 @@ for row in rows { print $row }
 "#);
             program.store.in_place.take();
             program.store.checked_expr_types.retain(|fact| fact.is_contract());
-            assert_eq!(verify_schemes::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             FullVerifier::verify(&program).unwrap();
             let capture = program.store.tags.iter().position(|tag| *tag == FullTag::ExprRunCapture).unwrap();
             let words = program.store.data[capture].range().bounds(program.store.extra.len()).unwrap();
@@ -30860,7 +30840,7 @@ assert first([], [7])? == {key: "", text: "empty"}
             }
             let mut missing_payloads = (*program).clone();
             missing_payloads.store.data.clear();
-            assert!(FullVerifier::verify(&missing_payloads).unwrap_err().message.contains("instruction payload"));
+            assert_eq!(FullVerifier::verify(&missing_payloads).unwrap_err().message, "full IR tag/data columns differ");
             let mut missing_evidence = (*program).clone();
             missing_evidence.store.checked_expr_types.retain(|fact| fact.is_contract());
             FullVerifier::verify(&missing_evidence).expect("pipeline sources independently authenticate operands without optional producer contexts");
@@ -32247,7 +32227,6 @@ assert order == "LU123"
                 "proc snapshot(payload) [env] { {payload, value: env.PATH} }\n",
             ));
             FullVerifier::verify(&program).unwrap();
-            assert_eq!(verify_schemes::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             for (name, tag, rejection) in [
                 ("build_path", FullTag::ExprPathFrom, "generic path constructor has no actual text contract"),
                 ("lookup", FullTag::ExprModuleCall, "generic native operation disagrees with its canonical contract"),
@@ -36887,7 +36866,7 @@ pure use_list_build(tail: List[Int]) -> List[Int] {
             forged.store.extra[payload] = u32::MAX;
             forged.store.extra[payload + 1] = u32::MAX;
             let verification = if producer_context {
-                function_view_decoder(&forged.store, function).verify_checked_expression_facts()
+                function_view_decoder(&forged.store, function).verify_checked_expression_facts_with_producers(&mut |_, _, _| Ok(false), &mut |_| Ok(None))
             } else {
                 FullVerifier::verify(&forged)
             };
@@ -41235,7 +41214,7 @@ print ${wide(1)}
                     .expect("fixture signatures are valid")
             }))),
             return_analysis: RefCell::default(),
-            producer_demand: verify_schemes::GroundProducerIndex::new(&program.store).unwrap().demand(),
+            reads_outer_slots: true,
             prepared_constant_work: Cell::new(0),
             verified: false,
         };
@@ -45224,7 +45203,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
     }
 
     #[test]
-    fn generic_producer_demand_excludes_checked_plans_outside_the_encoded_scope() {
+    fn checked_plans_outside_the_encoded_scope_reach_no_encoded_row() {
         run_with_large_stack(|| {
             let source = "pure ignored(row) -> Int { let unused = row.anchor; 7.bit_or(0) }\npure helper() -> Int { 7 }\n";
             let (sources, parsed) = crate::loader::parse_load_entry_source_arena_only("producer-demand-scope.xsh", crate::loader::entry_source_from_text("producer-demand-scope.xsh", source.to_string()), Vec::new());
@@ -45233,7 +45212,6 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             let checked = Checker::check_arena_with_sources_and_options(&parsed.arena, &sources, source_id, CheckOptions { embedded_bodies: true, ..CheckOptions::default() });
             let declarations = Checker::compact_declarations(&parsed.arena, checked);
             assert!(declarations.diagnostics.is_empty(), "{:?}", declarations.diagnostics);
-            assert_eq!(crate::runtime::eval::ProducerDemand::for_declarations(&parsed.arena, &declarations), crate::runtime::eval::ProducerDemand::Needed);
             let root = parsed.arena.statements;
             let selected = crate::syntax::arena::ArenaRange { start: root.start + 1, len: 1 };
             let view = CheckBundleView::for_root(&parsed.arena, selected, Some(&sources), Some(source_id));
@@ -45243,9 +45221,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             without_plans.scheme_bodies.clear();
             let plain_probe = crate::runtime::eval::lower::probe_compact_lower_constructed_bodies_in_scope(&parsed.arena, &without_plans, source, &scope);
             assert_eq!((probe.functions, probe.constructed_functions, probe.expressions, probe.constructed_expressions, probe.statements, probe.constructed_statements, probe.patterns, probe.constructed_patterns, probe.blocker_events), (plain_probe.functions, plain_probe.constructed_functions, plain_probe.expressions, plain_probe.constructed_expressions, plain_probe.statements, plain_probe.constructed_statements, plain_probe.patterns, plain_probe.constructed_patterns, plain_probe.blocker_events));
-            let selection = crate::runtime::eval::lower::compact_function_selection(&parsed.arena, &declarations, &scope);
-            assert_eq!(selection.producer_demand, crate::runtime::eval::ProducerDemand::Absent);
-            crate::runtime::eval::lower::lower_compact_function_units_into(&parsed.arena, &declarations, &declarations.function_schemes, source, &sources, &scope, crate::runtime::eval::lower::StdlibLowerLinkage::Local, selection.producer_demand, |unit| {
+            crate::runtime::eval::lower::lower_compact_function_units_into(&parsed.arena, &declarations, &declarations.function_schemes, source, &sources, &scope, crate::runtime::eval::lower::StdlibLowerLinkage::Local, |unit| {
                 let body = unit.lowered_body().unwrap();
                 assert!(body.scratch.borrow().checked_expr_types.iter().flatten().all(|fact| matches!(fact.purpose, crate::runtime::eval::CheckedExprPurpose::CheckedContract { .. })));
                 Ok(())
@@ -45257,16 +45233,12 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
     }
 
     #[test]
-    fn generic_producer_absence_needs_no_instruction_parent_index() {
+    fn a_producer_context_no_proof_consults_is_refused() {
         run_with_large_stack(|| {
-            let program = fixture("generic-no-producer-demand.xsh", "pure identity(value) { value }\npure helper() -> Int { 7 }\n");
+            let program = fixture("stray-producer-context.xsh", "pure identity(value) { value }\npure helper() -> Int { 7 }\n");
             assert!(program.store.registered_calls.is_empty());
             assert!(program.store.checked_expr_types.iter().all(|fact| fact.is_contract()));
             let helper = scheme_fixture_root_function(&program, "helper");
-            let decoder = function_view_decoder(&program.store, helper);
-            assert!(decoder.instruction_proof.is_none());
-            let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
-            index.record(&decoder).expect("absent producer demand must not inspect the instruction graph");
             let mut stray_context = program.clone();
             let FullCallableContract::Ground(signature) = program.store.functions[helper].contract else { panic!("ground helper") };
             let type_id = program.store.semantic.signature_return_type(signature).unwrap();
@@ -45279,7 +45251,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             });
             stray_context.store.checked_expr_types.sort_by_key(|fact| fact.instruction);
             let error = FullVerifier::verify(&stray_context).unwrap_err();
-            assert_eq!(error.message, "producer context has no selected operation");
+            assert_eq!(error.message, "published producer context is unused or has a wrong owner");
         });
     }
 
@@ -45630,13 +45602,12 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
     }
 
     #[test]
-    fn generic_literal_record_capture_requires_producer_demand_without_host_calls() {
+    fn generic_literal_record_capture_verifies_without_host_calls() {
         run_with_large_stack(|| {
             let source = "type Marker = {value: Int}\nlet marker = {value: 1}\nlet alternate = false\npure read(row) -> Marker { let ignored = row.anchor; marker }\n";
             let program = Arc::new(fixture("generic-capture-only-demand.xsh", source));
             assert!(program.store.registered_calls.is_empty());
             assert!(program.store.call_instantiations.is_empty());
-            assert_eq!(verify_schemes::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             FullVerifier::verify(&program).unwrap();
             let _symbols = program.symbol_owner().enter();
             let execution = Arc::new(ground_read_entry_fixture("generic-capture-only-demand-entry.xsh", source, "Marker"));
@@ -47187,7 +47158,7 @@ pure foreign(payload, count: Int) {
                 decoded_views: DecodedViews::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
-                producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+                reads_outer_slots: false,
                 prepared_constant_work: Cell::new(0),
                 verified: false,
             };
@@ -47256,7 +47227,7 @@ pure foreign(payload, count: Int) {
                 decoded_views: DecodedViews::default(),
                 function_signature_index: None,
                 return_analysis: RefCell::default(),
-                producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+                reads_outer_slots: false,
                 prepared_constant_work: Cell::new(0),
                 verified: false,
             };
@@ -52232,7 +52203,6 @@ assert answer == "7"
 let unrelated = outsider
 "#);
             program.store.in_place.take();
-            assert_eq!(verify_schemes::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             FullVerifier::verify(&program).unwrap();
             program.store.in_place.take();
             assert!(program.store.in_place.get().is_none());
@@ -56621,7 +56591,7 @@ pure absent(value: Int?) -> Bool { value == null }
             let decoder = return_analysis_decoder(program, function);
             let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
             index.record(&decoder).unwrap();
-            let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap().unwrap();
+            let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap();
             let declared = program.store.semantic.to_type(decoder.checked_slot_type(target_slot).unwrap().unwrap()).unwrap();
             let Type::Optional(payload) = declared else { panic!("the protected physical binding is optional") };
             decoder.checked_condition_proves_nonnull_with_prefix(condition, true, false, condition, &(target_slot, Vec::new()),
@@ -56671,7 +56641,7 @@ pure absent(value: Int?) -> Bool { value == null }
             let decoder = return_analysis_decoder(program, "written");
             let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
             index.record(&decoder).unwrap();
-            let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap().unwrap();
+            let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap();
             let declared = program.store.semantic.to_type(decoder.checked_slot_type(target_slot).unwrap().unwrap()).unwrap();
             let Type::Optional(payload) = declared else { panic!("the mutable physical binding retains optional storage") };
             prefix.optional_path_is_narrowed(&decoder, read, &(target_slot, Vec::new()), &payload, &mut |_| Ok(())).unwrap()
@@ -56695,7 +56665,7 @@ pure absent(value: Int?) -> Bool { value == null }
         let mut decoder = return_analysis_decoder(&program, "guarded");
         let mut index = verify_schemes::GroundProducerIndex::new(&program.store).unwrap();
         index.record(&decoder).unwrap();
-        let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap().unwrap();
+        let prefix = index.prefix_context(decoder.owner, &decoder.instruction_range).unwrap();
         let condition = decoder.instruction_range.clone().find(|&instruction| {
             matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Binary { op: BinaryOp::Gt, .. }))
         }).unwrap();

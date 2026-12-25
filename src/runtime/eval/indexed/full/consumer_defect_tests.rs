@@ -1108,6 +1108,78 @@ fn a_driver_local_is_written_only_inside_its_declaring_block() {
     assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
 }
 
+#[test]
+fn every_block_of_a_driver_step_keeps_its_locals() {
+    let program = checked_program(
+        "driver-loop-scope.xsh",
+        "for a in [1] {\n  var outer = \"a\"\n  for b in [2] {\n    var inner = \"b\"\n    inner = \"c\"\n    print $inner\n  }\n  outer = \"d\"\n  print $outer\n}\n",
+    );
+    FullVerifier::verify(&program).unwrap();
+    let words = |tag: FullTag| program.store.tags.iter().enumerate().filter(|&(_, &found)| found == tag)
+        .map(|(instruction, _)| program.store.data[instruction].range().bounds(program.store.extra.len()).unwrap().start).collect::<Vec<_>>();
+    let lets = words(FullTag::StmtLet).into_iter().map(|word| program.store.extra[word]).collect::<BTreeSet<_>>();
+    let assigns = words(FullTag::StmtAssign);
+    assert_eq!((lets.len(), assigns.len()), (2, 2));
+    let (outer, inner) = (*lets.first().unwrap(), *lets.last().unwrap());
+    let site = assigns.into_iter().find(|&word| program.store.extra[word] == outer).unwrap();
+    let mut forged = program.clone();
+    forged.store.in_place.take();
+    forged.store.extra[site] = inner;
+    assert_eq!(refusal(&forged), "driver local is written outside its declaring block");
+}
+
+#[test]
+fn a_path_literal_argument_fits_its_parameter_whether_or_not_the_result_is_read() {
+    let mut accepted = Vec::new();
+    for (name, source) in [
+        ("read-result.xsh", "pure kept(file: RelPath) -> RelPath { file }\nassert kept(p\"relative\") == p\"other\"\n"),
+        ("unread-binding.xsh", "pure kept(file: RelPath) -> RelPath { file }\nlet unread = kept(p\"relative\")\nassert args.len() == 0\n"),
+        ("no-operation.xsh", "pure kept(file: RelPath) -> RelPath { file }\nlet unread = kept(p\"relative\")\n"),
+        ("statement.xsh", "proc shown(file: RelPath) { print $file }\nshown(p\"relative\")\n"),
+        ("beside-an-operation.xsh", "proc shown(file: RelPath) { print $file }\nshown(p\"relative\")\nassert args.len() == 0\n"),
+        ("rest.xsh", "proc shown(...files: List[RelPath]) { print ${files.len()} }\nshown(p\"relative\")\n"),
+        ("inside-body.xsh", "proc shown(file: RelPath) { print $file }\nproc outer() { shown(p\"relative\") }\nouter()\n"),
+        ("inside-self-call.xsh", "proc shown(count: Int, file: RelPath) { print $file; shown(count, p\"relative\") }\n"),
+    ] {
+        let program = checked_program(name, source);
+        FullVerifier::verify(&program).unwrap_or_else(|error| panic!("{name}: {}", error.message));
+        let literal = (0..program.store.tags.len()).filter(|&instruction| program.store.tags[instruction] == FullTag::ExprPath)
+            .map(|instruction| program.store.payload(program.store.data[instruction].range()).unwrap()[0])
+            .map(|bytes| program.store.bytes[super::super::IrBytesId::from_raw(bytes).unwrap().index()])
+            .find(|range| program.store.byte_data[range.start as usize..].starts_with(b"relative")).unwrap();
+        let mut forged = program.clone();
+        forged.store.byte_data[literal.start as usize] = b'/';
+        if FullVerifier::verify(&forged).is_ok() { accepted.push(name); }
+    }
+    assert!(accepted.is_empty(), "forged arguments pass: {accepted:?}");
+}
+
+#[test]
+#[ignore = "XSH-313: a writer whose type the verifier does not derive still passes"]
+fn a_plain_slot_fact_never_describes_a_handle() {
+    let program = checked_program("plain-handle-slots.xsh", "type Held = {child: ProcessHandle}\nproc opened() -> Result[ProcessHandle] { return spawn run true }\n\
+        proc listed() -> Result[List[ProcessHandle]] { return [opened()?] }\n\
+        proc held(flag: Bool, many: List[ProcessHandle], row: Held, named: Map[ProcessHandle]) -> Str {\n  let word = \"a\"\n  for n in [1, 2] {\n    if flag {\n\
+              let spawned = spawn run true ?\n      let returned = opened()?\n      let indexed = many[0]\n      let field = row.child\n\
+              let chosen = if n == 1 { many[1] } else { row.child }\n      let matched = match n { 1 => many[1], else => row.child }\n\
+              let looked = named.get(\"a\")\n      let tried = try { opened()? }\n      let copy = spawned\n      for child in listed()? { let same = child }\n\
+              let rows = [{child: many[0]}]\n    }\n  }\n  word\n}\n");
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    let owner = function_index(&program, "held");
+    let facts = program.store.functions[owner].slot_type_facts.bounds(program.store.slot_type_facts.len()).unwrap();
+    let type_of = |fact: usize| TypeId::from_raw(program.store.slot_type_facts[fact]).map(|ty| program.store.semantic.to_type(ty).unwrap());
+    let word = facts.clone().find(|&fact| type_of(fact) == Some(Type::Str)).unwrap();
+    let handles = facts.clone().filter(|&fact| type_of(fact).is_some_and(|ty| format!("{ty:?}").contains("ProcessHandle"))).collect::<Vec<_>>();
+    let accepted = handles.iter().filter(|&&fact| {
+        let mut forged = program.clone();
+        forged.store.in_place.take();
+        forged.store.slot_type_facts[fact] = program.store.slot_type_facts[word];
+        FullVerifier::verify(&forged).is_ok()
+    }).map(|&fact| (fact - facts.start, type_of(fact))).collect::<Vec<_>>();
+    assert!(accepted.is_empty() && handles.len() >= 12, "{} handle slots, accepted as text: {accepted:?}", handles.len());
+}
+
 const TESTED_READ_AS_OPTIONAL: &str = "type Port = Int range 1..=65535\n\
 pure port() -> Port { 80 }\n\
 pure returned(v: Any) -> Int? { if v is Int { v } else { null } }\n\

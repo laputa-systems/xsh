@@ -5834,7 +5834,6 @@ fn typed_set_spec_example_preserves_membership_producer_domains() {
         let source_id = parsed.arena.source_text_source_id().unwrap();
         let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-        assert_eq!(crate::runtime::eval::ProducerDemand::for_declarations(&parsed.arena, &checked), crate::runtime::eval::ProducerDemand::Needed);
         let prepared = Evaluator::new_with_sources(Vec::new(), sources).prepare_test_program(Arc::new(parsed.arena), source_id, checked).unwrap();
         for force_frames in [false, true] {
             let words = Value::List(["the", "one", "three", "one"].map(|word| Value::Str(Arc::from(word))).into());
@@ -5857,7 +5856,6 @@ fn typed_set_producers_preserve_domains_and_eager_cleanup_on_both_routes() {
         let source_id = parsed.arena.source_text_source_id().unwrap();
         let checked = Checker::check_compact_declarations(&parsed.arena, &sources, source_id);
         assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
-        assert_eq!(crate::runtime::eval::ProducerDemand::for_declarations(&parsed.arena, &checked), crate::runtime::eval::ProducerDemand::Needed);
         let prepared = Evaluator::new_with_sources(Vec::new(), sources).prepare_test_program(Arc::new(parsed.arena), source_id, checked).unwrap();
         for force_frames in [false, true] {
             let result = prepared.eval_test("verify_typed_set_producers", Value::Unit, false, force_frames, Vec::new(), crate::runtime::eval::TestCancellation::default());

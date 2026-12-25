@@ -443,7 +443,7 @@ impl<'a> Units<'a> {
         let declarations = checked.declarations;
         let unlinked = CompactRootScope::unit(
             self.exported_schemas(module, checked.contracts),
-            std::rc::Rc::clone(self.index.get_or_init(|| std::rc::Rc::new(DeclarationIndex::new(self.program, declarations)))),
+            std::rc::Rc::clone(self.index.get_or_init(|| std::rc::Rc::new(DeclarationIndex::new(declarations)))),
         );
         let reach = |candidates| unlinked.clone().reachable_linking(
             self.program, &declarations.bodies, self.sources, &[&module.key], Some(&|linked: &FxHashSet<String>| self.closure(module, linked)), candidates,

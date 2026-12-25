@@ -2127,10 +2127,10 @@ fn verify_scheme_body_facts(
         }
         let mut decoder = decoder_for_function(store, function_index)?;
         decoder.function_signature_index = Some(Rc::clone(function_signatures));
-        decoder.producer_demand = producer_index.demand();
+        decoder.reads_outer_slots = true;
         let producer_prefix = producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?;
-        decoder.borrowed_instruction_parents = producer_prefix.as_ref().map(ProducerPrefixContext::instruction_forest);
-        guards::verify_body_sources(store, &decoder, scope, &types, producer_prefix.as_ref(), &mut budget)?;
+        decoder.borrowed_instruction_parents = Some(producer_prefix.instruction_forest());
+        guards::verify_body_sources(store, &decoder, scope, &types, Some(&producer_prefix), &mut budget)?;
         if completion_sources.values().any(|source| !types.contains_key(&(source.producer as usize))) {
             return Err(IrVerifyError::new("generic completion source has no authenticated producer type"));
         }
@@ -2213,20 +2213,15 @@ fn verify_scheme_body_facts(
             let namespace = capture.slot_and_flags & (1 << 31) == 0 && matches!(&ty, Type::Module(_))
                 && producer_index.static_namespace_capture(store, capture.binding_identity, &ty, &mut budget)?;
             if ty.may_hold_resource() && !namespace && !(capture.slot_and_flags & (1 << 31) == 0 && matches!(&ty, Type::Record(_))) { return Err(IrVerifyError::at(capture_use, "generic body captures resource state")); }
-            if namespace && producer_index.demand() != crate::runtime::eval::ProducerDemand::Needed { return Err(IrVerifyError::new("generic callable namespace has no mandatory storage proof")); }
-            if matches!(&ty, Type::Record(_)) && producer_index.demand() != crate::runtime::eval::ProducerDemand::Needed { return Err(IrVerifyError::new("generic record capture has no mandatory literal payload proof")); }
-            if capture.slot_and_flags & (1 << 31) != 0 {
-                if producer_index.demand() != crate::runtime::eval::ProducerDemand::Needed { return Err(IrVerifyError::new("mutable generic capture has no mandatory storage proof")); }
-            } else {
+            if capture.slot_and_flags & (1 << 31) == 0 {
                 match decoder.checked_slot_type(slot)? {
                     Some(actual) => {
                         if store.semantic.to_type_with_budget(actual, &mut budget.semantic_types)? != ty { return Err(IrVerifyError::new("generic capture type disagrees with its lexical writer")); }
                     }
-                    None if producer_index.demand() == crate::runtime::eval::ProducerDemand::Needed => {
+                    None => {
                         budget.charge_clone(&ty)?;
                         requests.capture_writers.push((capture.binding_identity, ty.clone()));
                     }
-                    None => return Err(IrVerifyError::new("generic capture has no authenticated lexical writer type")),
                 }
             }
             if slots.insert(slot, body::InitialBinding { ty: SchemeType::Ground(ty), mutable: capture.slot_and_flags & (1 << 31) != 0, access: if namespace { body::BindingAccess::StaticCallableNamespace } else { body::BindingAccess::Value }, capture_use }).is_some() { return Err(IrVerifyError::new("generic capture shares a parameter slot")); }
@@ -2686,10 +2681,7 @@ fn type_tests_prove_body_read(
     budget.charge_scheme_clone(actual)?;
     budget.charge_scheme_clone(required)?;
     let (Some(actual), Some(required)) = (actual.closed_ground_type(), required.closed_ground_type()) else { return Ok(false) };
-    match producer_index.prefix_context(decoder.owner, &decoder.instruction_range)? {
-        Some(prefix) => prefix.type_tests_prove_read(decoder, instruction, &actual, &required),
-        None => Ok(false),
-    }
+    producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.type_tests_prove_read(decoder, instruction, &actual, &required)
 }
 
 fn verify_body_expression(
@@ -2775,18 +2767,16 @@ fn verify_body_expression(
                 budget.charge_scheme_clone(actual)?;
                 actual.clone()
             } else if guards::authenticates_read(store, decoder, scheme_scope, instruction, actual, ty,
-                producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                Some(&producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?), budget)?
                 || guards::authenticates_record_read(store, decoder, scheme_scope, instruction, actual, ty,
-                producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                Some(&producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?), budget)?
             {
                 budget.charge_scheme_clone(ty)?;
                 ty.clone()
             } else if let SchemeType::Optional(payload) = actual
                 && body_types_equal(payload, ty)
-                && match producer_index.prefix_context(decoder.owner, &decoder.instruction_range)? {
-                    Some(prefix) => prefix.slot_read_is_nonnull(decoder, instruction, &mut |amount| budget.charge(amount))?,
-                    None => false,
-                }
+                && producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?
+                    .slot_read_is_nonnull(decoder, instruction, &mut |amount| budget.charge(amount))?
             {
                 budget.charge_scheme_clone(ty)?;
                 ty.clone()
@@ -3206,7 +3196,7 @@ fn verify_body_expression(
             let receiver = child(base, budget)?;
             let actual = operations::verify_field_site(store, scheme_scope, operation_sites[&instruction], &receiver, name, budget)?;
             if !body_types_equal(&actual, ty) && (guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
-                producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                Some(&producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?), budget)?
                 || type_tests_prove_body_read(decoder, producer_index, instruction, &actual, ty, budget)?)
             {
                 budget.charge_scheme_clone(ty)?;
@@ -3229,7 +3219,7 @@ fn verify_body_expression(
                 },
             }.ok_or_else(|| IrVerifyError::new("generic field projection has no required field contract"))?;
             if !body_types_equal(&actual, ty) && (guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
-                producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                Some(&producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?), budget)?
                 || type_tests_prove_body_read(decoder, producer_index, instruction, &actual, ty, budget)?)
             {
                 budget.charge_scheme_clone(ty)?;
@@ -3676,15 +3666,15 @@ fn verify_body_expression(
             SchemeType::Ground(Type::Unit)
         }
         schema::ExprView::FsTempDir { .. } => {
-            SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsTempDir, &[], budget)?)
+            SchemeType::Ground(commands::native_call(crate::modules::RuntimeOp::FsTempDir, &[], budget)?)
         }
         schema::ExprView::FsMkdir { path, parents, .. } => {
             let arguments = [Some(child(path, budget)?), parents.map(|value| child(value, budget)).transpose()?];
-            SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsMkdir, &arguments, budget)?)
+            SchemeType::Ground(commands::native_call(crate::modules::RuntimeOp::FsMkdir, &arguments, budget)?)
         }
         schema::ExprView::FsRemove { path, missing_ok, .. } => {
             let arguments = [Some(child(path, budget)?), missing_ok.map(|value| child(value, budget)).transpose()?];
-            SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsRemove, &arguments, budget)?)
+            SchemeType::Ground(commands::native_call(crate::modules::RuntimeOp::FsRemove, &arguments, budget)?)
         }
         schema::ExprView::ProcessCommandArgv(command) => {
             let arguments = [Some(command.target), Some(command.argv), command.cwd, command.env,
@@ -3740,7 +3730,7 @@ fn verify_body_expression(
                 if !scheme_conversion(operand, ValueConversion::PathOperand, scheme_scope, budget)? { return Err(IrVerifyError::new("generic Path conversion operand is not required to be Str or Bytes")); }
                 SchemeType::Ground(Type::Result(Box::new(Type::Path), Box::new(Type::Error)))
             } else if call_plan.is_none() {
-                SchemeType::Ground(commands::native_call(decoder, op, &arguments, budget)?)
+                SchemeType::Ground(commands::native_call(op, &arguments, budget)?)
             } else {
                 return Err(IrVerifyError::new("generic module call has no selected registry plan"));
             }
@@ -7740,7 +7730,7 @@ pub(super) fn decoder_for_driver_step(
         decoded_views: super::DecodedViews::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
-        producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+        reads_outer_slots: false,
         prepared_constant_work: Cell::new(0),
         verified: false,
     })
@@ -7772,7 +7762,7 @@ fn decoder_for_function(store: &FullStore, function_index: usize) -> Result<Full
         decoded_views: super::DecodedViews::default(),
         function_signature_index: None,
         return_analysis: RefCell::default(),
-        producer_demand: crate::runtime::eval::ProducerDemand::Absent,
+        reads_outer_slots: false,
         prepared_constant_work: Cell::new(0),
         verified: false,
     })

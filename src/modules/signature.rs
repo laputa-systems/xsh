@@ -863,16 +863,6 @@ pub(crate) fn native_method_requires_receiver_proof(name: &str) -> bool {
     native_method_effect_rules().receiver_proof_names.contains(name)
 }
 
-pub(crate) fn native_call_requires_producer_proof(receiver: Option<MethodReceiver>, signature: &ModuleFnSig) -> bool {
-    if signature.binding != ImplBinding::Native { return false; }
-    if signature.op == RuntimeOp::ProcessCommandArgv { return true; }
-    match receiver {
-        None | Some(MethodReceiver::PathConstructor | MethodReceiver::EnvPathList) => native_static_operation_requires_producer_proof(signature.op)
-            || native_static_operation_effect_rule(signature.op) == Some(NativeEffectRule::OperandDependent),
-        Some(_) => native_method_effect_rules().operand_dependent.contains(&(signature as *const ModuleFnSig as usize)),
-    }
-}
-
 pub fn api_spec() -> &'static ApiSpec {
     static SPEC: OnceLock<ApiSpec> = OnceLock::new();
     SPEC.get_or_init(ApiSpec::from_canonical_registry)

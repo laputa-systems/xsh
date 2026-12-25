@@ -1115,7 +1115,7 @@ pub(super) fn verify_body(
                     let can_complete = match decoder.expression_view(instruction)? {
                         schema::ExprView::ListPipeline { input, mut stages, .. } => {
                             let prefix = producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?;
-                            let mut query = super::super::IndexedCardinalityQuery::with_prefix(decoder, prefix);
+                            let mut query = super::super::IndexedCardinalityQuery::with_prefix(decoder, Some(prefix));
                             let completes = super::super::indexed_pipeline_can_complete_with_query(decoder, input.raw(), &mut stages, &mut query)?;
                             budget.charge(query.memo.len())?;
                             completes
@@ -2174,7 +2174,7 @@ pub(super) fn verify_body(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{FullSchemeBodyFactKind, FullSchemeId, FullSchemeTypeTag, GroundProducerIndex, IR_NONE, IrBlockId, SchemeTypeId, decoder_for_function, effects, verify_function_schemes};
+    use super::super::{FullSchemeBodyFactKind, FullSchemeId, FullSchemeTypeTag, IR_NONE, IrBlockId, SchemeTypeId, decoder_for_function, effects, verify_function_schemes};
     use crate::runtime::eval::indexed::full::decode::ValueCheckView;
     use super::*;
     use super::super::super::{FullBuilder, FullProgram, FullVerifier};
@@ -2609,7 +2609,6 @@ pure make() -> Map[List[Int]] {
     fn resource_scope_return_authenticates_cold_release_arguments() {
         let mut program = prepare("proc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let ignored = with held = root { return 1 } }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -2633,7 +2632,6 @@ pure make() -> Map[List[Int]] {
     fn managed_release_authenticates_cold_purpose_and_handover() {
         let mut program = prepare("var saved = false\nproc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let observed = saved; defer { let kept = 1 }; let ignored = with held = root { if decoy { return 1 } }; 2 }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -2687,7 +2685,6 @@ pure make() -> Map[List[Int]] {
     fn diverging_resource_scope_authenticates_its_non_completion() {
         let mut program = prepare("proc choose(root: FsRoot, decoy: Bool) [fs] -> Int { let ignored = with held = root { return 1 } }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         let decoder = decoder_for_function(&program.store, 0).unwrap();
@@ -2802,7 +2799,6 @@ proc driver() [env, error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -2855,7 +2851,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -2908,7 +2903,6 @@ driver()?
         let source = source.replace("lock: FsLock", "lock: FsLock, decoy: Bool");
         let mut program = prepare(&format!("{source}\nproc foreign_failure(lock: FsLock) [fs, error] -> Result[Unit] {{ with held = lock {{ fail \"foreign\" }} }}\n"));
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -3009,7 +3003,6 @@ driver()?
         use super::super::super::{ExecutableOwner, FullCallableContract, FullCheckedExprPurpose, IrFunctionId};
         let mut program = prepare("proc spin() { let spare: Any = true; loop { let attempt = retry [0ms] { assert false }; break } }\nproc empty() [] {}\npure broad_error() -> Error { error.failure(\"spare\") }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -3157,7 +3150,6 @@ pure nested(wrong: Unit) -> Result[Unit] {
     fn fresh_result_context_written_returns_reject_wrong_method_when_cold() {
         let mut program = prepare("error Failure = Rejected(message: Str)\npure expected_failure() -> Result[Int, Error] { let spare = \"trim\"; Err(Failure.Rejected(\"failure\")).context(\"stage\") }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -3235,7 +3227,6 @@ proc choose(stored: Record, erased: Any, numbers: List[Int]) -> Result[List[Str]
     Ok(values(rows))
 }
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -3291,7 +3282,6 @@ pure choose(erased: Any) -> Result[Unit, Error] {
 let observed = choose("data")
 assert observed != Ok()
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
@@ -6484,7 +6474,7 @@ test verify_completion_cleanup {
         let mut escaped = program.clone();
         let payload = escaped.store.data[assignment].range().bounds(escaped.store.extra.len()).unwrap();
         escaped.store.extra[payload.start] = mutables[1] as u32;
-        assert_eq!(FullVerifier::verify(&escaped).unwrap_err().message, "generic assignment does not target a mutable declaration");
+        assert_eq!(FullVerifier::verify(&escaped).unwrap_err().message, "ground producer use has no visible lexical declaration");
     }
 
     #[test]
@@ -6515,21 +6505,19 @@ test verify_completion_cleanup {
     }
 
     #[test]
-    fn ordinary_generic_body_loops_preserve_owned_reachable_exits_without_producer_demand() {
+    fn ordinary_generic_body_loops_preserve_owned_reachable_exits() {
         for definition in [
             "pure keep(value) { let result = loop { break value }; result }",
             "pure keep(value) { let result = loop { let inner = loop { break 1 }; let _ = inner; break value }; result }",
             "pure keep(value) { let result = loop { break value; break }; result }",
         ] {
-            let program = prepare(definition);
-            assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Absent);
+            FullVerifier::verify(&prepare(definition)).unwrap();
         }
     }
     #[test]
     fn generic_known_tag_predicates_authenticate_physical_families() {
         let mut program = prepare("enum Block {\nPara(Str),\nStop,\n}\nenum Other {\nOtherPara(Str),\nOtherStop,\n}\npure selected(value: Block, marker) -> Bool { let _ = marker; value is Para(_) }\npure other(value: Other, marker) -> Bool { let _ = marker; value is OtherPara(_) }\n");
         program.store.in_place.take();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         FullVerifier::verify(&program).unwrap();
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
@@ -6705,7 +6693,6 @@ test verify_completion_cleanup {
     #[test]
     fn ordinary_generic_body_bare_loop_exits_cannot_claim_an_unrelated_binder() {
         let program = prepare("pure keep(value) { let ignored = loop { break }; value }");
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Absent);
         let (owner, scheme) = generic_owner(&program);
         let decoder = decoder_for_function(&program.store, owner).unwrap();
         let range = program.store.function_instruction_range(owner).unwrap();
@@ -7822,7 +7809,7 @@ proc selected(value, wrong: Bytes) [fs, error] -> Result[Str] {
         let mut changed = program.clone();
         let words = changed.store.data[assignment].range().bounds(changed.store.extra.len()).unwrap();
         changed.store.extra[words.start] = locals[0] as u32;
-        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "generic assignment does not target a mutable declaration");
+        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "ground producer use has no visible lexical declaration");
     }
 
     #[test]
@@ -8796,7 +8783,6 @@ proc selected(raw: Result[Str, Str], other: Result[Int, Str], bad: Int) -> Str {
         let assignment = range.clone().find(|instruction| matches!(decoder.statement_view(*instruction), Ok(schema::StmtView::AssignInt { .. }))).unwrap();
         let foreign_decoder = decoder_for_function(&program.store, foreign).unwrap();
         let foreign_source = program.store.function_instruction_range(foreign).unwrap().find(|instruction| matches!(foreign_decoder.expression_view(*instruction), Ok(schema::ExprView::Param(0)))).unwrap();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         let cold = || {
             let mut changed = program.clone();
             changed.store.in_place.take();
@@ -8876,7 +8862,6 @@ pure selected(rows: List[Int], other: List[Str], selected: Bool, wrong: Int, wro
         }
         let foreign_decoder = decoder_for_function(&program.store, foreign).unwrap();
         let foreign_source = program.store.function_instruction_range(foreign).unwrap().find(|instruction| matches!(foreign_decoder.expression_view(*instruction), Ok(schema::ExprView::Param(0)))).unwrap();
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         for uncached in [false, true] {
             let mut original = program.clone();
             if uncached { original.store.in_place.take(); }
@@ -9566,7 +9551,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9628,7 +9612,6 @@ proc driver() [error] -> Result[Unit, Error] {
 }
 driver()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9856,7 +9839,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -9948,7 +9930,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10006,7 +9987,6 @@ proc observe() -> Result[Unit] {
 observe()?
 "#);
         use super::super::super::guard_schemes::{FullGuardBinding, FullGuardCallTarget};
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10631,7 +10611,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10693,7 +10672,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10768,7 +10746,6 @@ proc observe() -> Result[Unit] {
 }
 observe()?
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -10806,7 +10783,6 @@ observe()?
         let _bound = crate::runtime::eval::lower::BoundSchemeOperands::new();
         let source = std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/runtime/guarded-opaque-records.xsh")).unwrap();
         let mut program = prepare(&source);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -11173,7 +11149,6 @@ pure nested(rows: List[Entry]) -> Bool {
 }
 "#;
         let mut program = prepare(source);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -11234,7 +11209,6 @@ pure nested(rows: List[Entry]) -> Bool {
         let mut program = prepare(r#"pure nonempty(marker, values: NonEmpty[Path]) { let _ = values; marker }
 pure probe(values: List[Path]) -> Int { let spare = values; nonempty(7, [p"/head", @values]) }
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -11276,7 +11250,6 @@ pure other(value: Set[Str]) -> Set[Str] { value }
 assert allowed("file", set.from(["link"]), set.from([1, 2]), "erased")
 assert "file" in merged(KINDS, set.from(["link"]))
 "#);
-        assert_eq!(GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();
@@ -11412,7 +11385,6 @@ mod structured_pipeline_tests {
 pure foreign(marker) -> Int {{ let ignored = [1] |> map {{ |item| return 2 }}; let _ = marker; 0 }}
 "#);
             let mut program = prepare(&source);
-            assert_eq!(super::super::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
             program.store.in_place.take();
             assert!(program.store.in_place.get().is_none());
             FullVerifier::verify(&program).unwrap();
@@ -11514,7 +11486,6 @@ pure foreign(marker) -> Int {{ let ignored = [1] |> map {{ |item| return 2 }}; l
         use super::super::super::schemes::FullSchemeBodyFactValue as Fact;
         let source = "pure authored(value, flag: Bool) { let x: Any = [value] |> map { |item| return item }; let spare: Bool = flag; let _ = x; let _ = spare; value }\n";
         let mut program = prepare(source);
-        assert_eq!(super::super::GroundProducerIndex::new(&program.store).unwrap().demand(), crate::runtime::eval::ProducerDemand::Needed);
         program.store.in_place.take();
         assert!(program.store.in_place.get().is_none());
         FullVerifier::verify(&program).unwrap();

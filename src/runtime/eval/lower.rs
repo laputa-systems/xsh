@@ -711,7 +711,7 @@ pub(in crate::runtime::eval) fn probe_compact_lower_constructed_bodies_in_scope(
         last_blocker_detail: None,
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
-        scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(super::ProducerDemand::Absent), ..BuildScratch::default() })),
+        scratch: Rc::new(RefCell::new(BuildScratch::default())),
         global_bindings: None,
         pass_memo: Default::default(),
     };
@@ -753,59 +753,20 @@ struct UnitScope {
     index: Rc<DeclarationIndex>,
 }
 
-/// The facts of one checked workspace a scope is lowered from, by source or
-/// namespace, so that lowering each of its units reads only its own.
+/// The global bindings of one checked workspace by namespace, so that lowering
+/// each of its units reads only its own.
 pub(in crate::runtime::eval) struct DeclarationIndex {
-    /// Where the operations that need producer proofs start, ascending.
-    proof_operations: FxHashMap<SourceId, Vec<usize>>,
-    /// Where the calls of module functions start, ascending.
-    module_calls: FxHashMap<SourceId, Vec<(usize, QualifiedName)>>,
     global_bindings: FxHashMap<Option<Name>, Vec<BindingId>>,
 }
 
 impl DeclarationIndex {
-    pub(in crate::runtime::eval) fn new(program: &ArenaProgram, declarations: &CompactDeclOutput) -> Self {
-        let mut index = Self { proof_operations: FxHashMap::default(), module_calls: FxHashMap::default(), global_bindings: FxHashMap::default() };
-        for operation in proof_operations(program, declarations) {
-            index.proof_operations.entry(operation.source_id).or_default().push(operation.start());
-        }
-        for starts in index.proof_operations.values_mut() {
-            starts.sort_unstable();
-            starts.dedup();
-        }
-        for (&call, target) in &declarations.bodies.selected_function_calls {
-            let Some(namespace) = target.namespace else { continue };
-            let span = program.arena.expr_span(call);
-            index.module_calls.entry(span.source_id).or_default().push((span.start(), QualifiedName::new(namespace, target.name)));
-        }
-        for calls in index.module_calls.values_mut() { calls.sort_unstable_by_key(|(start, _)| *start); }
+    pub(in crate::runtime::eval) fn new(declarations: &CompactDeclOutput) -> Self {
+        let mut index = Self { global_bindings: FxHashMap::default() };
         for (&id, declaration) in &declarations.bodies.resolved_bindings.declarations {
             if id != BindingId::args() && declaration.global { index.global_bindings.entry(declaration.namespace).or_default().push(id); }
         }
         index
     }
-
-    /// Whether `statement` holds an operation that needs producer proofs or a call into `scope`'s links.
-    fn needs_proofs(&self, scope: &CompactRootScope<'_>, statement: Span) -> bool {
-        let operations = self.proof_operations.get(&statement.source_id).map_or(&[][..], Vec::as_slice);
-        if operations.get(operations.partition_point(|start| *start < statement.start())).is_some_and(|start| *start < statement.end()) { return true; }
-        let calls = self.module_calls.get(&statement.source_id).map_or(&[][..], Vec::as_slice);
-        calls[calls.partition_point(|(start, _)| *start < statement.start())..].iter()
-            .take_while(|(start, _)| *start < statement.end())
-            .any(|(_, function)| scope.link(*function).is_some())
-    }
-}
-
-fn proof_operations<'a>(program: &'a ArenaProgram, declarations: &'a CompactDeclOutput) -> impl Iterator<Item = Span> + 'a {
-    super::ProducerDemand::checked_result_constructors(program, declarations)
-        .chain(super::ProducerDemand::native_producer_calls(program, declarations))
-        .chain(super::ProducerDemand::erased_callable_calls(program, declarations))
-        .chain(super::ProducerDemand::typed_callable_calls(program, declarations))
-        .chain(super::ProducerDemand::instantiated_calls(program, declarations))
-        .chain(super::ProducerDemand::condition_operations(program, declarations))
-        .chain(super::ProducerDemand::body_producer_operations(program, declarations))
-        .chain(super::ProducerDemand::environment_path_operations(program, declarations))
-        .chain(super::ProducerDemand::process_operations(program, declarations))
 }
 
 impl<'a> CompactRootScope<'a> {
@@ -1016,7 +977,6 @@ pub(super) fn lower_compact_function_units_into(
     sources: &SourceMap,
     scope: &CompactRootScope<'_>,
     stdlib_linkage: StdlibLowerLinkage,
-    producer_demand: super::ProducerDemand,
     mut emit: impl FnMut(LoweredFunctionUnit) -> Result<(), super::indexed::IrBuildError>,
 ) -> Result<(), super::indexed::IrBuildError> {
     // Every function's body must be walked to find its call edges, and finding
@@ -1068,12 +1028,12 @@ pub(super) fn lower_compact_function_units_into(
         last_blocker_detail: None,
         stdlib_linkage,
         function_defs: Rc::clone(&function_defs),
-        scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
+        scratch: Rc::new(RefCell::new(BuildScratch::default())),
         global_bindings: None,
         pass_memo: Rc::clone(&pass_memo),
     };
     let mut prefixes: FxHashMap<Option<Name>, CompactTopLevelPrefix> = FxHashMap::default();
-    let mut scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
+    let mut scratch = Rc::new(RefCell::new(BuildScratch::default()));
     for function in index.defs.iter().copied() {
         recorder.current_namespace = function.namespace;
         let prefix = prefixes
@@ -1120,7 +1080,7 @@ pub(super) fn lower_compact_function_units_into(
         if let Some(scratch) = Rc::get_mut(&mut scratch) {
             clear_function_scratch(scratch.get_mut());
         } else {
-            scratch = Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() }));
+            scratch = Rc::new(RefCell::new(BuildScratch::default()));
         }
     }
     Ok(())
@@ -1128,7 +1088,6 @@ pub(super) fn lower_compact_function_units_into(
 
 fn clear_function_scratch(scratch: &mut BuildScratch) {
     let BuildScratch {
-        producer_demand: _,
         read_type_facts: _,
         prepared_schemas,
         prepared_constants,
@@ -1227,7 +1186,6 @@ pub(super) fn lower_compact_top_level_program_with_probe(
     sources: &SourceMap,
     functions: &LowerableFunctions<'_>,
     scope: &CompactRootScope<'_>,
-    producer_demand: super::ProducerDemand,
 ) -> (ProgramBuild, CompactLowerConstructProbeOutput) {
     let scope = Rc::new(scope.clone());
     let namespaces = std::iter::once(None).chain(scope.modules.iter().map(|module| Some(module.name)));
@@ -1256,7 +1214,7 @@ pub(super) fn lower_compact_top_level_program_with_probe(
         last_blocker_detail: None,
         stdlib_linkage: StdlibLowerLinkage::Local,
         function_defs: Rc::new(RefCell::new(None)),
-        scratch: Rc::new(RefCell::new(BuildScratch { producer_demand: Some(producer_demand), ..BuildScratch::default() })),
+        scratch: Rc::new(RefCell::new(BuildScratch::default())),
         global_bindings: Some(&global_bindings),
         pass_memo: Default::default(),
     };
@@ -1819,55 +1777,8 @@ fn compact_function_defs(
     functions
 }
 
-pub(super) struct CompactFunctionSelection {
-    pub(super) keys: Vec<LoweredFunctionKey>,
-    pub(super) producer_demand: super::ProducerDemand,
-}
-
-pub(super) fn compact_function_selection(
-    program: &ArenaProgram,
-    declarations: &CompactDeclOutput,
-    scope: &CompactRootScope<'_>,
-) -> CompactFunctionSelection {
-    let mut producer_demand = super::ProducerDemand::Absent;
-    let keys = compact_function_defs(program, scope).into_iter().map(|function| {
-        let definition = program.arena.function_def(function.id);
-        let span = program.arena.span(program.arena.block(definition.body).span);
-        if declarations.scheme_bodies.get(&span).is_some_and(|facts| super::ProducerDemand::for_scheme_body(facts) == super::ProducerDemand::Needed) { producer_demand = super::ProducerDemand::Needed; }
-        function.key
-    }).collect();
-    if producer_demand == super::ProducerDemand::Absent {
-        let mut reachable_statements = program
-            .arena
-            .stmt_ids(scope.root_statements)
-            .chain(scope.modules.iter().flat_map(|module| program.module_statements(module)
-                .filter(|&statement| reachable_imports::module_function_definition(program, statement)
-                    .is_none_or(|definition| scope.reaches_function(definition)))))
-            .map(|statement| program.arena.stmt_span(statement))
-            .collect::<Vec<_>>();
-        if let Some(unit) = &scope.unit {
-            let needed = reachable_statements.iter().any(|&statement| unit.index.needs_proofs(scope, statement));
-            return CompactFunctionSelection { keys, producer_demand: if needed { super::ProducerDemand::Needed } else { producer_demand } };
-        }
-        reachable_statements.sort_unstable();
-        let reaches_operation = |operation: Span| {
-            let following = reachable_statements.partition_point(|statement| {
-                (statement.source_id, statement.start()) <= (operation.source_id, operation.start())
-            });
-            following.checked_sub(1).is_some_and(|index| {
-                let statement = reachable_statements[index];
-                statement.source_id == operation.source_id && operation.start() < statement.end()
-            })
-        };
-        let mut proof_operations = proof_operations(program, declarations)
-            .chain(declarations.bodies.selected_function_calls.iter().filter_map(|(&call, target)| {
-                scope.link(QualifiedName::new(target.namespace?, target.name)).map(|_| program.arena.expr_span(call))
-            }));
-        if proof_operations.any(reaches_operation) {
-            producer_demand = super::ProducerDemand::Needed;
-        }
-    }
-    CompactFunctionSelection { keys, producer_demand }
+pub(super) fn compact_function_keys(program: &ArenaProgram, scope: &CompactRootScope<'_>) -> Vec<LoweredFunctionKey> {
+    compact_function_defs(program, scope).into_iter().map(|function| function.key).collect()
 }
 
 fn collect_compact_function_def(
@@ -8917,18 +8828,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         result
     }
 
-    fn record_prepared_tag_schemas(&self, value: &LoweredValue) -> Option<()> {
-        let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
-        if demand == super::ProducerDemand::Absent { return Some(()); }
-        self.record_checked_prepared_tag_schemas(value)
-    }
-
     fn lower_prepared_constant(&self, value: super::PreparedConstantValue, ty: Option<&Type>) -> Option<BuildExprId> {
-        if ty.is_some() {
-            self.record_checked_prepared_tag_schemas(&value.0)?;
-        } else {
-            self.record_prepared_tag_schemas(&value.0)?;
-        }
+        self.record_prepared_tag_schemas(&value.0)?;
         let lowered = push_build_row!(self, expr, BuildExprRow::PreparedConstant(value));
         if let Some(ty) = ty {
             let ty = self.canonicalize_checked_type(ty.clone());
@@ -8937,7 +8838,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(lowered)
     }
 
-    fn record_checked_prepared_tag_schemas(&self, value: &LoweredValue) -> Option<()> {
+    fn record_prepared_tag_schemas(&self, value: &LoweredValue) -> Option<()> {
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             match value {
@@ -8967,9 +8868,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let lowered = self.lower_expr(id, slots, current_function, item_slot)?;
-        let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
-        if demand == super::ProducerDemand::Needed
-            && let Some(ty) = self.concrete_lowered_expression_contract(id, lowered, slots)
+        if let Some(ty) = self.concrete_lowered_expression_contract(id, lowered, slots)
         {
             let ty = self.canonical_read_type(ty);
             if !self.scratch.borrow_mut().record_producer_context(lowered, ty) { return None; }
@@ -8978,8 +8877,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn record_lowered_producer_inputs(&mut self, id: ExprId, lowered: BuildExprId, slots: &SlotScope) -> Option<()> {
-        let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
-        if demand == super::ProducerDemand::Absent { return Some(()); }
         let guarded_call = matches!(
             self.program.arena.expr_kind(id),
             ArenaExprKind::Call { callee, .. }
@@ -9214,7 +9111,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             return self.scratch.borrow_mut().record_captured_error_contract(lowered, error).then_some(lowered);
         }
         if capture_or_retry
-            && *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations)) == super::ProducerDemand::Needed
             && matches!(ty.unvalidated(), Type::Result(_, _))
             && !ty.contains_inference()
             && !ty.contains_recovery()
@@ -9709,7 +9605,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         .get(&(self.current_namespace, self.program.arena.span(stage.span)))?
                         .input
                         .clone();
-                    let demand = *self.scratch.borrow_mut().producer_demand.get_or_insert_with(|| super::ProducerDemand::for_declarations(self.program, self.declarations));
                     let start = self.scratch.borrow().expressions.len();
                     let lowered_stage = self.lower_pipeline_stage(
                         stage,
@@ -9717,27 +9612,25 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                         current_function,
                         stream_item_type(&input_ty),
                     )?;
-                    if demand == super::ProducerDemand::Needed {
-                        let output_ty = self.declarations.stream_stage_types.get(&(self.current_namespace, self.program.arena.span(stage.span)))?.output.clone();
-                        let inputs = lowered_stage.producer_input_slots();
-                        let candidates = self.scratch.borrow().expressions[start..].iter().enumerate().filter_map(|(offset, row)| {
-                            let BuildExprRow::Param(slot) = row else { return None };
-                            let (_, role) = inputs.iter().find(|(input, _)| input == slot)?;
-                            let ty = match role {
-                                super::indexed::full::PipelineStageSlotRole::Item => stream_item_type(&input_ty)?.clone(),
-                                super::indexed::full::PipelineStageSlotRole::Accumulator => output_ty.clone(),
-                                super::indexed::full::PipelineStageSlotRole::ReducedItem { .. } => return None,
-                            };
-                            Some((BuildExprId::new(start + offset), ty))
-                        }).collect::<Vec<_>>();
-                        for (value, ty) in candidates {
-                            if (compact_checked_type_is_concrete(&ty) && !ty.contains_recovery()) && !self.scratch.borrow_mut().record_producer_context(value, self.canonicalize_checked_type(ty)) { return None; }
-                        }
-                        if let LoweredPipelineStage::Fold { initial, .. } = &lowered_stage
-                            && (compact_checked_type_is_concrete(&output_ty) && !output_ty.contains_recovery())
-                            && !self.scratch.borrow_mut().record_producer_context(*initial, self.canonicalize_checked_type(output_ty))
-                        { return None; }
+                    let output_ty = self.declarations.stream_stage_types.get(&(self.current_namespace, self.program.arena.span(stage.span)))?.output.clone();
+                    let inputs = lowered_stage.producer_input_slots();
+                    let candidates = self.scratch.borrow().expressions[start..].iter().enumerate().filter_map(|(offset, row)| {
+                        let BuildExprRow::Param(slot) = row else { return None };
+                        let (_, role) = inputs.iter().find(|(input, _)| input == slot)?;
+                        let ty = match role {
+                            super::indexed::full::PipelineStageSlotRole::Item => stream_item_type(&input_ty)?.clone(),
+                            super::indexed::full::PipelineStageSlotRole::Accumulator => output_ty.clone(),
+                            super::indexed::full::PipelineStageSlotRole::ReducedItem { .. } => return None,
+                        };
+                        Some((BuildExprId::new(start + offset), ty))
+                    }).collect::<Vec<_>>();
+                    for (value, ty) in candidates {
+                        if (compact_checked_type_is_concrete(&ty) && !ty.contains_recovery()) && !self.scratch.borrow_mut().record_producer_context(value, self.canonicalize_checked_type(ty)) { return None; }
                     }
+                    if let LoweredPipelineStage::Fold { initial, .. } = &lowered_stage
+                        && (compact_checked_type_is_concrete(&output_ty) && !output_ty.contains_recovery())
+                        && !self.scratch.borrow_mut().record_producer_context(*initial, self.canonicalize_checked_type(output_ty))
+                    { return None; }
                     lowered_stages.push(lowered_stage);
                 }
                 self.fuse_par_map_flat_map_reduce_by(&mut lowered_stages);
