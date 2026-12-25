@@ -1,0 +1,111 @@
+name: Native lex qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  native-lex:
+    # The body is an opt-in flag, never shell input. Drafts can use this without
+    # lifting their merge hold; ordinary Test and Lint remain separate.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-lex-qualification -->') &&
+      (github.event.action != 'edited' ||
+       (github.event.changes.body != null &&
+        !contains(github.event.changes.body.from, '<!-- xsh-native-lex-qualification -->')))
+    name: Build and compare native lex (Linux x86-64 musl)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 25
+    concurrency:
+      group: native-lex-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    env:
+      XSH_CI_TARGET: x86_64-unknown-linux-musl
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify and stage the matched source trees
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
+            .cargo/config.toml .github/tools.lock.json .github/forge.env \
+            Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+          mkdir -p .work/native-lex/base
+          git archive "$BASE" | tar -xf - -C .work/native-lex/base
+          {
+            printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
+            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree})"
+            sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
+              .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+          } | tee .work/native-lex/identity.txt
+
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+        with:
+          target: x86_64-unknown-linux-musl
+
+      - name: Build and execute both exact native experiments
+        run: |
+          image="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          timeout --kill-after=10s 180s docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'image=%s\nprofile=verification\n' "$image" | tee -a .work/native-lex/identity.txt
+          dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- native-lex
+
+      - name: Verify static artifacts and collect serial performance observations
+        run: |
+          for binary in .work/native-lex/base-lex .work/native-lex/candidate-lex; do
+            readelf -h "$binary" | tee -a .work/native-lex/identity.txt | grep -E 'Machine:.*X86-64'
+            headers="$(readelf -lW "$binary")"
+            dynamic="$(readelf -dW "$binary")"
+            if grep -q 'INTERP' <<< "$headers" || grep -q '(NEEDED)' <<< "$dynamic"; then
+              echo "unexpected dynamic link in $binary" >&2
+              exit 1
+            fi
+            wc -c "$binary" | tee -a .work/native-lex/identity.txt
+          done
+          sha256sum .work/native-lex/{base-lex,candidate-lex,inventory.json} \
+            crates/xsh-fs/src/lib.rs src/syntax/parser.rs | tee -a .work/native-lex/identity.txt
+          affinity="$(taskset -pc "$$")"
+          cpus="${affinity##*: }"
+          cpu="${cpus%%[-,]*}"
+          [[ "$cpu" =~ ^[0-9]+$ ]]
+          printf 'cpu=%s\naffinity=%s\n' "$cpu" "$cpus" | tee -a .work/native-lex/identity.txt
+          lscpu | tee -a .work/native-lex/identity.txt
+          taskset -c "$cpu" dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock \
+            dev/ci_native_lex.xsh -- measure | tee .work/native-lex/measurements.jsonl
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-lex-qualification-${{ github.sha }}
+          path: |
+            .work/native-lex/identity.txt
+            .work/native-lex/base.compare.txt
+            .work/native-lex/candidate.compare.txt
+            .work/native-lex/measurements.jsonl
+          if-no-files-found: error
+          retention-days: 7
