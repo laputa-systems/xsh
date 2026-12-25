@@ -2054,7 +2054,8 @@ below it:
 
 **Next.** Give `experiments/native-lex/read.rs` functions by program index instead of by name, so that one
 translation covers a whole program. The branch `wip/native-program` has that file and does not compile. Its
-callers in `runtime.rs`, `translate.rs` and `main.rs` follow, then the five constructs, the entry in the
+callers `experiments/native-lex/runtime.rs`, `experiments/native-lex/translate.rs` and
+`experiments/native-lex/main.rs` follow, then the five constructs, the entry in the
 interpreter, the program that starts the image, and `cargo dev native`.
 
 **Later: XTS.** It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000 open
