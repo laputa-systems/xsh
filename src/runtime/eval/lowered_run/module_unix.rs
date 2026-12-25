@@ -3,12 +3,29 @@ use super::{
     ProcessStatus, RecordMap, RuntimeError, RuntimeOp, Span, StreamValue, Value, display_spawn_argv,
     lowered_bool_arg_or, lowered_command_arg, lowered_duration_arg, lowered_int_arg,
     lowered_int_arg_or, lowered_int_list_arg, lowered_optional_int_arg, lowered_path_arg, lowered_record_arg,
-    lowered_str_arg_owned, lowered_str_list_arg, lowered_value_from_runtime_any, module_error,
+    lowered_str_arg_owned, lowered_str_list_arg, lowered_value_from_runtime_any, module_error, PathValue,
     pid1_event_record, pid1_shutdown_record, process_module, spawned_child_record,
     unix_fake_tty_attrs, unix_module, unix_require_arg,
 };
 use crate::runtime::value::ResultValue;
 use std::os::unix::fs::OpenOptionsExt;
+
+/// Opens a file a supervised child appends its output to, creating it and its
+/// parent directories.
+fn open_child_log(path: &std::path::Path, span: Span) -> Result<std::fs::File, RuntimeError> {
+    let host_error = |error: std::io::Error| RuntimeError::host("unix-spawn-log", &error).with_span(span);
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(host_error)?;
+    }
+    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path).map_err(host_error)
+}
+
+fn optional_log_path(value: Option<LoweredValue>, span: Span) -> Result<Option<PathValue>, RuntimeError> {
+    match value {
+        None | Some(LoweredValue::Null) => Ok(None),
+        Some(value) => lowered_path_arg(value, "unix.spawn_process_group_log", span).map(Some),
+    }
+}
 
 macro_rules! define_unix_call_authority {
     (
@@ -330,25 +347,20 @@ macro_rules! with_unix_call_rows {
                     "unix.spawn_process_group_log",
                     $span,
                 )?;
-                let host_log = $this.host_path(&log);
-                if let Some(parent) = host_log.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                    })?;
-                }
-                let stdout = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .open(&host_log)
-                    .map_err(|error| {
-                        RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                    })?;
-                let stderr = stdout.try_clone().map_err(|error| {
-                    RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                })?;
+                let stderr_log = optional_log_path($values.get(3).cloned(), $span)?;
+                let opened = open_child_log(&$this.host_path(&log), $span).and_then(|stdout| {
+                    let stderr = match &stderr_log {
+                        Some(path) => open_child_log(&$this.host_path(path), $span)?,
+                        None => stdout.try_clone().map_err(|error| {
+                            RuntimeError::host("unix-spawn-log", &error).with_span($span)
+                        })?,
+                    };
+                    Ok((stdout, stderr))
+                });
+                let (stdout, stderr) = match opened {
+                    Ok(files) => files,
+                    Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
+                };
                 let notify = lowered_bool_arg_or(
                     $values.get(2).cloned(),
                     false,
@@ -854,7 +866,8 @@ impl Evaluator {
                     "unix.spawn_process_group_log",
                     span,
                 )?;
-                self.unix_fake_spawn_log(plan, log.display(), notify, span)
+                let stderr = optional_log_path(values.get(3).cloned(), span)?.map(|path| path.display());
+                self.unix_fake_spawn_log(plan, log.display(), stderr, notify, span)
             }
             RuntimeOp::UnixSpawnLoggedProcessGroup => {
                 let plan = lowered_command_arg(
@@ -1056,6 +1069,7 @@ impl Evaluator {
         &mut self,
         plan: CommandPlan,
         log_path: String,
+        stderr_path: Option<String>,
         notify: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
@@ -1078,6 +1092,9 @@ impl Evaluator {
             ("ignore_hup", "true".to_string()),
             ("notify_fd", notify_fd.to_string()),
         ];
+        if let Some(path) = stderr_path {
+            fields.push(("stderr_path", path));
+        }
         fields.extend(fake_credentials(&plan));
         self.unix_fake_log("spawn_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
