@@ -175,15 +175,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
-
-- **Area:** Checker, generic bodies
-- **Where:** `check.local-inference` in `src/sema/check`
-- **Problem:** `[] |> map { ... }` in a function with an unannotated parameter fails with `check.local-inference` and names `RecoveryType`, an internal type.
-- **Recommendation:** Infer the empty list as in a ground body, or report that its item type is missing.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-678 · P4 · Indexing an unannotated list of streams from a module export is refused at load
 
 - **Area:** Verifier

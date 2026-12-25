@@ -251,6 +251,14 @@ impl Checker {
         (*produced == family).then_some(node.span)
     }
 
+    fn untyped_empty_lists(program: &ArenaProgram, body_types: &BTreeMap<ExprId, Type>) -> Vec<Span> {
+        body_types.iter()
+            .filter(|&(&expression, ty)| ty.contains_recovery()
+                && matches!(program.arena.expr_kind(expression), crate::syntax::arena::ArenaExprKind::List(items) if items.is_empty()))
+            .map(|(&expression, _)| program.arena.expr_span(expression))
+            .collect()
+    }
+
     fn report_unanchored_call_types(
         &mut self,
         program: &ArenaProgram,
@@ -618,7 +626,18 @@ impl Checker {
                         }
                     }
                 }
-                self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
+                let untyped = if matches!(error, crate::sema::constraints::SchemeOperationError::Build(crate::sema::schemes::SchemeBuildError::RecoveryType)) {
+                    Self::untyped_empty_lists(program, &body_types)
+                } else { Vec::new() };
+                if untyped.is_empty() {
+                    self.error(body_span, &format!("callable generalization failed: {error:?}"), DiagnosticCode::CheckLocalInference);
+                }
+                for span in untyped {
+                    self.diagnostics.push(crate::diagnostic::Diagnostic::error("the item type of this empty list is not known")
+                        .with_code(DiagnosticCode::CheckLocalInference)
+                        .with_label(crate::diagnostic::Label::primary(span, "nothing in this function gives it an item type"))
+                        .with_note("bind it with its type first, such as `let items: List[Int] = []`"));
+                }
                 return None;
             }
         };

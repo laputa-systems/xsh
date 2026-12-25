@@ -244,6 +244,23 @@ pure unanchored() -> Int { count({elements: []}) }
 """, status: 2, stderr: ["[check.local-inference]", "local type needs an annotation"])?
 }
 
+test test_full_inference_names_an_empty_list_without_an_item_type { |ctx|
+  for body in [
+    "([] |> map { |n| 1 } |> collect()).len()",
+    "[] |> count()",
+    "[n for n in []].len()",
+    "{ for n in [] { let _ = n }; 1 }",
+  ] {
+    let refused = test.expect(
+      ctx,
+      f"proc g(x) {{ let _ = x; let r = {body}; r }}\nlet _ = g(1)\n",
+      status: 2,
+      stderr: ["[check.local-inference]", "the item type of this empty list is not known"],
+    )?
+    assert "generalization" not in refused.stderr, refused.stderr
+  }
+}
+
 test test_full_inference_guard_scope_keeps_repeated_reads_of_an_unrelated_parameter { |ctx|
   let checks = r"""
 assert outer(1, {link: "a"}) == 2
