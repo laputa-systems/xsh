@@ -16,9 +16,9 @@ effect handlers, generational references and a query-based compiler. Approved, i
 2. **Profile the checker before designing anything.** Done. A query
    engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
    they take 0.7% of test time.
-3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
+3. **Effect handlers on paper first.** Done and [rejected](DESIGN.md#leave-these-out):
    rewriting real Stuff tests with them saved too little.
-4. **Trailing blocks on paper first.** Done and [rejected](rfc/trailing-blocks.md), for cleanup,
+4. **Trailing blocks on paper first.** Done and [rejected](DESIGN.md#leave-these-out), for cleanup,
    transactions and polling and for libraries that describe something: five real programs got
    little or no shorter with them.
 
@@ -32,7 +32,7 @@ question.
 refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
 structured logging, progress output, a persistent result cache, a binary layout library, and browser
 control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
-host effects stays rejected, for the reasons in [XSH-530](rfc/XSH-530-host-effect-handlers.md).
+host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
@@ -717,8 +717,8 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 #### Reduce shipping code size
 
-**Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, and
-XSH-639 holds what Laputa still has to change. The
+**Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, also in
+Laputa, and XSH-639 holds what is left to remove. The
 rest of this section is side work for after stabilization, not part of the next
 performance checkpoint. It has no size target yet; set one from the refreshed size map.
 
@@ -1659,7 +1659,7 @@ XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
 as a major architectural research priority. It starts after the
 [stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
 how much time native code could remove from real programs. How much of that a compiler
-would reach, and the right code generator, are unproven.
+would reach is measured for [one function](#native-lex); the production code generator is not chosen.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1821,6 +1821,108 @@ With the entries and arguments of that JSON file, `xsht profile --quiet --json` 
 `xsht runtime-stats --json` the allocations, `XSH_PREPARED_CACHE_RECEIPT` the decode and verification
 time, and `perf record -e instructions:u -c 2000003` with `perf report --sort comm` the children.
 
+### Native `lex`
+
+The recommended first program passed on 2026-12-25. `lex` of `dev/source_metrics.xsh` runs as native
+code on Linux x86-64, translated from its verified IR to Rust by `experiments/native-lex`. No product
+contains that code: it sits behind the `native-lex` Cargo feature, which is off by default. The
+results equal the interpreter's on every Rust file in `src` and `crates` and on texts that reach every
+error of `lex`, spans included.
+
+| `lex` on `crates/xsh-fs/src`, `release` profile | Interpreter | Native |
+| --- | ---: | ---: |
+| User instructions, millions | 6,757 | 253 |
+| Time, ms, on a busy host | 742 | 33 |
+| Peak memory of the process, MiB | 46 | 46 |
+
+- Native code used 3.7% of the interpreter's instructions; the limit was 20%. It uses the evaluator's
+  own strings, lists, records and maps, no unsafe code, and keeps checked arithmetic, bounds checks and
+  the signal check of every loop.
+- About 94% of those instructions are in the runtime: copying and dropping values, list appends,
+  records, allocation and the map. Faster machine code would gain little. Fewer copies would gain more.
+- The translator unboxes integers and booleans and knows record layouts, because the verified program
+  carries those types.
+
+**Second program: work that is mostly in the runtime.** `parse_repository` reads the dependency
+inventories of the dashboard, the largest workload of the baseline: decoded JSON, a `require` for every
+field, `?`, records, optionals and comprehensions. It passed as well.
+
+| Instructions, millions, `verification` profile | Interpreter | Native | Share |
+| --- | ---: | ---: | ---: |
+| 5.7 MB inventory, Linux x86-64 | 5,050 | 346 | 6.8% |
+| 1.7 MB inventory, Linux x86-64 | 1,030 | 72 | 7.0% |
+| `lex` in the same build, Linux x86-64 | 6,819 | 265 | 3.9% |
+| 5.7 MB inventory, arm64 macOS | 5,138 | 385 | 7.5% |
+| 1.7 MB inventory, arm64 macOS | 1,043 | 80 | 7.7% |
+| `lex` in the same build, arm64 macOS | 3,968 | 184 | 4.6% |
+
+- 44% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
+  before a few keys are read from it. Dropping values takes 8% and building records 8%.
+- A faster runtime helps native code most. When `require` of an object became cheaper on master, native
+  code went from 11.4% to 7.5% of the interpreter.
+- Copies do not dominate. Borrowing loop items and lists, and moving a value at its last use, saves 2.5% of
+  the instructions here and 3% in `lex`.
+- Both hosts were busy, so instructions are compared and not time. On Linux they are medians of five
+  interleaved runs that differ by less than 0.01%. The profile and the effect of copies were measured on
+  the Mac.
+
+**Correctness.** `experiments/native-lex/programs.xsh` writes random programs from the accepted
+constructs. Two sets of ten seeds gave 1,200 programs on Linux: 1,150 were translated and agreed with the
+interpreter on 32,200 inputs, half of which end in an error, and 50 were refused by name. The second set
+adds `ends_with` and a `match` on null. One seed of the first set caught seven of nine errors planted in
+the generated code. It missed a swapped operand order and `ends_with` in place of `starts_with`;
+`cases.xsh` now checks both. A `UInt` parameter, result or field, a module-level `var` and
+recursion are refused.
+
+**Build cost of a runnable program.** The runtime is built once, without LTO, which takes about 11 minutes
+of CPU. Each program is then a small crate linked to it. For `lex` on x86-64:
+
+| Program compiled with | Instructions to compile and link, billions | CPU, s, on a busy host | `lex`, millions |
+| --- | ---: | ---: | ---: |
+| LLVM, `-O2` | 31.0 | 8.8 | 283 |
+| Forge, `-O2`, runtime included | 9.3 | 5.5 | 297 |
+| LLVM, `-O0` | 10.6 | 2.9 | 749 |
+
+With thin LTO the same program takes 23.5 minutes of CPU, because the release library holds only bitcode.
+It then needs 253 million instructions, 11% fewer than without LTO. Cranelift 0.128 compiles code of the
+same shape in about 20 ms on arm64: the same branches, runtime calls and drops, without linking. The speed
+of its output is not measured. It cannot inline the runtime's small operations, and the `-O0` row shows
+what that costs.
+
+**Code generator.** Recommended: keep generating Rust and compile it with Forge, for programs that are
+compiled when they are built or released. It needs no unsafe code and no new dependency, `Drop` cleans up
+on every error path, and it gives a static musl binary. Its price is a Rust toolchain, a prebuilt runtime
+library and seconds of compile time. Revisit Cranelift when a machine without that toolchain has to
+compile XSH, or when seconds are too slow. Cranelift would need stable layouts for the evaluator's
+values, unsafe code where compiled code meets the runtime, and our own cleanup on errors; its size in
+`xsh` is not measured. Bun wrote its own instruction selection and register allocation,
+which this campaign rules out for now.
+
+**Interruption and observability.** Every native loop checks for signals and deadlines, as the interpreter
+does. The comparison stops an endless loop of each engine with a deadline and with a signal, and both
+report the same error. Nothing else about a running program is visible in native code yet:
+
+| Today | In native code | What it should do |
+| --- | --- | --- |
+| `xsht test --cov` | counts nothing | Keep interpreting. Coverage never runs native code. |
+| `xsht trace` | shows no calls | Keep interpreting. Effects in the runtime still appear. |
+| `xsht profile` | shows no calls | Keep interpreting, and use `perf` with symbol names for native code. |
+| Tracebacks | keep the error and its span, lose the frames | Match the interpreter. Each `?` and call knows its span when it is compiled, so the frames can be recorded on the error path alone. |
+
+Tracebacks are the one gap a user of a compiled program would see, so they must be equal, and compared,
+before any product runs native code.
+
+CI does not build the feature. After a change to the evaluator or the verified IR,
+`cargo check --features native-lex --bin native-lex` shows whether it still compiles. Once built,
+`native-lex compare` without files fails when a committed translation is out of date.
+
+To reproduce, build with `cargo build --profile verification --features native-lex --bin native-lex`. Then
+`native-lex compare FILE..` checks results against the interpreter for Rust files and JSON inventories.
+`native-lex run ENGINE COUNT FILE..` under `perf stat` measures one engine; subtract a run with count 0.
+`native-lex translate MODULE FUNCTION` prints the Rust or names the construct it refuses. For random
+programs, write `xsh experiments/native-lex/programs.xsh -- SEED COUNT` to a file, put the output of
+`native-lex translate-cases FILE` in `generated_cases.rs`, rebuild, and run `native-lex compare-cases FILE`.
+
 ### Sequence
 
 Deliver one end-to-end vertical slice early rather than building horizontal
@@ -1849,9 +1951,8 @@ for the backend and does not replace the Rust lexer; see
 [XSH in XSH](#xsh-in-xsh) for what would have to hold first.
 
 Target Linux x86-64 and AArch64 first, with the interpreter as the reference
-backend. Evaluate Cranelift, generated Rust and Bun's AOT architecture before
-choosing a backend. Generated Rust can serve as an early feasibility oracle and
-a Forge workload without becoming the production backend. Do not write an
+backend. The [native `lex`](#native-lex) experiment recommends generated Rust first; the owner has not
+chosen a production backend. Do not write an
 assembler, register allocator or optimizer from scratch before the semantics and
 representation model have shown the gains.
 
@@ -1887,7 +1988,7 @@ These come from the campaign but are language design, each needing its own RFC:
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
   Language-level effect handlers were
-  [rejected](rfc/XSH-530-host-effect-handlers.md#consumer-gate-result-2026-12-22)
+  [rejected](DESIGN.md#leave-these-out)
   for lack of a consumer. The IR should not rule them out.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
