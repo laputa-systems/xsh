@@ -1757,12 +1757,16 @@ Buildlib runs, so those rows are rough. XSH code includes pulling from native st
   alone. Fewer patterns per line would help there without a compiler.
 - Buildlib and `bench/catalog.xsh` gain more from cheaper preparation, and so does every cold run of
   Laputa's planner and usr's generator. A cold `repomod` prepares for 2.1 s, a warm one for 0.1 s.
-- The prepared cache declined to store some programs (`store_declined`), which then start cold:
-  `pm.xsh` by relative path, as Laputa's Makefile starts it, and a two-line script that imports
-  `stdlib.git`. The cause is not known; look for it before starting compiler work.
+- On this build the prepared cache declined some programs, which then always started cold. A relative
+  entry could reach one module as `lib/a.xsh` and `./lib/a.xsh`, which counted as a conflict; Laputa's
+  Makefile starts `pm.xsh` that way. An import of `stdlib.git` declined when an identical copy of the
+  library was on the search path, as in this checkout. Both are fixed after the baseline.
 - The cost is in calls and data, not arithmetic. The integer call plan ran 2,207 of the 9 million
   function calls. The dashboard makes 7.6 million calls at about 13,000 instructions each, mostly
-  short helpers that read a key from an `Any` map and check its type. The scanner loops over a list
+  short helpers that read a key from an `Any` map and check its type. Passing a map (3,600), reading
+  a key (5,000) and requiring a `Str` (2,300) cost nearly the same at 10 and 100,000 entries. Only
+  `require(Map[Any])` grew with the map; doing that in one pass afterwards saved the dashboard 1.7%. No
+  function of the interpreter takes over 7% of the run. The scanner loops over a list
   of characters: `List.get`, `Str` comparison, small calls. The profile does not separate closures.
 - Allocation is unlikely to be the main cost: the four heaviest users of XSH code allocate once per
   2,100 to 3,500 instructions (41 million times in the dashboard).
