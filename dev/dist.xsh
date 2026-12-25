@@ -73,7 +73,7 @@ export proc native_dist(
   let cflags_name = targets.cflags_variable(ctx.target.triple)?
   let inherited_cflags = env.get_or(cflags_name, "")?
   let environment = targets.distribution_env(
-    ctx.target.triple,
+    ctx.target,
     inherited_rustflags,
     inherited_cflags,
     ctx.darwin_deployment_target,
