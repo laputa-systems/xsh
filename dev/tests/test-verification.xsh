@@ -257,7 +257,7 @@ main()?
   }
 }
 
-test test_release_packages_the_program_a_linked_product_names { |ctx|
+test test_release_packages_each_program_once { |ctx|
   let root = test.temp_dir(ctx, name: "package-link")?
   let directory = fp"{root}/target/x86_64-unknown-linux-musl/dist"
   directory.mkdir()
@@ -299,9 +299,13 @@ proc main() [fs, process, env, error, io] -> Result[Unit] {{
 main()?
 """
   test.expect(ctx, script, status: 0, stdout: ["packaged"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
-  let packaged = fp"{root}/dist/xshi-tag-x86_64-linux-musl"
-  assert packaged.is_file()?
-  assert packaged.read_bytes()? == fp"{directory}/xsh".read_bytes()?
+  assert ([entry.name for entry in fs.files(fp"{root}/dist")?] |> sort |> collect()) == [
+    "xsh-tag-x86_64-linux-musl",
+    "xsh-tag-x86_64-linux-musl.sha256",
+    "xsht-tag-x86_64-linux-musl",
+    "xsht-tag-x86_64-linux-musl.sha256",
+  ]
+  assert fp"{root}/dist/xsh-tag-x86_64-linux-musl".read_bytes()? == fp"{directory}/xsh".read_bytes()?
   fp"{directory}/xsh".remove()
   test.expect(ctx, script, status: 0, stdout: ["StageError.Failed"], args: [], env: {PATH: tools, XSH_MODULE_PATH: module_path})?
 }

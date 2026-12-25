@@ -679,7 +679,7 @@ test test_release_checksum_sidecars_keep_a_sibling_artifact_name { |ctx|
 """ in checksum, checksum
 }
 
-test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
+test test_release_validation_requires_exactly_the_expected_programs { |ctx|
   let root = test.temp_dir(ctx, name: "release-validation")?
   let artifact_dir = fp"{root}/dist"
   artifact_dir.mkdir()
@@ -693,7 +693,7 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
   ] {
     let suffix = target_policy.release_suffix(triple)?
 
-    for product in target_policy.products {
+    for product in target_policy.programs {
       let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
       artifact.write("release artifact", mode: 0o755)
       fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)
@@ -701,11 +701,14 @@ test test_release_validation_requires_exactly_the_nine_expected_products { |ctx|
   }
 
   releases.validate_artifacts(release_ctx, tag)
-  fp"{artifact_dir}/unexpected-file".write("not a release artifact")
-
-  match releases.validate_artifacts(release_ctx, tag) {
-    Ok(_) => test.fail("unexpected artifact passed validation")
-    Err(error) => assert "StageError.Failed" in error.message, error.message
+  for name in ["unexpected-file", f"xshi-{tag}-x86_64-linux-musl"] {
+    let unexpected = fp"{artifact_dir}/{name}"
+    unexpected.write("not a release artifact", mode: 0o755)
+    match releases.validate_artifacts(release_ctx, tag) {
+      Ok(_) => test.fail(f"{name} passed validation")
+      Err(error) => assert "StageError.Failed" in error.message, error.message
+    }
+    unexpected.remove()
   }
 }
 
@@ -719,7 +722,7 @@ test test_a_validated_target_subset_treats_other_targets_as_unexpected { |ctx|
 
   for triple in linux {
     let suffix = target_policy.release_suffix(triple)?
-    for product in target_policy.products {
+    for product in target_policy.programs {
       let artifact = fp"{artifact_dir}/{product}-{tag}-{suffix}"
       artifact.write("release artifact", mode: 0o755)
       fp"{artifact}.sha256".write(releases.checksum_line(artifact)?)

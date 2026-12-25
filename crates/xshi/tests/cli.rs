@@ -231,7 +231,7 @@ fn the_program_is_the_shell_only_under_the_names_of_the_shell() {
         assert!(output.status.success(), "{argv0:?}");
         String::from_utf8(output.stdout).expect("version text").split(' ').next().expect("program name").to_owned()
     };
-    for argv0 in ["xshi", "-xshi", "/bin/xshi", "-/usr/bin/xshi", "./xshi", "sh", "-sh", "/bin/sh", "xshi-release-0-x86_64-linux-musl"] {
+    for argv0 in ["xshi", "-xshi", "/bin/xshi", "-/usr/bin/xshi", "./xshi", "sh", "-sh", "/bin/sh"] {
         assert_eq!(answers(argv0), "xshi", "{argv0:?}");
     }
     for argv0 in ["xsh", "-xsh", "/bin/xsh", "/opt/xshi/xsh", "xshi/", "", "-", "--xshi", "tool", "xshim", "bash", "xsh-release-0-x86_64-linux-musl"] {
