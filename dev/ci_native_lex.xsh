@@ -15,7 +15,9 @@ type Workload = {name: Str, engine: Str, count: Int, files: List[Str]}
 proc build(work: Path, product: Product, name: Str, triple: Str, files: List[Str]) [fs, process, env, time, error, io] {
   let target = fp"{work}/target-{name}"
   cd (product.root) {
-    env ({CARGO_TARGET_DIR: target.display()}) {
+    # The base is a Git archive nested under the job's checkout. Never let a
+    # build-side Git lookup mistake it for the candidate repository.
+    env ({CARGO_TARGET_DIR: target.display(), GIT_CEILING_DIRECTORIES: work.display()}) {
       run $FORGE build --locked --profile verification --target $triple -p xsh --features native-lex --bin native-lex
     }
   }
