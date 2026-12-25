@@ -8211,6 +8211,7 @@ impl<'a> ProducerProof<'a> {
         let completes = super::super::indexed_expr_can_complete(decoder, input.raw() as usize, 0)?;
         let mut cardinality = query.expression(input.raw() as usize)?;
         let mut zipped = Vec::new();
+        let mut flattened = Vec::new();
         for (position, stage) in stages.into_iter().enumerate() {
             self.budget.charge(1)?;
             let stage = super::super::StageView::decode(super::super::DecodeContext::from_decoder(decoder), stage)?;
@@ -8219,7 +8220,9 @@ impl<'a> ProducerProof<'a> {
                 super::super::indexed_stage_callback_roots(decoder, &stage, &mut roots)?;
                 self.budget.charge(roots.len())?;
                 skipped.extend(roots);
-            }
+            } else if let super::super::StageView::FlatMap { value, .. } | super::super::StageView::FlatMapBlock { value, .. }
+                | super::super::StageView::ParMapFlatMapReduceBy { value, flatten: true, .. } = &stage
+            { flattened.push(value.raw() as usize); }
             if completes && let super::super::StageView::Zip { other } = &stage
                 && query.expression(other.raw() as usize)? != super::super::IndexedCardinality::Empty
             { zipped.push(other.raw()); }
@@ -8227,6 +8230,7 @@ impl<'a> ProducerProof<'a> {
         }
         self.budget.charge(query.memo.len())?;
         for other in zipped { self.captured_zip_errors(decoder, other, errors)?; }
+        for value in flattened { self.captured_drain_errors(decoder, value, errors)?; }
         if completes {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
@@ -8293,6 +8297,17 @@ impl<'a> ProducerProof<'a> {
             };
             self.captured_source_errors(decoder, source_instruction, source, !pulls[0].never, errors)?;
         }
+        Ok(())
+    }
+
+    /// A stream that `collect`, `flat-map` or a native call pulls.
+    fn captured_drain_errors(&mut self, decoder: &FullDecoder<'a>, value: usize, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
+        self.budget.charge(1)?;
+        let stream = match self.need_context(decoder, value)? {
+            Some(ty) => matches!(ty.unvalidated(), Type::Stream(_)),
+            None => matches!(self.scoped_expression_type(decoder, value)?, Some(super::SchemeType::Stream(_) | super::SchemeType::Ground(Type::Stream(_)))),
+        };
+        if stream && self.stream_may_propagate_error(decoder, StreamProducer::Value(value))? { errors.push(Type::Error); }
         Ok(())
     }
 
@@ -8501,6 +8516,23 @@ impl<'a> ProducerProof<'a> {
                     }
                     FullTag::ExprRange => {
                         errors.push(Type::Error);
+                        None
+                    }
+                    FullTag::ExprMethod => {
+                        if let schema::ExprView::Method { receiver, name: "collect", .. } = decoder.expression_view(instruction)? {
+                            self.captured_drain_errors(decoder, receiver.raw() as usize, &mut errors)?;
+                        }
+                        None
+                    }
+                    FullTag::ExprModuleCall => {
+                        let schema::ExprView::ModuleCall { op, args, .. } = decoder.expression_view(instruction)? else { unreachable!() };
+                        for (position, argument) in args.enumerate() {
+                            self.budget.charge(1)?;
+                            let Some(argument) = argument? else { continue };
+                            if crate::modules::signature::native_static_operation_signatures(op).any(|signature| signature.pull_fails_beyond_result(position)) {
+                                self.captured_drain_errors(decoder, argument.raw() as usize, &mut errors)?;
+                            }
+                        }
                         None
                     }
                     FullTag::StmtAssert => {

@@ -97,15 +97,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-636 · P3 · A `try` with a narrow error type captures any error from `collect` and `flat-map`
-
-- **Area:** Checker, verifier
-- **Where:** the callers of `check_pull_propagation` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** With `stream bad()` failing with `Other.Unread`, `proc f() -> Result[List[Int], Narrow] { try { bad().collect() } }` is accepted and returns the `Other` error as a `Narrow`. So does `try { [1] |> flat-map { |x| bad() } }`. A `for` loop, a comprehension, a pipeline source and a `zip` side are refused with `check.type-mismatch`. `check_pull_propagation` returns early in a `try`, because the checker decides from the stages whether the pull can leave the block, and these two pulls are never charged.
-- **Recommendation:** Charge both as pipeline sources are (`check_pipeline_source_propagation`), and count them in the verifier in the same change, because it compares the two lists of errors exactly.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-640 · P3 · An atomic write to a long name can fail on macOS because the staged name ends inside a character
 
 - **Area:** Filesystem, macOS

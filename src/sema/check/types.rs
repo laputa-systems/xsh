@@ -117,12 +117,6 @@ impl Checker {
 
     /// `check_propagation_by` for a pipeline or collector, whose control flow
     /// decides from its stages whether the pull can happen and leave the block.
-    pub(super) fn check_pull_propagation(&mut self, ty: &Type, span: Span, construct: &str) {
-        if self.boundary.retry_attempt_depth > 0 { return; }
-        self.check_pipeline_source_propagation(ty, span, construct);
-    }
-
-    /// The failure of a pipeline source, which reaches a `try` or `retry` too.
     pub(super) fn check_pipeline_source_propagation(&mut self, ty: &Type, span: Span, construct: &str) {
         self.check_propagation_exit(ty, span, construct, false);
     }

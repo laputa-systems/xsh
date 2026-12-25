@@ -1190,3 +1190,42 @@ fn a_comprehension_passed_to_a_native_call_answers_for_every_item() {
         assert_eq!(refusal(&forged), "ground producer value disagrees with its checked contract", "{function}");
     }
 }
+
+const CAPTURED_PULLS: &str = "error Narrow = Late\n\
+stream late() [error] -> Stream[Int] {\n  yield 1\n  let _ = \"late\".parse_int()?\n}\n\
+stream chunks() [error] -> Stream[Bytes] {\n  yield b\"\"\n  let _ = \"late\".parse_int()?\n}\n\
+proc collected() -> Result[List[Int], Error] { try { late().collect() } }\n\
+proc flattened() -> Result[List[Int], Error] { try { [1] |> flat-map { |value| late() } |> collect() } }\n\
+proc listed() -> Result[Int, Error] { try { let _ = archive.list(chunks(), .Tar)?\n1 } }\n\
+proc narrow() -> Result[Int, Narrow] { Ok(1) }\n\
+proc archived() -> Result[Int, ArchiveError] { Ok(1) }\n\
+assert collected() is Err(_)\n\
+assert flattened() is Err(_)\n\
+assert listed() is Err(_)\n\
+assert narrow() == Ok(1)\n\
+assert archived() == Ok(1)\n";
+
+#[test]
+fn a_capture_answers_for_every_stream_it_pulls() {
+    let program = checked_program("captured-pulls.xsh", CAPTURED_PULLS);
+    FullVerifier::verify(&program).unwrap();
+    let _symbols = program.symbol_owner().enter();
+    for (function, declared) in [("collected", "narrow"), ("flattened", "narrow"), ("listed", "archived")] {
+        let Type::Result(_, error) = *ground_signature(&program, function_index(&program, declared)).return_ty else { panic!("a declared result") };
+        let owner = function_index(&program, function);
+        let range = program.store.function_instruction_range(owner).unwrap();
+        let mut forged = reissued(&program, owner, |callable| {
+            let Type::Result(ok, _) = callable.return_ty.as_ref().clone() else { panic!("a declared result") };
+            *callable.return_ty = Type::Result(ok, error.clone());
+        });
+        let mut pool = SemanticPoolBuilder::default();
+        for index in 0..forged.store.checked_expr_types.len() {
+            let fact = forged.store.checked_expr_types[index];
+            if !range.contains(&(fact.instruction as usize)) { continue; }
+            let Type::Result(ok, claimed) = forged.store.semantic.to_type(fact.type_id).unwrap() else { continue };
+            if *claimed != Type::Error { continue; }
+            forged.store.checked_expr_types[index].type_id = pool.intern_type(&mut forged.store.semantic, &Type::Result(ok, error.clone())).unwrap();
+        }
+        assert_eq!(refusal(&forged), "captured error producer disagrees with its nominal error contract", "{function}");
+    }
+}

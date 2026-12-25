@@ -4601,7 +4601,7 @@ impl Checker {
         if !source_ty.is_result() && !matches!(source_ty.unvalidated(), Type::Stream(_)) { return None; }
         let stream = matches!(source_ty.result_ok().unwrap_or(source_ty).unvalidated(), Type::Stream(_));
         let span = arena.arena.expr_span(source);
-        let origin = if source_ty.is_result() {
+        let origin = if source_ty.is_result() || self.expr_types.get_expr(arena, source).is_some_and(Type::is_result) {
             self.stream_expr_origin(arena, source).project(&[super::stream_origins::StreamProjection::Success])
         } else { Ok(self.stream_expr_origin(arena, source)) };
         let latent = match origin {
@@ -4616,7 +4616,7 @@ impl Checker {
     }
 
     pub(super) fn check_stream_pull_failure(&mut self, span: Span) {
-        self.check_pull_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
+        self.check_pipeline_source_propagation(&Self::iteration_failure(&Type::Error), span, STREAM_PULL);
     }
 
     fn check_for_arena(
