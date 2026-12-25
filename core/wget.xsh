@@ -633,8 +633,12 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
         var payload = reply.body
         let received = if buffered { payload.len() } else { reply.bytes }
         if target.stdout {
-          let _ = io.write_stdout_bytes(payload)
-          let _ = io.flush_stdout()
+          var written = io.write_stdout_bytes(payload)
+          if written is Ok(_) { written = io.flush_stdout() }
+          if let Err(failure) = written {
+            log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
+            return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
+          }
         } else if buffered {
           if let target_path = target.path {
             var written = Ok(0)

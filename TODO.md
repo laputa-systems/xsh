@@ -11,26 +11,6 @@ owns VM milestones. Implement each item in its owning repository.
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
-### XSH-660 · P1 · rsync without --delete destroys a populated destination directory before the copy succeeds
-
-- **Area:** rsync · data loss
-- **Where:** `crates/xsh-root/src/transfer/native/sync.rs:211-216,265-274,778-811` (retire, then queue), `flush_files` at 369-427; contract in `crates/xsh-root/src/transfer.rs:1110-1112`
-- **Problem:** When a source file has the name of a non-empty destination directory, `rsync` removes the whole directory tree and only later copies the file, although `--delete` was not given. Reproduced on macOS with a verification `xshi` whose `sync.rs` equals `375bafb27`: with an unreadable source file the run prints `Permission denied`, exits 1 and leaves the destination without either the directory's files or the new file. `--dry-run` exits 0 and does not mention the removal.
-- **Recommendation:** Refuse to replace a non-empty directory unless `--delete` or force is given, as upstream rsync does. When it is allowed, stage the replacing file first and retire the directory only after the staged file is complete.
-- **Acceptance:** A native test syncs a file over a populated directory without `--delete` and finds the directory unchanged and a nonzero status; a second test allows the replacement with an unreadable source and finds the directory unchanged; `--dry-run` reports the conflict.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
-### XSH-661 · P1 · tar and cpio extraction follows a symlink the archive created and writes outside the destination
-
-- **Area:** Core commands · security
-- **Where:** `core/tar.xsh:329-334,434-440,463-482,512-516` (`member_path`, `ensure_parent`, `extract_one`, the mode fixup); `core/cpio.xsh:804-840,1375-1397,1879-1881,1950-1955`
-- **Problem:** Both commands reject `..` in member names but resolve parent directories by path, so an archive holding a symlink to an outside directory followed by a member below that link writes outside the destination. Reproduced on macOS with a verification `xsh` and the applets of `375bafb27`: `tar` and `cpio` each created a file outside the destination and exited 0, and `tar` also changed the mode of the outside directory from 700 to 777 through a directory member. bsdtar refuses the same archive.
-- **Recommendation:** Extract below an opened destination root and resolve every parent without following symlinks, with `fs.open_root` or the confined helpers the package manager uses. Apply the deferred modes and times through the same root. Give both applets one shared extraction helper.
-- **Acceptance:** Tests extract archives with a symlink then a file below it, a symlink then a directory of the same name, and a hardlink through a symlink, for both commands; each exits nonzero, writes nothing outside the destination and leaves outside modes unchanged. An archive with ordinary relative symlinks still extracts.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
 ### XSH-483 · P2 · A prepared-cache first hit and a cold preparation spend most of their time in the full verifier
 
 - **Area:** Prepared cache, IR verifier, performance
@@ -58,36 +38,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** In isolated Linux fixtures, assert the requested real/effective/saved IDs and supplementary groups, unchanged parent credentials, explicit failure for invalid identities, preserved argv/env/cwd and exit/signal behavior, and compatibility with process-group/log/notify spawning. Prove the existing su and default command behavior unchanged. Document platform limits and coordinate adoption with LAP-177.
 - **Fix with:** architect, os-boundaries
 - **Effort:** M
-
-### XSH-662 · P2 · wget and curl mishandle a failed write to stdout; wget reports success on lost data
-
-- **Area:** Core commands · errors
-- **Where:** `core/wget.xsh:635-637,668`; `core/curl.xsh:1086-1089` against `emit` at 522-527
-- **Problem:** `wget -O -` discards the results of `io.write_stdout_bytes` and `io.flush_stdout`. Reproduced against a loopback server with a reader that exits at once: `wget` prints `written to stdout [8388608/8388608]` and exits 0 although the data was lost, so a pipeline or a redirect to a full disk looks complete. In the same setup `curl` fails with an XSH traceback and exit 3 instead of its write error, 23.
-- **Recommendation:** Check both results in `wget` and return `EXIT_IO` with the `Cannot write` message the file path already uses. In `curl`, send the final flush through the same mapping as `emit`.
-- **Acceptance:** Tests run each command with stdout closed by its reader: `wget` exits 3 with no success line, `curl` exits 23 with no traceback.
-- **Fix with:** error-model
-- **Effort:** S
-
-### XSH-671 · P2 · archive.extract accepts a chain of symlinks that leads outside the destination
-
-- **Area:** Archive · security
-- **Where:** `contained` in `crates/xsh-archive/src/extract.rs:897-918`, called at 739; contract in `crates/xsh-registry/src/signature/docs.rs:399`
-- **Problem:** The default policy promises that symbolic links stay inside the destination, but the check counts `..` against the target's text and ignores links the archive already made. Reproduced with a verification `xsh`: an archive with `s -> .` and `t -> s/..` extracts without an error, and `t` then opens the parent of the destination. Extraction itself refuses to write through a link, so the harm comes when a later copy, install or cleanup follows `t`.
-- **Recommendation:** Resolve each target component against the links staged so far and refuse a target that leaves the root. Check again when a later member replaces a path that an earlier link target used.
-- **Acceptance:** Extraction tests refuse `s -> .` with `t -> s/..` and `t -> s/../outside`, in both member orders, with the `Unsafe` error; `d/up -> ..` still extracts.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
-### XSH-672 · P2 · fs.remove_manifest deletes files outside its root through a symlinked directory
-
-- **Area:** Filesystem API · security
-- **Where:** `remove_manifest` in `src/modules/fs.rs:2549-2581`; `clean_relative_manifest_path` at 3517-3539; contract in `crates/xsh-registry/src/signature/docs.rs:958-961`
-- **Problem:** The function rejects `..` and absolute entries but joins the rest to the root and removes them by path. Reproduced: with `root/link` pointing to a directory outside the root, the entry `link/victim` deletes the outside file, and the call then fails with `Not a directory` while it prunes directories. No program in XSH or Laputa calls it outside tests, but it is a public API whose documentation says entries are constrained.
-- **Recommendation:** Open the root once and remove each entry below that descriptor without following links in parent directories, as `FsRoot` already does. A final entry that is itself a link is still unlinked.
-- **Acceptance:** A test with a linked parent directory gets an error and the outside file remains; removal of a link entry and the existing `../escape` test still pass.
-- **Fix with:** os-boundaries
-- **Effort:** S
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -165,16 +115,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-666 · P3 · cp --replace durably removes the old file before the new file's data is synced
-
-- **Area:** File transfers · durability
-- **Where:** `crates/xsh-root/src/transfer/native/stage.rs:131-200`; the sync at `crates/xsh-root/src/transfer/native.rs:897-900`
-- **Problem:** Unproven: no power-loss test was run. Without the durable option the staged file's data is not synced, but the journal syncs the directories around the exchange and unlinks the old file. After a power loss the old file can be gone while the new one is empty or partial. An ordinary overwrite by rename gives the filesystem a chance to keep the old data; this path syncs exactly the metadata that removes it.
-- **Recommendation:** Sync the staged file before the exchange when an existing file is replaced, whatever the durable option says. Measure the cost on a tree of small files first.
-- **Acceptance:** A test observes the data sync before the exchange for `Action::Replace` in both modes, and new files keep their current sync behavior.
-- **Fix with:** durable-state
-- **Effort:** S
-
 ### XSH-667 · P3 · gnu.errno reads the OS error number out of the message text
 
 - **Area:** Core commands · errors
@@ -213,26 +153,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Run the check from a native test in `dev/tests/`, which already runs when `Cargo.toml` or `Cargo.lock` changes.
 - **Acceptance:** A test fails on a fixture dependency graph that holds an upstream `graviola` or a prohibited crate, and passes on the real one.
 - **Fix with:** test-audit
-- **Effort:** S
-
-### XSH-673 · P3 · fs.copy_tree fails on a read-only source directory and leaves a partial copy
-
-- **Area:** Filesystem API
-- **Where:** `copy_tree_inner` in `src/modules/fs.rs:3362-3420`
-- **Problem:** The function applies the source directory's mode to the new directory before it copies the children. Reproduced as an ordinary user: a tree with a `0555` directory that holds one file fails with `Permission denied` and leaves an empty read-only directory behind.
-- **Recommendation:** Create the directory writable for its owner, copy the children, and then apply the source mode.
-- **Acceptance:** A test copies a tree with a nested `0555` directory as a non-root user; every file arrives and the copied directory has mode `0555`.
-- **Fix with:** os-boundaries
-- **Effort:** S
-
-### XSH-674 · P3 · FsRoot.read_result and read hang on a FIFO below the root
-
-- **Area:** Filesystem API · untrusted trees
-- **Where:** `rooted_read_result` at `src/modules/fs.rs:386`, `rooted_read` at 638, `rooted_open_file` at 1390-1400
-- **Problem:** These reads open the entry without the nonblocking flag, so a FIFO in the tree blocks the script until a writer appears. Reproduced for `read_result`: it hung until a 5 second timeout; `read` uses the same kind of open and was only read in source. `read_regular` and `read_chunks` beside them open nonblocking and reject anything but a regular file.
-- **Recommendation:** Open nonblocking in both functions and return the `not-regular-file` error the sibling functions return.
-- **Acceptance:** A test with a FIFO below a root gets the typed error from `read_result`, `read` and `read_text` within a deadline; reads of regular files are unchanged.
-- **Fix with:** os-boundaries
 - **Effort:** S
 
 ### XSH-675 · P3 · HTTP response header values that are not ASCII are silently emptied or altered

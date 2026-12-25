@@ -520,10 +520,14 @@ pure meter_line(percent: Int, received: Int, speed: Int, elapsed_ms: Int) -> Str
 
 # Diagnostics and progress go to stderr and a failure to write them is
 # ignored; a failed stdout write is curl's write error, status 23.
+proc emit_bytes(data: Bytes) [io, error] {
+  if let Err(_) = io.write_stdout_bytes(data) { exit 23 }
+  if let Err(_) = io.flush_stdout() { exit 23 }
+}
+
 proc emit(text: Str, to_stdout: Bool) [io, error] {
   if to_stdout {
-    if let Err(_) = io.write_stdout(text) { exit 23 }
-    if let Err(_) = io.flush_stdout() { exit 23 }
+    emit_bytes(bytes.from_text(text))
   } else {
     let _ = io.write_stderr(text)
     let _ = io.flush_stderr()
@@ -1084,8 +1088,7 @@ proc attempt(settings: Settings, request: Request, dest: Path?, resume_from: Int
             return {code: 23, again: null}
           }
         } else {
-          io.write_stdout_bytes(out)
-          io.flush_stdout()
+          emit_bytes(out)
         }
       }
       if let jar_name = settings.cookie_jar {

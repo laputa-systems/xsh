@@ -1060,7 +1060,8 @@ pub enum SyncOperands {
 /// The choices that shape a local sync.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SyncOptions {
-    /// Remove destination entries that the source does not name.
+    /// Remove destination entries that the source does not name, and allow a
+    /// source file or link to replace a directory that has entries.
     pub delete: bool,
     /// Report the plan without mutating either tree.
     pub dry_run: bool,

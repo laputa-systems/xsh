@@ -582,3 +582,113 @@ test test_cpio_name_lists_ignore_blank_lines_and_report_missing_files { |ctx|
   assert null_terminated.status == 2
   assert "cpio: missing: Cannot stat" in null_terminated.stderr
 }
+
+type Member = {name: Str, mode: Int, ino: Int, nlink: Int, body: Str}
+
+pure digits(value: Int, base: Int, width: Int) -> Str {
+  var text = ""
+  var left = value
+  for _ in range(width) {
+    text = "0123456789ABCDEF".byte_slice(left % base, length: 1) + text
+    left /= base
+  }
+  text
+}
+
+# A newc archive of members GNU cpio itself would not write in this order.
+proc crafted(members: List[Member]) [error] -> Result[Bytes] {
+  var chunks: List[Bytes] = []
+  for member in [@members, {name: "TRAILER!!!", mode: 0, ino: 0, nlink: 1, body: ""}] {
+    let size = member.body.byte_len()
+    let name_size = member.name.byte_len() + 1
+    var header = "070701"
+    for value in [member.ino, member.mode, 0, 0, member.nlink, 981173106, size, 0, 0, 0, 0, name_size, 0] { header += digits(value, 16, 8) }
+    chunks += [bytes.from_text(header + member.name + "\0"), bytes.zero((4 - (110 + name_size) % 4) % 4)?]
+    chunks += [bytes.from_text(member.body), bytes.zero((4 - size % 4) % 4)?]
+  }
+  Ok(bytes.concat(chunks))
+}
+
+test test_cpio_extraction_stays_below_the_destination { |ctx|
+  let outside = test.temp_dir(ctx, name: "cpio-outside")?
+  fp"{outside}/secret".write("secret")
+  outside.chmod(0o700)
+  let link: Member = {name: "link", mode: 0o120777, ino: 1, nlink: 1, body: outside.display()}
+  let directory: Member = {name: "link", mode: 0o040777, ino: 2, nlink: 2, body: ""}
+  let attacks: List[List[Member]] = [
+    [link, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
+    [link, {name: "link/planted", mode: 0o040777, ino: 3, nlink: 2, body: ""}],
+    [link, directory],
+    [link, {...directory, name: "link/."}],
+    [link, {name: "link/secret", mode: 0o100644, ino: 3, nlink: 2, body: "taken"}, {name: "stolen", mode: 0o100644, ino: 3, nlink: 2, body: "taken"}],
+    [{name: "link/planted", mode: 0o100644, ino: 3, nlink: 2, body: ""}, link, {name: "data", mode: 0o100644, ino: 3, nlink: 2, body: "data"}],
+    [{name: "link/planted", mode: 0o100644, ino: 3, nlink: 2, body: ""}, link],
+    [{name: "link", mode: 0o100644, ino: 3, nlink: 2, body: ""}, {...link, body: f"{outside}/secret"}],
+    [{...directory, mode: 0o040577}, link],
+    [{...link, body: "missing"}, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
+    [{...link, name: "s", body: "."}, {...link, body: f"s/../{outside.name()}"}, {name: "link/planted", mode: 0o100644, ino: 3, nlink: 1, body: "planted"}],
+    [link, {...link, name: "again", body: "link"}, {...directory, name: "again/planted"}],
+  ]
+  for index in range(attacks.len()) {
+    for replace in [false, true] {
+      let extra = if replace { ["-u"] } else { [] }
+      let replaced = index == 2 and replace
+      let expected = if replaced or (index == 8 and ! replace) { 0 } else { 2 }
+      let out = test.temp_dir(ctx, name: "cpio-attack")?
+      let ran = cpio(ctx, out, ["-id", "--quiet", @extra], crafted(attacks[index])?)?
+      assert ran.status == expected, f"attack {index} {replace}: {ran.stderr}"
+      assert [entry.path.name() for entry in fs.children(outside)?] == ["secret"], f"attack {index} {replace}"
+      assert fp"{outside}/secret".read_text()? == "secret"
+      assert fs.stat(fp"{outside}/secret")?.nlink == 1
+      assert fs.stat(outside)?.mode.bit_and(0o7777) == 0o700, f"attack {index} {replace}"
+      if index < 5 { assert fp"{out}/link".is_symlink()? == ! replaced, f"attack {index} {replace}" }
+    }
+  }
+}
+
+test test_cpio_extracts_ordinary_links_modes_and_times { |ctx|
+  let packed = crafted([
+    {name: "d", mode: 0o040555, ino: 1, nlink: 2, body: ""},
+    {name: "d/file", mode: 0o100640, ino: 2, nlink: 2, body: ""},
+    {name: "d/near", mode: 0o120777, ino: 3, nlink: 1, body: "file"},
+    {name: "e/up", mode: 0o120777, ino: 4, nlink: 1, body: "../d/file"},
+    {name: "./hard", mode: 0o100640, ino: 2, nlink: 2, body: "data"},
+  ])?
+  for extra in [[], ["--no-absolute-filenames"]] {
+    let out = test.temp_dir(ctx, name: "cpio-ordinary")?
+    let ran = cpio(ctx, out, ["-idm", "--quiet", @extra], packed)?
+    assert ran.status == 0, ran.stderr
+    assert fp"{out}/d/near".read_text()? == "data"
+    assert fp"{out}/e/up".read_text()? == "data"
+    assert fs.stat(fp"{out}/hard")?.ino == fs.stat(fp"{out}/d/file")?.ino
+    assert fs.stat(fp"{out}/d")?.mode.bit_and(0o7777) == 0o555
+    assert fs.stat(fp"{out}/d")?.mtime_ns == MTIME_NS
+    fp"{out}/d".chmod(0o755)
+  }
+}
+
+test test_cpio_follows_directory_links_inside_the_destination { |ctx|
+  let members: List[Member] = [
+    {name: "lib/foo", mode: 0o100640, ino: 3, nlink: 2, body: ""},
+    {name: "lib/sub", mode: 0o040550, ino: 4, nlink: 2, body: ""},
+    {name: "lib/sub/hard", mode: 0o100640, ino: 3, nlink: 2, body: "data"},
+  ]
+  for existing in ["", "usr/lib", "s/../usr/lib", "absolute"] {
+    let out = test.temp_dir(ctx, name: "cpio-merged")?
+    var packed = members
+    if existing == "" {
+      packed = [{name: "usr/lib", mode: 0o040755, ino: 1, nlink: 2, body: ""}, {name: "lib", mode: 0o120777, ino: 2, nlink: 1, body: "usr/lib"}, @members]
+    } else {
+      fp"{out}/usr/lib".mkdir()
+      fp"{out}/s".symlink(to: p"usr")
+      fp"{out}/lib".symlink(to: if existing == "absolute" { fp"{out}/usr/lib" } else { fp"{existing}" })
+    }
+    let ran = cpio(ctx, out, ["-id", "--quiet"], crafted(packed)?)?
+    assert ran.status == 0, f"{existing}: {ran.stderr}"
+    assert fp"{out}/lib".is_symlink()?, existing
+    assert fp"{out}/usr/lib/foo".read_text()? == "data", existing
+    assert fs.stat(fp"{out}/usr/lib/sub")?.mode.bit_and(0o7777) == 0o550, existing
+    assert fs.stat(fp"{out}/usr/lib/sub/hard")?.ino == fs.stat(fp"{out}/usr/lib/foo")?.ino, existing
+    fp"{out}/usr/lib/sub".chmod(0o750)
+  }
+}

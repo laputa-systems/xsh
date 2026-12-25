@@ -7,7 +7,7 @@ use rustix::fs::{self, AtFlags, Mode, OFlags, RenameFlags};
 
 use crate::FileKind;
 use crate::transfer::{
-    Action, Ancestor, Boundary, EntryIdentity, LiveProgress, MergeRequest, MetadataTarget,
+    Action, Ancestor, Boundary, EngineOptions, EntryIdentity, LiveProgress, MergeRequest, MetadataTarget,
     Observation, Publication, PublishRequest, Removal, Retirement, Target, TreeTransfer,
     advance_live, decide,
 };
@@ -97,7 +97,10 @@ pub(crate) fn publish(
             source_name,
             destination_parent: session.directory(),
             destination_name: &stage_name,
-            engine,
+            engine: EngineOptions {
+                durable: engine.durable || action == Action::Replace,
+                ..engine
+            },
             cancellation,
             progress,
             live,
@@ -363,7 +366,7 @@ fn remove_owned_observed(
     fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(Into::into)
 }
 
-fn replace_by_exchange(
+pub(super) fn replace_by_exchange(
     from_parent: BorrowedFd<'_>,
     from_name: &OsStr,
     to_parent: BorrowedFd<'_>,
