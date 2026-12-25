@@ -18444,6 +18444,8 @@ impl<'a> FullDecoder<'a> {
             self.checked_short_circuit_path_for_child(parent, child, charge)?
         } else { None };
         if let Some((left, when_true, is_boolean, right)) = short_circuit
+            && (matches!(stability, GuardPathStability::ImmutableSnapshot)
+                || !self.checked_parent_path_crosses_overwriting_loop(field_instruction, parent, target, charge)?)
             && self.checked_condition_proves_nonnull_with_prefix(
                 left,
                 when_true,
