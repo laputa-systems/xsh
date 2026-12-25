@@ -56,6 +56,18 @@ pub fn version_line(program: &str, version: &str) -> String {
     format_version(program, version, REVISION, DIRTY)
 }
 
+/// What `PROGRAM --version` prints: its version line alone, which callers
+/// parse, or with the maintainer footer when a person reads it on a terminal.
+#[must_use]
+pub fn version_output(program: &str, version: &str, output: &impl std::io::IsTerminal) -> String {
+    let mut text = version_line(program, version);
+    text.push('\n');
+    if output.is_terminal() {
+        text.push_str(include_str!("entrypoints/owned-help.txt"));
+    }
+    text
+}
+
 #[cfg(test)]
 mod tests {
     use super::{format_version, is_revision};
