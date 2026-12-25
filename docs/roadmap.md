@@ -1847,11 +1847,14 @@ error of `lex`, spans included.
 inventories of the dashboard, the largest workload of the baseline: decoded JSON, a `require` for every
 field, `?`, records, optionals and comprehensions. It passed as well.
 
-| `parse_repository`, arm64 macOS, `verification` profile | Interpreter | Native | Share |
+| Instructions, millions, `verification` profile | Interpreter | Native | Share |
 | --- | ---: | ---: | ---: |
-| Instructions for a 5.7 MB inventory, millions | 5,138 | 385 | 7.5% |
-| Instructions for a 1.7 MB inventory, millions | 1,043 | 80 | 7.7% |
-| `lex` in the same build, millions | 3,968 | 184 | 4.6% |
+| 5.7 MB inventory, Linux x86-64 | 5,050 | 346 | 6.8% |
+| 1.7 MB inventory, Linux x86-64 | 1,030 | 72 | 7.0% |
+| `lex` in the same build, Linux x86-64 | 6,819 | 265 | 3.9% |
+| 5.7 MB inventory, arm64 macOS | 5,138 | 385 | 7.5% |
+| 1.7 MB inventory, arm64 macOS | 1,043 | 80 | 7.7% |
+| `lex` in the same build, arm64 macOS | 3,968 | 184 | 4.6% |
 
 - 44% of the native samples are inside `require`, mostly turning each decoded JSON object into a map
   before a few keys are read from it. Dropping values takes 8% and building records 8%.
@@ -1859,14 +1862,16 @@ field, `?`, records, optionals and comprehensions. It passed as well.
   code went from 11.4% to 7.5% of the interpreter.
 - Copies do not dominate. Borrowing loop items and lists, and moving a value at its last use, saves 2.5% of
   the instructions here and 3% in `lex`.
-- These figures come from a Mac because the Linux host was busy. The x86-64 figures are pending, as is a
-  Linux build of the current translator.
+- Both hosts were busy, so instructions are compared and not time. On Linux they are medians of five
+  interleaved runs that differ by less than 0.01%. The profile and the effect of copies were measured on
+  the Mac.
 
 **Correctness.** `experiments/native-lex/programs.xsh` writes random programs from the accepted
-constructs. Ten seeds gave 600 programs: 577 were translated and agreed with the interpreter on 16,156
-inputs, half of which end in an error, and 23 were refused by name. One seed caught seven of nine errors
-planted in the generated code; it missed a swapped operand order, which `cases.xsh` checks, and
-`ends_with` in place of `starts_with`. A `UInt` parameter, result or field, a module-level `var` and
+constructs. Two sets of ten seeds gave 1,200 programs on Linux: 1,150 were translated and agreed with the
+interpreter on 32,200 inputs, half of which end in an error, and 50 were refused by name. The second set
+adds `ends_with` and a `match` on null. One seed of the first set caught seven of nine errors planted in
+the generated code. It missed a swapped operand order and `ends_with` in place of `starts_with`;
+`cases.xsh` now checks both. A `UInt` parameter, result or field, a module-level `var` and
 recursion are refused.
 
 **Build cost of a runnable program.** The runtime is built once, without LTO, which takes about 11 minutes
