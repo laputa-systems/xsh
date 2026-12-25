@@ -842,7 +842,7 @@ fn rem_pow2_zero_compare(nodes: &[ImmediateNode], left: u32, right: u32) -> Opti
         let &ImmediateNode::Int(divisor) = &nodes[div as usize] else {
             return None;
         };
-        Some((inner, crate::arith::pow2_rem_zero_mask(divisor)?))
+        Some((inner, crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(divisor)?))
     };
     if matches!(nodes[right as usize], ImmediateNode::Int(0))
         && let Some(matched) = rem_pow2(left)
@@ -867,11 +867,11 @@ fn eval_immediate_bool(execution: &FullExecution<'_>, nodes: &[ImmediateNode], n
         },
         &ImmediateNode::BoolNot(value) => Ok(!eval_immediate_bool(execution, nodes, value, slots, call_span)?),
         &ImmediateNode::IntCompare { op, left, right } => {
-            if let Some(negate) = crate::arith::rem_pow2_zero_negate(op)
+            if let Some(negate) = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op)
                 && let Some((expr, mask)) = rem_pow2_zero_compare(nodes, left, right)
             {
                 let value = eval_immediate_int(execution, nodes, expr, slots, call_span)?;
-                return Ok(crate::arith::eval_rem_pow2_zero(value, mask, negate));
+                return Ok(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(value, mask, negate));
             }
             let left = eval_immediate_int(execution, nodes, left, slots, call_span)?;
             let right = eval_immediate_int(execution, nodes, right, slots, call_span)?;

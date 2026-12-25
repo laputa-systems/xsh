@@ -399,12 +399,12 @@ fn int_rem_pow2_operand(execution: &FullExecution<'_>, id: u32) -> Option<(u32, 
         },
         _ => return None,
     };
-    let mask = crate::arith::pow2_rem_zero_mask(int_const_value(execution, rhs)?)?;
+    let mask = crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(int_const_value(execution, rhs)?)?;
     Some((lhs, mask))
 }
 
 fn try_rem_pow2_zero(execution: &FullExecution<'_>, op: BinaryOp, left: u32, right: u32) -> Option<(u32, i64, bool)> {
-    let negate = crate::arith::rem_pow2_zero_negate(op)?;
+    let negate = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op)?;
     if int_const_value(execution, right) == Some(0)
         && let Some((inner, mask)) = int_rem_pow2_operand(execution, left)
     {
@@ -991,7 +991,7 @@ fn eval_observed_ops<O: ScalarCallObserver>(
                 stack[sp - 1] = op.apply(left, right, span)?;
             }
             IntBoolOp::RemPow2IsZero { mask, negate } => {
-                stack[sp - 1] = i64::from(crate::arith::eval_rem_pow2_zero(stack[sp - 1], mask, negate));
+                stack[sp - 1] = i64::from(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(stack[sp - 1], mask, negate));
             }
             IntBoolOp::BoolNot => {
                 stack[sp - 1] = i64::from(stack[sp - 1] == 0);

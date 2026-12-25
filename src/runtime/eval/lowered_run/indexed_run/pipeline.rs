@@ -197,7 +197,7 @@ impl IndexedScalarExpr {
             Self::Int(expr) => expr.eval(bindings, coverage).map(IndexedScalarResult::Int),
             Self::RemPow2IsZero { expr, mask, negate } => {
                 let value = expr.eval(bindings, coverage)?;
-                Ok(IndexedScalarResult::Bool(crate::arith::eval_rem_pow2_zero(value, *mask, *negate)))
+                Ok(IndexedScalarResult::Bool(crate::runtime::eval::lowered_ops::eval_rem_pow2_zero(value, *mask, *negate)))
             }
             Self::Compare { op, left, right } => {
                 let left = left.eval(bindings, coverage)?;
@@ -354,13 +354,13 @@ impl Evaluator {
         };
         Ok(Some(match op {
             BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => {
-                if let Some(negate) = crate::arith::rem_pow2_zero_negate(op) {
+                if let Some(negate) = crate::runtime::eval::lowered_ops::rem_pow2_zero_negate(op) {
                     match (left, right) {
                         (
                             IndexedIntExpr::Binary { op: BinaryOp::Rem, left: inner, right: div, .. },
                             IndexedIntExpr::Const(0),
                         ) if let IndexedIntExpr::Const(divisor) = *div
-                            && let Some(mask) = crate::arith::pow2_rem_zero_mask(divisor) =>
+                            && let Some(mask) = crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(divisor) =>
                         {
                             return Ok(Some(IndexedScalarExpr::RemPow2IsZero { expr: *inner, mask, negate }));
                         }
@@ -368,7 +368,7 @@ impl Evaluator {
                             IndexedIntExpr::Const(0),
                             IndexedIntExpr::Binary { op: BinaryOp::Rem, left: inner, right: div, .. },
                         ) if let IndexedIntExpr::Const(divisor) = *div
-                            && let Some(mask) = crate::arith::pow2_rem_zero_mask(divisor) =>
+                            && let Some(mask) = crate::runtime::eval::lowered_ops::pow2_rem_zero_mask(divisor) =>
                         {
                             return Ok(Some(IndexedScalarExpr::RemPow2IsZero { expr: *inner, mask, negate }));
                         }
