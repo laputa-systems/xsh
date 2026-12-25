@@ -66,6 +66,26 @@ test test_generalized_export_satisfies_concrete_contracts { |ctx|
   assert output.stdout == "3 s 2 10\nproc 42\n", output.stdout
 }
 
+const PROPAGATED = """type Ints = module { export pure wrap(f: Int) -> Int }
+proc loaded(file: Path) -> Result[Ints] { module.load(file)?.require(Ints) }
+proc in_proc(file: Path) -> Int { loaded(file)?.wrap(4) }
+print f"{loaded(Path(args[0]))?.wrap(3)} {in_proc(Path(args[0]))}"
+let captured = try { loaded(Path(args[0]))?.wrap(5) }
+let missing = try { loaded(p"missing.xsh")?.wrap(5) }
+print f"{captured?} {missing is Err(_)}"
+"""
+
+test test_generalized_export_is_called_on_a_propagated_module { |ctx|
+  let root = test.temp_dir(ctx, name: "module-generalized-propagated")?
+  let wrapper = fp"{root}/wrapper.xsh"
+  wrapper.write(WRAPPER)
+  let output = test.expect(ctx, PROPAGATED, status: 0, args: [f"{wrapper}"], env: {XSH_MODULE_PATH: root})?
+  assert output.stdout == "3 4\n5 true\n", output.stdout
+  let script = test.temp_file(ctx, name: "propagated.xsh", contents: bytes.from_text(PROPAGATED))?
+  let frames = run.capture --text XSH_MODULE_PATH=$root XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 ${ctx.xsh_bin} $script $wrapper
+  assert frames.stdout == output.stdout, frames.stderr
+}
+
 test test_generalized_export_rejects_a_contract_it_cannot_instantiate { |ctx|
   let root = test.temp_dir(ctx, name: "module-generalized-mismatch")?
   let wrapper = fp"{root}/wrapper.xsh"
