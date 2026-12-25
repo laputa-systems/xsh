@@ -1147,6 +1147,71 @@ test test_fs_lock_nonblocking_distinguishes_contention_from_path_errors { |ctx|
   fs.unlock(again)
 }
 
+test test_fs_lock_wait_stops_at_a_within_deadline { |ctx|
+  let path = fp"{test.temp_dir(ctx, name: "lock-deadline")?}/held"
+  for case in [{held: false, wanted: false}, {held: false, wanted: true}, {held: true, wanted: false}] {
+    let held = fs.lock(path, shared: case.held)?
+    let started = time.now()
+    var entered = false
+    let result = within 50ms {
+      with waited = fs.lock(path, shared: case.wanted)? { entered = true }
+    }
+    assert result is Err(is Timeout)
+    assert ! entered
+    assert time.now() - started < 10000
+    fs.unlock(held)
+    fs.unlock(fs.lock(path, nonblocking: true)?)
+  }
+}
+
+test test_fs_lock_wait_is_granted_when_the_holder_lets_go { |ctx|
+  let root = test.temp_dir(ctx, name: "lock-handover")?
+  let path = fp"{root}/lock"
+  let count = fp"{root}/count"
+  count.write("0")
+  let result = within 30s {
+    [0, 1, 2, 3] |> par-map(jobs: 4) { |_|
+      with held = fs.lock(path)? {
+        let seen = count.read_text()?.parse_int()?
+        time.sleep(20ms)
+        count.write(f"{seen + 1}")
+      }?
+    }
+  }
+  assert result is Ok(_)
+  assert count.read_text()? == "4"
+}
+
+test test_fs_lock_wait_leaves_no_descriptor_open { |ctx|
+  let output = test.expect(
+    ctx,
+    """let held = fs.lock(p"lock")?
+let before = fs.children(p"/dev/fd")? |> count()
+for _ in range(5) {
+  assert within 1ms { fs.lock(p"lock")?.shared } is Err(is Timeout)
+}
+let after = fs.children(p"/dev/fd")? |> count()
+print f"{after - before}"
+fs.unlock(held)
+""",
+    status: 0,
+  )?
+  assert output.stdout == "0\n"
+}
+
+test test_fs_lock_wait_stops_for_a_signal { |ctx|
+  let script = """let held = fs.lock(p"lock")?
+defer { print "cleanup" }
+run sh -c "(sleep 0.1; kill -TERM $1) > /dev/null 2>&1 &" sh (process.current_pid()?)
+let second = fs.lock(p"lock")?
+print "taken"
+"""
+  let unhooked = test.expect(ctx, script, status: 3)?
+  assert unhooked.stdout == "cleanup\n"
+  let hooked = test.expect(ctx, "on TERM [] { print \"hook\" }\n" + script, status: 3)?
+  assert hooked.stdout == "hook\ncleanup\n"
+}
+
 test test_fs_lock_directory_contends_on_the_directory { |ctx|
   let dir = test.temp_dir(ctx, name: "lock-directory")?
   let exclusive = fs.lock(dir)?

@@ -6686,7 +6686,11 @@ impl Evaluator {
                     lowered_bool_arg_or(values.get(2).cloned(), false, "fs.lock", span)?;
                 let shared = lowered_bool_arg_or(values.get(1).cloned(), false, "fs.lock", span)?;
                 let path = lowered_path_arg(values.remove(0), "fs.lock", span)?;
-                match fs_module::lock_path(self.host_path(&path), shared, nonblocking, mode, span) {
+                let locked = match fs_module::open_lock_file(self.host_path(&path), mode, span) {
+                    Ok(file) => self.lock_file(file, shared, nonblocking, span)?,
+                    Err(error) => Err(error),
+                };
+                match locked {
                     Ok(file) => {
                         let id = self.push_host_capability(super::HostCapability::Lock(file));
                         lowered_result_ok(LoweredValue::FsLock(Box::new(super::FsLockValue {
