@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 696
+Next: 698
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -38,6 +38,26 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Start with a body that only calls leaves, the `ident_part` shape. Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
+
+- **Area:** Lowering, IR verifier
+- **Where:** "implicit discard has no executable value contract" in `full_ir_verification`
+- **Problem:** `proc may(x: Int) -> Result[Unit, E] { fail .Bad("no") when x < 0 }` and then, in a function that returns `Result[Unit, E]`, the statement `may(x) ?? { |lost| return Err(lost) }` passes `xsht check` and is refused at load. It runs as `let _ = may(x) ?? { … }`. Seen on `93f6b993` and `5ea434df` (big-pile-of-xsh FB-64).
+- **Recommendation:** Give the dropped value the contract the `let _` form has.
+- **Acceptance:** The program runs, with a regression test.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-697 · P2 · Compressed bytes cannot be decompressed in memory with a limit
+
+- **Area:** Standard library · compression
+- **Where:** `archive.decompress_bytes`, `compression.transform`
+- **Problem:** `decompress_bytes` reads only a file and has no zlib or raw DEFLATE. `compression.transform` goes from file to file without an output limit: 291,170 bytes of gzip became 300,000,000. gRPC messages and Automerge documents with compression stay out of big-pile-of-xsh for this reason (FB-63; reproducer in `projects/xgrpc/FEEDBACK.md` F-19).
+- **Recommendation:** Compress and decompress from `Bytes` to `Bytes` for gzip, zlib and raw DEFLATE, with a required `max_bytes` when decompressing.
+- **Acceptance:** Round trips match zlib, and output over the limit is a typed error that allocates no more than the limit.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-692 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
 
