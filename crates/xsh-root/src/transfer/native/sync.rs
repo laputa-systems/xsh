@@ -8,6 +8,8 @@ use std::sync::Mutex;
 
 use rustix::fs::{self, AtFlags, FileType, Mode, OFlags};
 
+use super::journal::read_names;
+use super::stage::replace_by_exchange;
 use super::{
     DIRECTORY_FLAGS, READ_FILE_FLAGS, capture, fill_file, host, observe, observe_fd,
     require_unchanged, sync_fd,
@@ -28,6 +30,7 @@ static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
 struct FileWork {
     name: OsString,
     observed: Observation,
+    replaced_directory: Option<Observation>,
 }
 
 struct Mapping {
@@ -262,16 +265,8 @@ impl SyncSession<'_> {
                     self.progress.skipped_files += 1;
                     return Ok(());
                 }
-                if let Some(replaced) = destination
-                    && replaced.identity.kind != FileKind::File
-                {
-                    if self.options.dry_run {
-                        self.progress.transferred_files += 1;
-                        self.progress.logical_bytes += source.size;
-                        return Ok(());
-                    }
-                    remove_destination_entry(destination_parent, destination_name, replaced)?;
-                }
+                let replaced_directory =
+                    self.replaced_directory(destination_parent, destination_name, destination)?;
                 self.progress.transferred_files += 1;
                 self.progress.logical_bytes += source.size;
                 if self.options.dry_run {
@@ -280,6 +275,7 @@ impl SyncSession<'_> {
                 pending.push(FileWork {
                     name: destination_name.to_os_string(),
                     observed: source,
+                    replaced_directory,
                 });
                 Ok(())
             }
@@ -292,21 +288,44 @@ impl SyncSession<'_> {
                     self.progress.skipped_files += 1;
                     return Ok(());
                 }
+                let replaced_directory =
+                    self.replaced_directory(destination_parent, destination_name, destination)?;
                 self.progress.transferred_files += 1;
                 if self.options.dry_run {
                     return Ok(());
                 }
-                if destination.is_some() {
-                    fs::unlinkat(destination_parent, destination_name, AtFlags::empty())?;
-                }
-                fs::symlinkat(target.as_c_str(), destination_parent, destination_name)?;
-                Ok(())
+                let temp = temporary_name();
+                fs::symlinkat(target.as_c_str(), destination_parent, &temp)?;
+                publish_staged(destination_parent, &temp, destination_name, replaced_directory)
+                    .map_err(|error| discard_staged(destination_parent, &temp, error))?;
+                retire_directory(destination_parent, &temp, replaced_directory)
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "unsupported special file type",
             )),
         }
+    }
+
+    fn replaced_directory(
+        &self,
+        parent: BorrowedFd<'_>,
+        name: &OsStr,
+        destination: Option<Observation>,
+    ) -> io::Result<Option<Observation>> {
+        let Some(directory) = destination.filter(|entry| entry.identity.kind == FileKind::Directory)
+        else {
+            return Ok(None);
+        };
+        if self.options.delete
+            || read_names(open_directory_at(parent, name, directory)?.as_fd())?.is_empty()
+        {
+            return Ok(Some(directory));
+        }
+        Err(io::Error::new(
+            io::ErrorKind::DirectoryNotEmpty,
+            format!("{name:?}: a directory with entries is in the way; --delete allows replacing it"),
+        ))
     }
 
     fn sync_contents_at(
@@ -402,6 +421,7 @@ impl SyncSession<'_> {
                             destination,
                             &work.name,
                             work.observed,
+                            work.replaced_directory,
                             &mut buffer,
                             durable,
                             cancellation,
@@ -511,6 +531,7 @@ fn copy_staged(
     destination_parent: BorrowedFd<'_>,
     destination_name: &OsStr,
     observed: Observation,
+    replaced_directory: Option<Observation>,
     buffer: &mut [u8],
     durable: bool,
     cancellation: &Cancellation,
@@ -521,13 +542,7 @@ fn copy_staged(
         return Err(io::Error::other("source changed while opening"));
     }
     let metadata = capture(MetadataTarget::Fd(source.as_fd()))?;
-    let temp = OsString::from_vec(format!(
-        "{}{}-{}",
-        String::from_utf8_lossy(SYNC_TEMP_PREFIX),
-        std::process::id(),
-        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
-    )
-    .into_bytes());
+    let temp = temporary_name();
     let (destination, cloned) =
         host::create_file(source.as_fd(), destination_parent, &temp, &metadata)?;
     let mut published = false;
@@ -550,8 +565,9 @@ fn copy_staged(
             sync_fd(destination.as_fd())?;
         }
         require_unchanged(source_parent, source_name, observed)?;
-        fs::renameat(destination_parent, &temp, destination_parent, destination_name)?;
+        publish_staged(destination_parent, &temp, destination_name, replaced_directory)?;
         published = true;
+        retire_directory(destination_parent, &temp, replaced_directory)?;
         if durable {
             sync_fd(destination_parent)?;
         }
@@ -560,17 +576,55 @@ fn copy_staged(
     match result {
         Ok(stats) => Ok(stats),
         Err(error) if published => Err(report_after_publication_error(error)),
-        Err(error) => {
-            let cleanup = fs::unlinkat(destination_parent, &temp, AtFlags::empty());
-            Err(match cleanup {
-                Ok(()) => error,
-                Err(cleanup) if cleanup == rustix::io::Errno::NOENT => error,
-                Err(cleanup) => io::Error::new(
-                    error.kind(),
-                    format!("{error}; cleaning the sync temporary also failed: {cleanup}"),
-                ),
-            })
-        }
+        Err(error) => Err(discard_staged(destination_parent, &temp, error)),
+    }
+}
+
+fn temporary_name() -> OsString {
+    OsString::from_vec(format!(
+        "{}{}-{}",
+        String::from_utf8_lossy(SYNC_TEMP_PREFIX),
+        std::process::id(),
+        NEXT_TEMP.fetch_add(1, Ordering::Relaxed)
+    )
+    .into_bytes())
+}
+
+fn publish_staged(
+    parent: BorrowedFd<'_>,
+    temp: &OsStr,
+    name: &OsStr,
+    replaced_directory: Option<Observation>,
+) -> io::Result<()> {
+    match replaced_directory {
+        Some(directory) => replace_by_exchange(parent, temp, parent, name, directory).map(drop),
+        None => fs::renameat(parent, temp, parent, name).map_err(Into::into),
+    }
+}
+
+fn retire_directory(
+    parent: BorrowedFd<'_>,
+    temp: &OsStr,
+    replaced_directory: Option<Observation>,
+) -> io::Result<()> {
+    let Some(directory) = replaced_directory else {
+        return Ok(());
+    };
+    remove_directory_entry(parent, temp, directory).map_err(|error| {
+        io::Error::new(
+            error.kind(),
+            format!("the replaced directory remains at {temp:?}: {error}"),
+        )
+    })
+}
+
+fn discard_staged(parent: BorrowedFd<'_>, temp: &OsStr, error: io::Error) -> io::Error {
+    match fs::unlinkat(parent, temp, AtFlags::empty()) {
+        Ok(()) | Err(rustix::io::Errno::NOENT) => error,
+        Err(cleanup) => io::Error::new(
+            error.kind(),
+            format!("{error}; cleaning the sync temporary also failed: {cleanup}"),
+        ),
     }
 }
 
@@ -792,18 +846,8 @@ fn remove_directory_entry(
     observed: Observation,
 ) -> io::Result<()> {
     let directory = open_directory_at(parent, name, observed)?;
-    let mut children = Vec::new();
-    for entry in fs::Dir::read_from(directory.as_fd())? {
-        let entry = entry?;
-        let bytes = entry.file_name().to_bytes();
-        if bytes == b"." || bytes == b".." {
-            continue;
-        }
-        children.push(OsString::from_vec(bytes.to_vec()));
-    }
-    children.sort();
-    for child in children {
-        let child_name = OsStr::from_bytes(child.as_bytes());
+    for child in read_names(directory.as_fd())? {
+        let child_name = child.as_os_str();
         let child_observed = observe(directory.as_fd(), child_name)?;
         remove_destination_entry(directory.as_fd(), child_name, child_observed)?;
     }

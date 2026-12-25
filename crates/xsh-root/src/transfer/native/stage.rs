@@ -363,7 +363,7 @@ fn remove_owned_observed(
     fs::unlinkat(parent, name, AtFlags::REMOVEDIR).map_err(Into::into)
 }
 
-fn replace_by_exchange(
+pub(super) fn replace_by_exchange(
     from_parent: BorrowedFd<'_>,
     from_name: &OsStr,
     to_parent: BorrowedFd<'_>,

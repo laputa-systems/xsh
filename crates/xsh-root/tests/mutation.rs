@@ -5,6 +5,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
+use std::os::fd::AsFd;
+use xsh_root::transfer::{
+    Cancellation, SyncOperands, SyncOptions, SyncProgress, SyncRequest, sync_tree,
+};
 use xsh_root::{FileKind, OpenOptions, RenameMode, Root};
 
 struct Fixture {
@@ -229,5 +233,121 @@ fn concurrent_directory_swaps_never_create_outside_the_root() -> io::Result<()> 
     stop.store(true, Ordering::Relaxed);
     swapper.join().unwrap();
     fixture.outside_untouched();
+    Ok(())
+}
+
+struct SyncFixture {
+    base: tempfile::TempDir,
+}
+
+impl SyncFixture {
+    fn with_populated_directory() -> io::Result<Self> {
+        let base = tempfile::tempdir()?;
+        fs::create_dir(base.path().join("source"))?;
+        fs::create_dir_all(base.path().join("destination/entry/nested"))?;
+        fs::write(base.path().join("destination/entry/nested/keep"), "kept")?;
+        Ok(Self { base })
+    }
+
+    fn sync(&self, options: SyncOptions) -> io::Result<SyncProgress> {
+        let cwd = fs::File::open(self.base.path())?;
+        sync_tree(SyncRequest {
+            cwd: cwd.as_fd(),
+            operands: SyncOperands::Contents {
+                source: "source".into(),
+                directory: "destination".into(),
+            },
+            options,
+            cancellation: &Cancellation::default(),
+        })
+    }
+
+    fn assert_directory_kept(&self) {
+        let kept = self.base.path().join("destination/entry/nested/keep");
+        assert_eq!(fs::read_to_string(kept).unwrap(), "kept");
+        self.assert_only_entry();
+    }
+
+    fn assert_only_entry(&self) {
+        let names: Vec<_> = fs::read_dir(self.base.path().join("destination"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        assert_eq!(names, vec![std::ffi::OsString::from("entry")]);
+    }
+}
+
+#[test]
+fn sync_keeps_a_populated_directory_in_the_way_without_delete() -> io::Result<()> {
+    for link in [false, true] {
+        let fixture = SyncFixture::with_populated_directory()?;
+        let source = fixture.base.path().join("source/entry");
+        if link {
+            symlink("target", &source)?;
+        } else {
+            fs::write(&source, "new")?;
+        }
+        for dry_run in [true, false] {
+            let error = fixture
+                .sync(SyncOptions { dry_run, ..SyncOptions::default() })
+                .expect_err("a populated directory is in the way");
+            assert!(error.to_string().contains("entry"), "{error}");
+            assert!(error.to_string().contains("--delete"), "{error}");
+            fixture.assert_directory_kept();
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn sync_replaces_a_populated_directory_with_delete() -> io::Result<()> {
+    for link in [false, true] {
+        let fixture = SyncFixture::with_populated_directory()?;
+        let source = fixture.base.path().join("source/entry");
+        let destination = fixture.base.path().join("destination/entry");
+        if link {
+            symlink("target", &source)?;
+        } else {
+            fs::write(&source, "new")?;
+        }
+        fixture.sync(SyncOptions { delete: true, dry_run: true, ..SyncOptions::default() })?;
+        fixture.assert_directory_kept();
+        fixture.sync(SyncOptions { delete: true, ..SyncOptions::default() })?;
+        if link {
+            assert_eq!(fs::read_link(&destination)?, Path::new("target"));
+        } else {
+            assert_eq!(fs::read_to_string(&destination)?, "new");
+        }
+        fixture.assert_only_entry();
+    }
+    Ok(())
+}
+
+#[test]
+fn sync_keeps_a_directory_when_its_replacement_cannot_be_read() -> io::Result<()> {
+    let fixture = SyncFixture::with_populated_directory()?;
+    let source = fixture.base.path().join("source/entry");
+    fs::write(&source, "new")?;
+    fs::set_permissions(&source, fs::Permissions::from_mode(0o000))?;
+    if fs::File::open(&source).is_ok() {
+        return Ok(());
+    }
+    fixture
+        .sync(SyncOptions { delete: true, ..SyncOptions::default() })
+        .expect_err("the source cannot be read");
+    fixture.assert_directory_kept();
+    Ok(())
+}
+
+#[test]
+fn sync_replaces_an_empty_directory_without_delete() -> io::Result<()> {
+    let fixture = SyncFixture::with_populated_directory()?;
+    let destination = fixture.base.path().join("destination/entry");
+    fs::remove_dir_all(&destination)?;
+    fs::create_dir(&destination)?;
+    fs::write(fixture.base.path().join("source/entry"), "new")?;
+    fixture.sync(SyncOptions::default())?;
+    assert_eq!(fs::read_to_string(&destination)?, "new");
+    fixture.assert_only_entry();
     Ok(())
 }
