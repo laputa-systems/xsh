@@ -597,6 +597,7 @@ pure cargo_caller_tests(changed_path: Str) -> List[Str] {
       "dev/tests/test-lifecycle.xsh",
     ]
     "dev/cargo_test_runner.sh" => ["dev/tests/test-cargo-steps.xsh"]
+    "dev/macos_linker.xsh" | "dev/tools.lock.json" => ["dev/tests/test-macos-linker.xsh"]
     "dev/test_workflows.xsh" => cargo_caller_native_files
     "dev/route_differential.xsh" => ["dev/tests/test-route-differential.xsh"]
     "dev/gate_source.xsh" => ["dev/tests/test-gate-source.xsh"]

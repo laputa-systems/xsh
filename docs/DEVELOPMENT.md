@@ -176,6 +176,48 @@ Forge on macOS arm64, and check that a Forge release build is reproducible
 across hosts. Each toolchain move needs a fork release built for the new
 nightly.
 
+## macOS linker
+
+On an Apple silicon Mac, `cargo dev build` and the test commands link debug and
+verification builds with the mold release that `dev/tools.lock.json` pins.
+`dist`, release, install and coverage steps and the release test runner link with
+Apple's `ld`, and so does a plain `cargo build`. The debug `xsh` keeps that link too,
+because Cargo builds it to start `cargo dev`. `dev/macos_linker.xsh` makes the choice
+for each step. To link with Apple's `ld` everywhere:
+
+```sh
+XSH_DEV_LINKER=system cargo dev build
+```
+
+The dev tool uses mold from buildlib's cache, or the `ld64.mold` on `PATH` when it
+comes from the same archive, as the one `usr` installs does. To install it without
+`usr`, run this in a checkout of buildlib 0.17.0 or newer:
+
+```sh
+sh setup/run tools install mold --lock "$XSH_CHECKOUT/dev/tools.lock.json"
+```
+
+The pin has its own lock because buildlib 0.16.1, which CI uses, rejects a lock that
+lists mold for macOS.
+
+When the pinned mold is missing, or its executable does not match the digest
+recorded at installation, each step says so and links with Apple's `ld`.
+Changing the linker does not relink a program that is already up to date. Mold's
+warnings are off, because rustc hides the common ones only when Apple's `ld` gives
+them; its errors still stop the build.
+
+Mold runs with four threads, the fastest choice on a moderately busy host and on an
+overloaded one. These are wall times for linking the 208 MB debug `xsht` in rotation
+at nice 19 on an M5 Max with 18 processors (2026-12-25, mold 3.1.0, Apple ld-27106.1):
+
+| Linker | Median, slowest of 11 at load 10 to 17 | Median, slowest of 9 at load 44 to 48 |
+| --- | --- | --- |
+| Apple's `ld` | 0.68 s, 1.91 s | 8.3 s, 18.0 s |
+| mold, 1 thread | 0.97 s, 2.25 s | 19.0 s, 25.3 s |
+| mold, 2 threads | 0.54 s, 0.81 s | 6.5 s, 19.6 s |
+| mold, 4 threads | 0.35 s, 0.67 s | 4.0 s, 14.2 s |
+| mold, its default of one per processor | 0.37 s, 6.26 s | 8.2 s, 18.7 s |
+
 ## Cold capsule costs
 
 A cold `ubuntu:24.04` x86-64 container with eight CPUs, an inner Docker daemon
@@ -245,7 +287,7 @@ Lean 4.35.0 is required for `formal/` only. Install Lean using the
 version in `formal/lean-toolchain`. See [formal/README.md](../formal/README.md)
 for the project commands. The pinned test image provides
 rust-lld. For optional x86-64 container acceleration, install a musl-compatible
-[mold release](https://github.com/rui314/mold/releases) at `/usr/local/bin/mold`
+[mold release](https://github.com/joshuarli/mold/releases) at `/usr/local/bin/mold`
 and follow the [kache installation instructions](https://github.com/joshuarli/kache#install)
 to install its binaries in `~/.cargo/bin`. Both must be present for the
 container adapter to use them. When the container has Forge, it links with

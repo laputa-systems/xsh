@@ -34,17 +34,17 @@ export const dist_targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux
 # The backend libraries `forge` looks for beside itself, in `../lib`.
 const backend_names = ["librustc_codegen_forge.so", "librustc_codegen_forge.dylib"]
 
-## The environment that keeps a step on LLVM.
-export type TestEnvironment = {XSH_CODEGEN: Str}
+## The environment that keeps a step on LLVM and the system's linker.
+export type TestEnvironment = {XSH_CODEGEN: Str, XSH_DEV_LINKER: Str}
 
 ## A step as it runs: the command, and the backend Forge loads, if any.
 export type Selection = {spec: contract.CommandSpec, backend: Str?}
 
 ## The environment of native test runs. Tests drive these dev modules with
 ## stand-in `cargo` tools, so their Cargo steps must stay as written whatever
-## backend the run around them selected.
+## backend and linker the run around them selected.
 export pure test_environment() -> TestEnvironment {
-  {XSH_CODEGEN: "llvm"}
+  {XSH_CODEGEN: "llvm", XSH_DEV_LINKER: "system"}
 }
 
 pure is_dist(spec: contract.CommandSpec) -> Bool {
