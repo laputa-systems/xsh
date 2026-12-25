@@ -700,7 +700,6 @@ pub(crate) fn rooted_write(
     data: &[u8],
     span: Span,
 ) -> Result<(), RuntimeError> {
-    use std::os::unix::fs::FileExt;
     let file = rooted_open_file(
         root,
         path,
@@ -708,10 +707,7 @@ pub(crate) fn rooted_write(
         "fs-root-write",
         span,
     )?;
-    refuse_truncation_below_map(&file, data.len() as u64, "fs-root-write", span)?;
-    file.write_all_at(data, 0)
-        .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))?;
-    truncate_checked(&file, data.len() as u64, "fs-root-write", span)
+    write_whole_file(&file, data, "fs-root-write", span)
 }
 
 /// Names the path an I/O failure happened at; `std::io::Error` messages do not.
@@ -738,17 +734,45 @@ pub(crate) fn create_path(path: PathBuf, data: &[u8], span: Span) -> Result<(), 
     })())
 }
 
+fn write_whole_file(
+    file: &std::fs::File,
+    data: &[u8],
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        refuse_truncation_below_map(file, data.len() as u64, kind, span)?;
+    }
+    let mut handle = file;
+    handle.write_all(data).map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, data.len() as u64, kind, span)?;
+    }
+    Ok(())
+}
+
+fn truncate_regular_to(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, size, kind, span)
+    } else {
+        Ok(())
+    }
+}
+
 fn write_path_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
-    use std::os::unix::fs::FileExt;
     let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    refuse_truncation_below_map(&file, data.len() as u64, "fs-write", span)?;
-    file.write_all_at(data, 0)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    truncate_checked(&file, data.len() as u64, "fs-write", span)
+    write_whole_file(&file, data, "fs-write", span)
 }
 
 /// Writes `data` to a file whose permission bits are exactly `mode` before
@@ -787,13 +811,7 @@ fn write_path_with_mode_unnamed(
     // replaces an existing file's bits.
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|error| RuntimeError::host("fs-chmod", &error).with_span(span))?;
-    refuse_truncation_below_map(&file, data.len() as u64, "fs-write", span)?;
-    {
-        use std::os::unix::fs::FileExt;
-        file.write_all_at(data, 0)
-            .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    }
-    truncate_checked(&file, data.len() as u64, "fs-write", span)?;
+    write_whole_file(&file, data, "fs-write", span)?;
     // Truncating or writing a file as an unprivileged process clears its
     // set-user-ID and set-group-ID bits, so a mode that has either is set a
     // second time once the data is in. The first set stays: it is what keeps
@@ -2263,7 +2281,7 @@ fn copy_file_unnamed(
         .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
-    truncate_checked(&output, 0, "fs-copy", span)?;
+    truncate_regular_to(&output, 0, "fs-copy", span)?;
     std::io::copy(&mut input, &mut output)
         .map(|_| ())
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))
@@ -3816,7 +3834,7 @@ fn copy_regular_file(
         .create_new(!overwrite)
         .open(dest)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
-    truncate_checked(&output, 0, "fs-copy-tree", span)?;
+    truncate_regular_to(&output, 0, "fs-copy-tree", span)?;
     std::io::copy(&mut input, &mut output)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     output
