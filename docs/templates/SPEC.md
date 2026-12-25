@@ -543,7 +543,9 @@ the platform's path-list separator), then through each project module root.
 Dotted paths name subdirectories.
 
 `use stdlib.git` is an ordinary dotted import of a library whose source every
-XSH executable carries; `git` is the only one. The search above still runs: a
+XSH executable carries. There are two: `git`, and `redact`, which hides secrets in
+text for display. `redact` reduces accidental exposure and is not a security
+boundary. The search above still runs: a
 file it finds at `stdlib/git.xsh` with other contents is an error that names
 both, so neither replaces the other unnoticed. A byte-identical file passes,
 because XSH's own source tree holds the library there. Every other `stdlib.`
