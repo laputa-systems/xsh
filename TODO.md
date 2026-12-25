@@ -106,15 +106,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-640 · P3 · An atomic write to a long name can fail on macOS because the staged name ends inside a character
-
-- **Area:** Filesystem, macOS
-- **Where:** `atomic_temp_prefix` in `crates/xsh-root/src/staging.rs` and its copy in `src/modules/fs.rs`; `docs/templates/SPEC.md` ("cut from its end, by bytes")
-- **Problem:** The staged name `.NAME.RANDOM.tmp` keeps the first 243 bytes of `NAME`. APFS refuses a name that is not UTF-8 with EILSEQ (errno 92), so a cut inside a character makes the staged file impossible to create. APFS allows 255 characters rather than 255 bytes: a file named with 200 `é` (400 bytes) can be created there (measured on macOS arm64, 2026-12-24), but its staged name would end in half an `é`, so an atomic write or a download to that name fails. Linux filesystems take any bytes.
-- **Recommendation:** When the cut falls inside a valid UTF-8 character, drop the whole character, on every host, and keep cutting other bytes as now. The SPEC states the cut by bytes, so change its sentence too. Keep one builder: `src/modules/fs.rs` can use the one in `xsh-root`.
-- **Fix with:** single-source-of-truth
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
