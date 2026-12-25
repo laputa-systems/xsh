@@ -13,8 +13,10 @@ pub(crate) fn precision() -> i64 {
     i64::from(unsafe { xsh_long_double_precision() })
 }
 
+const KIND: &str = "numeric-long-double";
+
 fn failure(message: impl Into<String>, span: Span) -> RuntimeError {
-    RuntimeError::new("numeric-long-double", message).with_span(span)
+    RuntimeError::new(KIND, message).with_span(span)
 }
 
 fn input_bytes(text: &str, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -41,7 +43,7 @@ pub(crate) fn parse(text: &str, span: Span) -> Result<Value, RuntimeError> {
     let mut range_error = 0;
     let status = unsafe { xsh_long_double(input.as_ptr().cast(), 0, -1, 0,
         std::ptr::null_mut(), 0, &mut consumed, &mut range_error, key.as_mut_ptr().cast()) };
-    if status < 0 { return Err(failure(std::io::Error::last_os_error().to_string(), span)); }
+    if status < 0 { return Err(RuntimeError::host(KIND, &std::io::Error::last_os_error()).with_span(span)); }
     let length = key.iter().position(|byte| *byte == 0).ok_or_else(|| failure("numeric order key exceeds capacity", span))?;
     let key = std::str::from_utf8(&key[..length]).map_err(|error| failure(error.to_string(), span))?;
     let mut record = fields(consumed, range_error, span)?;
@@ -66,7 +68,7 @@ pub(crate) fn format(text: &str, conversion: &str, precision: Option<i64>, alter
     let length = unsafe { xsh_long_double(input.as_ptr().cast(), conversion as libc::c_char,
         precision, i32::from(alternate), std::ptr::null_mut(), 0, &mut consumed,
         &mut range_error, std::ptr::null_mut()) };
-    if length < 0 { return Err(failure(std::io::Error::last_os_error().to_string(), span)); }
+    if length < 0 { return Err(RuntimeError::host(KIND, &std::io::Error::last_os_error()).with_span(span)); }
     let capacity = (length as usize).checked_add(1).ok_or_else(|| failure("formatted output is too large", span))?;
     let mut output = Vec::new();
     output.try_reserve_exact(capacity).map_err(|error| failure(error.to_string(), span))?;

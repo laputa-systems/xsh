@@ -387,7 +387,9 @@ pub(super) fn fsck_impl_with_path(
     }
     command.arg(device);
     let output = command.output().map_err(|error| {
-        RuntimeError::new("linux-fsck", format!("executing {program}: {error}")).with_span(span)
+        RuntimeError::new("linux-fsck", format!("executing {program}: {error}"))
+            .with_host_facet(&error)
+            .with_span(span)
     })?;
     let mut errors = Vec::new();
     errors.extend(

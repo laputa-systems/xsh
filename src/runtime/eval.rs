@@ -11498,7 +11498,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp_root = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp_root).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp_root.keep()).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
             id: root_id,
@@ -11630,7 +11630,7 @@ mod capture_transfer_tests {
         fn temp_root_value(evaluator: &mut Evaluator) -> (usize, Value) {
             let temp = tempfile::tempdir().unwrap();
             let id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-                FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+                FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
             )));
             let value = Value::FsRoot(FsRootValue {
                 id,
@@ -11728,7 +11728,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
         )));
         let retained_root = Value::FsRoot(FsRootValue {
             id: root_id,
@@ -11775,7 +11775,7 @@ mod capture_transfer_tests {
         let child_scope = evaluator.enter_owned_host_scope();
         let temp = tempfile::tempdir().unwrap();
         let root_id = evaluator.push_host_capability(HostCapability::Root(Box::new(
-            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp).unwrap()),
+            FsRootHandle::TempDir(crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap()),
         )));
         let root_value = Value::FsRoot(FsRootValue {
             id: root_id,

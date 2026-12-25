@@ -1891,10 +1891,12 @@ fn create_download_staging(dest: &Path) -> io::Result<(PathBuf, File)> {
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     let prefix = xsh_root::staging::atomic_temp_prefix(leaf);
-    let staged = xsh_root::staging::atomic_temp_builder(&prefix)
-        // DownloadOutput retains ownership of cancellation and publication.
-        .disable_cleanup(true)
-        .make_in(parent, |candidate| OpenOptions::new().write(true).create_new(true).open(candidate))?;
+    let mut builder = xsh_root::staging::atomic_temp_builder(&prefix);
+    // DownloadOutput retains ownership of cancellation and publication.
+    builder.disable_cleanup(true);
+    let staged = xsh_root::staging::create_temp(&builder, parent, |candidate| {
+        OpenOptions::new().write(true).create_new(true).open(candidate)
+    })?;
     let path = staged.path().to_path_buf();
     Ok((path, staged.into_parts().0))
 }

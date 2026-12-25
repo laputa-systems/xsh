@@ -17389,14 +17389,14 @@ proc parent() {
             let temp = tempfile::tempdir().unwrap();
             let root_id = evaluator.push_host_capability(crate::runtime::eval::HostCapability::Root(
                 Box::new(super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(temp).unwrap(),
+                        crate::modules::fs::TempRoot::adopt(temp.keep()).unwrap(),
                     )),
             ));
             let apply_temp = tempfile::tempdir().unwrap();
             let apply_root_id =
                 evaluator.push_host_capability(crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(apply_temp).unwrap(),
+                        crate::modules::fs::TempRoot::adopt(apply_temp.keep()).unwrap(),
                     ),
                 )));
             let mut sources = SourceMap::new();
@@ -17497,7 +17497,7 @@ proc parent() {
             let stage_root_id = evaluator.push_host_capability(
                 crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(stage_temp).unwrap(),
+                        crate::modules::fs::TempRoot::adopt(stage_temp.keep()).unwrap(),
                     ),
                 )),
             );
@@ -17505,7 +17505,7 @@ proc parent() {
             let continuation_root_id = evaluator.push_host_capability(
                 crate::runtime::eval::HostCapability::Root(Box::new(
                     super::super::super::FsRootHandle::TempDir(
-                        crate::modules::fs::TempRoot::adopt(continuation_temp).unwrap(),
+                        crate::modules::fs::TempRoot::adopt(continuation_temp.keep()).unwrap(),
                     ),
                 )),
             );
