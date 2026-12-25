@@ -2640,7 +2640,213 @@ proc hand_to_native_user(ctx: context.Context, account: NativeUser?, directory: 
   }
 }
 
-## Executes a selected plan under its declared runtime limits.
+proc execute_case_command(ctx: context.Context, profile: tests.TestProfile, entry: CatalogCase, command: contract.CommandSpec,
+    reader_argv: List[Str], source: Str, products: List[ProductBinding], harness: Str?, harness_binding: ProductObservation?,
+    retained_path: Path?, native: NativeUser?, case_started: Int, available_ns: Int) [fs, process, env, time, error, io] -> Result[Int, Error] {
+  let reader_xsh = reader_argv[0]
+  let seconds = required_runtime_seconds(entry.limit)?
+  var outside_lane = 0
+  var selected_command = command
+  var selected_ids: List[Str] = []
+  var result_runner: Str? = null
+  stages.ensure_dir(fp"{ctx.root}/.work/tmp")
+  let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
+  let events = fp"{scratch.host_path()?}/native-events.jsonl"
+  let cases_file = fp"{scratch.host_path()?}/selected-cases.json"
+  let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
+  let native_command = command.executable == xsht
+  if native_command { hand_to_native_user(ctx, native, scratch.host_path()?) }
+  if command.executable == xsht and command.argv.len() == 3 and command.argv[1] == "test" {
+    let output = fp"{scratch.host_path()?}/native-ids"
+    let discovery_ns = available_ns - (time.monotonic()? - case_started)
+    return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when discovery_ns < 1000000
+    let listing = as_native_user(native, {...command, argv: [command.executable, "test", "--list-json", command.argv[2]]})
+    let discovery = process.command_argv(listing.executable, listing.argv, cwd: listing.cwd,
+      env: listing.environment, stdout: output, timeout: time.millis(gate_execution.limit_ms(seconds, discovery_ns)?))
+    let status = process.run(discovery) ?? { |cause|
+      match cause {
+        ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+        else => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
+      }
+    }
+    let raw = status.shell_code()?
+    return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
+    return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+    return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
+    require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+    require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
+    let text = output.read_text() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
+    let decoded = match json.decode(text) {
+      Ok(value) => value
+      Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
+    }
+    let ids = decoded.require(List[Str]) ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
+    return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ids.is_empty()
+    var seen: List[Str] = []
+    for id in ids {
+      if "::" not in id {
+        if id.starts_with(command.argv[2]) and id.ends_with(".xsh") {
+          let remaining = available_ns - (time.monotonic()? - case_started)
+          if remaining >= 1000000 {
+            let check = as_native_user(native, {...command, argv: [command.executable, "check", id]})
+            let _ = gate_execution.execute(check, gate_execution.limit_ms(seconds, remaining)?)?
+          }
+        }
+        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0))
+      }
+      return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when command.argv[2] not in id or id in seen
+      seen += [id]
+    }
+    let in_lane = if ctx.target.os == "linux" { [id for id in seen if id not in lane_excluded_tests()] } else { seen }
+    let not_applicable = if ctx.target.os == "linux" { [id for id in seen if id in other_platform_tests()].len() } else { 0 }
+    let outside = seen.len() - in_lane.len() - not_applicable
+    outside_lane = outside
+    print f"lane scope: {outside} of {seen.len() - not_applicable} native tests need a capability the unprivileged Linux lane lacks; they are not selected" when outside > 0
+    if in_lane.is_empty() and ! seen.is_empty() {
+      print f"lane scope: every selected native test is outside the unprivileged Linux lane; request {root_native_case_id} or {namespace_native_case_id} for the ones a container can run"
+    }
+    return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when in_lane.is_empty()
+    selected_ids = in_lane
+    result_runner = "xsht"
+  } else if command.executable == xsht and command.argv.len() == 4 and command.argv[1] == "test" and command.argv[2] == "--exact" {
+    selected_ids = [command.argv[3]]
+    result_runner = "xsht"
+  } else if command.executable == xsht and command.argv.len() > 2 and command.argv[1] == "test" {
+    var index = 2
+    while index < command.argv.len() {
+      return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when command.argv[index] != "--exact-id" or index + 1 >= command.argv.len()
+      selected_ids += [command.argv[index + 1]]
+      index += 2
+    }
+    result_runner = "xsht"
+  }
+  if let executable = harness {
+    let discovery_output = fp"{scratch.host_path()?}/cargo-discovery.jsonl"
+    let discovery_ns = available_ns - (time.monotonic()? - case_started)
+    return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when discovery_ns < 1000000
+    let discovery = {...command, stage: f"{entry.id}-discovery",
+      argv: [@command.argv, "--list", "--format", "json", "-Z", "unstable-options"]}
+    match gate_execution.execute(discovery, gate_execution.limit_ms(seconds, discovery_ns)?, output: discovery_output)? {
+      gate_execution.Finished(status) => {
+        let raw = status.shell_code()?
+        return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
+        return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
+      }
+      gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+      gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
+    }
+    let current = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
+    return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_binding
+    require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+    require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
+    let names_output = fp"{scratch.host_path()?}/cargo-ids"
+    let discovery_reader = {...command, stage: f"{entry.id}-discovery-results", executable: reader_xsh,
+      argv: [@reader_argv, "--runner", "cargo",
+        "--events", discovery_output.display(), "--discover-cargo"]}
+    let remaining = available_ns - (time.monotonic()? - case_started)
+    return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when remaining < 1000000
+    match gate_execution.execute(discovery_reader, gate_execution.limit_ms(seconds, remaining)?, output: names_output)? {
+      gate_execution.Finished(status) => {
+        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! status.exited() and ! status.signaled()
+        let raw = status.shell_code()?
+        return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
+        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when ! status.ok
+      }
+      gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+      gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message)) }
+    }
+    selected_ids = names_output.read_lines() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
+    return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when selected_ids.is_empty()
+    for id in selected_ids {
+      return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! harness_selects(id, command.argv)
+    }
+    result_runner = "cargo"
+    selected_command = {...command, argv: [@command.argv, "--format", "json", "-Z", "unstable-options", "--report-time"]}
+  }
+  if ! selected_ids.is_empty() {
+    match cases_file.write(json.encode(selected_ids)?) {
+      Ok(_) => {}
+      Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
+    }
+    if result_runner == "xsht" {
+      selected_command = {...command, argv: [command.executable, "test", "--exact-ids-file", cases_file.display(), "--events-jsonl", events.display()]}
+    }
+  }
+  let execution_ns = available_ns - (time.monotonic()? - case_started)
+  return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when execution_ns < 1000000
+  let limit = gate_execution.limit_ms(seconds, execution_ns)?
+  let launched = if native_command and entry.id != root_native_case_id { as_native_user(native, selected_command) } else { selected_command }
+  let outcome = gate_execution.execute(launched, limit, output: if result_runner == "cargo" { events } else { null })?
+  match outcome {
+    gate_execution.Finished(status) => {
+      let raw = status.shell_code()?
+      return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
+      return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 143
+      return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 2
+      let failed_child = raw != 0 and (raw != 2 or result_runner == "cargo")
+      if ! selected_ids.is_empty() {
+        let arguments = [@reader_argv,
+          "--runner", result_runner ?? "", "--events", events.display(), "--child-status", f"{raw}",
+          "--cases-json", cases_file.display(), @if outside_lane > 0 { ["--outside-lane", f"{outside_lane}"] } else { [] }]
+        let remaining = available_ns - (time.monotonic()? - case_started)
+        if remaining < 1000000 {
+          return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
+          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+          return Err(ExecutionError.BudgetExpired(case_id: entry.id))
+        }
+        let reconcile = {...command, stage: f"{entry.id}-results", executable: reader_xsh, argv: arguments}
+        match gate_execution.execute(reconcile, gate_execution.limit_ms(seconds, remaining)?)? {
+          gate_execution.Finished(result) => {
+            if ! result.exited() and ! result.signaled() {
+              return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
+              return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+              let message = if result.segments.is_empty() { "could not start result reconciliation" } else { result.segments[0].error_message.require(Str?)? ?? "could not start result reconciliation" }
+              return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: message))
+            }
+            let result_raw = result.shell_code()?
+            return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: result_raw)) when result_raw == 130
+            return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
+            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: result_raw)) when ! result.ok
+          }
+          gate_execution.TimedOut(cause) => {
+            return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
+            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+            return Err(ExecutionError.TimedOut(case_id: entry.id, cause:))
+          }
+          gate_execution.CouldNotExecute(cause) => {
+            return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
+            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
+            return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message))
+          }
+        }
+      }
+      return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2 and command.executable == xsht and command.argv[1] == "test"
+      return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
+      if let executable = harness {
+        guard let retained = retained_path else {
+          return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence directory"))
+        }
+        match fp"{executable}".hardlink(at: retained) {
+          Ok(_) => {}
+          Err(cause) => {
+            return Err(ExecutionError.ProductUnavailable(product: executable,
+              detail: f"Cargo evidence requires hard links in the target filesystem: {cause.message}"))
+          }
+        }
+        let current = bind_product(ctx, retained.display(), executable, entry.id, available_ns - (time.monotonic()? - case_started))?
+        return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_binding
+      }
+      require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
+      require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
+    }
+    gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
+    gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
+  }
+  outside_lane
+}
+
+## Executes a selected plan under its declared runtime limits. An incomplete case does not stop the cases after it.
 export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan: CatalogPlan, paths: List[Str], expected_source: Str?) [fs, process, env, time, error, io] -> Result[Unit, Error] {
   let reader_xsh = applet.current_exe()?.display()
   let reader_argv = [reader_xsh, fp"{ctx.root}/dev/performance/cli/results.xsh".display(), "--"]
@@ -2679,6 +2885,8 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
   var remaining_ns = automatic_budget_ns(plan.tier) - (if plan.tier == Scenario { 0 } else { binding_ns })
   var harnesses: Map[Str] = {}
   var harness_bindings: Map[ProductObservation] = {}
+  var incomplete_ids = []
+  var incomplete_status = 0
   for entry in plan.cases {
     case_evidence_path(ctx, entry.id).remove()
     let retained_path = if let owner = cargo_evidence { fp"{owner}/{case_evidence_name(entry.id)}" } else { null }
@@ -2762,227 +2970,43 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
     }
     for command in commands {
       let case_started = time.monotonic()?
-      let seconds = required_runtime_seconds(entry.limit)?
-      let available_ns = case_budget_ns(entry.tier, seconds, remaining_ns, binding_ns)
+      let available_ns = case_budget_ns(entry.tier, required_runtime_seconds(entry.limit)?, remaining_ns, binding_ns)
       binding_ns = 0
       return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when available_ns < 1000000
       require_products(ctx, profile, products, entry.id, available_ns)
       require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
+      var harness_binding: ProductObservation? = null
       if let executable = harness {
         let observed = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
+        harness_binding = observed
         if let Ok(previous) = harness_bindings.get(executable) {
           return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when previous != observed
         } else {
           harness_bindings[executable] = observed
         }
       }
-      var selected_command = command
-      var selected_ids: List[Str] = []
-      var result_runner: Str? = null
-      stages.ensure_dir(fp"{ctx.root}/.work/tmp")
-      let scratch = fs.tempdir_in(fp"{ctx.root}/.work/tmp")?
-      let events = fp"{scratch.host_path()?}/native-events.jsonl"
-      let cases_file = fp"{scratch.host_path()?}/selected-cases.json"
-      let xsht = tests.product_path(ctx, profile, tests.Xsht).display()
-      let native_command = command.executable == xsht
-      if native_command {
-        if ! native_prepared {
-          native = native_user(ctx)?
-          native_prepared = true
-        }
-        hand_to_native_user(ctx, native, scratch.host_path()?)
+      if command.executable == tests.product_path(ctx, profile, tests.Xsht).display() and ! native_prepared {
+        native = native_user(ctx)?
+        native_prepared = true
       }
-      if command.executable == xsht and command.argv.len() == 3 and command.argv[1] == "test" {
-        let output = fp"{scratch.host_path()?}/native-ids"
-        let discovery_ns = available_ns - (time.monotonic()? - case_started)
-        return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when discovery_ns < 1000000
-        let listing = as_native_user(native, {...command, argv: [command.executable, "test", "--list-json", command.argv[2]]})
-        let discovery = process.command_argv(listing.executable, listing.argv, cwd: listing.cwd,
-          env: listing.environment, stdout: output, timeout: time.millis(gate_execution.limit_ms(seconds, discovery_ns)?))
-        let status = process.run(discovery) ?? { |cause|
-          match cause {
-            ProcessError.Timeout {..} => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
-            else => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
-          }
-        }
-        let raw = status.shell_code()?
-        return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
-        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-        return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
-        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
-        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
-        let text = output.read_text() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        let decoded = match json.decode(text) {
-          Ok(value) => value
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
-        let ids = decoded.require(List[Str]) ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ids.is_empty()
-        var seen: List[Str] = []
-        for id in ids {
-          if "::" not in id {
-            if id.starts_with(command.argv[2]) and id.ends_with(".xsh") {
-              let remaining = available_ns - (time.monotonic()? - case_started)
-              if remaining >= 1000000 {
-                let check = as_native_user(native, {...command, argv: [command.executable, "check", id]})
-                let _ = gate_execution.execute(check, gate_execution.limit_ms(seconds, remaining)?)?
-              }
-            }
-            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0))
-          }
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when command.argv[2] not in id or id in seen
-          seen += [id]
-        }
-        let in_lane = if ctx.target.os == "linux" { [id for id in seen if id not in lane_excluded_tests()] } else { seen }
-        let not_applicable = if ctx.target.os == "linux" { [id for id in seen if id in other_platform_tests()].len() } else { 0 }
-        let outside = seen.len() - in_lane.len() - not_applicable
-        outside_lane += outside
-        print f"lane scope: {outside} of {seen.len() - not_applicable} native tests need a capability the unprivileged Linux lane lacks; they are not selected" when outside > 0
-        if in_lane.is_empty() and ! seen.is_empty() {
-          print f"lane scope: every selected native test is outside the unprivileged Linux lane; request {root_native_case_id} or {namespace_native_case_id} for the ones a container can run"
-        }
-        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when in_lane.is_empty()
-        selected_ids = in_lane
-        result_runner = "xsht"
-      } else if command.executable == xsht and command.argv.len() == 4 and command.argv[1] == "test" and command.argv[2] == "--exact" {
-        selected_ids = [command.argv[3]]
-        result_runner = "xsht"
-      } else if command.executable == xsht and command.argv.len() > 2 and command.argv[1] == "test" {
-        var index = 2
-        while index < command.argv.len() {
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when command.argv[index] != "--exact-id" or index + 1 >= command.argv.len()
-          selected_ids += [command.argv[index + 1]]
-          index += 2
-        }
-        result_runner = "xsht"
-      }
-      if let executable = harness {
-        let discovery_output = fp"{scratch.host_path()?}/cargo-discovery.jsonl"
-        let discovery_ns = available_ns - (time.monotonic()? - case_started)
-        return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when discovery_ns < 1000000
-        let discovery = {...command, stage: f"{entry.id}-discovery",
-          argv: [@command.argv, "--list", "--format", "json", "-Z", "unstable-options"]}
-        match gate_execution.execute(discovery, gate_execution.limit_ms(seconds, discovery_ns)?, output: discovery_output)? {
-          gate_execution.Finished(status) => {
-            let raw = status.shell_code()?
-            return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
-            return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
-          }
-          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
-          gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
-        }
-        let current = bind_product(ctx, executable, executable, entry.id, available_ns - (time.monotonic()? - case_started))?
-        return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
-        require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
-        require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
-        let names_output = fp"{scratch.host_path()?}/cargo-ids"
-        let discovery_reader = {...command, stage: f"{entry.id}-discovery-results", executable: reader_xsh,
-          argv: [@reader_argv, "--runner", "cargo",
-            "--events", discovery_output.display(), "--discover-cargo"]}
-        let remaining = available_ns - (time.monotonic()? - case_started)
-        return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when remaining < 1000000
-        match gate_execution.execute(discovery_reader, gate_execution.limit_ms(seconds, remaining)?, output: names_output)? {
-          gate_execution.Finished(status) => {
-            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! status.exited() and ! status.signaled()
-            let raw = status.shell_code()?
-            return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
-            return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when ! status.ok
-          }
-          gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
-          gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
-        selected_ids = names_output.read_lines() ?? { |cause| return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when selected_ids.is_empty()
-        for id in selected_ids {
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: 0)) when ! harness_selects(id, command.argv)
-        }
-        result_runner = "cargo"
-        selected_command = {...command, argv: [@command.argv, "--format", "json", "-Z", "unstable-options", "--report-time"]}
-      }
-      if ! selected_ids.is_empty() {
-        match cases_file.write(json.encode(selected_ids)?) {
-          Ok(_) => {}
-          Err(cause) => { return Err(ExecutionError.DiscoveryUnavailable(case_id: entry.id, detail: cause.message)) }
-        }
-        if result_runner == "xsht" {
-          selected_command = {...command, argv: [command.executable, "test", "--exact-ids-file", cases_file.display(), "--events-jsonl", events.display()]}
-        }
-      }
-      let execution_ns = available_ns - (time.monotonic()? - case_started)
-      return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when execution_ns < 1000000
-      let limit = gate_execution.limit_ms(seconds, execution_ns)?
-      let launched = if native_command and entry.id != root_native_case_id { as_native_user(native, selected_command) } else { selected_command }
-      let outcome = gate_execution.execute(launched, limit, output: if result_runner == "cargo" { events } else { null })?
-      match outcome {
-        gate_execution.Finished(status) => {
-          let raw = status.shell_code()?
-          return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when raw == 130
-          return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 143
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when (entry.id in [item.id for item in core_pipeline_cases] or entry.id in [item.id for item in core_standalone_trace_cases] or entry.id == frontend_scenario_case_id) and raw == 2
-          let failed_child = raw != 0 and (raw != 2 or result_runner == "cargo")
-          if ! selected_ids.is_empty() {
-            let arguments = [@reader_argv,
-              "--runner", result_runner ?? "", "--events", events.display(), "--child-status", f"{raw}",
-              "--cases-json", cases_file.display(), @if outside_lane > 0 { ["--outside-lane", f"{outside_lane}"] } else { [] }]
-            let remaining = available_ns - (time.monotonic()? - case_started)
-            if remaining < 1000000 {
-              return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
-              return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-              return Err(ExecutionError.BudgetExpired(case_id: entry.id))
-            }
-            let reconcile = {...command, stage: f"{entry.id}-results", executable: reader_xsh, argv: arguments}
-            match gate_execution.execute(reconcile, gate_execution.limit_ms(seconds, remaining)?)? {
-              gate_execution.Finished(result) => {
-                if ! result.exited() and ! result.signaled() {
-                  return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
-                  return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-                  let message = if result.segments.is_empty() { "could not start result reconciliation" } else { result.segments[0].error_message.require(Str?)? ?? "could not start result reconciliation" }
-                  return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: message))
-                }
-                let result_raw = result.shell_code()?
-                return Err(ExecutionError.Cancelled(case_id: entry.id, raw_status: result_raw)) when result_raw == 130
-                return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
-                return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-                return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: result_raw)) when ! result.ok
-              }
-              gate_execution.TimedOut(cause) => {
-                return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
-                return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-                return Err(ExecutionError.TimedOut(case_id: entry.id, cause:))
-              }
-              gate_execution.CouldNotExecute(cause) => {
-                return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when failed_child
-                return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2
-                return Err(ExecutionError.ResultsUnavailable(case_id: entry.id, detail: cause.message))
-              }
-            }
-          }
-          return Err(ExecutionError.Incomplete(case_id: entry.id, raw_status: raw)) when raw == 2 and command.executable == xsht and command.argv[1] == "test"
-          return Err(ExecutionError.Failed(case_id: entry.id, raw_status: raw)) when ! status.ok
-          if let executable = harness {
-            guard let retained = retained_path else {
-              return Err(ExecutionError.ProductUnavailable(product: executable, detail: "missing Cargo evidence directory"))
-            }
-            match fp"{executable}".hardlink(at: retained) {
-              Ok(_) => {}
-              Err(cause) => {
-                return Err(ExecutionError.ProductUnavailable(product: executable,
-                  detail: f"Cargo evidence requires hard links in the target filesystem: {cause.message}"))
-              }
-            }
-            let current = bind_product(ctx, retained.display(), executable, entry.id, available_ns - (time.monotonic()? - case_started))?
-            return Err(ExecutionError.ProductChanged(case_id: entry.id, product: executable)) when current != harness_bindings.get(executable)?
-          }
-          require_products(ctx, profile, products, entry.id, available_ns - (time.monotonic()? - case_started))
-          require_source(ctx, source, entry.id, available_ns - (time.monotonic()? - case_started))
-        }
-        gate_execution.TimedOut(cause) => { return Err(ExecutionError.TimedOut(case_id: entry.id, cause:)) }
-        gate_execution.CouldNotExecute(cause) => { return Err(ExecutionError.ProcessFailed(case_id: entry.id, cause:)) }
-      }
+      let result = execute_case_command(ctx, profile, entry, command, reader_argv, source, products, harness, harness_binding,
+        retained_path, native, case_started, available_ns)
       let case_elapsed = time.monotonic()? - case_started
-      return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when case_elapsed > available_ns
       remaining_ns -= case_elapsed when entry.tier != Scenario
+      match result {
+        Ok(outside) => {
+          return Err(ExecutionError.BudgetExpired(case_id: entry.id)) when case_elapsed > available_ns
+          outside_lane = outside
+        }
+        Err(ExecutionError.Incomplete {case_id: id, raw_status: raw}) => {
+          print f"incomplete: {id} raw_status={raw}"
+          incomplete_status = raw when incomplete_ids.is_empty()
+          incomplete_ids += [id]
+        }
+        Err(cause) => { return Err(cause) }
+      }
     }
+    continue when entry.id in incomplete_ids
     match entry.execution {
       RunCommand(_) | DocumentationCheck => {
         print reduced_verdict(outside_lane) when outside_lane > 0
@@ -3002,6 +3026,7 @@ export proc execute_plan(ctx: context.Context, profile: tests.TestProfile, plan:
       Alias | ManualFull | ManualPreparation(_) | ManualCommand(_) | ManualNative | ManualDocumentation => {}
     }
   }
+  return Err(ExecutionError.Incomplete(case_id: incomplete_ids.join(", "), raw_status: incomplete_status)) when ! incomplete_ids.is_empty()
 }
 
 ## Parses authority before entering Docker or launching any verification command.

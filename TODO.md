@@ -115,15 +115,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** S
 
-### XSH-653 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
-
-- **Area:** Build tooling
-- **Where:** `test-registry-runtime-codes`, `test-formal-runtime-codes`, `test-trace-unit`, `test-runtime-unit` and `test-formal-grammar-export` in `dev/gates.xsh`; the `skipped` rule in `dev/performance/cli/results.xsh`
-- **Problem:** `cargo dev gate PATH...` for a change in `crates/xsh-registry` or `src` selected 82 cases on Linux and ended with exit 2 at `test-registry-runtime-codes`: `trace::lean::tests::write_lean_runtime_codes` matches the filter, is ignored because it writes the generated module, and an ignored test makes the case incomplete. No later case ran. `test-trace-unit` and `test-runtime-unit` each hold one ignored test and `test-formal-grammar-export` has four, and `native-tests/xsh/stdlib` is incomplete on Linux for six macOS-only skips.
-- **Recommendation:** Pass `--skip` with the writer's name in these cases, as `test-modules-unit` does for its replay test, so the selection names only the tests it needs. Keep the incomplete status for a test that a case does require, and run the remaining cases after an incomplete one.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-654 · P3 · A type-tested union member cannot be used as its optional
 
 - **Area:** Verifier

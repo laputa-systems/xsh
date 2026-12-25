@@ -2376,8 +2376,10 @@ test test_cargo_harness_reports_required_results { |ctx|
   let mode_file = fp"{root}/tools/mode"
   let harness = fp"{root}/target/prepared-test"
   harness.write(f"""#!{ctx.xsh_bin}
-let mode = p"{mode_file}".read_text()?.trim()
-let name = if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
+let inherited = "runtime_env_route_witness_tests" in args
+let requested = p"{mode_file}".read_text()?.trim()
+let mode = if requested not in ["skip-then-pass", "skip-then-fail"] {{ requested }} else if ! inherited {{ "skip" }} else if requested == "skip-then-pass" {{ "pass" }} else {{ "fail" }}
+let name = if inherited {{ "runtime_env_route_witness_tests::selected" }} else if mode == "outside" {{ "unrelated" }} else if mode == "excluded" {{ "runtime::coverage::selected" }} else {{ "runtime::eval::route_witness::tests::selected" }}
 if "--list" in args {{
   print json.encode({{type: "suite", event: "discovery"}})?
   print json.encode({{type: "test", event: "discovered", name: name, ignore: false}})?
@@ -2416,6 +2418,17 @@ main()?
     test.expect(ctx, request, status: case.status, args: [], env: {{
       PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
     }})?
+  }
+  let both = request.replace("\"test-route-witness-unit\"", with: "\"test-route-witness-unit\", \"--case\", \"test-route-witness-inherited-env\"")
+  for case in [{mode: "skip-then-pass", status: 2}, {mode: "skip-then-fail", status: 1}] {
+    mode_file.write(case.mode)
+    let result = test.expect(ctx, both, status: case.status, args: [], env: {
+      PATH: f"{root}/tools:{inherited}", XSH_MODULE_PATH: f"{repository}/dev/tests:{repository}/dev", XSH_DEV_BUILD_PRELOAD: "", DIST_PROFILE: "verification",
+    })?
+    assert "incomplete: test-route-witness-unit raw_status=2" in result.stdout, result.stdout
+    let evidence = fp"{root}/.work/gate/cases"
+    assert ! fp"{evidence}/test-route-witness-unit.json".exists()?
+    assert fp"{evidence}/test-route-witness-inherited-env.json".exists()? == (case.mode == "skip-then-pass")
   }
   mode_file.write("excluded")
   test.expect(ctx, f"""
