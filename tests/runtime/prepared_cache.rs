@@ -189,15 +189,7 @@ fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache
     assert_same_run(&format!("{label} (first default hit)"), expected, &first);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} (first default hit): {line}");
     let promoted = stored_entries(cache);
-    assert_eq!(promoted.keys().collect::<Vec<_>>(), before.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
-    let mut changed = 0;
-    for (name, entry) in promoted.iter().filter(|(name, entry)| before[*name] != **entry) {
-        let (image, proof) = image_and_proof(&entry.bytes);
-        let (previous_image, previous_proof) = image_and_proof(&before[name].bytes);
-        assert!(previous_proof.is_none() && proof.is_some() && image == previous_image, "{label}: the first default hit rebuilt {name}");
-        changed += 1;
-    }
-    assert!(changed >= 1, "{label}: the first default hit promoted no entry image");
+    assert!(!added_proofs(label, &before, &promoted).is_empty(), "{label}: the first default hit promoted no entry image");
     let (trusted, line) = xsh_in(script, args, cache, &[], None);
     assert_same_run(&format!("{label} (trusted hit)"), expected, &trusted);
     assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "trusted"), "{label} (trusted hit): {line}");
@@ -2795,24 +2787,35 @@ fn xsh_in(script: &Path, args: &[&str], cache: &Path, env: &[(&str, &str)], dire
     (output, line.to_owned())
 }
 
-/// The image payload of a stored entry image and, once promoted, its proof
-/// section.
-fn image_and_proof(bytes: &[u8]) -> (&[u8], Option<&[u8]>) {
-    let word = |at: usize| usize::try_from(u64::from_le_bytes(bytes[at..at + 8].try_into().unwrap())).unwrap();
-    let identity = 16 + word(8);
-    let tag = identity + 32;
-    let length = tag + 8 + word(tag);
-    let payload = length + 8..length + 8 + word(length);
+/// The payload of a stored entry, whose length and seal must cover it.
+fn entry_payload(bytes: &[u8]) -> std::ops::Range<usize> {
+    let payload = envelope(bytes).payload;
+    assert_eq!(&bytes[..8], b"XSHPREP1");
     assert_eq!(payload.end + CHECKSUM_BYTES, bytes.len(), "the stored length covers the payload");
     assert_eq!(*blake3::hash(&bytes[..payload.end]).as_bytes(), bytes[payload.end..], "the entry is sealed");
-    match &bytes[..8] {
-        b"XSHPREP1" => (&bytes[payload], None),
-        b"XSHPREP2" => {
-            let image = payload.start + 8..payload.start + 8 + word(payload.start);
-            (&bytes[image.clone()], Some(&bytes[image.end..payload.end]))
-        }
-        magic => panic!("unknown entry magic {magic:?}"),
+    payload
+}
+
+/// The name of the file that holds the proof of the image `image`.
+fn proof_name(image: &str) -> String {
+    let (key, tag) = image.split_at(65);
+    format!("{key}proof-{tag}")
+}
+
+/// The proofs that a hit added to `before`, asserting that it kept every
+/// file of `before` as it was, inode included, and added nothing else.
+fn added_proofs(label: &str, before: &BTreeMap<String, StoredEntry>, after: &BTreeMap<String, StoredEntry>) -> Vec<String> {
+    for (name, entry) in before {
+        assert!(after.get(name) == Some(entry), "{label}: the hit rewrote or removed {name}");
     }
+    let proofs = before.keys().map(|name| proof_name(name)).collect::<Vec<_>>();
+    let added = after.keys().filter(|name| !before.contains_key(*name)).cloned().collect::<Vec<_>>();
+    for name in &added {
+        assert!(proofs.contains(name), "{label}: the hit added {name}, which is no proof of a stored image");
+        let entry = &after[name].bytes;
+        assert!(entry[entry_payload(entry)].starts_with(b"XSHPRF01"), "{label}: {name} holds no proof section");
+    }
+    added
 }
 
 fn phase_count(line: &str, phase: &str) -> u32 {
@@ -2844,21 +2847,10 @@ fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after()
         assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "promoted"), "{label} first hit: {line}");
         assert_eq!((phase_count(&line, "structure"), phase_count(&line, "full"), phase_count(&line, "proof")), (1, 1, 0), "{label}: {line}");
         let promoted = stored_entries(&cache);
-        assert_eq!(promoted.keys().collect::<Vec<_>>(), provisional.keys().collect::<Vec<_>>(), "{label}: promotion added or removed entries");
-        let mut promotions = 0;
-        for (name, entry) in &promoted {
-            let before = &provisional[name];
-            if entry == before {
-                continue;
-            }
-            let (image, proof) = image_and_proof(&entry.bytes);
-            let (before_image, before_proof) = image_and_proof(&before.bytes);
-            assert!(before_proof.is_none() && image == before_image, "{label}: {name} changed its image");
-            assert!(proof.is_some_and(|proof| proof.starts_with(b"XSHPRF01")), "{label}: {name} changed without a proof section");
-            assert_eq!(std::fs::metadata(cache.join(name)).expect("stat promoted entry").nlink(), 1);
-            promotions += 1;
-        }
-        assert_eq!(promotions, 1, "{label}: the first hit promoted one entry image");
+        let [proof] = &added_proofs(label, &provisional, &promoted)[..] else { panic!("{label}: the first hit promoted one entry image") };
+        assert!(images.iter().any(|image| proof_name(image) == *proof), "{label}: {proof}");
+        let metadata = std::fs::metadata(cache.join(proof)).expect("stat the proof");
+        assert_eq!((metadata.nlink(), metadata.permissions().mode() & 0o777), (1, 0o600), "{label}: {proof}");
 
         let (trusted, line) = xsh_in(&tool, args, &cache, &[], None);
         assert_same_run(label, &expected, &trusted);
@@ -2920,65 +2912,269 @@ fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_ora
     }
 }
 
+/// A cache whose one entry image was promoted by a first hit.
+#[cfg(target_os = "linux")]
+struct Promoted<'a> {
+    script: &'a Path,
+    args: &'a [&'a str],
+    cache: PathBuf,
+    expected: Output,
+    image: String,
+    proof: String,
+    entries: BTreeMap<String, StoredEntry>,
+}
+
+#[cfg(target_os = "linux")]
+impl<'a> Promoted<'a> {
+    fn new(script: &'a Path, args: &'a [&'a str], cache: PathBuf) -> Self {
+        let expected = xsh(script, args, None);
+        xsh_in(script, args, &cache, &[], None);
+        let provisional = stored_entries(&cache);
+        let (_, line) = xsh_in(script, args, &cache, &[], None);
+        assert_eq!(entry_proof(&line), "promoted", "{line}");
+        let entries = stored_entries(&cache);
+        let [proof] = &added_proofs("first hit", &provisional, &entries)[..] else { panic!("one promoted entry image") };
+        let image = provisional.keys().find(|name| proof_name(name) == *proof).expect("the promoted image").clone();
+        Self { script, args, cache, expected, image, proof: proof.clone(), entries }
+    }
+
+    fn image(&self) -> &[u8] {
+        &self.entries[&self.image].bytes
+    }
+
+    fn proof(&self) -> &[u8] {
+        &self.entries[&self.proof].bytes
+    }
+
+    fn write(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.cache.join(name), bytes).expect("write a cache file");
+    }
+
+    /// Runs the script, which must behave as it does without a cache, and
+    /// returns its lookup, store and proof outcomes.
+    fn run(&self, label: &str) -> (String, String, String) {
+        let (output, line) = xsh_in(self.script, self.args, &self.cache, &[], None);
+        assert_same_run(label, &self.expected, &output);
+        let (lookup, store) = entry_outcome(&line);
+        (lookup.to_owned(), store.to_owned(), entry_proof(&line).to_owned())
+    }
+
+    fn assert_runs(&self, label: &str, (lookup, store, proof): (&str, &str, &str)) {
+        assert_eq!(self.run(label), (lookup.to_owned(), store.to_owned(), proof.to_owned()), "{label}");
+    }
+
+    /// Asserts that a hit refuses the proof file as it now is, fully
+    /// verifies, and stores the honest proof, which the next hit trusts.
+    fn assert_proof_replaced(&self, label: &str) {
+        self.assert_runs(label, REFUSED);
+        self.assert_honest(label);
+        self.assert_runs(label, TRUSTED);
+    }
+
+    fn assert_honest(&self, label: &str) {
+        let left = stored_entries(&self.cache);
+        assert_eq!(left.keys().collect::<Vec<_>>(), self.entries.keys().collect::<Vec<_>>(), "{label}: other files are left");
+        for (name, entry) in &self.entries {
+            assert!(left[name].bytes == entry.bytes, "{label}: {name} is not the honest file");
+        }
+    }
+}
+
+#[cfg(target_os = "linux")]
+const REFUSED: (&str, &str, &str) = ("hit", "none", "refused");
+#[cfg(target_os = "linux")]
+const TRUSTED: (&str, &str, &str) = ("hit", "none", "trusted");
+
+/// `bytes` with a payload that `edit` changed, under a correct length and
+/// seal.
+#[cfg(target_os = "linux")]
+fn with_payload(bytes: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
+    let layout = envelope(bytes);
+    let mut payload = bytes[layout.payload.clone()].to_vec();
+    edit(&mut payload);
+    let mut sealed = bytes[..layout.payload.start].to_vec();
+    sealed[layout.length].copy_from_slice(&(payload.len() as u64).to_le_bytes());
+    sealed.extend_from_slice(&payload);
+    sealed.extend_from_slice(&[0; CHECKSUM_BYTES]);
+    reseal(sealed)
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() {
     let fixture = Fixture::new();
     let tool = fixture.script("tool.xsh", TOOL);
-    let args: &[&str] = &["repo", "check", "--repo", "/x"];
-    let expected = xsh(&tool, args, None);
-    let cache = fixture.cache("damaged-promoted");
-    xsh_in(&tool, args, &cache, &[], None);
-    let provisional = stored_entries(&cache);
-    let (_, line) = xsh_in(&tool, args, &cache, &[], None);
-    assert_eq!(entry_proof(&line), "promoted");
-    let promoted = stored_entries(&cache);
-    let (name, original) = promoted.iter().find(|(name, entry)| provisional[*name] != **entry).expect("a promoted entry");
-    let path = cache.join(name);
-    let bytes = &original.bytes;
-    let (image, proof) = image_and_proof(bytes);
-    let proof = proof.expect("the entry carries a proof");
-    let proof_start = bytes.len() - CHECKSUM_BYTES - proof.len();
-    let image_start = proof_start - image.len();
-    let restore_and_run = |label: &str, damaged: Vec<u8>| {
-        std::fs::write(&path, damaged).expect("damage the promoted entry");
-        let (output, line) = xsh_in(&tool, args, &cache, &[], None);
-        assert_same_run(label, &expected, &output);
-        line
-    };
-    let windows = [(0, "header"), (image_start - 8, "image length"), (image_start + image.len() / 2, "image"), (proof_start, "proof magic"),
-        (proof_start + proof.len() / 2, "proof tables"), (bytes.len() - CHECKSUM_BYTES, "checksum")];
-    for (start, region) in windows {
-        for offset in 0..4 {
-            for bit in [0x01, 0x80] {
-                let mut damaged = bytes.clone();
-                damaged[start + offset] ^= bit;
-                let label = format!("{region} byte {offset} bit {bit:#x}");
-                let line = restore_and_run(&label, damaged);
-                assert_eq!(entry_outcome(&line), ("rejected", "stored"), "{label}: {line}");
-                assert_eq!(stored_entries(&cache)[name].bytes, provisional[name].bytes, "{label}: the rejected entry was rebuilt provisional");
-            }
+    let promoted = Promoted::new(&tool, &["repo", "check", "--repo", "/x"], fixture.cache("damaged-promoted"));
+    let rebuilt = ("rejected", "stored", "none");
+    for (name, original, outcome) in [(&promoted.image, promoted.image(), rebuilt), (&promoted.proof, promoted.proof(), REFUSED)] {
+        let layout = envelope(original);
+        let middle = layout.payload.start + layout.payload.len() / 2;
+        let windows = [(0, "header"), (layout.length.start, "length"), (layout.payload.start, "payload magic"), (middle, "payload"),
+            (layout.payload.end, "checksum")];
+        let flipped = windows.iter().flat_map(|(start, region)| (0..4).flat_map(move |offset| [0x01, 0x80].map(|bit| {
+            let mut damaged = original.to_vec();
+            damaged[start + offset] ^= bit;
+            (format!("{name} {region} byte {offset} bit {bit:#x}"), damaged)
+        })));
+        let cut = (1..=64).map(|cut| original.len() * cut / 65).chain([0]).map(|cut| (format!("{name} cut at {cut}"), original[..cut].to_vec()));
+        let appended = (format!("{name} appended"), [original, &b"\0"[..]].concat());
+        for (label, damaged) in flipped.chain(cut).chain([appended]) {
+            promoted.write(name, &damaged);
+            promoted.assert_runs(&label, outcome);
+            promoted.assert_honest(&label);
         }
+        promoted.assert_runs(name, TRUSTED);
     }
-    let cuts = (1..=64).map(|cut| bytes.len() * cut / 65).chain([0]);
-    for cut in cuts {
-        let line = restore_and_run(&format!("cut at {cut}"), bytes[..cut].to_vec());
-        assert_eq!(entry_outcome(&line), ("rejected", "stored"), "cut at {cut}: {line}");
-    }
-    let line = restore_and_run("appended", [bytes.as_slice(), &b"\0"[..]].concat());
-    assert_eq!(entry_outcome(&line), ("rejected", "stored"), "appended: {line}");
 
-    let binding = [(proof_start + 8, "proof format", false), (proof_start + 16, "executable fingerprint", false), (proof_start + 16 + 32, "image digest", true)];
+    let binding = [(8, "proof format", false), (16, "executable fingerprint", false), (16 + 32, "image digest", true)];
     for (at, region, replaced) in binding {
-        let mut forged = bytes.clone();
-        forged[at] ^= 0x01;
-        let forged = reseal(forged);
-        let line = restore_and_run(region, forged.clone());
-        assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{region}: {line}");
-        let left = stored_entries(&cache).remove(name).expect("the refused entry");
-        let expected = if replaced { &original.bytes } else { &forged };
-        assert!(left.bytes == *expected, "{region}: a proof of this executable is replaced by the derived one and another executable's is left in place");
+        let forged = with_payload(promoted.proof(), |proof| proof[at] ^= 0x01);
+        promoted.write(&promoted.proof, &forged);
+        promoted.assert_runs(region, REFUSED);
+        let left = std::fs::read(promoted.cache.join(&promoted.proof)).expect("read the refused proof");
+        let expected = if replaced { promoted.proof() } else { &forged };
+        assert!(left == *expected, "{region}: a proof of this executable is replaced by the derived one and another executable's is left in place");
     }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_derives_a_missing_proof_again() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("missing-proof"));
+    std::fs::remove_file(promoted.cache.join(&promoted.proof)).expect("remove the proof");
+    let before = stored_entries(&promoted.cache);
+    promoted.assert_runs("missing proof", ("hit", "none", "promoted"));
+    added_proofs("missing proof", &before, &stored_entries(&promoted.cache));
+    promoted.assert_honest("missing proof");
+    promoted.assert_runs("restored proof", TRUSTED);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_holds_a_proof_that_outlived_its_image_to_the_next_image() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("orphan-proof"));
+    let remove = || std::fs::remove_file(promoted.cache.join(&promoted.image)).expect("remove the image");
+    remove();
+    promoted.assert_runs("an honest proof without its image", ("miss", "stored", "none"));
+    promoted.assert_runs("the image the proof is of, stored again", TRUSTED);
+    remove();
+    promoted.write(&promoted.proof, &with_payload(promoted.proof(), |proof| proof[16 + 32] ^= 0x01));
+    promoted.assert_runs("a proof of another image without its image", ("miss", "stored", "none"));
+    promoted.assert_proof_replaced("an image stored beside the proof of another");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_never_trusts_a_proof_beside_an_image_it_is_not_of() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("replaced-image"));
+    let replaced = with_payload(promoted.image(), |image| {
+        let texts = image.windows(9).enumerate().filter(|(_, text)| text == b"TOP-LEVEL").map(|(at, _)| at).collect::<Vec<_>>();
+        assert!(!texts.is_empty(), "the image holds the text the script prints");
+        for at in texts {
+            image[at..at + 9].copy_from_slice(b"TOP-LATER");
+        }
+    });
+    promoted.write(&promoted.image, &replaced);
+    let run = || xsh_in(&tool, &["status", "a"], &promoted.cache, &[], None);
+    let (output, line) = run();
+    assert_eq!(output.stdout, b"TOP-LATER\nstatus a\n", "the replaced image is a valid program of its own: {line}");
+    assert_eq!((entry_outcome(&line), entry_proof(&line)), (("hit", "none"), "refused"), "{line}");
+    let proof = std::fs::read(promoted.cache.join(&promoted.proof)).expect("read the replaced proof");
+    assert_eq!(proof[entry_payload(&proof)][16 + 32..][..32], *blake3::hash(&replaced[entry_payload(&replaced)]).as_bytes());
+    assert_eq!(entry_proof(&run().1), "trusted");
+    promoted.write(&promoted.image, promoted.image());
+    promoted.assert_proof_replaced("the first image beside the proof of the second");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_refuses_the_proof_file_of_another_entry() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let other = fixture.script("other.xsh", &TOOL.replace("TOP-LEVEL", "SIBLING"));
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("entry"));
+    let sibling = Promoted::new(&other, &["status", "a"], fixture.cache("sibling"));
+    for (label, bytes) in [
+        ("the proof of another key", sibling.proof().to_vec()),
+        ("the image itself", promoted.image().to_vec()),
+        ("the section of another proof in this entry's envelope", with_payload(promoted.proof(), |proof| {
+            *proof = sibling.proof()[entry_payload(sibling.proof())].to_vec();
+        })),
+    ] {
+        promoted.write(&promoted.proof, &bytes);
+        promoted.assert_proof_replaced(label);
+    }
+    promoted.write(&promoted.image, promoted.proof());
+    promoted.assert_runs("a proof file as the image", ("rejected", "stored", "none"));
+    promoted.assert_honest("a proof file as the image");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_refuses_writable_and_linked_proofs() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("private-proof"));
+    let path = promoted.cache.join(&promoted.proof);
+    let outside = fixture.root.path().join("outside.xshprep");
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o620)).expect("loosen the proof");
+    promoted.assert_proof_replaced("a group-writable proof");
+
+    std::fs::hard_link(&path, &outside).expect("link the proof");
+    promoted.assert_proof_replaced("a linked proof");
+    assert_eq!(std::fs::read(&outside).expect("read link"), promoted.proof(), "the linked file was written");
+
+    std::fs::remove_file(&path).expect("remove the proof");
+    std::os::unix::fs::symlink(&outside, &path).expect("plant a symlink");
+    promoted.assert_proof_replaced("a symlinked proof");
+    assert!(std::fs::symlink_metadata(&path).expect("stat the proof").is_file());
+    assert_eq!(std::fs::read(&outside).expect("read link target"), promoted.proof(), "the link target was written");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn prepared_cache_evicts_a_proof_with_its_image_and_counts_both() {
+    let fixture = Fixture::new();
+    let tool = fixture.script("tool.xsh", TOOL);
+    let promoted = Promoted::new(&tool, &["status", "a"], fixture.cache("evicted-proof"));
+    let dated = |name: &str, megabytes: u64, mtime: u64| {
+        let file = std::fs::File::options().create(true).append(true).open(promoted.cache.join(name)).expect("open a cache file");
+        if megabytes > 0 {
+            file.set_len(megabytes << 20).expect("size a sparse file");
+        }
+        let time = std::time::UNIX_EPOCH + std::time::Duration::from_secs(mtime);
+        file.set_times(std::fs::FileTimes::new().set_accessed(time).set_modified(time)).expect("date a cache file");
+    };
+    let image = |digit: &str| format!("{}.whole.xshprep", digit.repeat(64));
+    let evict = |label: &str| {
+        let script = fixture.script("evicting.xsh", &format!("print \"{label}\"\n"));
+        assert_eq!(xsh(&script, &[], Some(&promoted.cache)).stdout, format!("{label}\n").as_bytes());
+        stored_entries(&promoted.cache).into_keys().collect::<Vec<_>>()
+    };
+
+    let (old, recent) = (image("a"), image("b"));
+    dated(&old, 1, 2_000);
+    dated(&proof_name(&old), 1, 3_000);
+    dated(&recent, 1, 1_000);
+    dated(&proof_name(&recent), 510, 4_000_000_000);
+    let left = evict("first");
+    assert!(!left.contains(&old) && !left.contains(&proof_name(&old)), "the oldest image or its proof was kept: {left:?}");
+    assert!(left.contains(&recent) && left.contains(&proof_name(&recent)), "an image was evicted before its recent proof: {left:?}");
+    assert!(left.contains(&promoted.image) && left.contains(&promoted.proof), "eviction went past the limit: {left:?}");
+
+    dated(&promoted.image, 0, 1_000);
+    dated(&promoted.proof, 0, 1_000);
+    dated(&proof_name(&recent), 513, 4_000_000_000);
+    let left = evict("second");
+    assert_eq!(left, [recent], "a proof outlived its image, was not counted, or went after its image");
+    promoted.assert_runs("after the eviction", ("miss", "stored", "none"));
 }
 
 #[cfg(target_os = "linux")]
@@ -3055,8 +3251,10 @@ fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
     let expected = xsh(&greet, &[], None);
     let cache = fixture.cache("concurrent");
     xsh_in(&greet, &[], &cache, &[], None);
-    let stale = cache.join(format!(".{}.1.1.tmp", stored_entries(&cache).keys().find(|name| name.ends_with(".whole.xshprep")).expect("a whole image")));
-    std::fs::write(&stale, b"XSHPREP2 the leftover of a killed promotion").expect("plant a stale temporary file");
+    let provisional = stored_entries(&cache);
+    let image = provisional.keys().find(|name| name.ends_with(".whole.xshprep")).expect("a whole image");
+    let stale = cache.join(format!(".{}.1.1.tmp", proof_name(image)));
+    std::fs::write(&stale, b"XSHPREP1 the leftover of a killed promotion").expect("plant a stale temporary file");
     let runs = (0..8).map(|_| {
         let greet = greet.clone();
         let cache = cache.clone();
@@ -3066,13 +3264,11 @@ fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
         assert_same_run("concurrent first hit", &expected, &run.join().expect("join run"));
     }
     let entries = entries_matching(&cache, |name| !name.starts_with('.'));
-    for (name, entry) in &entries {
+    assert_eq!(added_proofs("concurrent first hits", &provisional, &entries), [proof_name(image)]);
+    for name in entries.keys() {
         assert_eq!(std::fs::metadata(cache.join(name)).expect("stat entry").nlink(), 1, "{name}");
-        if name.ends_with(".whole.xshprep") {
-            assert!(image_and_proof(&entry.bytes).1.is_some(), "the concurrent hits promoted the whole image");
-        }
     }
-    assert_eq!(std::fs::read(&stale).expect("read stale file"), b"XSHPREP2 the leftover of a killed promotion");
+    assert_eq!(std::fs::read(&stale).expect("read stale file"), b"XSHPREP1 the leftover of a killed promotion");
     let (output, line) = xsh_in(&greet, &[], &cache, &[], None);
     assert_same_run("after the concurrent hits", &expected, &output);
     assert_eq!(entry_proof(&line), "trusted", "{line}");
