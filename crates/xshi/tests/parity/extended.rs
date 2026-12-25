@@ -137,6 +137,7 @@ parity!(
     Fixture::new(),
     |sh: &mut Live| {
         sh.text("cafe\u{301} 👍🏽 ok");
+        sh.wait_screen_contains(" ok");
         sh.frame("typed");
         sh.repeat(key::LEFT, 3);
         sh.frame("cursor_over_emoji");
