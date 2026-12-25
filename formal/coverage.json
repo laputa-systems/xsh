@@ -18707,7 +18707,7 @@
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
+          "sha256": "68157321a02531f8035cdfd6393d1b47927940d52d590a875bd1c78df494a802"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
@@ -18959,7 +18959,7 @@
         },
         {
           "path": "dev/verify/aeneas/extract.Dockerfile",
-          "sha256": "db1765bbd74187f53826c6b6a2326733b7be6ca1fb7c115ba977b404b5026ef2"
+          "sha256": "68157321a02531f8035cdfd6393d1b47927940d52d590a875bd1c78df494a802"
         },
         {
           "path": "dev/verify/aeneas/extract.sh",
