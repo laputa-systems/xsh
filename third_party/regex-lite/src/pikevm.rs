@@ -366,6 +366,78 @@ impl FastAnchored {
 pub(crate) struct PikeVM {
     nfa: NFA,
     fast: FastAnchored,
+    start_bytes: Option<StartBytes>,
+}
+
+/// The bytes a match can begin with, so that an unanchored search with no
+/// live state can pass over every other byte without stepping the NFA.
+#[derive(Clone, Debug)]
+struct StartBytes(Box<[bool; 256]>);
+
+impl StartBytes {
+    /// Returns `None` when a match can be empty, since that one can begin
+    /// before any byte, or when nothing is searched for beyond the start.
+    fn compile(nfa: &NFA) -> Option<Self> {
+        if nfa.is_backtracking() || nfa.is_start_anchored() {
+            return None;
+        }
+        let mut bytes = Box::new([false; 256]);
+        let mut seen = vec![false; nfa.len()];
+        let mut stack = vec![nfa.start()];
+        while let Some(sid) = stack.pop() {
+            if core::mem::replace(&mut seen[sid.as_usize()], true) {
+                continue;
+            }
+            match *nfa.state(sid) {
+                State::Fail => {}
+                State::Match
+                | State::Backref { .. }
+                | State::Lookaround { .. } => return None,
+                // An assertion can only rule positions out, so following it
+                // unconditionally keeps every byte that can begin a match.
+                State::Goto { target, .. } | State::Capture { target, .. } => {
+                    stack.push(target)
+                }
+                State::Splits { ref targets, .. } => stack.extend(targets),
+                State::Char { ch, .. } => {
+                    Self::add(&mut bytes, |b| b == ch, !ch.is_ascii())
+                }
+                State::Ranges { ref ranges, .. } => Self::add(
+                    &mut bytes,
+                    |b| ranges.iter().any(|&(s, e)| s <= b && b <= e),
+                    ranges.iter().any(|&(_, e)| !e.is_ascii()),
+                ),
+                State::Set { ref set, .. } => {
+                    Self::add(&mut bytes, |b| set.matches(b), true)
+                }
+            }
+        }
+        Some(Self(bytes))
+    }
+
+    /// Bytes outside ASCII stand for each other: one is part of a longer
+    /// encoding, or invalid and then decoded as U+FFFD.
+    fn add(
+        bytes: &mut [bool; 256],
+        ascii: impl Fn(char) -> bool,
+        beyond_ascii: bool,
+    ) {
+        for (byte, begins) in (0u8..=255).zip(bytes.iter_mut()) {
+            *begins |= if byte.is_ascii() {
+                ascii(char::from(byte))
+            } else {
+                beyond_ascii
+            };
+        }
+    }
+
+    /// Returns how many bytes at the front of `haystack` cannot begin a match.
+    fn skip(&self, haystack: &[u8]) -> usize {
+        haystack
+            .iter()
+            .position(|&byte| self.0[usize::from(byte)])
+            .unwrap_or(haystack.len())
+    }
 }
 
 impl PikeVM {
@@ -376,7 +448,8 @@ impl PikeVM {
         } else {
             FastAnchored::compile(hir)
         };
-        PikeVM { nfa, fast }
+        let start_bytes = StartBytes::compile(&nfa);
+        PikeVM { nfa, fast, start_bytes }
     }
 
     #[inline(always)]
@@ -560,6 +633,17 @@ impl PikeVM {
                 // we will never observe a match and thus can stop.
                 if anchored && at > start {
                     break;
+                }
+                if let Some(start_bytes) = &self.start_bytes {
+                    at += start_bytes.skip(&haystack[at..end.min(pause)]);
+                    if at == end {
+                        break;
+                    }
+                    if at == pause {
+                        interrupt.poll()?;
+                        pause = at.saturating_add(interrupt.left);
+                        continue;
+                    }
                 }
             }
             // Instead of using a hypothetical unanchored start state in the

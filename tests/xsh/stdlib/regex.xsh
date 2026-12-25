@@ -62,3 +62,19 @@ test test_regex_captures_keep_optional_groups_across_repeated_searches {
   let values = ["é文", "文a", "nothing", "文"] |> par-map(jobs: 4) { |text| first.captures(text) } |> collect()
   assert values == [["é文", "é", "文", ""], ["文a", "", "文", "a"], [], ["文", "", "文", ""]]
 }
+
+# The added alternative never matches, but it is empty, so its search has to visit every position.
+test test_regex_search_that_skips_agrees_with_one_that_visits_every_position {
+  let expressions = ["BEGIN (RSA )?KEY|PuTTY", "(?i)key", "[b-d]+x?", "é|z", "[α-ω]", "\\w+\\s", "[^\\w]z", "[\\d_]", "[^a]b", "\\bfoo", "foo\\b", "(?m)^> ", "(?m)end$", "x*", "(x|y*)z", "$", "a|", "\u{fffd}", "(^|/)b", "(?s:.)$"]
+  let filler = "- é αβ /".repeat(1500)?
+  let texts = ["", "a", "é", "z", "BEGIN KEY", "aéz\n> foo end\nfoox xyz", "key KEY Kel\u{212a}ey", "bcdx/b ab cb", filler, filler + "BEGIN RSA KEY PuTTY foo\n> zé\u{fffd}end\n", "x".repeat(8191)? + "z", "-".repeat(8192)? + "z", "-".repeat(8193)? + "zfoo"]
+  for expression in expressions {
+    let searched = regex.compile(expression)?
+    let whole = regex.compile(f"(?:{expression})|\\b\\B")?
+    for text in texts {
+      assert searched.find(text) == whole.find(text), f"{expression} in {text.byte_len()} bytes"
+      assert searched.matches(text) == whole.matches(text), f"{expression} in {text.byte_len()} bytes"
+      assert searched.replace(text, with: "<$0>") == whole.replace(text, with: "<$0>"), f"{expression} in {text.byte_len()} bytes"
+    }
+  }
+}
