@@ -49,21 +49,31 @@ Open tickets by area:
 | Performance | XSH-558, XSH-483 |
 
 These are also the groundwork for [native compilation](#campaign-native-compilation).
-The phase ends at a qualified revision on which every known Linux-relevant P1 and P2 semantic and
-runtime-integrity defect is resolved, each deferred platform issue has an explicit disposition, and
-representative consumer acceptance tests pass. Defects found after that revision do not reopen the
-gate. Profiling and read-only compiler research may proceed during stabilization.
 
-**What is left before the phase ends (owner, 2026-12-24).** Performance, size and macOS tickets
-don't hold it open.
+**Stabilization is complete (2026-12-25).** The qualified revision is `36d6927d6`, published as
+[`release-36d6927d`](https://github.com/laputa-systems/xsh/releases/tag/release-36d6927d690a1cff29f300c1b5cd4e19c5e3b39f).
+Its x86-64 and AArch64 Linux packages passed every release test, and it contains the fix of XSH-633.
+The acceptance tests ran on the published x86-64 files, on a native Linux host:
 
-1. Fix XSH-633, an `Err` source of a pipeline that ends the script inside `try`.
-2. Publish a release whose Linux packages all pass, with that fix.
-3. Run the acceptance tests of Stuff, Buildlib and Laputa on that release, and write down what
-   happens to each deferred platform issue.
+| Consumer | Passed | Failed | Skipped |
+| --- | ---: | ---: | --- |
+| Stuff `a8cd4c7c` | 1,715 | 0 | 0 |
+| Buildlib `c01da19d` | 543 | 0 | 0 |
+| Laputa `067e119f` | 1,290 | 0 | 7, which need Tailscale's source, a Debian image or Firecracker |
 
-That release is then the qualified revision, and [native compilation](#campaign-native-compilation)
-starts with its baseline measurement and one small program.
+Defects found later are ordinary tickets and don't reopen the phase. The feature freeze above stays
+until the owner lifts it. What happens to each deferred platform issue:
+
+| Issue | Disposition |
+| --- | --- |
+| No macOS files in this release: one test used `/bin/true`, which macOS keeps elsewhere | Fixed in the test (#1577). The next release has all three platforms |
+| XSH-640: an atomic write to a long name can fail on macOS | Being fixed on `fix/macos-open-files` |
+| The full `xsht` run on macOS can exhaust its 256 open files | Being investigated on the same branch |
+| XSH-221: the development gate on macOS loses test programs that Kache collected | Stays open. It costs a rerun and touches nothing that ships |
+| XSH-35: physical suspend | Waits for real hardware |
+| Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
+
+XSH-631 and XSH-632 are missing Linux capabilities, not defects. Laputa's service manager needs them.
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
@@ -1641,8 +1651,9 @@ Compile XSH ahead of time into specialized native code, so that expressive
 XSH runs close to handwritten loops and fleet policy and algorithms can stay in
 XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
 as a major architectural research priority. It starts after the
-[stabilization phase](#status) meets its acceptance. Nothing here is measured
-yet: the attainable speedup and the right code generator are unproven.
+[stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
+how much time native code could remove from real programs. How much of that a compiler
+would reach, and the right code generator, are unproven.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1689,8 +1700,10 @@ summaries as they come up, without new syntax or a separate effect redesign.
 ### Two separate costs
 
 [XSH-483](rfc/XSH-483-proof-carrying-prepared-images.md) found decoding and
-verification to be roughly 80–100% of the excess CPU of some warm Buildlib
-invocations over an empty script. That is a preparation cost. Native code
+verification to be roughly 80–100% of the excess CPU of two warm Buildlib
+invocations over an empty script. Those two did no work. On the
+[baseline](#baseline) build the share is 74% for them, and 31% and 47% for
+Buildlib invocations that do some. That is a preparation cost. Native code
 removes it only if the product skips repeated parsing, checking, lowering and
 verification. Treat preparation elimination and native execution as separate
 objectives, each with its own measurement. Amdahl's law bounds the gain: when a
@@ -1701,6 +1714,98 @@ Expected benefit by workload: high for Buildlib dependency resolution, Laputa
 package planning, XSHT linting and AST processing, and repomod transformations;
 very high for pure collection-heavy computation; moderate for coreutils
 orchestration; low for compression, cryptography and network- or disk-bound work.
+The baseline does not support this for Buildlib planning, and for Laputa planning
+only in part.
+
+### Baseline
+
+Measured on 2026-12-25 on a shared 32-thread Ryzen 9 9950X (load 6 to 34), with the static
+`dist` build of `36d6927d6`: `xsh` SHA-256 `49a81ef7…bede349`, `xsht` `a493e19a…7a4d876`.
+The programs are real and ran without a network, except where noted. Totals are medians of user
+instructions of the shipped `xsh` and its children, in millions: seven interleaved rounds, five
+for Stuff. They vary by less than 0.2%; CPU time varies by up to 35%, so shares use instructions.
+
+| Workload | Warm total | Preparation, warm | XSH code | Native library, host, children | If XSH code were free, warm / cold | If preparation were free, warm / cold | CPU ms, warm / cold | Peak MiB, warm / cold |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Stuff: render the dashboard of one repository | 114,998 | 1% | 86% | 13% | 7.2× / 4.3× | 1.01× / 1.13× | 11,459 / 13,804 | 239 / 662 |
+| Stuff: 72 repomod rules on Laputa | 125,015 | 0% | 60% | 39% | 2.5× / 2.3× | 1.00× / 1.07× | 9,893 / 11,185 | 57 / 248 |
+| XSH: Rust scanner of `dev/source_metrics.xsh` on `crates/xsh-fs` | 10,004 | 0% | 94% | 6% | 17× / 11× | 1.00× / 1.04× | 1,162 / 1,185 | 24 / 38 |
+| Laputa: `pm repo plan --all` | 2,896 | 18% | 51% | 32% | 2.0× / 1.4× | 1.2× / 2.1× | 492 / 892 | 45 / 58 |
+| Freight: plan Crabc | 1,383 | 2% | 32% | 66% | 1.5× / 1.3× | 1.02× / 1.3× | 175 / 253 | 66 / 66 |
+| usr: `policy.xsh generate --check` | 822 | 6% | 87% | 7% | 7.7× / 1.8× | 1.07× / 2.1× | 94 / 219 | 21 / 62 |
+| Laputa: `bench/catalog.xsh` | 726 | 53% | 43% | 4% | 1.8× / 1.2× | 2.1× / 6.9× | 132 / 499 | 41 / 54 |
+| Buildlib: `tools cached mold` | 37 | 31% | 41% | 27% | 1.7× / 1.1× | 1.4× / 5.8× | 6 / 28 | 15 / 28 |
+| Buildlib: plan Stuff's `lint` task | 17 | 58% | 34% | 8% | 1.5× / 1.05× | 2.4× / 17× | 5 / 25 | 15 / 28 |
+| Empty script | 2 | | | | | | 1 / 2 | 7 / 12 |
+
+The "free" columns are upper limits. Cold means an empty prepared cache.
+
+Preparation is a run of the same program that exits before its first statement; execution is the
+rest. Laputa also loads 125 recipe modules while it runs, and there the profile supplies the split.
+The profile divides execution into XSH functions and native calls, by wall time without waits. It
+adds up to 90–120% of the uninstrumented execution CPU, but to 69% for Freight and 135–155% for the
+Buildlib runs, so those rows are rough. XSH code includes pulling from native streams such as
+`fs.walk` and the profiler's own cost, so its share is an upper limit too.
+
+**What follows.**
+
+- Native code helps most in the dashboard, the policy generator and the Rust scanner. A dashboard of
+  the whole fleet took 10 minutes of CPU. `dev/ratchets.xsh check` runs the scanner; XSH-558
+  measured it at 1,285 billion instructions.
+- It would not help Buildlib, which executes for 1 to 3 ms, or Freight, where `rustc` is 59%. The
+  repomod rules gain at most 2.5×: regular expressions are about a third of them, 31% in `Regex.find`
+  alone. Fewer patterns per line would help there without a compiler.
+- Buildlib and `bench/catalog.xsh` gain more from cheaper preparation, and so does every cold run of
+  Laputa's planner and usr's generator. A cold `repomod` prepares for 2.1 s, a warm one for 0.1 s.
+- The prepared cache declined to store some programs (`store_declined`), which then start cold:
+  `pm.xsh` by relative path, as Laputa's Makefile starts it, and a two-line script that imports
+  `stdlib.git`. The cause is not known; look for it before starting compiler work.
+- The cost is in calls and data, not arithmetic. The integer call plan ran 2,207 of the 9 million
+  function calls. The dashboard makes 7.6 million calls at about 13,000 instructions each, mostly
+  short helpers that read a key from an `Any` map and check its type. The scanner loops over a list
+  of characters: `List.get`, `Str` comparison, small calls. The profile does not separate closures.
+- Allocation is unlikely to be the main cost: the four heaviest users of XSH code allocate once per
+  2,100 to 3,500 instructions (41 million times in the dashboard).
+
+**Recommended first program:** `lex` of `dev/source_metrics.xsh`, 160 lines that the ratchet gate
+runs today. The XSH lexer has yet to be written in XSH and suits step 4 better.
+
+| | `lex` in `source_metrics.xsh` | XSH lexer |
+| --- | --- | --- |
+| Input | the Rust files in `src` and `crates` | the tracked `.xsh` files, 24.6 MB |
+| Oracle | the interpreter on the same source, `dev/tests/test-ratchets.xsh` | the Rust lexer and the Lean corpus |
+| Needs | one file read, one write, loops, direct calls, `Str`, lists, records, one `Map[Int, Int]`, `collect`, typed errors with `?` | the same, probably also enums and nested modes |
+
+Proposed end: stop if the native `lex` gives the same tokens and errors but does not run in a fifth
+of the interpreter's instructions: a smaller gain there would leave less than 3.2× for the dashboard,
+and cheaper calls in the interpreter (XSH-558) would be the better investment. Stop too if it needs a
+second implementation of strings, lists or maps.
+
+**Facts for the choice of a backend**, which is still open: calls into the runtime for strings, lists,
+maps, records and `Any` checks have to be cheap from the first slice on. Compile time comes on top of
+a cold preparation of 0.02 to 2.1 s. Laputa loads modules at run time, so native code has to call
+prepared modules or compile them.
+
+**Limits.** Freight cannot plan XSH yet (it refuses `registry` in a manifest), so its row plans its
+Crabc fixture. `repomod lint` asks GitHub for the repository's visibility, so a small program calls
+the same rules. `bench/catalog.xsh` ends with status 3: its expected list is out of date. The usr row
+leaves out the shell launcher.
+
+**To reproduce**, copy Laputa `4c19df1a` with its `vmlib` and `.out/seed/x86_64` to `$LAPUTA`, and
+`xsh/` and `xsht-config.ini` of Stuff `a8cd4c7c` to `$SOURCES`. The other variables name checkouts of
+Buildlib `a0f9d54`, Stuff, usr `026fb9f4`, Freight `e983a37` and a second Laputa.
+
+```sh
+REPOMOD_CATALOG=$STUFF/fleet/catalog.toml $XSH dev/performance/native_baseline.xsh -- $XSH \
+  $PWD/dev/performance/native_baseline.json $SCRATCH $SCRATCH/baseline.json --runs 7 \
+  --root laputa=$LAPUTA --root linted=$LAPUTA_CHECKOUT --root buildlib=$BUILDLIB --root stuff=$STUFF \
+  --root sources=$SOURCES --root usr=$USR --root freight=$FREIGHT --root tools=$HOME/.cache/laputa-tools \
+  --root toolchain=$HOME/.rustup/toolchains/nightly-2026-11-09-x86_64-unknown-linux-musl
+```
+
+With the entries and arguments of that JSON file, `xsht profile --quiet --json` gives the split,
+`xsht runtime-stats --json` the allocations, `XSH_PREPARED_CACHE_RECEIPT` the decode and verification
+time, and `perf record -e instructions:u -c 2000003` with `perf report --sort comm` the children.
 
 ### Sequence
 
@@ -1710,9 +1815,9 @@ every pure expression. This exposes runtime-integration and deployment mistakes
 while they are cheap.
 
 1. **Stabilize XSH:** canonical storage, route equivalence, verifier
-   integrity, liveness and consumer correctness ([Status](#status)).
+   integrity, liveness and consumer correctness. [Done](#status) on 2026-12-25.
 2. **Baseline:** measure preparation, execution, allocation and host-operation
-   costs separately on real consumer workloads.
+   costs separately on real consumer workloads. [Done](#baseline) on 2026-12-25.
 3. **Minimal native vertical slice:** typed SSA, scalar computation, direct
    calls, one host operation, checked failure with cleanup, and an executable.
 4. **Qualify on fleet workloads:** interpreter parity, generated code quality,
