@@ -510,8 +510,9 @@ standard library and C, and the Cargo target directory. Run the native suite on 
 refuses when `release-<sha>` is missing, the checkout is another commit or has changes, or the
 `portable-<sha>` tag exists.
 
-TLS, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2. On an
-older processor they fail with an error that names what is missing.
+HTTP requests, SSH, HMAC and Ed25519 use Graviola, which needs AES, PCLMULQDQ, ADX, BMI and AVX2.
+On an older processor they fail with an error that names what is missing. A plain `http://` request
+fails too, because every client loads its TLS settings first.
 
 ## Linux test image lock
 
