@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 698
+Next: 711
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -134,15 +134,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-710 · P4 · The Millipede arithmetic experiment is still on Lean 4.35.0
-
-- **Area:** Formal, experiments
-- **Where:** `experiments/millipede-arith/`; the `lean-toolchain` of [laputa-systems/millipede](https://github.com/laputa-systems/millipede)
-- **Problem:** `formal/` is on Lean 4.37.1. The experiment imports `Xsh.Core.Arith` from it but builds with 4.35.0, because the Millipede revision it requires, and Millipede's main branch, are on 4.35.0. A change to `formal/` that needs a newer Lean breaks it, and no CI job builds it.
-- **Recommendation:** Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.
-- **Fix with:** upgrade-the-world
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
@@ -177,4 +168,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
 - **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-710 · P4 · The Millipede arithmetic experiment is still on Lean 4.35.0
+
+- **Area:** Formal, experiments
+- **Where:** `experiments/millipede-arith/`; the `lean-toolchain` of [laputa-systems/millipede](https://github.com/laputa-systems/millipede)
+- **Problem:** `formal/` is on Lean 4.37.1. The experiment imports `Xsh.Core.Arith` from it but builds with 4.35.0, because the Millipede revision it requires, and Millipede's main branch, are on 4.35.0. A change to `formal/` that needs a newer Lean breaks it, and no CI job builds it.
+- **Recommendation:** Move Millipede to the formal project's Lean first, then update the `rev` and the toolchain here and rebuild `Arith` and `Proof`. If Millipede does not move, retire the experiment.
+- **Fix with:** upgrade-the-world
 - **Effort:** S
