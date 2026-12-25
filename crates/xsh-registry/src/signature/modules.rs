@@ -3560,6 +3560,7 @@ fn unix_module() -> ModuleSig {
                     param("command", Type::Command),
                     param("log", Type::Path),
                     default_param("notify", Type::Bool),
+                    default_param("stderr", Type::Optional(Box::new(Type::Path))),
                 ],
                 result(unix_spawned_child_type()),
                 false,
