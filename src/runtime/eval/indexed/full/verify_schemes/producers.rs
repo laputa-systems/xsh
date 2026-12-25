@@ -808,6 +808,7 @@ impl<'a> ProducerPrefixContext<'a> {
             if let Some((left, when_true, is_boolean, right)) = decoder.checked_short_circuit_path_for_child(parent, child, charge)? {
                 return Ok(accepts(left, when_true, is_boolean, charge)?
                     && self.evidence.visible_binding(decoder.store, decoder.owner, left, target.0)? == Some(binding)
+                    && !decoder.checked_parent_path_crosses_overwriting_loop(instruction, parent, &target, charge)?
                     && decoder.checked_branch_preserves_binding_path(parent, &[right], instruction, &target, charge)?);
             }
             if !matches!(decoder.store.tags[parent], FullTag::StmtIf | FullTag::StmtIfBool | FullTag::ExprIf | FullTag::StmtPatternIf | FullTag::ExprPatternIf | FullTag::StmtWhile | FullTag::StmtWhileBool) { return Ok(false); }

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 659
+Next: 660
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -106,6 +106,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
+### XSH-638 · P4 · A call of a generic module export directly on a propagated result is refused at load
+
+- **Area:** Lowering
+- **Where:** `top_level_boundary_blocker` in `src/runtime/eval/indexed/full.rs`; the receiver binding in `src/runtime/eval/lower/calls.rs`
+- **Problem:** With `type C = module { export pure wrap(x: Int) -> Int }`, `pure built() -> Result[C] { Ok(wg) }` and a generic export `wrap`, `built()?.wrap(8)` ends with `compact.indexed-build` (`top_level_boundary_blocker`). `let m = built()?` and then `m.wrap(8)` runs, and so does the one-line form when the export is not generic.
+- **Recommendation:** Do not wrap the call in a value block, as befe87fdc did: leaving the block released the stream, database or root handle that an export returned, also for exports that are not generic. Bind the receiver only for a generic export whose result can hold no resource, and test exports that return a stream, a list of streams, a `SqliteDb` and an `FsRoot`.
+- **Fix with:** root-cause
+- **Effort:** S
+
 ### XSH-653 · P3 · A changed-path gate stops at the first case whose filter holds an ignored test
 
 - **Area:** Build tooling
@@ -148,6 +157,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** "generic checked value is not a complete storage contract" in `src/runtime/eval/indexed/full/verify_schemes.rs`
 - **Problem:** In `proc f(x) { let r = try { let _ = x?; let s = archive.list(b"", .Tar)?; s.collect().len() }; r is Err(_) }` the `let s` is refused at load. `archive.list(b"", .Tar)?.collect()` without the binding loads.
 - **Recommendation:** Find which part of the entry stream's type the storage check calls incomplete, and whether a stream of a plain record is affected as well, before changing the rule.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-659 · P3 · A `try` with a narrow error type misses the errors of a stream-or-bytes value
+
+- **Area:** Checker, verifier
+- **Where:** `src/sema/check/method.rs` (the native stream arguments); `captured_drain_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** Both sides look for exactly `Stream`. In `proc f() -> Result[Int, ArchiveError] { let c = true; try { let _ = archive.list(if c { badb() } else { b"" }, .Tar)?; 1 } }`, with `badb()` a byte stream that fails with another family after one item, `f` returns that error typed as `ArchiveError`.
+- **Recommendation:** Count a union that has a stream member as a stream in the one rule that checker and verifier share since XSH-636.
 - **Fix with:** root-cause
 - **Effort:** S
 

@@ -2909,7 +2909,7 @@ pub(crate) fn open_lock_file(path: PathBuf, mode: i64, span: Span) -> Result<std
 
 /// Takes the lock on `file` unless another open file holds it, which is
 /// `Ok(false)`.
-pub(crate) fn try_lock_file(file: &std::fs::File, shared: bool, span: Span) -> Result<bool, RuntimeError> {
+pub(crate) fn try_lock_file(file: &impl std::os::fd::AsFd, shared: bool, span: Span) -> Result<bool, RuntimeError> {
     let operation = if shared {
         FlockOperation::NonBlockingLockShared
     } else {
