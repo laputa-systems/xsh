@@ -1,4 +1,4 @@
-##! Compares XSH guides: one stateless muse-ember author writes the same tasks with each guide, and the ordinary trial
+##! Compares XSH guides: one stateless Luna author writes the same tasks with each guide, and the ordinary trial
 ##! judges every program. A cell's record lives under OUT/GUIDE, so an interrupted run resumes with the same command.
 
 use boundary
@@ -11,7 +11,7 @@ use prompts
 use tasks
 use trial
 
-const MUSE = "muse"
+const TYPESCRIPT = "ts"
 const BACKOFF_BUDGET_S = 7200
 const CLEAN_PROGRAM = "print \"ok\"\n"
 const GUIDE_SUFFIX = ".md"
@@ -23,7 +23,7 @@ export type Request = {split: tasks.Split, guides: Path, only: List[Str], sample
 export type Guide = {name: Str, sha256: Str}
 
 type Inputs = {
-  model: Str, reasoning: Str, muse: Str, isolation: List[Str], split: tasks.Split, tasks: Map[Str], samples: Int,
+  model: Str, reasoning: Str, pi: Str, isolation: List[Str], split: tasks.Split, tasks: Map[Str], samples: Int,
   guides: List[Guide], toolchain: config.ToolchainPins, images: plan.Images, repair: Bool, harness: Map[Str],
 }
 
@@ -96,10 +96,15 @@ export proc pin_inputs(out: Path, inputs: Str) [fs, error] {
   file.write_atomic(inputs)
 }
 
+pure arm_of(guide: Str) -> prompts.Condition {
+  let context: Str? = f"{guide}{GUIDE_SUFFIX}"
+  if guide == TYPESCRIPT { prompts.Condition(name: .Ts, arm: .Ts, context:) } else { prompts.Condition(name: .XshSelected, arm: .Xsh, context:) }
+}
+
 ## Run every task and sample with every guide, print a line per trial and a score per guide.
-## `muse_config` is the user's muse directory; only its login is linked into the run.
+## A guide named ts.md is the aid of a TypeScript arm. `key` is the API key pi gets.
 ## The toolchain may be any revision: the run records its digests instead of requiring the frozen ones.
-export proc run_guides(paths: config.Paths, request: Request, muse_config: Path) [env, fs, io, process, time, error] {
+export proc run_guides(paths: config.Paths, request: Request, pi: Path, key: Str) [env, fs, io, process, time, error] {
   let judge = trial.judge_for(paths)
   if request.repair {
     require_repair(boundary.repair_xsh, judge.toolchain)
@@ -110,10 +115,10 @@ export proc run_guides(paths: config.Paths, request: Request, muse_config: Path)
   }
   let texts = read_guides(request.guides)?
   let guides = texts |> map .guide
-  let version = (run.capture --text env MUSE_NO_AUTO_UPDATE=1 $MUSE --version)?.stdout.trim()
+  let version = (run.capture --text $pi --version)?.stdout.trim()
   let ready = [trial.ready_task(task)? for task in selected]
   let inputs = Inputs(
-    model: config.MUSE_MODEL, reasoning: config.MUSE_REASONING, muse: version, isolation: config.MUSE_ISOLATION,
+    model: config.LUNA_MODEL, reasoning: config.LUNA_REASONING, pi: version, isolation: config.PI_ISOLATION,
     split: request.split, tasks: {[found.task.id]: found.digest for found in ready}, samples: request.samples, guides:,
     toolchain: config.ToolchainPins(xsh: hash.sha256(judge.toolchain.xsh)?.hex(), xsht: hash.sha256(judge.toolchain.xsht)?.hex()),
     images: plan.image_pins(config.native_arch()?)?, repair: request.repair,
@@ -125,12 +130,12 @@ export proc run_guides(paths: config.Paths, request: Request, muse_config: Path)
   for found in texts {
     fp"{contexts}/{found.guide.name}{GUIDE_SUFFIX}".write(found.text)
   }
-  let caller = model.MuseCaller(muse: MUSE, config_home: model.muse_config_home(muse_config, fp"{request.out}/muse-config")?)
+  let caller = model.PiCaller(pi:, agent_dir: model.luna_agent_dir(fp"{request.out}/luna-agent")?, key:)
   let waiting = model.new_backoff(fp"{request.out}/backoff.json", BACKOFF_BUDGET_S)?
-  let author: trial.Author = .Live(trial.LiveAuthor(caller: .Muse(caller), backoff: waiting))
+  let author: trial.Author = .Live(trial.LiveAuthor(caller: .Pi(caller), backoff: waiting))
   let cells = [
     trial.Cell(
-      ...ready[index], condition: prompts.Condition(name: .XshSelected, arm: .Xsh, context: f"{guide.name}{GUIDE_SUFFIX}"), sample:,
+      ...ready[index], condition: arm_of(guide.name), sample:,
       out: fp"{request.out}/{guide.name}", contexts:, expected_context: guide.sha256, judge:,
     )
     for sample in range(request.samples) for index in range(ready.len()) for guide in guide_order(guides, index, sample)

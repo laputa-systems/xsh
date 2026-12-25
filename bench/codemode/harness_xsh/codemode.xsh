@@ -617,7 +617,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
         samples: {form: "--samples N", kind: "Int", default: 1}, jobs: {form: "--jobs N", kind: "Int", default: 1},
         repair: {form: "--repair", default: false}, out: {form: "--out DIR"},
       })?
-      guide_trials.run_guides(paths, guide_request(options)?, fp"{env.get("HOME")?}/.config/muse")
+      guide_trials.run_guides(paths, guide_request(options)?, fp"{env.get("HOME")?}/.local/bin/pi", luna_key(command)?)
     }
     "taxonomy-draft" => {
       let options: DraftOptions = cli.parse(argv[1..], {out: {form: "OUT"}})?
