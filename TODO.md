@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 684
+Next: 688
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -30,6 +30,17 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Effort:** L
 
 
+### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** the parameter and value checks in `src/runtime/eval/indexed/full/verify_schemes/producers.rs` ("ground producer parameter disagrees with its signature", "ground producer value disagrees with its checked contract")
+- **Problem:** With `v: Any` or `v: Union[Int, Str]` and `var w: Int = 0`, `if v is Int { w = w + v }` passes `xsht check` and the program is then refused when it loads. `w += v`, `w = v`, `let r = v; w = w + r` and the same shape with `Str` work. Older than #1613.
+- **Recommendation:** Compare the operand facts of `w = w + v` with those of `w += v`: the read of `v` inside the addition loses the type the test proved. Keep a forged read without a test refused.
+- **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
+- **Fix with:** root-cause
+- **Effort:** S
+
+
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
 - **Area:** Build tooling
@@ -44,7 +55,8 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Runtime, IR verifier
 - **Where:** `slot_holds_plain_data` and `verify_slot_writer` in `src/runtime/eval/indexed/full.rs`; `ProducerDemand`, `GroundProducerIndex::new_with_types` and `verify` in `full/verify_schemes/producers.rs`
 - **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known.
-- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together, and the proof then runs for programs that skip it today, so first check that it refuses no valid program and measure verification on the Laputa rows. Add one forged-store test for each case.
+- **Measured (2026-12-25, macOS arm64, debug build, on 96df54baf):** The proof was demanded for every program, in `ProducerDemand::for_declarations` and in `new_with_types`, and `verify` called `call_arguments` for every ground row of `checked_call_targets` that is not a generic application. It refused no program in `tests/xsh`: the 7 failures of 6,843 cases were time limits of the debug build and one signal test, all of which also fail without the change and pass in a release build. Cold preparation, median instructions: `core/wc.xsh` 1,301.2M to 1,302.1M; a three-line script that skips the proof today 116.1M to 116.5M, with a spread of 7%. Not done: the forged stores, so it is not shown that this refuses cases 1 and 2; a release build; the Laputa rows.
+- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together. Start from the measured change, add one forged-store test for each of cases 1 and 2, then measure a release build on short scripts and on the Laputa rows. Case 3 needs its own change in `declare_slot`, which is in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
@@ -66,6 +78,35 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
 - **Effort:** M
+
+### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
+
+- **Area:** IR verifier, checker
+- **Where:** `captured_loop_source_errors` and the "capture contributions disagree with its actual body" check in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `check_comp_qualifiers_arena` in `src/sema/check`
+- **Problem:** In a `try` of a generic function, `[nar(n)? for n in range(2)]` or `[nar(n)? for n in bad()]`, where `nar` has another typed error than the source, passes `xsht check` and is refused at load. A map comprehension does the same. The checker records the source's error first; the IR holds the element before the qualifiers, so the verifier derives the errors in the other order. Older than #1613.
+- **Recommendation:** Order a comprehension's errors by evaluation, qualifiers before the element, in the verifier. Do not compare the lists as sets: the forged-order tests `wrapper_capture_*_order` need the order.
+- **Acceptance:** List and map comprehensions with two different errors run, and the forged-order tests still pass.
+- **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-686 · P3 · A map over an empty list literal passes the check and is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
+- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
+- **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-687 · P3 · An untyped map.empty() in an inferred body reports an internal name
+
+- **Area:** Checker, diagnostics
+- **Where:** `untyped_empty_lists` and "callable generalization failed" in `src/sema/check/decl.rs`
+- **Problem:** In a generic body, `map.empty().len()`, `for k in map.empty()` or a returned `map.empty()` reports `callable generalization failed: Build(UnresolvedType)` over the whole body. The message names an internal state and not the expression that needs a type.
+- **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
+- **Acceptance:** Each form reports the position of the constructor and says to declare its type.
+- **Fix with:** error-model
+- **Effort:** S
 
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
