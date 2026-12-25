@@ -2677,6 +2677,21 @@ fn scheme_stored_type(actual: SchemeType, annotation: Option<Type>) -> Result<Sc
     Ok(SchemeType::Ground(annotation))
 }
 
+/// A read of a value with a closed type holds the same type-test evidence in a
+/// scheme body as in a ground body.
+fn type_tests_prove_body_read(
+    decoder: &FullDecoder<'_>, producer_index: &GroundProducerIndex, instruction: usize,
+    actual: &SchemeType, required: &SchemeType, budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    budget.charge_scheme_clone(actual)?;
+    budget.charge_scheme_clone(required)?;
+    let (Some(actual), Some(required)) = (actual.closed_ground_type(), required.closed_ground_type()) else { return Ok(false) };
+    match producer_index.prefix_context(decoder.owner, &decoder.instruction_range)? {
+        Some(prefix) => prefix.type_tests_prove_read(decoder, instruction, &actual, &required),
+        None => Ok(false),
+    }
+}
+
 fn verify_body_expression(
     store: &FullStore,
     decoder: &FullDecoder<'_>,
@@ -2792,7 +2807,7 @@ fn verify_body_expression(
                         (Some(actual), Some(expected)) => producer_index.guarded_record_read_matches_type(decoder, instruction, &actual, &expected, budget)?,
                         _ => false,
                     }
-                } else { false };
+                } else { false } || type_tests_prove_body_read(decoder, producer_index, instruction, actual, ty, budget)?;
                 let proven = if narrowed { ty } else { actual };
                 budget.charge_scheme_clone(proven)?;
                 proven.clone()
@@ -3190,8 +3205,9 @@ fn verify_body_expression(
         schema::ExprView::Field { base, name, .. } if operation_sites.contains_key(&instruction) => {
             let receiver = child(base, budget)?;
             let actual = operations::verify_field_site(store, scheme_scope, operation_sites[&instruction], &receiver, name, budget)?;
-            if !body_types_equal(&actual, ty) && guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
+            if !body_types_equal(&actual, ty) && (guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
                 producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                || type_tests_prove_body_read(decoder, producer_index, instruction, &actual, ty, budget)?)
             {
                 budget.charge_scheme_clone(ty)?;
                 ty.clone()
@@ -3212,8 +3228,9 @@ fn verify_body_expression(
                     None => None,
                 },
             }.ok_or_else(|| IrVerifyError::new("generic field projection has no required field contract"))?;
-            if !body_types_equal(&actual, ty) && guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
+            if !body_types_equal(&actual, ty) && (guards::authenticates_read(store, decoder, scheme_scope, instruction, &actual, ty,
                 producer_index.prefix_context(decoder.owner, &decoder.instruction_range)?.as_ref(), budget)?
+                || type_tests_prove_body_read(decoder, producer_index, instruction, &actual, ty, budget)?)
             {
                 budget.charge_scheme_clone(ty)?;
                 ty.clone()

@@ -268,6 +268,75 @@ for found in dynamic |> map { |v| let found: Int? = if v is Int { v } else { nul
 """, "1 0\na none\n4 0\n2 0\n3 0\n5 0\n6 0\n8 0\n7\n0\n")
 }
 
+test a_type_tested_union_member_is_used_as_an_optional { |ctx|
+  check_replay(ctx, r"""
+type Row = {field: Union[Int, Str]}
+pure int(v: Union[Int, Str]) -> Int? { if v is Int { v } else { null } }
+pure rest(v: Union[Int, Str]) -> Str? { if v is Int { null } else { v } }
+pure members(v: Union[Int, Str, Bool]) -> Union[Int, Str]? { if v is Bool { null } else { v } }
+pure field(r: Row) -> Int? { if r.field is Int { r.field } else { null } }
+print ${int(1) ?? 0} ${int("x") ?? 0}
+print ${rest(1) ?? "none"} ${rest("a") ?? "none"}
+print ${members(true) is null} ${members(1) is null}
+print ${field({field: 2}) ?? 0} ${field({field: "x"}) ?? 0}
+""", "1 0\nnone a\ntrue false\n2 0\n")
+}
+
+test a_type_test_narrows_a_read_in_a_generic_body { |ctx|
+  check_replay(ctx, r"""
+type Port = Int range 1..=65535
+type Row = {field: Any, count: Int?}
+type Outer = {row: Row}
+error Fault = Bad | Late
+pure port(p: Port) -> Int { p }
+pure late(e: Fault) -> Str { e.message }
+pure int(v: Any, w) -> Int { let _ = w; if v is Int { v } else { 0 } }
+pure optional(v: Any, w) -> Int? { let _ = w; if v is Int { v } else { null } }
+pure ints(v: Any, w) -> Int { let _ = w; if v is List[Int] { v.len() } else { 0 } }
+pure member(v: Union[Int, Str], w) -> Int { let _ = w; if v is Int { v } else { 0 } }
+pure validated(v: Int, w) -> Int { let _ = w; if v is Port { port(v) } else { 0 } }
+pure fault(v: Any, w) -> Str { let _ = w; if v is Fault { late(v) } else { "none" } }
+pure local(v: Any, w) -> Int { let _ = w; let held = v; if held is Int { held } else { 0 } }
+pure guarded(v: Any, w) -> Int {
+  let _ = w
+  if !(v is Int) { return 0 }
+  v
+}
+pure field(r: Row, w) -> Int { let _ = w; if r.field is Int { r.field } else { 0 } }
+pure sum(r: Row, w) -> Int { let _ = w; if r.field is Int and r.count != null { r.field + r.count } else { 0 } }
+pure nested(o: Outer, w) -> Int { let _ = w; if o.row.field is Int and o.row.field > 1 { o.row.field } else { 0 } }
+pure total(items: List[Any], w) -> Int {
+  let _ = w
+  var sum = 0
+  for item in items { if item is Int { sum = sum + item } }
+  sum
+}
+proc rewritten(start: Any, w) [] -> Int {
+  let _ = w
+  var v = start
+  if v is Int { return v }
+  v = 2
+  if v is Int { return v }
+  0
+}
+let row = {field: 3, count: 4}
+let text = {field: "x", count: null}
+print ${int(1, ())} ${int("x", ())}
+print ${optional(1, ()) ?? 0} ${optional("x", ()) ?? 0}
+print ${ints([1, 2], ())} ${ints(1, ())}
+print ${member(1, ())} ${member("x", ())}
+print ${validated(80, ())} ${validated(0, ())}
+print ${fault(Fault.Bad("bad"), ())} ${fault(1, ())}
+print ${local(1, ())} ${local("x", ())}
+print ${guarded(1, ())} ${guarded("x", ())}
+print ${field(row, ())} ${field(text, ())}
+print ${sum(row, ())} ${sum(text, ())}
+print ${nested({row: row}, ())} ${nested({row: text}, ())}
+print ${total([1, "x", 2], ())}
+print ${rewritten(1, ())} ${rewritten("x", ())}
+""", "1 0\n1 0\n2 0\n1 0\n80 0\nbad none\n1 0\n1 0\n3 0\n7 0\n3 0\n3\n1 2\n")
+}
+
 test a_negated_type_test_narrows_its_other_branch { |ctx|
   check_replay(ctx, r"""
 error Fault = Bad
