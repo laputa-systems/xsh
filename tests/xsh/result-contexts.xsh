@@ -705,6 +705,8 @@ test test_every_pull_is_held_to_the_declared_capture_error { |ctx|
     {pull: "archive.list(bad_chunks(), .Tar)?; 1", ok: "Int", err: "ArchiveError"},
     {pull: "archive.list(if [1].is_empty() { b\"\" } else { bad_chunks() }, .Tar)?; 1", ok: "Int", err: "ArchiveError"},
     {pull: "range(3).collect().len()", ok: "Int", err: "Narrow"},
+    {pull: "([1] |> repeat(2) |> collect()).len()", ok: "Int", err: "Narrow"},
+    {pull: "([\"x\"] |> range(0, 3) |> collect()).len()", ok: "Int", err: "Narrow"},
   ] {
     let refused = test.expect(
       ctx,

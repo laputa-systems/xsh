@@ -374,6 +374,28 @@ print ${mapped(failed)?} ${flattened(failed)?} ${source(failed)?} ${counted(fail
 """, "false false false false false false true\ntrue true true true true true true\n")
 }
 
+test a_generic_try_counts_every_source_of_failure_in_order { |ctx|
+  check_replay(ctx, r"""
+error Narrow = Small(n: Int)
+pure nar(n: Int) -> Result[Int, Narrow] { if n > 5 { Err(Narrow.Small(n)) } else { Ok(n) } }
+stream bad() [error] -> Stream[Int] {
+  yield 1
+  let _ = "x".parse_int()?
+}
+proc repeated(x) { let r = try { let _ = x?; ([1] |> repeat(2) |> collect()).len() }; r is Err(_) }
+proc ranged(x) { let r = try { let _ = x?; (["a"] |> range(0, 3) |> collect()).len() }; r is Err(_) }
+proc narrowed(x) { let r = try { let _ = x?; ([1] |> repeat(2) |> map { |n| nar(n)? } |> collect()).len() }; r is Err(_) }
+proc zipped(x) { let r = try { let _ = x?; ([1] |> zip(bad()) |> map { |p| nar(p.left)? } |> collect()).len() }; r is Err(_) }
+proc flattened(x) { let r = try { let _ = x?; ([1] |> flat-map { |_| bad() } |> map { |n| nar(n)? } |> collect()).len() }; r is Err(_) }
+proc looped(x) { let r = try { let _ = x?; for n in bad() { let _ = nar(n)? }; 1 }; r is Err(_) }
+proc listed(x) { let r = try { let _ = x?; [n for n in bad()].len() }; r is Err(_) }
+let good: Result[Int] = Ok(1)
+let failed: Result[Int] = Err(error.failure("refused"))
+print ${repeated(good)?} ${ranged(good)?} ${narrowed(good)?} ${zipped(good)?} ${flattened(good)?} ${looped(good)?} ${listed(good)?}
+print ${repeated(failed)?} ${ranged(failed)?} ${narrowed(failed)?} ${zipped(failed)?} ${flattened(failed)?} ${looped(failed)?} ${listed(failed)?}
+""", "false false false true true true true\ntrue true true true true true true\n")
+}
+
 test a_generic_body_binds_a_stream_of_unsigned_items { |ctx|
   check_replay(ctx, r"""
 type Row = {size: UInt}

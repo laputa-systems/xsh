@@ -175,15 +175,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-676 · P3 · A `try` does not count the error of a `range` or `repeat` pipeline stage
-
-- **Area:** Checker, verifier
-- **Where:** `record_captured_failure` in `src/sema/check/types.rs`; `captured_pipeline_errors` in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** The stages `range` and `repeat` can fail, for example on a negative count, but neither the checker nor the verifier counts that error in a `try` around them. A `try` with a narrower declared error can then return another error under that type, as in XSH-659. The call `range(...)` is counted since XSH-656.
-- **Recommendation:** Count both stages where the call is counted, on both sides.
-- **Fix with:** root-cause
-- **Effort:** S
-
 ### XSH-677 · P4 · Mapping an empty list literal in a generic function reports a recovery type
 
 - **Area:** Checker, generic bodies
