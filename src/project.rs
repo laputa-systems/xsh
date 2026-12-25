@@ -150,6 +150,24 @@ pub fn project_module_roots(entry: &Path) -> Result<Vec<PathBuf>, String> {
     project_module_roots_from_config_dir(nearest_project_config_dir(entry))
 }
 
+/// The project module roots a program starts with. A config this process has no
+/// permission to read names no roots, because a program that imports nothing
+/// from them must run without it; its error comes back for the caller to report
+/// when the program does not load.
+pub(crate) fn runnable_project_module_roots(entry: &Path) -> Result<(Vec<PathBuf>, Option<String>), String> {
+    let Some(config_dir) = nearest_project_config_dir(entry) else {
+        return Ok((Vec::new(), None));
+    };
+    let config_file = config_dir.join(PROJECT_CONFIG_FILE_NAME);
+    match project_module_roots_from_config_dir(Some(config_dir)) {
+        Ok(roots) => Ok((roots, None)),
+        Err(message) if fs::File::open(config_file).is_err_and(|error| error.kind() == io::ErrorKind::PermissionDenied) => {
+            Ok((Vec::new(), Some(message)))
+        }
+        Err(message) => Err(message),
+    }
+}
+
 fn project_module_roots_from_config_dir(
     config_dir: Option<PathBuf>,
 ) -> Result<Vec<PathBuf>, String> {

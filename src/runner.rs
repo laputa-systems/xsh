@@ -658,9 +658,9 @@ fn prepare_entry_source(
             ),
         }));
     }
-    let module_roots = observe_phase_time(
+    let (module_roots, unread_config) = observe_phase_time(
         phase_times.as_deref_mut().map(|times| times.slot(|times| &mut times.project_parse_load_exclusive)),
-        || crate::project::project_module_roots(Path::new(&options.script)),
+        || crate::project::runnable_project_module_roots(Path::new(&options.script)),
     ).map_err(|message| RunAttempt::Output(ScriptOutput {
         status: 2,
         stdout: Vec::new(),
@@ -745,7 +745,16 @@ fn prepare_entry_source(
     if parsed {
         parsed_entry();
     }
-    result
+    match (result, unread_config) {
+        (Err(attempt), Some(message)) => {
+            let mut output = finish_run_attempt(options, attempt);
+            if output.status != 0 {
+                push_text(&mut output.stderr, &format!("xsh: {message}; its module roots were not searched\n"));
+            }
+            Err(RunAttempt::Output(output))
+        }
+        (result, _) => result,
+    }
 }
 
 fn prepare_parsed_entry(

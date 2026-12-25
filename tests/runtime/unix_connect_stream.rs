@@ -118,7 +118,7 @@ fn unix_connect_stream_full_backlog_is_refused_at_once() {
 }
 
 #[test]
-fn unix_connect_stream_preserves_platform_path_limit() {
+fn unix_connect_stream_looks_up_paths_at_and_past_the_platform_limit() {
     let cwd = std::env::current_dir().unwrap();
     let prefix = cwd.as_os_str().as_bytes().len() + 1;
     // SAFETY: a zeroed sockaddr_un is valid for inspecting the size of its path field.
@@ -133,9 +133,7 @@ fn unix_connect_stream_preserves_platform_path_limit() {
 "#, &max);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let output = run(r#"proc main(...argv: List[Str]) [process, net, error] {
-  let result = unix.connect_stream(Path(argv[0]), 1s)
-  assert result is Err(is HostIo)
-  assert !(result is Err(is NotFound))
+  assert unix.connect_stream(Path(argv[0]), 1s) is Err(is NotFound)
 }
 "#, &too_long);
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));

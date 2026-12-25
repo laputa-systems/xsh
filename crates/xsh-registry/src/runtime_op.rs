@@ -128,6 +128,8 @@ pub enum RuntimeOp {
     FloatFormatNumber,
     FloatAtan2,
     UnixConnectStream,
+    UnixListenStream,
+    UnixAcceptStream,
     UnixReadFd,
     UnixWriteFd,
     UnixWriteAllFd,

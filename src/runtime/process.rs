@@ -724,13 +724,21 @@ struct SignalWake {
     _writer: OwnedFd,
 }
 
-fn ring_signal_wake() {
+/// Ends a wait on `signal_wake_reader`. Safe to call from a signal handler.
+pub(crate) fn ring_signal_wake() {
     let writer = SIGNAL_WAKE_WRITER.load(Ordering::SeqCst);
     if writer >= 0 {
+        // A failed write stores errno on macOS; rustix calls the Linux kernel directly.
+        #[cfg(target_os = "macos")]
+        // SAFETY: __error returns this thread's errno location.
+        let interrupted = unsafe { *libc::__error() };
         // SAFETY: the descriptor is stored only after it is open and stays open
         // for the life of the process.
         let writer = unsafe { BorrowedFd::borrow_raw(writer) };
         let _ = rio::write(writer, &[1]);
+        #[cfg(target_os = "macos")]
+        // SAFETY: __error returns this thread's errno location.
+        unsafe { *libc::__error() = interrupted };
     }
 }
 
