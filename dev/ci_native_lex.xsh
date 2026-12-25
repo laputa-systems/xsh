@@ -82,7 +82,7 @@ proc measurements(base: Product, head: Product, work: Path, lex: List[Str], inve
     eprint "optional hardware instruction counter unavailable: no perf on runner"
   }
   let rows: List[Workload] = [
-    {name: "lex-native", engine: "native", count: 30, files: lex},
+    {name: "lex-native", engine: "native", count: 300, files: lex},
     {name: "lex-interpreter", engine: "interpreter", count: 3, files: lex},
     {name: "inventory-native", engine: "native", count: 2000, files: [inventory]},
     {name: "inventory-interpreter", engine: "interpreter", count: 200, files: [inventory]},
