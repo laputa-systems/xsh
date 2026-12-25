@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 688
+Next: 692
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -28,6 +28,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Start with a body that only calls leaves, the `ident_part` shape. Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-688 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
+
+- **Area:** Checker, IR verifier
+- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
+- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
+- **Fix with:** none
+- **Effort:** M
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -75,6 +84,24 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** root-cause
 - **Effort:** M
 
+### XSH-689 · P3 · A bounded literal in a generic body or call is refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** "generic body expression disagrees with its checked type" and "generic call argument does not match its checked parameter slot" in `src/runtime/eval/indexed/full/verify_schemes/`
+- **Problem:** With `type Port = Int range 1..=65535`, `var w: Port = 5` in a body with an inferred parameter, and `f(3, 1)` for `proc f(v: Port, g)`, pass `xsht check` and are refused at load. Both run when every parameter has a type.
+- **Recommendation:** Accept an integer literal inside the bounds where the verifier compares the literal with its slot.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-690 · P3 · A few checked forms in generic code have no proof at load
+
+- **Area:** IR verifier, lowering
+- **Where:** `src/runtime/eval/indexed/full/verify_schemes/` and `src/runtime/eval/lower.rs`
+- **Problem:** Each of these passes `xsht check` and is refused at load. (1) `let v: Any = [1]` and then `same(v)`, with `pure same(v) { v }`: "local initializer disagrees with its declaration annotation". (2) `pure f(k) { {[k]: 1} }`: "generic expression could not be lowered"; the map comprehension runs. (3) A `tempdir d { … }` in a `try` that also propagates an error of an inferred parameter (`let _ = x?`): "capture contributions disagree with its actual body". (4) `try { for n in [thru(w)?] { … } }` with an inferred `thru` that returns `Ok(x)` or a declared error: "generic call result has no checked instantiation fact"; it runs when the item is bound first.
+- **Recommendation:** Fix each on its own; they share no cause.
+- **Fix with:** none
+- **Effort:** M
+
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
 - **Area:** Formal, build
@@ -118,5 +145,14 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** the `check-clippy` step in `dev/build.xsh`; `.github/workflows`
 - **Problem:** With the current toolchain, Clippy reports about 55 findings on master, so `cargo dev check` fails before it reaches the steps after it. No hosted job runs Clippy, so nothing shows this. None of the findings is a defect: most are nested `if`s, needless borrows and items after a test module.
 - **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-691 · P4 · Items partly typed by an empty list are refused at load
+
+- **Area:** Checker, IR verifier
+- **Where:** `enter_untyped_items` in `src/sema/check/local_inference.rs`
+- **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
+- **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
 - **Fix with:** none
 - **Effort:** S
