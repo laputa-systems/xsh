@@ -75,7 +75,7 @@ until the owner lifts it. What happens to each deferred platform issue:
 | No macOS files in this release: one test used `/bin/true`, which macOS keeps elsewhere | Fixed in the test (#1577). The next release has all three platforms |
 | XSH-640: an atomic write to a long name can fail on macOS | Being fixed on `fix/macos-open-files` |
 | The full `xsht` run on macOS can exhaust its 256 open files | Being investigated on the same branch |
-| XSH-221: the development gate on macOS loses test programs that Kache collected | Stays open. It costs a rerun and touches nothing that ships |
+| XSH-221: the development gate on macOS loses test programs that Kache collected | Fixed: a gate run lets Kache collect only before its first test program |
 | XSH-35: physical suspend | Waits for real hardware |
 | Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
 
