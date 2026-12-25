@@ -7,8 +7,9 @@ const WITHOUT_THREADS = r"""proc without_threads() [process, error] {
 }
 """
 
-proc skip_where_unlimited() [process, error] {
+proc skip_where_unlimited() [process, env, error] {
   test.skip("root is not held to a thread limit") when applet.current_euid() == 0
+  test.skip("only Linux counts threads against this limit") when system.uname()?.sysname != "Linux"
 }
 
 test test_a_stage_without_workers_fails_after_cleanup { |ctx|
