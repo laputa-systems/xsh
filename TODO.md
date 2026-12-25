@@ -29,7 +29,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-
 ### XSH-684 · P2 · Adding a value that a type test narrowed to a typed variable is refused at load
 
 - **Area:** Checker, IR verifier
@@ -39,7 +38,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** Both forms run for `Any` and `Union[Int, Str]`, and a forged image without the test is refused.
 - **Fix with:** root-cause
 - **Effort:** S
-
 
 ### XSH-221 · P3 · cargo dev gate loses test binaries that earlier cases in the same run built
 
@@ -76,6 +74,15 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
 - **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
 - **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
+
+- **Area:** xshi · tests
+- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
+- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
+- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
+- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-685 · P3 · A generic try refuses a comprehension whose element and source fail differently
@@ -133,15 +140,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** Recovery finishes a replacement when source and destination share a directory. The record names the destination directory by device and inode, not by path, so across directories recovery keeps both files, says once that the source name holds the old contents, and leaves the rest to the user. Nothing is lost and nothing is blocked.
 - **Recommendation:** Record the destination directory's path as well. The `.fdu-quarantine-v2` format is shared with ish and big-pile-of-zig, so all three change together. Not worth a format change of its own.
 - **Fix with:** durable-state
-- **Effort:** M
-
-### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
-
-- **Area:** xshi · tests
-- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
-- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
-- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
-- **Fix with:** root-cause
 - **Effort:** M
 
 ### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
