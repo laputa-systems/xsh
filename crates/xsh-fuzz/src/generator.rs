@@ -94,6 +94,80 @@ pub fn finish(seed: u64, mut program: Program) -> Option<Generated> {
     })
 }
 
+/// A generated program that is expected to fail with a runtime domain error
+/// (integer overflow or division by zero) after flushing pre-error and `defer`
+/// output lines.
+pub struct ExpectedDomain {
+    pub seed: u64,
+    pub program: Program,
+    pub source: String,
+    pub expected_stdout: String,
+    pub expected_kind: String,
+}
+
+fn block_has_defer(block: &Block) -> bool {
+    block.stmts.iter().any(|s| match s {
+        Stmt::Defer(_) => true,
+        Stmt::If { then, otherwise, .. } => {
+            block_has_defer(then) || otherwise.as_ref().is_some_and(block_has_defer)
+        }
+        Stmt::For { body, .. } | Stmt::While { body, .. } => block_has_defer(body),
+        Stmt::Match { arms, .. } => arms.iter().any(|(_, b)| block_has_defer(b)),
+        _ => false,
+    })
+}
+
+/// Generates a well-typed program whose independent reference evaluation hits
+/// `Flow::Domain` (`integer overflow` / `negation overflow` / `division by zero`),
+/// preserving pre-error and `defer` stdout lines via `print_direct`.
+pub fn generate_domain_failure(seed: u64, config: &GenConfig) -> ExpectedDomain {
+    for attempt in 0..20_000u64 {
+        let rng = Rng::new(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15).wrapping_add(attempt));
+        let mut program = Gen::new(rng, config).program();
+        if !block_has_defer(&program.body) {
+            continue;
+        }
+        let (kind, lines, observed) = {
+            let mut evaluator = Evaluator::new(&program);
+            match evaluator.run_outcome() {
+                crate::eval::EvalOutcome::Domain { kind, out } => {
+                    (kind, out, std::mem::take(&mut evaluator.assert_values))
+                }
+                _ => continue,
+            }
+        };
+        let normalized = match kind.as_str() {
+            "integer overflow" | "negation overflow" | "integer-overflow" => "integer-overflow",
+            "division by zero" | "division-by-zero" => "division-by-zero",
+            _ => continue,
+        };
+        if lines.is_empty() {
+            continue;
+        }
+        fill_asserts(&mut program.body, &observed);
+        for function in &mut program.functions {
+            fill_asserts(&mut function.body, &observed);
+        }
+        let source = program.print_direct();
+        if source.len() > MAX_SOURCE_BYTES {
+            continue;
+        }
+        let mut expected_stdout = String::new();
+        for line in lines {
+            expected_stdout.push_str(&line);
+            expected_stdout.push('\n');
+        }
+        return ExpectedDomain {
+            seed,
+            program,
+            source,
+            expected_stdout,
+            expected_kind: normalized.to_string(),
+        };
+    }
+    panic!("seed {seed}: no domain-failure program with defer found in 20000 attempts")
+}
+
 fn literal_of(value: &Val) -> Option<Expr> {
     Some(match value {
         Val::Int(value) => Expr::Int(*value),

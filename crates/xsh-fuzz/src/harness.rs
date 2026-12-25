@@ -533,6 +533,93 @@ pub fn verify_generated(
     Ok(())
 }
 
+/// Verifies a generated program expected to fail with a runtime domain error
+/// (`integer-overflow` or `division-by-zero`) after running its `defer`s.
+pub fn verify_domain_failure(
+    source: &str,
+    expected_stdout: &str,
+    expected_kind: &str,
+    sandbox: Option<&Sandbox>,
+) -> Result<(), Failure> {
+    let report = check_text("program.xsh", source);
+    if let Some(internal) = report.internal_error() {
+        return Err(Failure::Internal(internal));
+    }
+    if !report.accepted() {
+        let mut text = String::new();
+        for line in report
+            .parse
+            .iter()
+            .chain(&report.check)
+            .chain(&report.lower)
+        {
+            text.push_str(line);
+            text.push('\n');
+        }
+        return Err(Failure::Rejected(text));
+    }
+    let Some(sandbox) = sandbox else {
+        return Ok(());
+    };
+    let run = sandbox
+        .run(source)
+        .map_err(|error| Failure::Crash(format!("spawn failed: {error}")))?;
+    if let Some(footprint) = run.memory_exceeded {
+        return Err(Failure::Memory(format!(
+            "killed at {} MiB, over the {} MiB limit",
+            footprint >> 20,
+            sandbox.memory_limit >> 20
+        )));
+    }
+    if run.timed_out {
+        return Err(Failure::Timeout);
+    }
+    if let Some(signal) = run.signal {
+        return Err(Failure::Crash(format!(
+            "killed by signal {signal}\n{}",
+            run.stderr
+        )));
+    }
+    if let Some(marker) = internal_marker(&run.stderr) {
+        return Err(Failure::Internal(format!("{marker}\n{}", run.stderr)));
+    }
+    if runtime_type_error(&run.stderr) {
+        return Err(Failure::Runtime(format!(
+            "unexpected runtime type error\n{}",
+            run.stderr
+        )));
+    }
+    if run.status == Some(0) {
+        return Err(Failure::Runtime(format!(
+            "expected {expected_kind}, but exited 0\nstdout:\n{}",
+            run.stdout
+        )));
+    }
+    let stderr_lower = run.stderr.to_ascii_lowercase();
+    let kind_ok = match expected_kind {
+        "integer-overflow" => {
+            stderr_lower.contains("integer overflow") || stderr_lower.contains("integer-overflow")
+        }
+        "division-by-zero" => {
+            stderr_lower.contains("division by zero") || stderr_lower.contains("division-by-zero")
+        }
+        other => stderr_lower.contains(other),
+    };
+    if !kind_ok {
+        return Err(Failure::Runtime(format!(
+            "expected {expected_kind} in stderr, got:\n{}",
+            run.stderr
+        )));
+    }
+    if run.stdout != expected_stdout {
+        return Err(Failure::WrongOutput {
+            expected: expected_stdout.to_string(),
+            actual: run.stdout,
+        });
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CheckReport, internal_marker};
