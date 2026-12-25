@@ -209,7 +209,7 @@ theorem bound_eraseNominal {allowed : Declaration → Prop} :
   | .filesystemEntry _, bound | .module _ _, bound | .ok _, bound | .err _, bound | .status _, bound
   | .environmentPaths _, bound | .error _, bound | .processError _, bound | .callable _ _, bound
   | .command _, bound | .processHandle _, bound | .networkJob _, bound | .filesystemRoot _, bound
-  | .filesystemLock _, bound | .sshSession _, bound | .tagged _ _ _, bound => bound
+  | .filesystemLock _, bound | .filesystemFile _, bound | .sshSession _, bound | .tagged _ _ _, bound => bound
 
 omit [DecidableEq Declaration] in
 theorem peel_bound {allowed : Declaration → Prop} :
@@ -226,7 +226,7 @@ theorem peel_bound {allowed : Declaration → Prop} :
   | .filesystemEntry _, _ | .module _ _, _ | .ok _, _ | .err _, _ | .status _, _
   | .environmentPaths _, _ | .error _, _ | .processError _, _ | .callable _ _, _
   | .command _, _ | .processHandle _, _ | .networkJob _, _ | .filesystemRoot _, _
-  | .filesystemLock _, _ | .sshSession _, _ | .tagged _ _ _, _ => by simp [peel]
+  | .filesystemLock _, _ | .filesystemFile _, _ | .sshSession _, _ | .tagged _ _ _, _ => by simp [peel]
 
 omit [DecidableEq Declaration] in
 theorem bound_wrap {allowed : Declaration → Prop} :

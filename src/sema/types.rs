@@ -131,6 +131,7 @@ pub enum Type {
     NetJob,
     FsRoot,
     FsLock,
+    FsFile,
     SshSession,
     SqliteDb,
     TcpListener,
@@ -963,7 +964,7 @@ impl Type {
             | Self::Str | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::ErasedRecord
             | Self::DynamicModule | Self::Status | Self::EnvPathList | Self::Error | Self::ErrorFamily(_)
             | Self::ErrorVariant { .. } | Self::ErrorFacet(_) | Self::ProcessError | Self::Function(_) | Self::SchemeCallable(_)
-            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection | Self::Unit | Self::Tag(_) => {}
+            | Self::Command | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::FsFile | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection | Self::Unit | Self::Tag(_) => {}
         }
     }
 
@@ -1218,6 +1219,7 @@ impl Type {
             BuiltinTypeName::NetJob => Self::NetJob,
             BuiltinTypeName::FsRoot => Self::FsRoot,
             BuiltinTypeName::FsLock => Self::FsLock,
+            BuiltinTypeName::FsFile => Self::FsFile,
             BuiltinTypeName::SshSession => Self::SshSession,
             BuiltinTypeName::SqliteDb => Self::SqliteDb,
             BuiltinTypeName::TcpListener => Self::TcpListener,
@@ -1262,6 +1264,7 @@ impl Type {
             Self::NetJob => Some(BuiltinTypeName::NetJob),
             Self::FsRoot => Some(BuiltinTypeName::FsRoot),
             Self::FsLock => Some(BuiltinTypeName::FsLock),
+            Self::FsFile => Some(BuiltinTypeName::FsFile),
             Self::SshSession => Some(BuiltinTypeName::SshSession),
             Self::SqliteDb => Some(BuiltinTypeName::SqliteDb),
             Self::TcpListener => Some(BuiltinTypeName::TcpListener),
@@ -1872,6 +1875,7 @@ impl Type {
             Self::NetJob => Some("NetJob".to_string()),
             Self::FsRoot => Some("FsRoot".to_string()),
             Self::FsLock => Some("FsLock".to_string()),
+            Self::FsFile => Some("FsFile".to_string()),
             Self::SshSession => Some("SshSession".to_string()),
             Self::SqliteDb => Some("SqliteDb".to_string()),
             Self::TcpListener => Some("TcpListener".to_string()),
@@ -1978,6 +1982,7 @@ impl fmt::Display for Type {
             Self::NetJob => write!(f, "NetJob"),
             Self::FsRoot => write!(f, "FsRoot"),
             Self::FsLock => write!(f, "FsLock"),
+            Self::FsFile => write!(f, "FsFile"),
             Self::SshSession => write!(f, "SshSession"),
             Self::SqliteDb => write!(f, "SqliteDb"),
             Self::TcpListener => write!(f, "TcpListener"),

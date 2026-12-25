@@ -118,6 +118,13 @@ const ALLOW: &[(&str, &str)] = &[
         "mknod",
         "rustix mknodat is not built for Apple targets — macOS device nodes use the platform mknod",
     ),
+    // `libc::flock` names the request struct passed to fcntl(F_OFD_SETLK) and
+    // fcntl(F_OFD_GETLK); rustix's fcntl_getlk/fcntl_lock expose only the
+    // process-scoped POSIX commands, not open-file-description locks.
+    (
+        "flock",
+        "OFD byte-range lock request struct — rustix has no F_OFD_SETLK/F_OFD_GETLK wrapper",
+    ),
 ];
 
 // ─────────────────────────── target discovery ──────────────────────────────

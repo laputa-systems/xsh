@@ -18,7 +18,7 @@ use crate::runtime::signal::{
 };
 use xsh_registry::managed_resource::ResourceKind;
 use crate::runtime::value::{
-    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
+    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsFileValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
@@ -2109,6 +2109,7 @@ enum LoweredType {
     ProcessHandle,
     NetJob,
     FsRoot,
+    FsFile,
     FsLock,
     SshSession,
     SqliteDb,
@@ -2654,6 +2655,7 @@ enum LoweredValue {
     ProcessHandle(Box<ProcessHandleValue>),
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
+    FsFile(FsFileValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -3023,6 +3025,7 @@ impl PartialEq for LoweredValue {
             (Self::ProcessHandle(left), Self::ProcessHandle(right)) => left == right,
             (Self::NetJob(left), Self::NetJob(right)) => left == right,
             (Self::FsRoot(left), Self::FsRoot(right)) => left == right,
+            (Self::FsFile(left), Self::FsFile(right)) => left == right,
             (Self::SqliteDb(left), Self::SqliteDb(right)) => left == right,
             (Self::NetSocket(left), Self::NetSocket(right)) => left == right,
             (Self::FsLock(left), Self::FsLock(right)) => left == right,
@@ -3569,6 +3572,7 @@ impl LoweredValue {
             Self::ProcessHandle(value) => Value::ProcessHandle(value),
             Self::NetJob(value) => Value::NetJob(value),
             Self::FsRoot(value) => Value::FsRoot(value),
+            Self::FsFile(value) => Value::FsFile(value),
             Self::FsLock(value) => Value::FsLock(value),
             Self::SshSession(value) => Value::SshSession(value),
             Self::SqliteDb(value) => Value::SqliteDb(value),
@@ -4631,7 +4635,7 @@ impl OwnedHostCounts {
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
 struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
-enum HostCapability { Root(Box<FsRootHandle>), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
+enum HostCapability { Root(Box<FsRootHandle>), File(std::fs::File), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -8852,7 +8856,11 @@ impl Evaluator {
         let owned: Vec<usize> = self.host_capabilities.iter().rev()
             .filter(|(_, live)| live.owner_scope == scope).map(|(index, _)| *index).collect();
         for index in owned {
-            if let Some(HostCapability::Lock(file)) = self.take_host_capability(index) { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+            match self.take_host_capability(index) {
+                Some(HostCapability::File(file)) => { let _ = crate::modules::fs::close_file(file, zero_span()); }
+                Some(HostCapability::Lock(file)) => { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
+                _ => {}
+            }
         }
         for _ in crate::modules::ssh::take_scope(&self.resource_owner, scope) {
             self.forget_owned_resource(scope, ResourceKind::Capability);
@@ -9039,6 +9047,9 @@ impl Evaluator {
             LoweredValue::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
+            LoweredValue::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
             LoweredValue::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
@@ -9094,6 +9105,9 @@ impl Evaluator {
                     worklist.resources.push(OwnedHostResource::Net(handle.id));
                 }
                 Value::FsRoot(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {

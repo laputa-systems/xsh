@@ -117,6 +117,7 @@ impl<'a> ValueView<'a> {
                 Value::ProcessHandle(_) => Type::ProcessHandle,
                 Value::NetJob(_) => Type::NetJob,
                 Value::FsRoot(_) => Type::FsRoot,
+                Value::FsFile(_) => Type::FsFile,
                 Value::FsLock(_) => Type::FsLock,
                 Value::SshSession(_) => Type::SshSession,
                 Value::SqliteDb(_) => Type::SqliteDb,
@@ -148,6 +149,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::ProcessHandle(_) => Type::ProcessHandle,
                 LoweredValue::NetJob(_) => Type::NetJob,
                 LoweredValue::FsRoot(_) => Type::FsRoot,
+                LoweredValue::FsFile(_) => Type::FsFile,
                 LoweredValue::FsLock(_) => Type::FsLock,
                 LoweredValue::SshSession(_) => Type::SshSession,
                 LoweredValue::SqliteDb(_) => Type::SqliteDb,
@@ -456,7 +458,7 @@ pub(super) fn value_matches_type_with_contract_paths(
         Type::Null | Type::Bool | Type::Int | Type::Float | Type::Duration
         | Type::Str | Type::Bytes | Type::Digest | Type::FsTree | Type::Regex | Type::Path
         | Type::Status | Type::ProcessError | Type::Function(_) | Type::Command | Type::ProcessHandle | Type::NetJob
-        | Type::FsRoot | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection
+        | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection
         | Type::Unit | Type::Tag(_) => value.scalar_type().as_ref() == Some(ty),
         Type::EnvPathList => accepts_contract(value, RetainedValueContract::EnvironmentPathList, path),
         Type::List(item) => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),

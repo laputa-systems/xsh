@@ -46,6 +46,7 @@ pub const SSH_CERTAINTY: &str = "ssh.Certainty";
 pub const SQLITE_OPEN_MODE: &str = "sqlite.OpenMode";
 pub const SQLITE_TRANSACTION_MODE: &str = "sqlite.TransactionMode";
 pub const FS_DURABILITY: &str = "fs.Durability";
+pub const FS_RANGE_MODE: &str = "fs.RangeMode";
 pub const NET_SHUTDOWN: &str = "net.Shutdown";
 pub const NET_TLS_VERSION: &str = "net.TlsVersion";
 pub const NET_HTTP2_EVENT: &str = "net.Http2Event";
@@ -57,6 +58,15 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
         variants: &[
             variant("Barrier", "The data reaches the drive and is ordered before every write issued after the call, so a crash or power loss never keeps a later write without it; the drive may still hold it in its cache when the call returns. F_BARRIERFSYNC on macOS; fsync elsewhere, which is as strong as Full there."),
             variant("Full", "The data is on stable storage, with the drive's cache flushed, when the call returns. F_FULLFSYNC on macOS; fsync elsewhere."),
+        ],
+    },
+    BuiltinEnum {
+        name: FS_RANGE_MODE,
+        summary: "What a byte-range lock does to the range.",
+        variants: &[
+            variant("Shared", "A read lock: other handles may hold shared locks on the range, not an exclusive lock."),
+            variant("Exclusive", "A write lock: no other handle may hold a shared or exclusive lock on the range."),
+            variant("Unlocked", "Release this handle's lock on the range."),
         ],
     },
     BuiltinEnum {

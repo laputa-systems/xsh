@@ -2,8 +2,8 @@
 
 use super::{
     ApiArgCheck, MethodExecution, MethodReceiver, MethodReceiverSig, MethodSig, NamedMethodSigs, ParamSig,
-    RuntimeOp, Type, btree_map, default_param, fs_entry_type, fs_root_children_result_type,
-    fs_root_filesystem_stats_type, fs_root_read_result_type, fs_root_regular_read_type,
+    RuntimeOp, Type, btree_map, default_param, fs_entry_type, fs_file_identity_type,
+    fs_root_children_result_type, fs_root_filesystem_stats_type, fs_root_read_result_type, fs_root_regular_read_type,
     fs_root_readlink_result_type, fs_root_type, labeled_param, net_response_type, param,
     regex_match_type, result,
     sig_with_arg_check,
@@ -1576,6 +1576,74 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
             ]),
         },
         MethodReceiverSig {
+            receiver: MethodReceiver::FsFile,
+            methods: method_map(vec![
+                method(
+                    "close",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileClose,
+                ),
+                method(
+                    "read_at",
+                    vec![param("offset", Type::UInt), param("length", Type::UInt)],
+                    result(Type::Bytes),
+                    Effectful,
+                    RuntimeOp::FsFileReadAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Bytes)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileWriteAt,
+                ),
+                method(
+                    "write_at",
+                    vec![param("offset", Type::UInt), param("data", Type::Str)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileWriteAt,
+                ),
+                method(
+                    "size",
+                    Vec::new(),
+                    result(Type::Int),
+                    Effectful,
+                    RuntimeOp::FsFileSize,
+                ),
+                method(
+                    "identity",
+                    Vec::new(),
+                    result(fs_file_identity_type()),
+                    Effectful,
+                    RuntimeOp::FsFileIdentity,
+                ),
+                method(
+                    "resize",
+                    vec![param("size", Type::UInt)],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileResize,
+                ),
+                method(
+                    "sync",
+                    vec![default_param("durability", Type::Enum(crate::enums::FS_DURABILITY))],
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileSync,
+                ),
+                method(
+                    "sync_data",
+                    Vec::new(),
+                    result(Type::Unit),
+                    Effectful,
+                    RuntimeOp::FsFileSyncData,
+                ),
+            ]),
+        },
+        MethodReceiverSig {
             receiver: MethodReceiver::TcpListener,
             methods: method_map(vec![
                 method(
@@ -2085,6 +2153,7 @@ pub(in crate::signature) fn value_methods() -> Vec<MethodReceiverSig> {
                     MethodReceiver::ProcessHandle => Some(Type::ProcessHandle),
                     MethodReceiver::NetJob => Some(Type::NetJob),
                     MethodReceiver::FsRoot => Some(Type::FsRoot),
+                    MethodReceiver::FsFile => Some(Type::FsFile),
                     MethodReceiver::SqliteDb => Some(Type::SqliteDb),
                     MethodReceiver::TcpListener => Some(Type::TcpListener),
                     MethodReceiver::TcpConnection => Some(Type::TcpConnection),

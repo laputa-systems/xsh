@@ -57,6 +57,7 @@ builtin_type_names!(
     (NetJob, "NetJob"),
     (FsRoot, "FsRoot"),
     (FsLock, "FsLock"),
+    (FsFile, "FsFile"),
     (SshSession, "SshSession"),
     (RelPath, "RelPath"),
     (Result, "Result"),
@@ -129,6 +130,7 @@ pub enum Type {
     NetJob,
     FsRoot,
     FsLock,
+    FsFile,
     SshSession,
     SqliteDb,
     TcpListener,
@@ -165,7 +167,7 @@ impl Type {
             | Self::Bool | Self::Int | Self::UInt | Self::Float | Self::Duration | Self::Str
             | Self::Bytes | Self::Digest | Self::FsTree | Self::Regex | Self::Path | Self::Status
             | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
-            | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock
+            | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::FsFile
             | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection
             | Self::Unit | Self::RelPath => false,
         }
