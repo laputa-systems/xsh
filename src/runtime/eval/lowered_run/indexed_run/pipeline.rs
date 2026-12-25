@@ -17,6 +17,10 @@ use crate::runtime::eval::indexed::full::decode::{ListView, RecordEntryView};
 use crate::runtime::eval::LoweredRecordEntry;
 use crate::trace::TraceEvent;
 
+pub(super) fn worker_refused(error: &std::io::Error, span: Span) -> RuntimeError {
+    RuntimeError::new("par-map", format!("could not start a worker: {error}")).with_span(span)
+}
+
 pub(super) struct ParMapWorkerOwnership {
     indexed_dynamic_functions: Arc<rustc_hash::FxHashMap<crate::symbol::QualifiedName, crate::runtime::eval::DynamicFunction>>,
     module_export_signatures: Arc<rustc_hash::FxHashMap<crate::runtime::value::FunctionName, crate::runtime::eval::ModuleExportSignature>>,
@@ -482,6 +486,9 @@ impl Evaluator {
         let scope_start = profiling.then(std::time::Instant::now);
         let (sender, receiver) = std::sync::mpsc::sync_channel(worker_count);
         let mut workers = Vec::with_capacity(worker_count);
+        // The workers take items from one queue, so a stage goes on with those
+        // that started and fails only without any.
+        let mut refused = None;
         for chunk_index in 0..worker_count {
             let items = Arc::clone(&items);
             let next_item = Arc::clone(&next_item);
@@ -620,9 +627,14 @@ impl Evaluator {
                 super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024),
                 work,
                 deliver,
-            )
-            .expect("failed to spawn lowered par-map worker");
-            workers.push(worker);
+            );
+            match worker {
+                Ok(worker) => workers.push(worker),
+                Err(error) => {
+                    refused = Some(error);
+                    break;
+                }
+            }
         }
         let spawn_end = profiling.then(std::time::Instant::now);
         drop(sender);
@@ -634,7 +646,9 @@ impl Evaluator {
         // channel and own children that must be gone when the stage is. When
         // this evaluator has to give the stage up, it raises `abandoned`,
         // keeps waiting, and fails with the reason once every worker is back.
-        let mut gave_up: Option<RuntimeError> = None;
+        let mut gave_up = refused
+            .filter(|_| workers.is_empty())
+            .map(|error| worker_refused(&error, span));
         let since = std::time::Instant::now();
         while remaining > 0 {
             match receiver.recv_timeout(self.worker_wait(since)) {
@@ -930,6 +944,7 @@ impl Evaluator {
         let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let completed = std::thread::scope(|scope| {
             let mut workers = Vec::with_capacity(worker_count);
+            let mut refused = None;
             for (chunk_index, chunk) in items.chunks(chunk_size).enumerate() {
                 let chunk = chunk.to_vec();
                 let shared = &shared;
@@ -937,7 +952,7 @@ impl Evaluator {
                 let symbols = symbols.clone();
                 let base_slots = base_slots.clone();
                 let call_stack = call_stack.clone();
-                let abandoned = Arc::clone(&abandoned);
+                let abandoned = &abandoned;
                 let execution = execution.thread_local();
                 let worker = std::thread::Builder::new()
                     .stack_size(super::super::super::debug_test_eval_stack_size(12 * 1024 * 1024))
@@ -948,7 +963,7 @@ impl Evaluator {
                             let _setup = allocation_stage
                                 .scope(crate::mem_track::WorkerAllocationScope::Setup);
                             let mut worker = Evaluator::new_lowered_worker(shared);
-                            worker.obey_stage_abandonment(Arc::clone(&abandoned));
+                            worker.obey_stage_abandonment(Arc::clone(abandoned));
                             worker.call_stack = call_stack;
                             (worker, base_slots, BTreeMap::new())
                         };
@@ -1035,9 +1050,16 @@ impl Evaluator {
                             interrupted,
                             ownership,
                         )
-                    })
-                    .expect("failed to spawn fused par-map worker");
-                workers.push(worker);
+                    });
+                match worker {
+                    Ok(worker) => workers.push(worker),
+                    Err(error) => {
+                        stopped.store(true, std::sync::atomic::Ordering::Relaxed);
+                        abandoned.store(true, std::sync::atomic::Ordering::Relaxed);
+                        refused = Some(error);
+                        break;
+                    }
+                }
             }
             let mut completed: Vec<
                 Option<(
@@ -1051,7 +1073,7 @@ impl Evaluator {
             > = (0..workers.len()).map(|_| None).collect();
             // As in `par-map`, the stage waits for every worker even when it
             // has to give the stage up, and fails with the reason afterwards.
-            let mut gave_up: Option<RuntimeError> = None;
+            let mut gave_up = refused.map(|error| worker_refused(&error, span));
             while !workers.is_empty() {
                 let mut index = 0;
                 let mut progress = false;

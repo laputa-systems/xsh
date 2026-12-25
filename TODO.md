@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 680
+Next: 683
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -67,95 +67,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-639 · P3 · A release still offers a second full copy of the program for `xshi`
-
-- **Area:** Release, binary size
-- **Where:** `products` in `dev/targets.xsh`, `package_binaries` and the `xshi` smoke test in `dev/release.xsh`, the `xshi` binary target and the `laputa-asterinas` feature in `crates/xshi/Cargo.toml`
-- **Problem:** `xsh` is the shell when it is started as `xshi`, and the platform archive holds one program and a link. Each release still builds the separate `xshi` program and publishes it as `xshi-TAG-TARGET`, a full copy; on 2026-12-24 no checkout in the fleet downloaded it. Laputa no longer needs either: since its `ac5f30bb` it builds only `xsh`, installs `xshi` as a link and does not use the `laputa-asterinas` feature.
-- **Recommendation:** Remove the `xshi` Cargo target, the `laputa-asterinas` feature and the `xshi-TAG-TARGET` assets. Run the release smoke test through the `xshi` link instead.
-- **Fix with:** delete
-- **Effort:** S
-
-### XSH-663 · P3 · A worker thread that cannot start aborts the process in par-map and file transfers
-
-- **Area:** Runtime, file transfers
-- **Where:** `.expect` in `src/runtime/eval/lowered_run/indexed_run/pipeline.rs:619-624,1039` and `crates/xsh-root/src/transfer/native.rs:1213`; `scope.spawn` in `crates/xsh-root/src/transfer/native/sync.rs:391`
-- **Problem:** Under a process or thread limit these four sites panic when the OS refuses a thread. Shipped builds use `panic=immediate-abort`, so the script or the shell dies without cleanup, possibly in the middle of a copy. The other two users handle it: `work_list.rs:329-332` returns a `par-map` error and `crates/xsh-fs/src/pool.rs:43-50` continues with fewer workers. Read in source; not run under a limit.
-- **Recommendation:** Return a runtime error, or continue with the workers that did start. Use one helper for the transfer sites.
-- **Acceptance:** A test injects a spawn failure at each site and gets a reported error or a completed run with fewer workers, not an abort.
-- **Fix with:** lifecycle-concurrency
-- **Effort:** S
-
-### XSH-664 · P3 · A crash while the quarantine directory is created or removed blocks later file commands there
-
-- **Area:** File transfers · crash recovery
-- **Where:** `crates/xsh-root/src/transfer/native/journal.rs:583-592,625-627,790-811,1597-1599`
-- **Problem:** The session directory exists before its `header` is published, and `finish` and recovery unlink `header` before they remove the directory. A crash in either window leaves a `.fdu-quarantine-v2-*` directory without a header, and recovery then refuses with `ambiguous quarantine directory`. Every later `cp`, `mv` or `rmrf` in that parent fails until someone removes it by hand, although it holds nothing. Read in source; the crash was not injected.
-- **Recommendation:** Treat a valid, owned session directory that is empty, or holds only `pending-header`, as nothing to recover, and remove it.
-- **Acceptance:** Crash-injection tests stop after directory creation, after `pending-header`, and between the header unlink and the directory removal; the next command recovers and succeeds. A directory with any other entry is still refused.
-- **Fix with:** durable-state
-- **Effort:** S
-
-### XSH-665 · P3 · Recovery of an interrupted mv --replace leaves the files swapped or refuses
-
-- **Area:** File transfers · crash recovery
-- **Where:** `crates/xsh-root/src/transfer/native/journal.rs:690-734,1034-1110`; caller `replace_by_exchange` in `crates/xshi/src/interactive/fs_command.rs:1316-1344`
-- **Problem:** `mv --replace` exchanges the source with the destination and then retires the old destination, which now has the source's name. After a crash between the exchange and the capture, recovery finds the old file at the source name and refuses with `publication is not replayed`, which blocks later commands in that directory. After a crash between the capture and the unlink, recovery restores the old destination under the source's name. Nothing is lost, but the user finds two files with swapped contents. Read in source; the crash was not injected.
-- **Recommendation:** The record already holds the published identity and the destination parent. When the destination holds the published object, finish retiring the old one instead of restoring it.
-- **Acceptance:** Crash-injection tests at each boundary of `mv --replace` recover to either the state before the move or the finished move, and never block the directory.
-- **Fix with:** durable-state
-- **Effort:** M
-
-### XSH-667 · P3 · gnu.errno reads the OS error number out of the message text
-
-- **Area:** Core commands · errors
-- **Where:** `errno` in `core/lib/gnu.xsh:323-336`; about 56 files in `core/` use it
-- **Problem:** The core commands choose their fallback paths (cross-device move, existing target, permission) from a number parsed out of `(os error N)` in the message, while the function just above it reads the typed `failure.errno`. A reworded message silently turns every such branch off, and a path that contains `(os error 18)` can select a wrong one. No wrong result was produced in this review.
-- **Recommendation:** Return `failure.errno` and delete the parser. If some host error does not fill the field, fix that error.
-- **Acceptance:** `gnu.errno` reads only the typed field, a test covers a path that contains `(os error 18)`, and the core command tests pass.
-- **Fix with:** error-model
-- **Effort:** S
-
-### XSH-668 · P3 · lint.missing-f-prefix misses names reached through a module or a record
-
-- **Area:** xsht · lint
-- **Where:** `in_scope` in `crates/xsht/src/lint.rs:1521`, `missing_f_prefix` at 2337-2423, `dotted_names_if_formatted` in `src/syntax/literal.rs:488`
-- **Problem:** The lint reports `p"…{day}…"` but not `p"…{pins.day}…"`, nor the plain string form with a module name. Reproduced with `xsht lint`. The gap let a broken download URL into Laputa's `packages/rustic/PKGBUILD.xsh`, where the braces reach the server literally.
-- **Recommendation:** Resolve the first segment of a dotted name against module aliases as well as local bindings.
-- **Acceptance:** Lint tests report `{alias.name}` in `"…"` and `p"…"` when `alias` is an imported module, and stay silent when the first segment is not in scope.
-- **Fix with:** single-source-of-truth
-- **Effort:** S
-
-### XSH-669 · P3 · cargo dev install on Linux ignores its selected musl target and sets only x86_64 linker variables
-
-- **Area:** Build tooling · install
-- **Where:** `linux_install` in `dev/install.xsh:147-238`; `tools/ld.lld:4`; contract in `docs/RELENG.md` (C library)
-- **Problem:** The command requires a musl target, but neither Cargo call passes `--target`, and the products are read from `target/release`. So the build uses rustc's own host triple: on an Ubuntu host with the gnu toolchain that is glibc, although the docs say `cargo dev install` links musl. Only the `X86_64` linker variables are set, and `tools/ld.lld` runs the `rust-lld` of the x86_64 musl directory, so the arm64 path has no matching settings. Read in source; no Linux install was run.
-- **Recommendation:** Pass `--target` with the context's triple, read `target/TRIPLE/release`, and derive the linker variables from the triple as the other build paths do. Resolve `rust-lld` from the host toolchain.
-- **Acceptance:** A lifecycle test captures the install command and environment for both architectures and finds the matching `--target` and variable names; on an Ubuntu 24.04 host the installed `xsh` is a static musl binary.
-- **Fix with:** single-source-of-truth
-- **Effort:** M
-
-### XSH-670 · P3 · Nothing runs the check that keeps a second crypto provider out of the SSH client
-
-- **Area:** SSH client · dependencies
-- **Where:** `scripts/check-ssh-crypto.sh`; step 4 of the update procedure in `crates/oxish-client/vendor/ORIGIN.md:71`
-- **Problem:** The SSH client's rule is that the vendored Graviola copy is its only crypto provider. The script that checks it passes today, but only the vendoring instructions mention it; no test or gate calls it. An ordinary dependency update can add another provider or a second Graviola copy without a failure.
-- **Recommendation:** Run the check from a native test in `dev/tests/`, which already runs when `Cargo.toml` or `Cargo.lock` changes.
-- **Acceptance:** A test fails on a fixture dependency graph that holds an upstream `graviola` or a prohibited crate, and passes on the real one.
-- **Fix with:** test-audit
-- **Effort:** S
-
-### XSH-675 · P3 · HTTP response header values that are not ASCII are silently emptied or altered
-
-- **Area:** Network API
-- **Where:** `response_headers` in `crates/xsh-net/src/lib.rs:1132-1141`; `header_list` in `crates/xsh-net/src/http2.rs:295-300`
-- **Problem:** A server may send bytes above `0x7F` in a header value, for example a Latin-1 or UTF-8 file name in `Content-Disposition`. Over HTTP/1 the value becomes an empty string, and over HTTP/2 invalid bytes become replacement characters, both without an error. The caller cannot tell a missing value from a lost one. Read in source; not run.
-- **Recommendation:** Decode valid UTF-8 the same way for both protocols, and return a typed error or the raw bytes for the rest.
-- **Acceptance:** A fixture server that sends `0xE9` and a UTF-8 value gives the same result over HTTP/1 and HTTP/2, and no value is silently replaced.
-- **Fix with:** error-model
-- **Effort:** S
-
 ### XSH-623 · P4 · The formal project is still on Lean 4.35
 
 - **Area:** Formal, build
@@ -209,4 +120,31 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
 - **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
 - **Fix with:** root-cause
+- **Effort:** S
+
+### XSH-680 · P4 · An interrupted mv --replace across directories leaves the contents swapped
+
+- **Area:** File transfers · crash recovery
+- **Where:** `replacement_published` in `crates/xsh-root/src/transfer/native/journal.rs`
+- **Problem:** Recovery finishes a replacement when source and destination share a directory. The record names the destination directory by device and inode, not by path, so across directories recovery keeps both files, says once that the source name holds the old contents, and leaves the rest to the user. Nothing is lost and nothing is blocked.
+- **Recommendation:** Record the destination directory's path as well. The `.fdu-quarantine-v2` format is shared with ish and big-pile-of-zig, so all three change together. Not worth a format change of its own.
+- **Fix with:** durable-state
+- **Effort:** M
+
+### XSH-681 · P3 · Two xshi terminal tests and one mock worker test fail at random
+
+- **Area:** xshi · tests
+- **Where:** `killed_child_in_raw_mode_does_not_leak_into_the_next_command` and `foreground_terminal_mode_changes_on_stdout_apply_to_stdin` in `crates/xshi/tests`; `test_dynamic_module_initializer_{first,second}_case` in `tests/xsh/mock-workers.xsh`
+- **Problem:** On a busy Linux host the two terminal tests failed in 4 of 30 runs on master (2026-12-25). The first sometimes prints `stopped: sh`, which points to a race when the shell hands the terminal over, so an interactive user could see it too. The mock worker test also fails at times with released builds.
+- **Recommendation:** Find the race in the terminal handover first and fix it in xshi, not in the test. Then look at the mock worker test.
+- **Fix with:** root-cause
+- **Effort:** M
+
+### XSH-682 · P4 · Killing a test run leaves its `group-leak` helpers alive
+
+- **Area:** Tests
+- **Where:** `group-leak` in `xsh-test-helper` and the pipeline cancellation tests that start it
+- **Problem:** The helpers ignore TERM on purpose and wait without a limit. When the test run itself was killed on 2026-12-25, four of them stayed for 90 minutes and held an 8 GB build reservation on the shared host.
+- **Recommendation:** Let the helper exit when its test process is gone, or after a few minutes.
+- **Fix with:** lifecycle-concurrency
 - **Effort:** S

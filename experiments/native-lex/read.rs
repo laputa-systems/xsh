@@ -14,6 +14,7 @@ use super::At;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
 use crate::symbol::Name;
+use crate::trace::{TracebackFrame, TracebackFrameKind};
 pub use crate::syntax::node::{AssignOp, BinaryOp};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -58,7 +59,7 @@ pub enum Expr {
     Ok(Box<Expr>),
     Err(Box<Expr>),
     /// `value?`
-    Try(Box<Expr>),
+    Try { value: Box<Expr>, at: At },
     /// `error.failure(message)`
     Failure(Box<Expr>),
     /// `value.require(T)`, whose check belongs to the instruction `id` of the program.
@@ -267,7 +268,7 @@ impl Reader<'_, '_> {
             }
             ExprView::Ok(value) => Expr::Ok(Box::new(self.expr(value.raw())?)),
             ExprView::Err { value, cause: None } => Expr::Err(Box::new(self.expr(value.raw())?)),
-            ExprView::Try { value, .. } => Expr::Try(Box::new(self.expr(value.raw())?)),
+            ExprView::Try { value, span } => Expr::Try { value: Box::new(self.expr(value.raw())?), at: at(span) },
             ExprView::Fail { message, .. } => Expr::Err(Box::new(Expr::Failure(Box::new(self.expr(message.raw())?)))),
             ExprView::ModuleCall { op: RuntimeOp::ErrorFailure, args, .. } => {
                 let args = args.collect::<Read<Vec<_>>>()?;
@@ -485,6 +486,19 @@ fn key_name(key: LoweredFunctionKey) -> String {
 pub(super) fn kind(program: &FullProgram, key: LoweredFunctionKey) -> CallableKind {
     let is_proc = program.function_view(key, CallableKind::Proc).is_ok_and(|view| view.is_some());
     if is_proc { CallableKind::Proc } else { CallableKind::Pure }
+}
+
+/// The traceback frame of a call to `function` at `call`.
+pub(super) fn frame(program: &FullProgram, function: &str, call: Span) -> TracebackFrame {
+    let key = LoweredFunctionKey::Name(Name::intern(function));
+    let kind = kind(program, key);
+    let view = program.function_view(key, kind).ok().flatten().expect("a translated function belongs to its program");
+    TracebackFrame {
+        kind: if kind == CallableKind::Proc { TracebackFrameKind::Proc } else { TracebackFrameKind::Pure },
+        name: view.traceback_name().expect("a verified function has a name"),
+        definition_span: Some(view.definition_span().expect("a verified function has a definition")),
+        call_span: Some(call),
+    }
 }
 
 /// The check of the `require` that is instruction `id` of `function`.

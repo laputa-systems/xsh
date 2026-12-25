@@ -295,7 +295,7 @@ fn ended(message: impl std::fmt::Display) -> Http2Refusal {
 fn header_list(headers: &HeaderMap) -> Vec<NetHeader> {
     headers.iter().map(|(name, value)| NetHeader {
         name: name.as_str().to_owned(),
-        value: String::from_utf8_lossy(value.as_bytes()).into_owned(),
+        value: crate::header_text(value),
     }).collect()
 }
 
@@ -1154,6 +1154,29 @@ mod tests {
         assert_eq!(event(&mut client, &mut server), Http2Event::Closed { code: 0 });
         assert_eq!(event(&mut server, &mut client), Http2Event::Closed { code: 0 });
         assert!(server.next_event().is_err() && server.next_event().is_err() && server.is_ready());
+    }
+
+    #[test]
+    fn header_values_beyond_ascii_reach_the_caller_as_over_http1() {
+        let (client, mut server) = sockets();
+        let mut client = Http2Session::client(client, false);
+        assert!(done(client.request("GET", "/", "host", &[], true).unwrap()).is_some());
+        let mut block = vec![0x88];
+        for (name, value) in [(&b"x-utf8"[..], &b"caf\xc3\xa9"[..]), (b"x-latin1", b"caf\xe9 1")] {
+            block.push(0);
+            for text in [name, value] {
+                block.push(text.len() as u8);
+                block.extend_from_slice(text);
+            }
+        }
+        let mut answer = vec![0, 0, 0, 4, 0, 0, 0, 0, 0, 0, 0, block.len() as u8, 1, 5, 0, 0, 0, 1];
+        answer.append(&mut block);
+        server.write_all(&answer).unwrap();
+        let event = until(|| done(client.next_event().unwrap()), &mut pair().0);
+        assert_eq!(event, Http2Event::Response {
+            stream: 1, status: 200, end: true,
+            headers: vec![header("x-utf8", "caf\u{e9}"), header("x-latin1", r"caf\xe9 1")],
+        });
     }
 
     #[test]

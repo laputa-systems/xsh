@@ -1,5 +1,5 @@
 use crate::runtime::eval::{LoweredSharedState, TracebackFrame};
-use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed};
+use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed, worker_refused};
 use super::serial_pipeline::ParMapCallback;
 use super::{
     Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
@@ -326,10 +326,7 @@ impl WorkList {
                     }
                 }
             })
-            .map_err(|error| {
-                RuntimeError::new("par-map", format!("could not start a worker: {error}"))
-                    .with_span(self.span)
-            })?;
+            .map_err(|error| worker_refused(&error, self.span))?;
         self.workers.push(Worker { jobs, thread });
         Ok(worker)
     }

@@ -137,10 +137,9 @@ fn transform_io(request: TransformRequest<'_>) -> io::Result<()> {
         }
     }
     let mut temp = request.destination.map(|path| {
-        use std::os::unix::fs::PermissionsExt;
         let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or_else(|| Path::new("."));
         let prefix = xsh_root::staging::atomic_temp_prefix(path.file_name().unwrap_or_default());
-        xsh_root::staging::atomic_temp_builder(&prefix).permissions(fs::Permissions::from_mode(0o666)).tempfile_in(parent)
+        xsh_root::staging::atomic_temp_file(&prefix, parent, 0o666)
     }).transpose()?;
     let output: Box<dyn Write + '_> = if request.test {
         Box::new(io::sink())

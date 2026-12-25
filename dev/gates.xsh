@@ -801,6 +801,8 @@ pure unit_gates(ctx: context.Context, profile: tests.TestProfile, area: Area) ->
       ]
       compile_gates += [
         rust_gate(ctx, profile, "test-root-unit", ["-p", "xsh-root", "--lib"], debug: true)?,
+        rust_gate(ctx, profile, "test-root-journal", ["-p", "xsh-root", "--test", "journal"], debug: true)?,
+        rust_gate(ctx, profile, "test-root-thread-limit", ["-p", "xsh-root", "--test", "thread_limit"], debug: true)?,
         rust_gate(ctx, profile, "test-fs-transfer", ["-p", "xsh", "--test", "fs_transfer"])?,
       ] when ctx.target.os == "linux"
       compile_gates += [

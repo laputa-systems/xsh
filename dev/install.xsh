@@ -127,20 +127,21 @@ export proc darwin(ctx: context.Context) [fs, process, env, error, io] -> Result
   stages.execute(stages.shell_link(ctx.target.triple, destination_dir, ctx.root))
 }
 
-## Stages one Linux CRT object after stripping debug metadata with LLVM tooling.
-export proc linux_crt_object(ctx: context.Context, name: Str) [fs, process, error, io] -> Result[Unit, Error] {
-  let crt_dir = fp"{ctx.target_dir}/llvm-crt"
-  stages.ensure_dir(crt_dir)
-  stages.execute(
-    stages.command(
-      "install-linux-crt",
-      ctx.target.triple,
-      "llvm-objcopy",
-      ["llvm-objcopy", "--strip-debug", f"/usr/lib/{name}", fp"{crt_dir}/{name}".display()],
-      ctx.root,
-      {},
-    ),
-  )
+pure linux_environment(triple: Str, search_path: Str, rustflags: Str) -> Result[Record, Error] {
+  let common = {PATH: search_path, CC: "clang", AR: "llvm-ar"}
+  match triple {
+    "x86_64-unknown-linux-musl" => {
+      ...common,
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: "clang",
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: rustflags,
+    }
+    "aarch64-unknown-linux-musl" => {
+      ...common,
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER: "clang",
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: rustflags,
+    }
+    else => Err(targets.TargetError.Unsupported(target: triple))
+  }
 }
 
 ## Installs Linux products with the existing clang, llvm-ar, and lld contract.
@@ -165,22 +166,16 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
     )
   }
 
-  for object in ["Scrt1.o", "crti.o", "crtn.o"] {
-    linux_crt_object(ctx, object)
-  }
-
   let path_value = env.get_or("PATH", "")?
   let rustflags = env.get_or(
     "LINUX_INSTALL_RUSTFLAGS",
-    f"-C linker=clang -C link-arg=-B{ctx.root}/target/llvm-crt -C link-arg=-B{ctx.root}/tools -C link-arg=-fuse-ld=lld",
+    f"-C target-feature=+crt-static -C link-arg=-B{ctx.root}/tools -C link-arg=-fuse-ld=lld",
   )?
-  let environment = {
-    PATH: f"{env.get_or("HOME", "")?}/.cargo/bin:{path_value}",
-    CC: "clang",
-    AR: "llvm-ar",
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER: "clang",
-    CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: rustflags,
-  }
+  let environment = linux_environment(
+    ctx.target.triple,
+    f"{env.get_or("HOME", "")?}/.cargo/bin:{path_value}",
+    rustflags,
+  )?
   cargo_steps.run_build(
     stages.command(
       "install-linux-build",
@@ -190,6 +185,8 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
         "cargo",
         "build",
         "--release",
+        "--target",
+        ctx.target.triple,
         "-p",
         "xsh",
         "--bin",
@@ -211,6 +208,8 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
         "cargo",
         "build",
         "--release",
+        "--target",
+        ctx.target.triple,
         "-p",
         "xsht",
         "--bin",
@@ -227,7 +226,7 @@ export proc linux_install(ctx: context.Context) [fs, process, env, error, io] ->
 
   for product in targets.programs {
     fs.install(
-      fp"{ctx.target_dir}/release/{product}",
+      fp"{ctx.target_dir}/{ctx.target.triple}/release/{product}",
       fp"{destination_dir}/{product}",
       0o755,
       parents: true,

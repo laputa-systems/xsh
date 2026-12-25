@@ -61,6 +61,7 @@ impl Evaluator {
                                         "fs-root",
                                         format!("could not remove temporary root: {error}"),
                                     )
+                                    .with_host_facet(&error)
                                     .with_span(span),
                                 ),
                             },

@@ -202,11 +202,8 @@ fn passwd_result(
     span: Span,
 ) -> Result<Value, RuntimeError> {
     if rc != 0 {
-        return Err(RuntimeError::new(
-            "user-lookup",
-            std::io::Error::from_raw_os_error(rc).to_string(),
-        )
-        .with_span(span));
+        let error = std::io::Error::from_raw_os_error(rc);
+        return Err(RuntimeError::host("user-lookup", &error).with_span(span));
     }
     if result.is_null() {
         return Err(RuntimeError::new("user-not-found", "user was not found").with_span(span));

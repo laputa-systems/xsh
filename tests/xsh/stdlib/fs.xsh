@@ -143,6 +143,38 @@ test test_fs_remove_deletes_trees_without_following_symlinks { |ctx|
   assert ! path_tree.exists()?
 }
 
+test test_fs_staged_writes_report_the_os_error_number { |ctx|
+  let root = test.temp_dir(ctx, name: "staged-errno")?
+  let missing = fp"{root}/missing"
+  match fp"{missing}/file".write_atomic("data") {
+    Ok(_) => test.fail("a missing directory took a staged file")
+    Err(failure) => assert failure.errno == 2, failure.message
+  }
+  match fs.tempdir_in(missing) {
+    Ok(_) => test.fail("a missing directory took a temporary one")
+    Err(failure) => assert failure.errno == 2, failure.message
+  }
+}
+
+test test_fs_staged_install_reports_the_os_error_number { |ctx|
+  if applet.current_euid() == 0 {
+    test.skip("root bypasses directory write permissions")
+    return
+  }
+
+  let root = test.temp_dir(ctx, name: "install-errno")?
+  let source = fp"{root}/source"
+  source.write("data")
+  let restricted = fp"{root}/restricted"
+  restricted.mkdir()
+  defer { restricted.chmod(0o700) }
+  restricted.chmod(0o500)
+  match fs.install(source, fp"{restricted}/file", 0o600) {
+    Ok(_) => test.fail("a directory without write permission took a staged file")
+    Err(failure) => assert failure.errno == 13, failure.message
+  }
+}
+
 test test_fs_write_atomic_keeps_plain_write_modes { |ctx|
   let root = test.temp_dir(ctx, name: "fs-atomic-mode")?
   let plain = fp"{root}/plain.txt"

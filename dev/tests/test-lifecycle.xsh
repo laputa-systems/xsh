@@ -837,6 +837,73 @@ match install.linux_install(ctx) {{
   )?
 }
 
+test test_linux_install_builds_and_installs_the_selected_musl_target { |ctx|
+  let repository = fs.cwd()?
+  for host in [
+    {triple: "x86_64-unknown-linux-musl", arch: "X86_64", variable: "X86_64_UNKNOWN_LINUX_MUSL"},
+    {triple: "aarch64-unknown-linux-musl", arch: "Aarch64", variable: "AARCH64_UNKNOWN_LINUX_MUSL"},
+  ] {
+    let root = test.temp_dir(ctx, name: "linux-install")?
+    let tools = fp"{root}/tools"
+    tools.mkdir()
+    write_fake_flock(tools)
+    fp"{tools}/ln".symlink(to: process.which("ln")?)
+    let log = fp"{root}/cargo.log"
+    write_fake_tool(
+      fp"{tools}/cargo",
+      ctx.xsh_bin,
+      f"""let log = p"{log}"
+let previous = if log.exists()? {{ log.read_text()? }} else {{ "" }}
+let linker = env.get_or("CARGO_TARGET_{host.variable}_LINKER", "unset")?
+let flags = env.get_or("CARGO_TARGET_{host.variable}_RUSTFLAGS", "unset")?
+log.write(previous + f"{{args.join(" ")}}|{{linker}}|{{flags}}\\n")?
+let product = if "xsht" in args {{ "xsht" }} else {{ "xsh" }}
+let release = p"{root}/target/{host.triple}/release"
+release.mkdir()?
+fp"{{release}}/{{product}}".write(f"{host.triple} {{product}}", mode: 0o755)?
+""",
+    )
+    test.expect(
+      ctx,
+      f"""
+use context
+use install
+use targets as target_policy
+
+let ctx: context.Context = {{
+  root: p"{root}",
+  target_dir: p"{root}/target",
+  coverage_dir: p"{root}/target/cov",
+  artifact_dir: p"{root}/dist",
+  host_os: target_policy.Linux,
+  host_arch: target_policy.{host.arch},
+  target: target_policy.resolve("{host.triple}")?,
+  profile: "dist",
+  darwin_deployment_target: "26.0",
+}}
+install.linux_install(ctx)?
+""",
+      status: 0,
+      args: [],
+      env: {
+        PATH: tools,
+        HOME: fp"{root}/home",
+        XSH_MODULE_PATH: fp"{repository}/dev",
+      },
+    )?
+    let calls = log.read_lines()?
+    assert calls.len() == 2, calls.join("\n")
+    for call in calls {
+      assert f"--target {host.triple} " in call, call
+      assert f"|clang|-C target-feature=+crt-static -C link-arg=-B{root}/tools -C link-arg=-fuse-ld=lld" in call, call
+    }
+    for product in ["xsh", "xsht"] {
+      assert fp"{root}/home/usr/bin/{product}".read_text()? == f"{host.triple} {product}"
+    }
+    assert fp"{root}/home/usr/bin/xshi".readlink()? == p"xsh"
+  }
+}
+
 test test_a_gate_build_resolves_the_image_from_the_build_not_the_tag { |ctx|
   if fs.tempdir_in(p".work/tmp") is Err(_) { test.skip("requires writable gate scratch") }
   let root = test.temp_dir(ctx, name: "docker-iidfile")?

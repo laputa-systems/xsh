@@ -1,5 +1,11 @@
 use std::ffi::{OsStr, OsString};
+use std::fs::{File, OpenOptions};
+use std::io;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::OpenOptionsExt;
+use std::path::Path;
+
+use tempfile::NamedTempFile;
 
 /// The longest file name the staged names of the atomic writers may have: the
 /// `NAME_MAX` of common Unix filesystems. The directory's own limit is not
@@ -40,9 +46,41 @@ pub fn atomic_temp_builder(prefix: &OsStr) -> tempfile::Builder<'_, 'static> {
     builder
 }
 
+/// Runs `create` on fresh names of `builder` in `directory` until one is free.
+/// `tempfile` wraps a failure in an error of its own that has no OS error
+/// number, so a refusal by the system is returned as the system gave it.
+pub fn create_temp<R>(
+    builder: &tempfile::Builder<'_, '_>,
+    directory: &Path,
+    mut create: impl FnMut(&Path) -> io::Result<R>,
+) -> io::Result<NamedTempFile<R>> {
+    let mut refused = None;
+    builder
+        .make_in(directory, |candidate| {
+            create(candidate).inspect_err(|error| refused = error.raw_os_error())
+        })
+        .map_err(|error| refused.map_or(error, io::Error::from_raw_os_error))
+}
+
+/// Creates the staged file of an atomic write in `directory`, open for reading
+/// and writing, with `mode` under the umask.
+pub fn atomic_temp_file(prefix: &OsStr, directory: &Path, mode: u32) -> io::Result<NamedTempFile<File>> {
+    create_temp(&atomic_temp_builder(prefix), directory, |candidate| {
+        OpenOptions::new().read(true).write(true).create_new(true).mode(mode).open(candidate)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_temporary_keeps_the_system_error_number() {
+        let directory = tempfile::tempdir().unwrap();
+        let missing = directory.path().join("missing");
+        let refused = atomic_temp_file(&atomic_temp_prefix(OsStr::new("leaf")), &missing, 0o600).unwrap_err();
+        assert_eq!(refused.raw_os_error(), Some(libc::ENOENT));
+    }
 
     #[test]
     fn the_staged_name_is_cut_to_fit_255_bytes() {

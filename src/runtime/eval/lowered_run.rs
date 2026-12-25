@@ -52,11 +52,10 @@ use std::io::{ErrorKind, Read, Write};
 use std::ops::ControlFlow;
 use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use tempfile::TempDir;
 use xsh_root::Root;
 
 pub(in crate::runtime::eval) mod indexed_run;
@@ -4235,9 +4234,7 @@ pub(super) fn new_temp_fs_root(
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    let temp =
-        TempDir::new().map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
-    fs_root_from_temp_dir(temp, operation, span)
+    temp_fs_root_in(&std::env::temp_dir(), operation, span)
 }
 
 /// Create scratch storage that stays owner-only even under a permissive umask.
@@ -4246,22 +4243,23 @@ pub(super) fn new_temp_fs_root_in(
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    let directory = PathBuf::from(OsString::from_vec(directory.bytes));
-    let temp = tempfile::Builder::new()
-        .permissions(std::fs::Permissions::from_mode(0o700))
-        .tempdir_in(directory)
-        .map_err(|error| RuntimeError::host(operation, &error).with_span(span))?;
-    fs_root_from_temp_dir(temp, operation, span)
+    temp_fs_root_in(&PathBuf::from(OsString::from_vec(directory.bytes)), operation, span)
 }
 
-fn fs_root_from_temp_dir(
-    temp: TempDir,
+fn temp_fs_root_in(
+    directory: &Path,
     operation: &'static str,
     span: Span,
 ) -> Result<FsRootHandle, RuntimeError> {
-    crate::modules::fs::TempRoot::adopt(temp)
-        .map(FsRootHandle::TempDir)
-        .map_err(|error| RuntimeError::host(operation, &error).with_span(span))
+    let mut builder = tempfile::Builder::new();
+    // The root removes the directory itself.
+    builder.disable_cleanup(true);
+    xsh_root::staging::create_temp(&builder, directory, |candidate| {
+        std::fs::DirBuilder::new().mode(0o700).create(candidate)
+    })
+    .and_then(|temp| crate::modules::fs::TempRoot::adopt(temp.path().to_path_buf()))
+    .map(FsRootHandle::TempDir)
+    .map_err(|error| RuntimeError::host(operation, &error).with_span(span))
 }
 
 fn lowered_count_key(value: &LoweredValue, span: Span) -> Result<String, RuntimeError> {

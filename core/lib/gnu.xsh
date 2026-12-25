@@ -322,17 +322,7 @@ export proc process_exists(pid: Int) [process] -> Bool {
 
 ## The OS error number of a failed host operation, or 0 for other errors.
 export pure errno(failure: Error) -> Int {
-  let text = failure.message
-  let at = text.find("(os error ") ?? -1
-
-  return 0 when at < 0
-
-  let rest = text.byte_slice(at + 10)
-  let close = rest.find(")") ?? -1
-
-  return 0 when close < 0
-
-  rest.byte_slice(0, close).parse_int() ?? 0
+  failure.errno ?? 0
 }
 
 ## Give `target` the owner and group of the entry it was copied from, and return
@@ -363,12 +353,11 @@ export pure strerror(failure: Error) -> Str {
   return "Operation not supported" when number == 95
   return "Too many levels of symbolic links" when text.find("Symbolic link loop") != null
 
-  let at = text.find(" (os error ") ?? -1
+  let segments = text.split(f" (os error {number})")
 
-  return text when at < 0
+  return text when segments.len() < 2
 
-  let parts = text.byte_slice(0, at).split(": ")
-  parts[-1]
+  segments[-2].split(": ")[-1]
 }
 
 ## Report `PROG: cannot VERB 'NAME': STRERROR`.
