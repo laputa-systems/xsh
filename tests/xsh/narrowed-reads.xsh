@@ -73,6 +73,49 @@ proc f(start: Row, w) [] -> List[Int] {
 print f"{f({a: 1, b: 2}, 1).len()}"
 """
 
+const OVERWRITTEN_MAP_TEST = """proc f(start: Any) [] -> Int {
+  var v = start
+  if v is Int {
+    let m = {[f"{i}"]: {
+      let r: Int = v
+      v = "text"
+      r
+    } for i in range(2)}
+    m.len()
+  } else { 0 }
+}
+print f"{f(1)}"
+"""
+
+const OVERWRITTEN_QUALIFIER_TEST = """proc f(start: Any) [] -> Int {
+  var v = start
+  if v is Int {
+    [i for i in range(2) if {
+      let r: Int = v
+      v = "text"
+      r == 1
+    }].len()
+  } else { 0 }
+}
+print f"{f(1)}"
+"""
+
+const KEPT_TYPE_TEST = """proc source(start: Any) [] -> Int {
+  var v = start
+  if v is Int { [i for i in range({ let n: Int = v; v = "text"; n })].len() } else { 0 }
+}
+proc read(start: Any) [] -> Int {
+  var v = start
+  if v is Int { [v for _ in range(1)].len() } else { 0 }
+}
+proc other(start: Any) [] -> Int {
+  var v = start
+  var w = 0
+  if v is Int { let _ = [{ let r: Int = v; w = w + r; 1 } for _ in range(2)]; w } else { 0 }
+}
+print f"{source(2)} {read(1)} {other(1)}"
+"""
+
 pure early_return(fill: Bool) -> Box {
   var x: Box? = null
   if fill {
@@ -181,12 +224,23 @@ test test_a_narrowed_value_from_a_branch_or_block_has_the_payload_type {
   assert from_branches(null, 1) == 0
 }
 
-# The checker accepts these, so only the verifier stands between a second pass and a value of another type.
 test test_a_condition_does_not_narrow_a_loop_that_overwrites_the_value { |ctx|
-  for source in [OVERWRITTEN_TYPE_TEST, OVERWRITTEN_NEGATED_TEST, OVERWRITTEN_NULL_TEST, OVERWRITTEN_GENERIC_TEST, OVERWRITTEN_GENERIC_FIELD_TEST] {
-    let script = test.temp_file(ctx, name: "overwritten.xsh", contents: bytes.from_text(source))?
+  for case in [
+    {source: OVERWRITTEN_TYPE_TEST, code: "check.dynamic-boundary", at: ":5:18"},
+    {source: OVERWRITTEN_NEGATED_TEST, code: "check.dynamic-boundary", at: ":5:18"},
+    {source: OVERWRITTEN_NULL_TEST, code: "check.type-mismatch", at: ":5:18"},
+    {source: OVERWRITTEN_GENERIC_TEST, code: "check.dynamic-boundary", at: ":6:18"},
+    {source: OVERWRITTEN_GENERIC_FIELD_TEST, code: "check.dynamic-boundary", at: ":7:18"},
+    {source: OVERWRITTEN_MAP_TEST, code: "check.dynamic-boundary", at: ":5:20"},
+    {source: OVERWRITTEN_QUALIFIER_TEST, code: "check.dynamic-boundary", at: ":5:20"},
+  ] {
+    let script = test.temp_file(ctx, name: "overwritten.xsh", contents: bytes.from_text(case.source))?
     let output = run.capture --text XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script
     assert output.status.exited_with(2) and output.stdout.is_empty(), output.stdout + output.stderr
-    assert "full_ir_verification" in output.stderr, output.stderr
+    assert case.code in output.stderr and case.at in output.stderr, output.stderr
+    assert "full_ir_verification" not in output.stderr, output.stderr
   }
+
+  let kept = test.expect(ctx, KEPT_TYPE_TEST, status: 0)?
+  assert kept.stdout == "2 1 2\n", kept.stdout
 }

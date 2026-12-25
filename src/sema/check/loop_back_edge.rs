@@ -64,6 +64,7 @@ impl Checker {
         arena: &ArenaProgram,
         roots: &[ArenaChild],
     ) {
+        if !self.scopes.iter().any(|scope| scope.values().any(|binding| binding.mutable)) { return; }
         let writes = self.loop_writes(arena, roots);
         for (name, path) in &writes.targets {
             if let Some(binding) = self.lookup(*name).cloned() {

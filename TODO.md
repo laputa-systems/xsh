@@ -175,11 +175,3 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-679 · P4 · Overwriting a type-tested value in a loop of a generic function ends in a verifier error
-
-- **Area:** Checker, generic bodies
-- **Where:** "generic body expression disagrees with its checked type" in `src/runtime/eval/indexed/full/verify_schemes.rs`
-- **Problem:** A value that is tested with `is` and then overwritten later in the same loop no longer has the tested type on the next pass. The program is rightly refused, but by the verifier at load and with an internal message, not by the checker with the place of the write.
-- **Recommendation:** Drop the narrowing in the checker when the loop writes the value, and report the read.
-- **Fix with:** root-cause
-- **Effort:** S
