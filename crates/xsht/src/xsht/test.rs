@@ -1952,6 +1952,10 @@ fn remove_native_test_directory(root: &Path) -> std::io::Result<()> {
         Ok(fd) => fd,
         Err(error) if error == Errno::NOENT => return Ok(()),
         Err(error) if error == Errno::NOTDIR || error == Errno::LOOP => {
+            let found = rustix::fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            if rustix::fs::FileType::from_raw_mode(found.st_mode as _) != rustix::fs::FileType::Symlink {
+                return Err(error.into());
+            }
             return rustix::fs::unlinkat(&parent, name, AtFlags::empty()).map_err(Into::into);
         }
         Err(error) if error == Errno::ACCESS || error == Errno::PERM => {
@@ -3211,7 +3215,7 @@ mod tests {
     }
 
     #[test]
-    fn native_test_directory_removal_unlinks_a_link_left_at_its_root() {
+    fn native_test_directory_removal_unlinks_a_link_at_its_root_and_refuses_a_file() {
         let scratch = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.work/tmp");
         std::fs::create_dir_all(&scratch).unwrap();
         let sandbox = tempfile::TempDir::new_in(scratch).unwrap();
@@ -3223,6 +3227,9 @@ mod tests {
         super::remove_native_test_directory(&root).unwrap();
         assert!(std::fs::symlink_metadata(&root).is_err());
         assert_eq!(std::fs::read_to_string(target.join("kept")).unwrap(), "kept");
+        std::fs::write(&root, "file").unwrap();
+        super::remove_native_test_directory(&root).unwrap_err();
+        assert_eq!(std::fs::read_to_string(&root).unwrap(), "file");
         super::remove_native_test_directory(&sandbox.path().join("absent/root")).unwrap();
     }
 
