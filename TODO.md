@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 690
+Next: 693
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -129,7 +129,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 
 - **Area:** Checker, IR verifier
 - **Where:** "ground producer form has no executable type proof" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`
-- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
+- **Problem:** `([] |> map { |n| n + 1 } |> collect()).len()` passes `xsht check` and is refused at load: the item has no type, so the verifier has no proof for `n + 1`. A loop over the same list has the same cause and a worse message: `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` reports `ground producer writer has no authenticated transfer contract` at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. Nobody writes this on purpose, but the check should give the answer. Older than #1613.
 - **Recommendation:** Report the empty list without an item type in the check, as XSH-677 did for inferred bodies.
 - **Fix with:** none
 - **Effort:** S
@@ -142,6 +142,26 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Extend the empty-list diagnostic to the empty map and set constructors, at their own span.
 - **Acceptance:** Each form reports the position of the constructor and says to declare its type.
 - **Fix with:** error-model
+- **Effort:** S
+
+### XSH-690 · P3 · An optional value is refused where an optional union holds its type
+
+- **Area:** Checker
+- **Where:** `check.type-mismatch` on assignability of `T?` to `Union[..., T]?`; `SqliteDb.execute` and `query` parameters in the `sqlite` module
+- **Problem:** `proc put(value: Str?) -> Int { let xs: List[Union[Int, Str]?] = [value]; xs.len() }` is refused with `expected Union[Int, Str]?, found Str?`. The scalar form `let x: Union[Int, Str]? = value` is refused too, while the same code with `value: Str` passes. Every value of `Str?` is a value of the target. The cost is in SQLite code: a nullable column cannot be bound from a `Str?` or `Int?`, so each consumer writes one helper for each type that matches on null (`text_cell` and `int_cell` in laputa-systems/xd `xd/runtime.xsh`). Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Accept `T?` where `Union[..., T]?` is expected, in the same places that accept `T`.
+- **Acceptance:** Both forms run with null and with a string, `db.execute(sql, [value])` binds a `Str?`, and `Str?` for `Union[Int, Str]` without the option is still refused.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-691 · P3 · A field shorthand that tests a field for null and then compares it does not compile
+
+- **Area:** Lowering, lint
+- **Where:** `this function cannot be compiled yet: unsupported statement in body`; the `xsht lint --fix` rule that rewrites a block to field shorthand
+- **Problem:** `type Node = {verdict: Str?}` with `pure f(nodes: List[Node]) -> Bool { nodes |> any .verdict != null and .verdict != "a" }` is refused with `this function cannot be compiled yet`. The block form `any { |n| n.verdict != null and n.verdict != "a" }` runs, and so does the shorthand with only the null test. `xsht lint --fix` turns the block that runs into the shorthand that does not. Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Lower the shorthand as the block it stands for. Until then the lint must not offer this rewrite.
+- **Acceptance:** The shorthand runs with the same result as the block, and a lint test holds that a fixed file still passes the check.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
@@ -177,6 +197,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** the `check-clippy` step in `dev/build.xsh`; `.github/workflows`
 - **Problem:** With the current toolchain, Clippy reports about 55 findings on master, so `cargo dev check` fails before it reaches the steps after it. No hosted job runs Clippy, so nothing shows this. None of the findings is a defect: most are nested `if`s, needless borrows and items after a test module.
 - **Recommendation:** Fix the findings by hand and run the same Clippy command in the hosted Lint job. `cargo clippy --fix` settles most of them, but it leaves wrong indentation and moves whole test modules in the evaluator, so take its result as a list, not as a patch.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-692 · P4 · A constant record with an Any field is refused
+
+- **Area:** Checker, constants
+- **Where:** `check.const` with `constant preparation failed`
+- **Problem:** `type Outcome = {value: Any}` with `const DONE = Outcome(value: 1)` is refused with `constant value does not match its expected type`, and so is `value: null`. `let done = Outcome(value: null)` runs, and a constant with a `Str?` field runs. The message is wrong: the value does match. Seen in 5490e6006 and release-94356c26.
+- **Recommendation:** Prepare the constant, or say that a constant cannot hold an `Any` field.
+- **Acceptance:** The constant runs and reads back its value, or the message names the `Any` field as the reason.
 - **Fix with:** none
 - **Effort:** S
 
