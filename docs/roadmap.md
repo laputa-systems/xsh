@@ -16,9 +16,9 @@ effect handlers, generational references and a query-based compiler. Approved, i
 2. **Profile the checker before designing anything.** Done. A query
    engine is not justified. Reusing the results of tests without host effects is dropped: in Stuff
    they take 0.7% of test time.
-3. **Effect handlers on paper first.** Done and [rejected](rfc/XSH-530-host-effect-handlers.md):
+3. **Effect handlers on paper first.** Done and [rejected](DESIGN.md#leave-these-out):
    rewriting real Stuff tests with them saved too little.
-4. **Trailing blocks on paper first.** Done and [rejected](rfc/trailing-blocks.md), for cleanup,
+4. **Trailing blocks on paper first.** Done and [rejected](DESIGN.md#leave-these-out), for cleanup,
    transactions and polling and for libraries that describe something: five real programs got
    little or no shorter with them.
 
@@ -32,7 +32,7 @@ question.
 refuse unknown fields, and one redaction helper replaces the fleet's copies. Waiting for a consumer:
 structured logging, progress output, a persistent result cache, a binary layout library, and browser
 control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
-host effects stays rejected, for the reasons in [XSH-530](rfc/XSH-530-host-effect-handlers.md).
+host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
 
 Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
 Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
@@ -1887,7 +1887,7 @@ These come from the campaign but are language design, each needing its own RFC:
   elimination, fusion, parallelization and allocation placement are legal.
   `xsh-registry` and the Lean effect definitions are the starting point.
   Language-level effect handlers were
-  [rejected](rfc/XSH-530-host-effect-handlers.md#consumer-gate-result-2026-12-22)
+  [rejected](DESIGN.md#leave-these-out)
   for lack of a consumer. The IR should not rule them out.
 - **Capabilities, not only effects.** An effect says what kind of operation code
   may perform; a capability says which authority it holds. Move toward code
