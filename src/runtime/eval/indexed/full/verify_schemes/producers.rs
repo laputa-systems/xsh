@@ -2026,6 +2026,19 @@ impl ProducerOwner {
                     return self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge);
                 }
             }
+            schema::StmtView::PatternIf { mut branches, else_body, .. } => {
+                for (index, branch) in (&mut branches).enumerate() {
+                    charge(1)?;
+                    let (condition, body, _) = branch?;
+                    if index < branch_index { continue; }
+                    if !decoder.checked_expression_preserves_binding_path(condition.raw() as usize, target, charge)?
+                        || !self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge)?
+                    { return Ok(false); }
+                }
+                if let Some(body) = else_body {
+                    return self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge);
+                }
+            }
             schema::StmtView::Assert { value, .. } if branch_index == 0 => {
                 return decoder.checked_expression_preserves_binding_path(value.raw() as usize, target, charge);
             }
