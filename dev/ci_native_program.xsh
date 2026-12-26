@@ -33,6 +33,8 @@ type Pair = {mode: Str, round: Int, interp: Arm, control: Arm, native: Arm}
 type Budget = {median_speed: Float, control_noise: Float, lower_speed: Float}
 type Work = {cold: Arm, warm: Arm}
 type BuildReceipt = {covered: Int, functions: Int}
+## One real compiler unit recorded by the pinned Forge timing log.
+export type ForgeUnit = {name: Str, target: Str, kinds: Str, start: Int, end: Int, status: Str, backend: Str, detail: Str, invocation: Str}
 type Package = {image: Str, sources: Str, generated: Str}
 type FrozenInput = {name: Str, sha256: Str, size: Int}
 type InputLock = {inputs: List[FrozenInput]}
@@ -104,10 +106,11 @@ proc invoke(ctx: Context, program: Program, argv: List[Str], cache: Str, observe
   measure.launch(command(program, argv), ctx.work, env, remove, 180s, ctx.work)
 }
 
-proc build(ctx: Context, script: Path, artifact: Path, cache: Path, receipt: Path, module_root = "") [fs, process, env, time, error] -> Result[measure.Launch, Error] {
+proc build(ctx: Context, script: Path, artifact: Path, cache: Path, receipt: Path, module_root = "", extra: Map[Str] = {}) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
   var env: Map[Str] = {LC_ALL: "C", XDG_CACHE_HOME: cache.display(), XSH_PREPARED_CACHE: "off"}
   let unset = if module_root == "" { ISOLATE } else { ISOLATE |> where . != "XSH_MODULE_PATH" |> collect }
   if module_root != "" { env["XSH_MODULE_PATH"] = module_root }
+  for name in extra.keys() { env[name] = extra[name] }
   let built = measure.launch([ctx.cargo, "dev", "native", script.display(), "--out", artifact.display()], ctx.repo, env, unset, 900s, ctx.work)?
   receipt.write(bytes.concat([built.stdout, built.stderr]))
   guard built.status == 0 and artifact.exists() else {
@@ -307,7 +310,7 @@ proc inventory(ctx: Context) [fs, process, env, time, error, io] {
   print "inventory valid, malformed JSON, and malformed record match"
 }
 
-## Qualify the unmodified pinned XTS oracle, including all 48 Cursor fields.
+# Qualify the unmodified pinned XTS oracle, including all 48 Cursor fields.
 proc scanner(ctx: Context) [fs, process, env, time, error, io] {
   guard ctx.xts != "" else { fail "scanner correctness requires --xts PATH" }
   let root = fp"{ctx.xts}".resolve()?
@@ -587,6 +590,102 @@ pure builder_receipt(output: Bytes) -> Result[BuildReceipt, Error] {
   BuildReceipt(covered:, functions:)
 }
 
+# The pinned Cargo nightly places each target unit under build/PACKAGE/HASH.
+# Identify only the generated binary by its exact Cargo fingerprint. Refuse
+# unfamiliar layouts or mixed units before modifying anything.
+proc generated_units(profile: Path) [fs, error] -> Result[List[Path], Error] {
+  let root = fp"{profile}/build/xsh"
+  guard root.exists(follow_symlinks: false) and root.resolve()? == root else {
+    fail "missing exact pinned Cargo generated-unit directory"
+  }
+  collect {
+    for entry in fs.children(root)? {
+      continue unless fs.stat(entry.path, follow_symlinks: false)?.kind == "dir"
+      let fingerprint = fp"{entry.path}/fingerprint"
+      let marker = fp"{fingerprint}/bin-native-program"
+      continue unless marker.exists(follow_symlinks: false)
+      let expected = ["bin-native-program", "bin-native-program.json", "dep-bin-native-program", "output-bin-native-program", "invoked.timestamp"]
+      guard entry.name.byte_len() == 16 and entry.path.resolve()? == entry.path and fingerprint.resolve()? == fingerprint and
+        fs.stat(marker, follow_symlinks: false)?.kind == "file" and
+        fs.stat(fp"{fingerprint}/bin-native-program.json", follow_symlinks: false)?.kind == "file" and
+        (fs.children(fingerprint)? |> all .name in expected) else {
+        fail f"refusing unknown or mixed generated-unit fingerprint {entry.path}"
+      }
+      let output = fp"{entry.path}/out"
+      guard output.resolve()? == output and fs.stat(fp"{output}/native_program", follow_symlinks: false)?.kind == "file" and
+        (fs.children(output)? |> all .name.starts_with("native_program")) and
+        (fs.children(entry.path)? |> all .name in ["out", "fingerprint"]) else {
+        fail f"refusing unknown generated-unit output layout {entry.path}"
+      }
+      for file in fs.children(fingerprint)? {
+        guard fs.stat(file.path, follow_symlinks: false)?.kind == "file" else { fail "generated fingerprint has a non-regular entry" }
+      }
+      for file in fs.children(output)? {
+        guard fs.stat(file.path, follow_symlinks: false)?.kind == "file" else { fail "generated output has a non-regular entry" }
+      }
+      yield entry.path
+    }
+  }
+}
+
+proc generated_state(profile: Path) [fs, error] -> Result[Map[measure.Entry], Error] {
+  var state: Map[measure.Entry] = {}
+  for unit in generated_units(profile)? {
+    for name in ["fingerprint/bin-native-program", "fingerprint/bin-native-program.json", "out/native_program"] {
+      let stat = fs.stat(fp"{unit}/{name}", follow_symlinks: false)?
+      state[f"{unit.name()}/{name}"] = measure.Entry(size: stat.size, inode: stat.ino, mtime_ns: stat.mtime_ns)
+    }
+  }
+  state
+}
+
+## Reset only generated native-program units from the dedicated qualification
+## target directory. The already built xsh, native-lex and dependencies stay.
+export proc reset_generated(profile: Path) [fs, error] -> Result[List[Str], Error] {
+  let units = generated_units(profile)?
+  guard !units.is_empty() else { fail "the previously qualified generated binary has no known Cargo unit" }
+  let binary = fp"{profile}/native-program"
+  let depfile = fp"{profile}/native-program.d"
+  guard fs.stat(binary, follow_symlinks: false)?.kind == "file" else { fail "missing pinned Cargo generated executable" }
+  if depfile.exists(follow_symlinks: false) {
+    guard fs.stat(depfile, follow_symlinks: false)?.kind == "file" else { fail "unexpected generated depfile kind" }
+  }
+  # Plan and validate every unit before deletion.
+  for unit in units { unit.remove() }
+  binary.remove()
+  if depfile.exists(follow_symlinks: false) { depfile.remove() }
+  guard generated_units(profile)?.is_empty() and !binary.exists(follow_symlinks: false) else {
+    fail "generated-program target is not cold after scoped reset"
+  }
+  [unit.name() for unit in units]
+}
+
+## Pinned Forge records every actual rustc unit when FORGE_TIMINGS_LOG is set.
+## Require the specific generated binary, not an aggregate Cargo build count.
+export pure forge_units(log: Str) -> Result[List[ForgeUnit], Error] {
+  collect {
+    for line in log.lines() {
+      continue unless line.starts_with("unit\t")
+      let columns = line.split("\t")
+      guard columns.len() == 10 and columns[4] as Int > 0 and columns[5] as Int >= columns[4] as Int else {
+        fail "malformed pinned Forge timing unit"
+      }
+      yield ForgeUnit(name: columns[1], target: columns[2], kinds: columns[3], start: columns[4] as Int, end: columns[5] as Int, status: columns[6], backend: columns[7], detail: columns[8], invocation: columns[9])
+    }
+  }
+}
+
+## Qualify the actual generated binary compilation route; absence is never a cold proof.
+export pure generated_route(units: List[ForgeUnit], cold: Bool) -> Result[Str, Error] {
+  return Ok("no-wrapper-observed") when !cold and units.is_empty()
+  guard units.len() == 1 else { fail "measured native builder compiled unrelated runtime units or has no cold compile receipt" }
+  let unit = units[0]
+  guard unit.name == "native_program" and unit.target == TARGET and unit.kinds == "bin" else { fail "measured Forge unit is not native-program for the pinned target" }
+  return Ok("forge-compiled") when unit.status == "miss" and unit.backend == "forge"
+  return Ok("forge-store-hit") when !cold and unit.status == "hit" and unit.backend == "store"
+  fail "native-program did not produce the required cold or warm strict Forge receipt"
+}
+
 proc measure_arm(
   ctx: Context,
   script: Path,
@@ -601,6 +700,15 @@ proc measure_arm(
   let program = Program(xsh: ctx.interpreter, script:, artifact: if compiled { binary } else { null })
   var cold_image = ""
   var cold_package = ""
+  var generated_before: Map[measure.Entry] = {}
+  let profile = fp"{env.get("CARGO_TARGET_DIR")?}/{TARGET}/verification"
+  let store = fp"{directory}/forge-store"
+  if compiled {
+    guard !store.exists(follow_symlinks: false) else { fail "the per-round Forge store was not fresh" }
+    store.mkdir()
+    store.chmod(0o700)
+    guard (fs.children(store)? |> count()) == 0 else { fail "the per-round Forge store was not empty" }
+  }
   var cold_cache: Map[measure.Entry] = {}
   let phases: List[Arm] = collect {
     for phase in ["cold", "warm"] {
@@ -610,8 +718,25 @@ proc measure_arm(
         if phase == "cold" {
           let packaging = package_path(ctx, script)?
           if packaging.exists(follow_symlinks: false) { packaging.remove() }
+          let reset = reset_generated(profile)?
+          measure.write_json(fp"{directory}/cold-reset.json", {removed_units: reset, store: store.display(), store_empty: true})
         }
-        let built = build(ctx, script, binary, cache, receipt)?
+        let timing_log = fp"{directory}/{phase}.forge-units.txt"
+        guard !timing_log.exists(follow_symlinks: false) else { fail "Forge timing log already exists" }
+        # Keep the actual public cargo dev invocation. The pinned Forge wrapper
+        # writes the real compile/store receipt from within that invocation.
+        let built = build(ctx, script, binary, cache, receipt, extra: {FORGE_STORE: store.display(), FORGE_TIMINGS_LOG: timing_log.display()})?
+        let log = if timing_log.exists() { timing_log.read_text()? } else { "" }
+        let units = forge_units(log)?
+        let route = generated_route(units, phase == "cold")?
+        let state = generated_state(profile)?
+        guard !state.is_empty() else { fail "the actual generated Cargo unit is missing after build" }
+        if phase == "cold" { generated_before = state }
+        if route == "no-wrapper-observed" {
+          guard state == generated_before else { fail "generated unit changed without a Forge compilation receipt" }
+        }
+        measure.write_json(fp"{directory}/{phase}.forge-route.json", {route, units, generated_state: state})
+
         let identity = measure.sha256_file(binary)?
         let packaged = package_hash(package_identity(ctx, script)?)
         if phase == "cold" {
@@ -701,6 +826,19 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   guard runtime.starts_with("/") and fs.stat(fp"{runtime}")?.kind == "dir" else {
     fail "timing requires the pinned prewarmed Cargo target directory"
   }
+  # Only the dedicated pinned hosted target is eligible for destructive
+  # generated-unit reset. Alternative build-dir layouts must qualify first.
+  let expected_target = fp"{ctx.repo}/.work/native-program/target"
+  guard fp"{runtime}" == expected_target and expected_target.resolve()? == expected_target and
+    env.get_or("CARGO_BUILD_BUILD_DIR", "")? == "" and env.get_or("CARGO_INCREMENTAL", "")? == "0" else {
+    fail "cold timing requires the dedicated pinned non-incremental Cargo target layout"
+  }
+  for name in ["FORGE_TURBO", "FORGE_CGU_CACHE", "FORGE_FAST_NOOP", "FORGE_STORE_INCREMENTAL"] {
+    guard env.get_or(name, "")? in ["", "0", "false", "no", "off"] else {
+      fail f"cold timing requires disabled shared secondary cache: {name}"
+    }
+  }
+  guard env.get_or("FORGE_TIMINGS_LOG", "")? == "" else { fail "unexpected inherited Forge timing log" }
   let script = fp"{ctx.repo}/{RATCHETS}"
   let revision = env.get("XSH_SOURCE_REVISION")?
   guard revision.byte_len() == 40 and env.get("CARGO_BUILD_TARGET")? == TARGET and

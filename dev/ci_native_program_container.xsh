@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr"] {
+  for name in ["runtime-identity.json", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-compare.txt", "native-compare.stderr", "record-snapshot-refusal.stderr", "record-snapshot-refusal.json"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -179,6 +179,12 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     fp"{work}/native-compare.txt".write(differential.stdout)
     fp"{work}/native-compare.stderr".write(differential.stderr)
     guard differential.status == 0 else { fail "native-lex differential inputs disagree" }
+    let snapshot = measure.launch([native.display(), "translate", "experiments/native-lex/cases.xsh", "record_argument_snapshot"], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+    fp"{work}/record-snapshot-refusal.stderr".write(snapshot.stderr)
+    measure.write_json(fp"{work}/record-snapshot-refusal.json", {status: snapshot.status, stdout_sha256: snapshot.stdout.sha256().hex(), stderr_sha256: snapshot.stderr.sha256().hex()})
+    guard snapshot.status != 0 and snapshot.stdout.is_empty() and "a write inside an operand" in snapshot.stderr as Str else {
+      fail "native record snapshot must retain its specific operand-write refusal"
+    }
     # The documented cargo dev alias uses plain Cargo for its bootstrap.
     # Warm that actual launcher only after the generators reproduce, but
     # do not substitute a direct adapter for the timed invocation.
