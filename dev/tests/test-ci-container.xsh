@@ -321,3 +321,30 @@ test test_image_checksum_fails_closed { |ctx|
   lock.write("pinned-image\n")
   assert ci_image.pinned_image(root) is Err(_)
 }
+
+test test_whole_program_suites_keep_the_pins_without_privileges {
+  let target = ci.native_target("x86_64-unknown-linux-musl")?
+  for suite in [ci.NativeProgram, ci.NativeRatchets] {
+    let argv = ci.host_argv(suite, inputs(), target)
+    assert "--privileged" not in argv
+    assert has_pair(argv, "--platform", "linux/amd64")
+    assert has_pair(argv, "-e", "XSH_SOURCE_REVISION")
+    assert has_pair(argv, "-e", "GIT_CONFIG_COUNT=1")
+    assert has_pair(argv, "-e", "GIT_CONFIG_KEY_0=safe.directory")
+    assert has_pair(argv, "-e", f"GIT_CONFIG_VALUE_0={ci.CONTAINER_ROOT}")
+    assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+    assert !has_pair(argv, "-e", "HOST_UID=1000")
+    let name = if suite == .NativeProgram { "native-program" } else { "native-ratchets" }
+    let action = if suite == .NativeProgram { "correctness" } else { "ratchets" }
+    assert ci.host_suite([name])? == suite
+    assert ci.container_suite([f"--{name}-container"])? == suite
+    assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", f"--{name}-container"]
+    assert ci.container_commands(suite, target) == [
+      ["cp", "-RP", "/opt/forge-install", "/opt/forge"],
+      ["/opt/xsh/xsh", "dev/ci_native_program_container.xsh", "--", action, "x86_64-unknown-linux-musl"],
+    ]
+  }
+  let old = ci.host_argv(ci.NativeLex, inputs(), target)
+  assert !has_pair(old, "-e", "XSH_SOURCE_REVISION")
+  assert !has_pair(old, "-e", "GIT_CONFIG_COUNT=1")
+}
