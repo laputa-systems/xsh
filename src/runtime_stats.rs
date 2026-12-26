@@ -78,11 +78,35 @@ pub struct RuntimeAllocationStats {
 pub(crate) struct RuntimePhaseTimes {
     pub wall_time_ns: RuntimePhaseDurations,
     pub cpu_time_ns: RuntimePhaseDurations,
+    pub allocation: RuntimePhaseAllocation,
+}
+
+/// Allocation requests one thread made inside a preparation phase.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(crate) struct PhaseTraffic {
+    pub alloc_count: usize,
+    pub alloc_bytes: usize,
+}
+
+impl PhaseTraffic {
+    pub fn record(&mut self, before: &crate::mem_track::AllocTraffic, after: &crate::mem_track::AllocTraffic) {
+        self.alloc_count = self.alloc_count.saturating_add(after.alloc_count.saturating_sub(before.alloc_count));
+        self.alloc_bytes = self.alloc_bytes.saturating_add(after.alloc_bytes.saturating_sub(before.alloc_bytes));
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub(crate) struct RuntimePhaseAllocation {
+    pub project_parse_load_exclusive: PhaseTraffic,
+    pub check_solve_fact_build_exclusive: PhaseTraffic,
+    pub declaration_publication_exclusive: PhaseTraffic,
+    pub lower_verify_install_exclusive: PhaseTraffic,
 }
 
 pub(crate) struct PhaseDurationSlot<'a> {
     pub wall_ns: &'a mut Option<u128>,
     pub cpu_ns: &'a mut Option<u128>,
+    pub traffic: Option<&'a mut PhaseTraffic>,
 }
 
 impl RuntimePhaseTimes {
@@ -90,6 +114,19 @@ impl RuntimePhaseTimes {
         PhaseDurationSlot {
             wall_ns: select(&mut self.wall_time_ns),
             cpu_ns: select(&mut self.cpu_time_ns),
+            traffic: None,
+        }
+    }
+
+    pub fn slot_with_traffic(
+        &mut self,
+        select: fn(&mut RuntimePhaseDurations) -> &mut Option<u128>,
+        traffic: fn(&mut RuntimePhaseAllocation) -> &mut PhaseTraffic,
+    ) -> PhaseDurationSlot<'_> {
+        PhaseDurationSlot {
+            wall_ns: select(&mut self.wall_time_ns),
+            cpu_ns: select(&mut self.cpu_time_ns),
+            traffic: Some(traffic(&mut self.allocation)),
         }
     }
 }
@@ -219,6 +256,52 @@ impl<'a> From<&'a WorkerAllocationStats> for WorkerReport<'a> {
 }
 
 #[derive(deser::Serialize)]
+struct PhaseTrafficReport {
+    alloc_count: usize,
+    alloc_bytes: usize,
+}
+
+#[derive(deser::Serialize)]
+struct PhaseAllocationReport {
+    project_parse_load_exclusive: PhaseTrafficReport,
+    check_solve_fact_build_exclusive: PhaseTrafficReport,
+    declaration_publication_exclusive: PhaseTrafficReport,
+    lower_verify_install_exclusive: PhaseTrafficReport,
+    preparation_other_exclusive: PhaseTrafficReport,
+}
+
+impl PhaseAllocationReport {
+    fn new(allocation: &RuntimePhaseAllocation, construction: &AllocTraffic) -> Self {
+        let report = |traffic: PhaseTraffic| PhaseTrafficReport {
+            alloc_count: traffic.alloc_count,
+            alloc_bytes: traffic.alloc_bytes,
+        };
+        let observed_count = [
+            allocation.project_parse_load_exclusive.alloc_count,
+            allocation.check_solve_fact_build_exclusive.alloc_count,
+            allocation.declaration_publication_exclusive.alloc_count,
+            allocation.lower_verify_install_exclusive.alloc_count,
+        ].into_iter().fold(0usize, usize::saturating_add);
+        let observed_bytes = [
+            allocation.project_parse_load_exclusive.alloc_bytes,
+            allocation.check_solve_fact_build_exclusive.alloc_bytes,
+            allocation.declaration_publication_exclusive.alloc_bytes,
+            allocation.lower_verify_install_exclusive.alloc_bytes,
+        ].into_iter().fold(0usize, usize::saturating_add);
+        Self {
+            project_parse_load_exclusive: report(allocation.project_parse_load_exclusive),
+            check_solve_fact_build_exclusive: report(allocation.check_solve_fact_build_exclusive),
+            declaration_publication_exclusive: report(allocation.declaration_publication_exclusive),
+            lower_verify_install_exclusive: report(allocation.lower_verify_install_exclusive),
+            preparation_other_exclusive: PhaseTrafficReport {
+                alloc_count: construction.alloc_count.saturating_sub(observed_count),
+                alloc_bytes: construction.alloc_bytes.saturating_sub(observed_bytes),
+            },
+        }
+    }
+}
+
+#[derive(deser::Serialize)]
 struct MeasurementReport<'a> {
     tracking_active: bool,
     status: u8,
@@ -232,6 +315,8 @@ struct MeasurementReport<'a> {
     wall_time_ns: Option<PhaseReport<'a>>,
     #[deser(skip_serializing_if = Option::is_none)]
     cpu_time_ns: Option<PhaseReport<'a>>,
+    #[deser(skip_serializing_if = Option::is_none)]
+    allocation_by_phase: Option<PhaseAllocationReport>,
 }
 
 /// The script result plus allocation evidence collected around it.
@@ -295,6 +380,7 @@ impl MeasuredScriptRun {
             workers: WorkerReport::from(&self.allocation.workers),
             wall_time_ns: phase_times.map(|times| times.wall_time_ns.report("monotonic_wall")),
             cpu_time_ns: phase_times.map(|times| times.cpu_time_ns.report("process_cpu")),
+            allocation_by_phase: phase_times.map(|times| PhaseAllocationReport::new(&times.allocation, &self.allocation.construction)),
         };
         let mut output = deser_json::to_string(&report)
             .expect("allocation reports contain only strings, integers, and booleans");
@@ -457,9 +543,20 @@ print "once"
         let report_fields = report.as_map_mut().expect("phase report must be an object");
         let phases = report_fields.remove("wall_time_ns").expect("phase report adds wall times");
         let cpu = report_fields.remove("cpu_time_ns").expect("phase report adds CPU times");
+        let phase_allocation = report_fields.remove("allocation_by_phase").expect("phase report adds allocation by phase");
         assert_eq!(xsh::host::json::encode(&report).expect("host JSON document must be encodable"), xsh::host::json::encode(&allocation).expect("host JSON document must be encodable"));
         assert!(allocation.get("wall_time_ns").is_none());
         assert!(allocation.get("cpu_time_ns").is_none());
+        for name in ["project_parse_load_exclusive", "check_solve_fact_build_exclusive", "declaration_publication_exclusive", "lower_verify_install_exclusive", "preparation_other_exclusive"] {
+            assert!(phase_allocation.get(name).and_then(|value| value.get("alloc_count")).and_then(|value| value.as_u64()).is_some(), "{name}");
+        }
+        let construction = measured.allocation.construction.clone();
+        let observed: usize = ["project_parse_load_exclusive", "check_solve_fact_build_exclusive", "declaration_publication_exclusive", "lower_verify_install_exclusive"]
+            .into_iter()
+            .map(|name| phase_allocation.get(name).and_then(|value| value.get("alloc_count")).and_then(|value| value.as_u64()).expect("phase count") as usize)
+            .sum();
+        let other = phase_allocation.get("preparation_other_exclusive").and_then(|value| value.get("alloc_count")).and_then(|value| value.as_u64()).expect("other count") as usize;
+        assert_eq!(observed + other, construction.alloc_count);
         assert!(phases.get("preparation_inclusive").and_then(|value| value.as_u64()).is_some());
         assert!(phases.get("execution_finish_exclusive").and_then(|value| value.as_u64()).is_some());
         assert!(phases.get("diagnostic_finish_exclusive").is_some_and(|value| value.is_null()));
