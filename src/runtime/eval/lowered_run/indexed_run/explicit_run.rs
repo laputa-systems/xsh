@@ -8677,6 +8677,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 None => InlineOperand::Pending,
             });
         }
+        if self.leaf.is_none()
+            && self.evaluator.coverage.is_none()
+            && !execution.program().has_scheme_callable_values()
+            && self.scalar_fast_path_ready()
+            && tag.is_static_call()
+            && execution.inline_expr(instruction).calls_leaf()
+        {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
+        }
         if execution.inline_expr(instruction).runs_on_frames() {
             return Ok(InlineOperand::Pending);
         }
