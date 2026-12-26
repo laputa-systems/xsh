@@ -244,3 +244,16 @@ test test_a_condition_does_not_narrow_a_loop_that_overwrites_the_value { |ctx|
   let kept = test.expect(ctx, KEPT_TYPE_TEST, status: 0)?
   assert kept.stdout == "2 1 2\n", kept.stdout
 }
+
+test test_an_if_let_guard_fallthrough_keeps_a_mutable_read_verifiable { |ctx|
+  let source = """var rows: List[Int] = [1, 2]
+let x: Result[Int, Str] = Ok(1)
+if let Err(_) = x { exit 1 }
+print rows.len()
+"""
+  let script = test.temp_file(ctx, name: "pattern-guard-fallthrough.xsh", contents: bytes.from_text(source))?
+  let output = run.capture --text XSH_PREPARED_CACHE=off ${ctx.xsh_bin} $script
+  assert output.status.exited_with(0), output.stdout + output.stderr
+  assert output.stdout == "2\n", output.stdout
+  assert "compact.indexed-build" not in output.stderr, output.stderr
+}
