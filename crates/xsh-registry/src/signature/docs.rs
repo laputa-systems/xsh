@@ -2571,13 +2571,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "name") => Some((
             "Returns the final path component using native path semantics.",
-            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics.",
+            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics. Invalid UTF-8 is replaced with U+FFFD; name_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "name_bytes") => Some((
+            "Returns the raw bytes of the final path component using native path semantics.",
+            "The result preserves native filename bytes, including bytes that are not valid UTF-8, and is empty for a root-like path; name returns the same component as lossy text.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "basename") => Some((
             "Returns the final component using POSIX basename semantics.",
-            "Trailing slashes are ignored, and a root-only path returns `/`.",
+            "Trailing slashes are ignored, and a root-only path returns `/`. Invalid UTF-8 is replaced with U+FFFD; basename_bytes preserves the raw bytes.",
             &["path", "component", "posix"],
+        )),
+        ("Path", "basename_bytes") => Some((
+            "Returns the raw bytes of the final component using POSIX basename semantics.",
+            "Trailing slashes are ignored, and a root-only path yields `/`. Native filename bytes, including bytes that are not valid UTF-8, are preserved; basename returns the same component as lossy text.",
+            &["path", "component", "posix", "bytes"],
         )),
         ("Path", "dirname") => Some((
             "Returns the directory component using POSIX dirname semantics.",
@@ -2586,13 +2596,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "ext") => Some((
             "Returns the path extension.",
-            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension.",
+            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes") => Some((
+            "Returns the raw bytes of the path extension.",
+            "Extension parsing follows native path component rules and returns empty bytes when no extension is present; ext_bytes_or distinguishes no extension from an empty trailing-dot extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "ext_or") => Some((
             "Returns the path extension, or a fallback when there is no extension.",
-            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension.",
+            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes_or preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes_or") => Some((
+            "Returns the raw bytes of the path extension, or a fallback when there is no extension.",
+            "Unlike ext_bytes(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "normalize") => Some((
             "Normalizes lexical path components.",
@@ -2631,8 +2651,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "with_ext") => Some((
             "Replaces a path extension.",
-            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension. Invalid UTF-8 in the receiver is preserved; with_ext_bytes takes raw extension bytes.",
             &["path", "component"],
+        )),
+        ("Path", "with_ext_bytes") => Some((
+            "Replaces a path extension with raw bytes.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; empty bytes remove the extension. The receiver's native bytes, including bytes that are not valid UTF-8, are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "exists") => Some((
             "Tests whether a path exists, following symbolic links unless asked not to.",

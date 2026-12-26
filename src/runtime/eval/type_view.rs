@@ -22,6 +22,7 @@ pub(super) enum ValueView<'a> {
     Key(MapKeyRef<'a>),
     Int(i64),
     Str,
+    Bytes,
     Path(&'a [u8]),
     Map(&'a BTreeMap<MapKey, LoweredValue>),
     EmptyMap,
@@ -92,9 +93,9 @@ impl<'a> ValueView<'a> {
         Some(match self {
             Self::Int(_) | Self::Key(MapKeyRef::Int(_)) => Type::Int,
             Self::Str | Self::Key(MapKeyRef::Str(_)) => Type::Str,
+            Self::Bytes | Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Path(_) | Self::Key(MapKeyRef::Path(_)) => Type::Path,
             Self::Key(MapKeyRef::Bool(_)) => Type::Bool,
-            Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Key(MapKeyRef::Duration(_)) => Type::Duration,
             Self::Runtime(value) => match value {
                 Value::Null => Type::Null,
@@ -337,6 +338,7 @@ impl<'a> ValueView<'a> {
         match name {
             "path" if !entry.path_bytes().contains(&0) => Some(Self::Path(entry.path_bytes())),
             "name" | "ext" | "kind" => Some(Self::Str),
+            "name_bytes" => Some(Self::Bytes),
             _ => None,
         }
     }

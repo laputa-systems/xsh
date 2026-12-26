@@ -698,7 +698,7 @@ fn filesystem_entry_fields(entry: &crate::runtime::value::FsEntryValue) -> Optio
     let mut fields = Vec::new();
     for name in [
         "accessed", "blocks_512", "executable", "ext", "gid", "group_executable", "kind",
-        "mode", "modified", "name", "other_executable", "owner_executable", "path", "setgid",
+        "mode", "modified", "name", "name_bytes", "other_executable", "owner_executable", "path", "setgid",
         "setuid", "size", "sticky", "uid", "world_writable",
     ] {
         let Some(Ok(value)) = entry.field_value(name) else { continue; };

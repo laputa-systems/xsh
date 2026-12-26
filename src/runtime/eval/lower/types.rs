@@ -316,14 +316,15 @@ fn lowered_method_supported_for_type(ty: &Type, name: Name, arg_count: usize) ->
             _ => false,
         },
         Type::Path => match name.as_str().as_str() {
-            "display" | "name" | "basename" | "dirname" | "ext" | "normalize" | "parent"
-            | "lines" | "bytes_lines" | "read_text" | "read_bytes" | "exists" | "executable"
-            | "du" | "metadata" | "readlink" | "resolve" | "remove_dir" | "unlink"
-            | "read_lines" | "components" | "bytes" => arg_count == 0,
-            "ext_or" => arg_count == 1,
-            "with_ext" | "strip_prefix" | "relative_to" | "touch_from" | "truncate"
-            | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with" | "ends_with"
-            | "write_lines" | "glob" | "rglob" => arg_count == 1,
+            "display" | "name" | "name_bytes" | "basename" | "basename_bytes" | "dirname"
+            | "ext" | "ext_bytes" | "normalize" | "parent" | "lines" | "bytes_lines"
+            | "read_text" | "read_bytes" | "exists" | "executable" | "du" | "metadata"
+            | "readlink" | "resolve" | "remove_dir" | "unlink" | "read_lines" | "components"
+            | "bytes" => arg_count == 0,
+            "ext_or" | "ext_bytes_or" => arg_count == 1,
+            "with_ext" | "with_ext_bytes" | "strip_prefix" | "relative_to" | "touch_from"
+            | "truncate" | "hardlink" | "write" | "write_new" | "write_atomic" | "starts_with"
+            | "ends_with" | "write_lines" | "glob" | "rglob" => arg_count == 1,
             "copy" | "rename" | "mkdir" | "remove" => arg_count == 1 || arg_count == 2,
             "touch" => arg_count <= 1,
             _ => false,

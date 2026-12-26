@@ -11,8 +11,10 @@ use super::{
     LoweredValue, add_error_context, bytes_contains, bytes_find,
     lowered_bytes_view_value, lowered_inline_stats_field_value, lowered_record_vec_get,
     lowered_stats_field_value, lowered_str_view_value, lowered_values_semantically_equal,
-    normalize_path_value, path_parent, path_posix_dirname, path_posix_extension,
-    path_text_field, path_value_from_pathbuf, path_with_ext, pathbuf_from_path_value,
+    normalize_path_value, path_basename_bytes, path_extension_bytes, path_name_bytes,
+    path_parent, path_posix_dirname, path_posix_extension, path_posix_extension_bytes,
+    path_text_field, path_value_from_pathbuf, path_with_ext, path_with_ext_bytes,
+    pathbuf_from_path_value,
 };
 use super::lowered_run::lowered_held_value;
 use super::type_view::ValueView;
@@ -3182,15 +3184,24 @@ pub(super) fn lowered_path_method_value(
         "name" if args.is_empty() => path_text_field(&path, "name")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "name_bytes" if args.is_empty() => {
+            Ok(LoweredValue::Bytes(path_name_bytes(&path).into()))
+        }
         "basename" if args.is_empty() => path_text_field(&path, "basename")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "basename_bytes" if args.is_empty() => {
+            Ok(LoweredValue::Bytes(path_basename_bytes(&path).into()))
+        }
         "dirname" if args.is_empty() => path_posix_dirname(&path)
             .map(LoweredValue::Path)
             .map_err(|error| error.with_span(span)),
         "ext" if args.is_empty() => path_text_field(&path, "ext")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "ext_bytes" if args.is_empty() => Ok(LoweredValue::Bytes(
+            path_extension_bytes(&path).unwrap_or_default().into(),
+        )),
         "ext_or" if args.len() == 1 => {
             let fallback = lowered_str_arg(&args[0], "ext_or", span)?;
             Ok(LoweredValue::Str(
@@ -3199,9 +3210,23 @@ pub(super) fn lowered_path_method_value(
                     .into(),
             ))
         }
+        "ext_bytes_or" if args.len() == 1 => {
+            let fallback = lowered_bytes_arg(&args[0], "ext_bytes_or", span)?;
+            Ok(LoweredValue::Bytes(
+                path_posix_extension_bytes(&path)
+                    .unwrap_or_else(|| fallback.to_vec())
+                    .into(),
+            ))
+        }
         "with_ext" if args.len() == 1 => {
             let ext = lowered_str_arg(&args[0], "with_ext", span)?;
             path_with_ext(&path, ext)
+                .map(LoweredValue::Path)
+                .map_err(|error| error.with_span(span))
+        }
+        "with_ext_bytes" if args.len() == 1 => {
+            let ext = lowered_bytes_arg(&args[0], "with_ext_bytes", span)?;
+            path_with_ext_bytes(&path, ext)
                 .map(LoweredValue::Path)
                 .map_err(|error| error.with_span(span))
         }
