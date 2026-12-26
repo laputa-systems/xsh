@@ -2013,6 +2013,8 @@ pub(in crate::runtime::eval) struct FullProgram {
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
     links: ProgramLinks,
+    #[cfg(feature = "native-lex")]
+    native_dispatch: std::sync::OnceLock<Arc<super::super::native_lex::NativeDispatch>>,
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
@@ -2232,6 +2234,23 @@ thread_local! {
 }
 
 impl FullProgram {
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn loads_native_modules(&self) -> bool {
+        self.store.runtime_ops.contains(&RuntimeOp::ModuleLoad)
+    }
+
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn set_native_dispatch(
+        &self, dispatch: Arc<super::super::native_lex::NativeDispatch>,
+    ) -> Result<(), String> {
+        self.native_dispatch.set(dispatch).map_err(|_| "native dispatcher was already installed".into())
+    }
+
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) fn native_dispatch(&self) -> Option<&Arc<super::super::native_lex::NativeDispatch>> {
+        self.native_dispatch.get()
+    }
+
     pub(in crate::runtime::eval) fn shared_sources(&self) -> Arc<SourceMap> {
         Arc::clone(&self.sources)
     }
@@ -2513,6 +2532,8 @@ impl FullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native_dispatch: std::sync::OnceLock::new(),
         };
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&temporary.store);
         let caller = PreparedInvocationBindings::default();
@@ -5868,6 +5889,8 @@ impl FullBuilder {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native_dispatch: std::sync::OnceLock::new(),
         };
         let contexts = if self.producer_contexts.is_empty() {
             FullVerifier::verify(&program).map(|()| Vec::new())
@@ -63321,6 +63344,8 @@ let rejected = captured(stopped)
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native_dispatch: std::sync::OnceLock::new(),
         };
         FullVerifier::verify(&program).unwrap();
 

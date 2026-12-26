@@ -9,7 +9,7 @@ use super::super::indexed::full::decode::{
     TypeCheckView, ValueCheckView,
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
-use super::super::{FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp};
+use super::super::{FullProgram, IndexOperand, LoweredFunctionKey, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp};
 use super::At;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
@@ -121,6 +121,7 @@ pub struct Function {
     /// The place of the function in its program.
     pub index: usize,
     pub name: String,
+    pub has_effects: bool,
     /// The functions that the body calls, in the order in which it names them.
     pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
@@ -136,7 +137,7 @@ type Read<T> = Result<T, IrVerifyError>;
 /// The place of an operation that cannot fail.
 const NOWHERE: At = At(0, 0, 0);
 
-fn at(span: Span) -> At { At(span.source_id().raw() as u32, span.start() as u32, span.end() as u32) }
+fn at(span: Span) -> At { At(span.source_id.raw() as u32, span.start() as u32, span.end() as u32) }
 
 fn ty(ty: &Type) -> Ty {
     match ty {
@@ -488,7 +489,8 @@ fn predicate_name(predicate: LoweredStrPredicate) -> &'static str {
 /// The traceback frame of a call to the function at `index`.
 pub(super) fn frame(program: &FullProgram, index: usize, call: Span) -> TracebackFrame {
     let view = program.function_view_at(index).expect("a translated function belongs to its program");
-    let (_, kind) = program.function_identity(index).expect("a verified function has a declaration");
+    let execution = view.execution().expect("a verified function executes");
+    let (_, kind) = execution.function_identity().expect("a verified function has a declaration");
     TracebackFrame {
         kind: if kind == CallableKind::Proc { TracebackFrameKind::Proc } else { TracebackFrameKind::Pure },
         name: view.traceback_name().expect("a verified function has a name"),
@@ -509,13 +511,13 @@ pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Resul
     read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
 
-fn function(program: &FullProgram, index: usize) -> Read<Function> {
-    let (key, kind) = program.function_identity(index)?;
-    let view = program.function_view_at(index).ok_or_else(|| IrVerifyError::new("a function without a declaration"))?;
+fn function(program: &FullProgram, index: usize, key: LoweredFunctionKey, kind: CallableKind) -> Read<Function> {
+    let view = program.function_view_at(index).ok_or_else(|| IrVerifyError::at(None, "a function without a declaration"))?;
     let header = view.header()?;
     let mut read = Function {
         index,
         name: key.display_name(),
+        has_effects: true,
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
         params: Vec::new(),
@@ -530,6 +532,11 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
             return Ok(read);
         }
     };
+    // Returning a checked error is represented by native Exit. All other
+    // declared effects must run through the ordinary evaluator.
+    read.has_effects = !signature.effects.concrete().is_ok_and(|effects| {
+        effects.is_some_and(|effects| effects.iter().all(|effect| *effect == crate::syntax::node::Effect::Error))
+    });
     let execution = view.execution()?;
     let mut reader = Reader { execution: &execution, calls: Vec::new() };
     let (block, _) = view.body(&execution)?;
@@ -550,6 +557,8 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
 /// Reads every function of a program, each at its own index.
 pub(super) fn functions(program: &FullProgram) -> Result<Vec<Function>, String> {
     let _symbols = program.symbol_owner().enter();
-    let count = program.function_identities().map_err(|error| error.message.to_string())?.len();
-    (0..count).map(|index| function(program, index).map_err(|error| format!("function {index}: {}", error.message))).collect()
+    let identities = program.function_identities().map_err(|error| error.message.to_string())?;
+    identities.into_iter().enumerate().map(|(index, (key, kind))| {
+        function(program, index, key, kind).map_err(|error| format!("function {index}: {}", error.message))
+    }).collect()
 }

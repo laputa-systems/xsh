@@ -35,7 +35,7 @@ pub struct R<'a>(&'a LoweredValue);
 
 /// A byte range of the compiled module, named only when an operation fails.
 #[derive(Clone, Copy, Debug)]
-pub struct At(pub u32, pub u32);
+pub struct At(pub u32, pub u32, pub u32);
 
 /// Why compiled code left a function before its end.
 #[derive(Debug)]
@@ -69,6 +69,164 @@ pub struct Case<I> {
     /// Whether the function returns a `Result`.
     pub fallible: bool,
     pub run: fn(&mut Runtime<'_>, &I, i64, &str) -> Result<V, Exit>,
+}
+
+/// A verified static source closure and image for the native builder.
+pub struct NativeSource {
+    pub entry: u32,
+    pub sources: Vec<(u32, String, String)>,
+    pub image: Vec<u8>,
+    pub functions: Vec<read::Function>,
+}
+
+pub fn prepare_script(script: &str) -> Result<NativeSource, String> {
+    crate::runner::prepare_native_script(script)
+}
+
+/// Arguments bound by the ordinary checked call path.
+#[derive(Clone, Copy)]
+pub struct Arguments<'a>(&'a [LoweredValue]);
+
+impl<'a> Arguments<'a> {
+    pub fn get(self, index: usize) -> R<'a> { R(&self.0[index]) }
+}
+
+/// A generated entry bound to its program index, name and call depth.
+pub struct NativeEntry<I> {
+    pub index: usize,
+    pub name: &'static str,
+    pub depth: usize,
+    pub fallible: bool,
+    pub invoke: fn(&mut Runtime<'_>, &I, Arguments<'_>) -> Result<V, Exit>,
+}
+
+type Invoke = dyn Fn(&mut Runtime<'_>, Arguments<'_>) -> Result<V, Exit> + Send + Sync;
+
+pub(in crate::runtime::eval) struct NativeTarget {
+    pub(super) name: &'static str,
+    pub(in crate::runtime::eval) depth: usize,
+    pub(super) fallible: bool,
+    invoke: Box<Invoke>,
+    witnessed: std::sync::atomic::AtomicBool,
+}
+
+pub(in crate::runtime::eval) struct NativeDispatch {
+    pub(in crate::runtime::eval) targets: Vec<Option<NativeTarget>>,
+    witness: bool,
+}
+
+impl std::fmt::Debug for NativeDispatch {
+    fn fmt(&self, fmt: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        fmt.debug_struct("NativeDispatch").field("functions", &self.targets.iter().flatten().count()).finish()
+    }
+}
+
+impl NativeDispatch {
+    pub(in crate::runtime::eval) fn call(
+        &self, index: usize, evaluator: &mut Evaluator, program: &FullProgram, arguments: &[LoweredValue],
+    ) -> Result<LoweredValue, RuntimeError> {
+        let target = self.targets[index].as_ref().expect("dispatch selected an installed target");
+        if self.witness && !target.witnessed.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            eprintln!("xsh-native-dispatch\t{index}\t{}", target.name);
+        }
+        let mut runtime = Runtime { evaluator, program };
+        match (target.invoke)(&mut runtime, Arguments(arguments)) {
+            Ok(value) => Ok(if target.fallible { V::ok(value).0 } else { value.0 }),
+            Err(Exit::Raised(raised)) if target.fallible => {
+                if let Some((span, frames)) = raised.path {
+                    let mut path = runtime.evaluator.call_stack.clone();
+                    path.extend(frames.into_iter().rev());
+                    runtime.evaluator.record_returned_failure(&raised.error, span, path);
+                }
+                Ok(LoweredValue::ResultErr(Box::new(raised.error)))
+            }
+            Err(Exit::Raised(_)) => Err(RuntimeError::new("indexed-ir", "a native plain callable returned a checked error")),
+            Err(Exit::Fault(error)) => Err(error),
+        }
+    }
+}
+
+impl Evaluator {
+    pub(crate) fn export_native_source(
+        &self, plan: &super::CompactIndexedRunPlan, source: SourceId,
+    ) -> Result<NativeSource, String> {
+        let program = self.indexed_program.as_ref().ok_or("no verified indexed program")?;
+        if program.loads_native_modules() { return Err("the program loads modules at runtime".into()); }
+        let sources = self.sources.files().iter().map(|file| {
+            (file.id().raw() as u32, file.name().to_owned(), file.text().to_owned())
+        }).collect();
+        let functions = read::functions(program)?;
+        // The caller requested EveryEntry; the actual byte-argument setting
+        // is part of both the verified program and the serialized run state.
+        let image = self.prepared_image(plan, program.verified_byte_arguments())
+            .ok_or("the verified program cannot be embedded")?;
+        Ok(NativeSource { entry: source.raw() as u32, sources, image: image.image, functions })
+    }
+
+    pub(crate) fn install_native_dispatch<I: Send + Sync + 'static>(
+        &mut self,
+        image: fn(&Runtime<'_>) -> Result<I, String>,
+        entries: &[NativeEntry<I>],
+    ) -> Result<(), String> {
+        let program = Arc::clone(self.indexed_program.as_ref().ok_or("no installed verified image")?);
+        if program.loads_native_modules() { return Err("the embedded program loads modules at runtime".into()); }
+        let _symbols = program.symbol_owner().enter();
+        let identities = program.function_identities().map_err(|error| error.message.to_string())?;
+        let image = Arc::new(image(&Runtime { evaluator: self, program: &program })?);
+        let mut targets: Vec<Option<NativeTarget>> = (0..identities.len()).map(|_| None).collect();
+        for entry in entries {
+            let (key, kind) = identities.get(entry.index).ok_or("native function index outside the checked image")?;
+            let view = program.function_view_at(entry.index).ok_or("native function missing from the checked image")?;
+            let header = view.header().map_err(|error| error.message.to_string())?;
+            if key.display_name() != entry.name || *kind == crate::sema::types::CallableKind::Stream
+                || !header.captures.is_empty() || entry.depth == 0
+                || targets[entry.index].is_some() {
+                return Err(format!("native entry {} does not match the checked image", entry.index));
+            }
+            let invoke = entry.invoke;
+            let image = Arc::clone(&image);
+            targets[entry.index] = Some(NativeTarget {
+                name: entry.name, depth: entry.depth, fallible: entry.fallible,
+                invoke: Box::new(move |runtime, arguments| invoke(runtime, &image, arguments)),
+                witnessed: std::sync::atomic::AtomicBool::new(false),
+            });
+        }
+        if entries.is_empty() { return Err("the embedded program has no native entry".into()); }
+        let witness = std::env::var_os("XSH_NATIVE_TEST_DISPATCH").as_deref() == Some(std::ffi::OsStr::new("1"));
+        program.set_native_dispatch(Arc::new(NativeDispatch { targets, witness }))
+    }
+}
+
+/// Process entry shared by all generated programs. Its driver, cancellation
+/// handler and buffered stdio are the same ones used by the xsh entrypoint.
+pub fn run_embedded<I: Send + Sync + 'static>(
+    script: &'static str,
+    entry: u32,
+    encoded: &'static [u8],
+    sources: &'static [(u32, &'static str, &'static str)],
+    image: fn(&Runtime<'_>) -> Result<I, String>,
+    native: &'static [NativeEntry<I>],
+) -> std::process::ExitCode {
+    use std::io::Write;
+    crate::process::clear_cancellation_request();
+    let _signals = match crate::process::install_cancellation_signal_handlers() {
+        Ok(guard) => std::mem::ManuallyDrop::new(guard),
+        Err(error) => {
+            eprintln!("xsh: failed to install signal handlers: {error}");
+            return std::process::ExitCode::from(2);
+        }
+    };
+    let mut arguments = std::env::args_os().skip(1).peekable();
+    if arguments.peek().is_some_and(|arg| arg == "--") { arguments.next(); }
+    let options = crate::execution::script::RunOptions {
+        script: script.into(), args: arguments.collect(), coverage_trace_dir: None,
+    };
+    let output = crate::execution::script::on_preparation_stack(move || {
+        crate::runner::run_embedded_native(options, entry, encoded, sources, image, native)
+    });
+    let _ = std::io::stdout().lock().write_all(&output.stdout);
+    let _ = std::io::stderr().lock().write_all(&output.stderr);
+    std::process::ExitCode::from(output.status)
 }
 
 /// Record fields in the order the evaluator stores them.
@@ -117,13 +275,12 @@ impl<const N: usize> Shape<N> {
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
     program: &'e FullProgram,
-    source: SourceId,
 }
 
 impl Runtime<'_> {
     #[cold]
     fn span(&self, at: At) -> Span {
-        Span::new(self.source, at.0 as usize, at.1 as usize)
+        Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize)
     }
 
     #[cold]
@@ -142,7 +299,7 @@ impl Runtime<'_> {
 
     /// Records that a propagated error leaves the call of `function` at `at`.
     #[cold]
-    pub fn left(&self, mut exit: Exit, function: &str, at: At) -> Exit {
+    pub fn left(&self, mut exit: Exit, function: usize, at: At) -> Exit {
         if let Exit::Raised(raised) = &mut exit && let Some((_, frames)) = &mut raised.path {
             frames.push(read::frame(self.program, function, self.span(at)));
         }
@@ -152,20 +309,33 @@ impl Runtime<'_> {
     /// Answers signals, deadlines and cancellation at a loop's back edge.
     #[inline]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
     }
 
+    pub fn left_named(&self, exit: Exit, name: &str, at: At) -> Exit {
+        let index = self.index_of(name).expect("a named fixture function exists");
+        self.left(exit, index, at)
+    }
+
+    fn index_of(&self, name: &str) -> Option<usize> {
+        self.program.function_identities().ok()?.iter().position(|(key, _)| key.display_name() == name)
+    }
+
+    pub fn requirement_named(&self, name: &str, id: u32) -> Result<Requirement, String> {
+        self.requirement(self.index_of(name).ok_or_else(|| format!("unknown function {name}"))?, id)
+    }
+
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
 
-    pub fn requirement(&self, function: &str, id: u32) -> Result<Requirement, String> {
+    pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)
     }
 
     /// `value.require(Type)`
     pub fn require(&self, value: V, requirement: &Requirement, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         unwrap(V(require::require_value(self.evaluator, value.0, &requirement.0, span)))
     }
 
@@ -178,7 +348,7 @@ impl Runtime<'_> {
 
     /// `needle in list`
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         lowered_ops::lowered_membership_value(needle.0, list.0, span).map_err(Exit::Fault)
     }
 
@@ -217,7 +387,7 @@ impl Runtime<'_> {
 
     #[inline]
     pub fn byte_slice(&self, text: &str, offset: i64, length: i64, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         lowered_ops::lowered_byte_slice_text(text, offset, Some(length), span)
             .map(|text| V(LoweredValue::Str(text)))
             .map_err(Exit::Fault)
@@ -276,6 +446,8 @@ impl Runtime<'_> {
 }
 
 impl V {
+    pub fn unit() -> Self { Self(LoweredValue::Unit) }
+
     pub fn int(value: i64) -> Self { Self(LoweredValue::Int(value)) }
     pub fn bool(value: bool) -> Self { Self(LoweredValue::Bool(value)) }
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
@@ -450,6 +622,7 @@ pub struct Program {
     evaluator: Evaluator,
     program: Arc<FullProgram>,
     source: SourceId,
+    identities: BTreeMap<String, (usize, crate::sema::types::CallableKind)>,
 }
 
 impl Program {
@@ -463,11 +636,15 @@ impl Program {
         let mut evaluator = Evaluator::new_with_sources(Vec::new(), sources);
         evaluator.prepare_compact_indexed_only(&parsed.arena, source).ok_or("the program was not lowered")?;
         let program = Arc::clone(evaluator.indexed_program.as_ref().ok_or("no indexed program")?);
-        Ok(Self { evaluator, program, source })
+        let symbols = program.symbol_owner().enter();
+        let identities = program.function_identities().map_err(|error| error.message.to_string())?
+            .into_iter().enumerate().map(|(index, (key, kind))| (key.display_name(), (index, kind))).collect();
+        drop(symbols);
+        Ok(Self { evaluator, program, source, identities })
     }
 
-    /// The verified code of the functions and of every function they call.
-    pub fn read(&self, roots: &[String]) -> Result<Vec<read::Function>, String> { read::functions(&self.program, roots) }
+    /// The verified code of every function in program-index order.
+    pub fn read(&self) -> Result<Vec<read::Function>, String> { read::functions(&self.program) }
 
     /// Stops what the program runs next `after` a time, as a deadline block or the signal handler does.
     /// A deadline stays open for the life of the program.
@@ -489,7 +666,7 @@ impl Program {
         self.evaluator.eval_indexed_with_invocation(
             &self.program,
             key,
-            read::kind(&self.program, key),
+            self.identities.get(function).expect("an experimental root is in the program").1,
             arguments.into_iter().map(|value| value.0).collect(),
             PreparedInvocationBindings::default(),
             Span::new(self.source, 0, 0),
@@ -523,7 +700,7 @@ impl Program {
     /// Lends the runtime that compiled code and its constants need.
     pub fn with_runtime<T>(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> T) -> T {
         let _symbols = self.program.symbol_owner().enter();
-        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, source: self.source })
+        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program })
     }
 
     /// Runs compiled code as the body of `function`, which returns a `Result` if it is `fallible`.
@@ -534,7 +711,9 @@ impl Program {
         body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>,
     ) -> Result<V, RuntimeError> {
         self.evaluator.pending_traceback = None;
-        let raised = match self.with_runtime(|runtime| body(runtime).map_err(|exit| runtime.left(exit, function, At(0, 0)))) {
+        let index = self.identities.get(function).expect("an experimental root is in the program").0;
+        let at = At(self.source.raw() as u32, 0, 0);
+        let raised = match self.with_runtime(|runtime| body(runtime).map_err(|exit| runtime.left(exit, index, at))) {
             Ok(value) => return Ok(if fallible { V::ok(value) } else { value }),
             Err(Exit::Raised(raised)) => raised,
             Err(Exit::Fault(error)) => return Err(error),

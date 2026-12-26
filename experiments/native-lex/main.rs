@@ -6,6 +6,7 @@ mod generated;
 mod generated_cases;
 #[allow(clippy::all, clippy::pedantic, unused)]
 mod generated_inventory;
+mod program;
 mod translate;
 
 use std::process::ExitCode;
@@ -178,17 +179,17 @@ fn translate_cases(path: &str) -> Result<(String, Vec<String>), String> {
     let mut refusals = Vec::new();
     for name in case_names(&source) {
         let roots = [name];
-        match translate::translate(&program.read(&roots)?, &roots, &[]) {
+        match translate::translate(&program.read()?, &roots, &[]) {
             Ok(_) => covered.extend(roots),
             Err(refusal) => refusals.push(refusal),
         }
     }
-    Ok((translate::translate(&program.read(&covered)?, &covered, &covered)?, refusals))
+    Ok((translate::translate(&program.read()?, &covered, &covered)?, refusals))
 }
 
 fn translate_function(path: &str, function: &str) -> Result<String, String> {
     let roots = [function.to_owned()];
-    translate::translate(&Program::load(path, &read(path)?)?.read(&roots)?, &roots, &[])
+    translate::translate(&Program::load(path, &read(path)?)?.read()?, &roots, &[])
 }
 
 fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> {
@@ -238,7 +239,7 @@ fn compare(paths: &[String]) -> Result<(), String> {
         let refusal = Program::load("refused.xsh", source)
             .and_then(|program| {
                 let roots = ["f".to_owned()];
-                translate::translate(&program.read(&roots)?, &roots, &[])
+                translate::translate(&program.read()?, &roots, &[])
             });
         if !refusal.as_ref().is_err_and(|refusal| refusal.contains(construct)) {
             return Err(format!("{source}\nis not refused for {construct}: {refusal:?}"));
@@ -304,6 +305,9 @@ fn measure(engine: Engine, repeat: usize, paths: &[String]) -> Result<(), String
 
 fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
+        [command, script, directory] if command == "emit-program" => program::emit(script, std::path::Path::new(directory)),
+        [command] if command == "seal-native-runtime" => program::seal(),
+        [command, script, output] if command == "build-program" => program::build(script, std::path::Path::new(output)),
         [command, module, function] if command == "translate" => {
             print!("{}", translate_function(module, function)?);
             Ok(())

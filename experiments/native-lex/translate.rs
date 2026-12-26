@@ -71,7 +71,7 @@ fn fits(from: &Ty, want: &Ty) -> bool {
     }
 }
 
-fn at(at: At) -> String { format!("At({}, {})", at.0, at.1) }
+fn at(at: At) -> String { format!("At({}, {}, {})", at.0, at.1, at.2) }
 
 fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
@@ -314,7 +314,7 @@ struct Tables {
     shapes: Vec<Vec<String>>,
     structs: Vec<StructLayout>,
     constants: Vec<String>,
-    checks: Vec<(String, u32)>,
+    checks: Vec<(usize, u32)>,
 }
 
 impl Tables {
@@ -336,7 +336,7 @@ fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
 struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
-    boxed_results: &'f [String],
+    boxed_results: &'f [usize],
     slots: Vec<Ty>,
     /// The loop items that stay borrowed, because nothing writes them.
     items: Vec<usize>,
@@ -346,8 +346,8 @@ struct Translator<'f> {
 }
 
 impl Translator<'_> {
-    fn callee(&self, name: &str) -> Emit<&Function> {
-        self.functions.iter().find(|function| function.name == name).ok_or_else(|| format!("a call to {name}"))
+    fn callee(&self, index: &usize) -> Emit<&Function> {
+        self.functions.get(*index).ok_or_else(|| format!("a call to function {index}"))
     }
 
     fn ty(&self, expr: &Expr) -> Emit<Ty> {
@@ -1102,7 +1102,7 @@ impl Translator<'_> {
                         });
                     }
                     Expr::Require { value, id, at: span, .. } => {
-                        let check = entry(&mut self.tables.checks, (self.function.name.clone(), *id));
+                        let check = entry(&mut self.tables.checks, (self.function.index, *id));
                         format!("{{ let value = {}; rt.require(value, &image.check{check}, {}) }}", self.value(value, &Ty::Any)?, at(*span))
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
@@ -1127,7 +1127,7 @@ impl Translator<'_> {
         Ok(format!("match {value} {{ Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, {})) }}", at(span)))
     }
 
-    fn call(&mut self, function: &str, args: &[Expr], span: At) -> Emit {
+    fn call(&mut self, function: &usize, args: &[Expr], span: At) -> Emit {
         let callee = self.callee(function)?;
         let left = match callee.returns {
             Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function:?}, {}))", at(span)),
@@ -1326,7 +1326,7 @@ impl Translator<'_> {
     }
 
     fn returned(&mut self, value: &Expr) -> Emit {
-        if self.boxed_results.contains(&self.function.name) {
+        if self.boxed_results.contains(&self.function.index) {
             let Returns::Result(want) = &self.function.returns else { return refuse("a boxed-only non-Result return"); };
             if let Expr::Ok(record) = value && let Expr::Record(fields) = &**record {
                 let ty = self.ty(record)?;
@@ -1368,42 +1368,39 @@ fn rust_type(ty: &Ty, param: bool, tables: &mut Tables) -> String {
 }
 
 fn recursive(functions: &[Function], function: &Function) -> bool {
-    let mut pending: Vec<&[Stmt]> = vec![&function.body];
-    let mut seen: Vec<&str> = Vec::new();
-    while let Some(body) = pending.pop() {
-        walk(body, &mut |node| {
-            if let Node::Expr(Expr::Call { function, .. }) = node && !seen.contains(&function.as_str()) {
-                seen.push(function);
-                pending.extend(functions.iter().find(|callee| callee.name == *function).map(|callee| &callee.body[..]));
-            }
-        });
+    let mut pending = function.calls.clone();
+    let mut seen = vec![false; functions.len()];
+    while let Some(index) = pending.pop() {
+        if index == function.index { return true; }
+        if let Some(visited) = seen.get_mut(index) && !std::mem::replace(visited, true) {
+            pending.extend(&functions[index].calls);
+        }
     }
-    seen.contains(&function.name.as_str())
+    false
 }
 
 /// A fallible record helper may return V directly when all known call sites
 /// immediately put its successful result in a boxed list. No indirect or
 /// mixed-use call is admitted, and externally invoked roots keep their ABI.
-fn boxed_results(functions: &[Function], roots: &[String]) -> Vec<String> {
+fn boxed_results(functions: &[Function], roots: &[usize]) -> Vec<usize> {
     let mut totals = vec![(0_usize, 0_usize); functions.len()];
     for own in functions {
         walk(&own.body, &mut |node| match node {
             Node::Expr(Expr::Call { function, .. }) => {
-                if let Some(i) = functions.iter().position(|f| f.name == *function) { totals[i].0 += 1; }
+                if let Some(total) = totals.get_mut(*function) { total.0 += 1; }
             }
             Node::Expr(Expr::Comprehension { value, .. }) => {
                 if let Expr::Try { value, .. } = &**value
                     && let Expr::Call { function, .. } = &**value
-                    && let Some(i) = functions.iter().position(|f| f.name == *function) {
-                    totals[i].1 += 1;
+                    && let Some(total) = totals.get_mut(*function) {
+                    total.1 += 1;
                 }
             }
             _ => {}
         });
     }
     functions.iter().zip(totals).filter_map(|(own, (all, boxed))| {
-        if all == 0 || all != boxed || roots.contains(&own.name)
-            || functions.iter().filter(|f| f.name == own.name).count() != 1
+        if all == 0 || all != boxed || roots.contains(&own.index)
             || !matches!(&own.returns, Returns::Result(ty) if is_struct(ty)) {
             return None;
         }
@@ -1420,11 +1417,11 @@ fn boxed_results(functions: &[Function], roots: &[String]) -> Vec<String> {
                 }
             }
         });
-        (eligible && success).then(|| own.name.clone())
+        (eligible && success).then_some(own.index)
     }).collect()
 }
 
-fn function(functions: &[Function], function: &Function, boxed_results: &[String], tables: &mut Tables) -> Emit {
+fn function(functions: &[Function], function: &Function, boxed_results: &[usize], tables: &mut Tables) -> Emit {
     if recursive(functions, function) { return refuse("recursion"); }
     let mut captured = None;
     walk(&function.body, &mut |node| {
@@ -1449,7 +1446,7 @@ fn function(functions: &[Function], function: &Function, boxed_results: &[String
     let params: String = function.params.iter().enumerate()
         .map(|(slot, ty)| format!(", s{slot}: {}", rust_type(ty, true, translator.tables)))
         .collect();
-    let ret_ty = if boxed_results.contains(&function.name) { "V".into() } else { rust_type(returned, false, translator.tables) };
+    let ret_ty = if boxed_results.contains(&function.index) { "V".into() } else { rust_type(returned, false, translator.tables) };
     let end = match (function.body.last(), returned) {
         (Some(Stmt::Return(_)), _) => "",
         (_, Ty::Unit) => "Ok(())\n",
@@ -1457,22 +1454,52 @@ fn function(functions: &[Function], function: &Function, boxed_results: &[String
     };
     Ok(format!(
         "\npub fn xsh_{}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{ret_ty}, Exit> {{\n{body}{end}}}\n",
-        function.name,
+        function.index,
     ))
 }
 
-/// The Rust module for the functions, with a table of the `cases` that take an Int and a Str.
+/// The experimental named roots must be unique. The translator and its
+/// generated calls always identify their target by verified program index.
+fn named(functions: &[Function], name: &str) -> Emit<usize> {
+    let mut found = functions.iter().filter(|function| function.name == name);
+    match (found.next(), found.next()) {
+        (Some(function), None) => Ok(function.index),
+        (None, _) => refuse(format!("no function {name}")),
+        _ => refuse(format!("ambiguous function {name}")),
+    }
+}
+
+fn reachable(functions: &[Function], roots: &[usize]) -> Vec<usize> {
+    let mut pending = roots.to_vec();
+    let mut seen = vec![false; functions.len()];
+    while let Some(index) = pending.pop() {
+        if let Some(visited) = seen.get_mut(index) && !std::mem::replace(visited, true) {
+            pending.extend(&functions[index].calls);
+        }
+    }
+    seen.into_iter().enumerate().filter_map(|(index, used)| used.then_some(index)).collect()
+}
+
+/// The Rust module for the functions, with a table of cases taking an Int and a Str.
 pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> Emit {
+    let indices = roots.iter().map(|name| named(functions, name)).collect::<Emit<Vec<_>>>()?;
+    let selected = reachable(functions, &indices);
     let mut tables = Tables::default();
     let mut code = String::new();
-    let boxed_results = boxed_results(functions, roots);
-    for own in functions {
-        let own = function(functions, own, &boxed_results, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
-        code.push_str(&own);
+    let boxed_results = boxed_results(functions, &indices);
+    for index in selected {
+        let own = &functions[index];
+        let rendered = function(functions, own, &boxed_results, &mut tables)
+            .map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
+        code.push_str(&rendered);
+    }
+    for index in &indices {
+        let name = &functions[*index].name;
+        let _ = writeln!(code, "pub use xsh_{index} as xsh_{name};");
     }
     if !cases.is_empty() { code.push_str("\npub const CASES: &[Case<Image>] = &[\n"); }
     for name in cases {
-        let Some(case) = functions.iter().find(|function| function.name == *name) else { return refuse(format!("no case {name}")) };
+        let case = &functions[named(functions, name)?];
         let (Returns::Plain(ty) | Returns::Result(ty)) = &case.returns else { return refuse("a case without a value") };
         let map_suffix = if scalar(ty) {
             format!(".map({})", boxed(ty))
@@ -1488,6 +1515,90 @@ pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> 
         );
     }
     if !cases.is_empty() { code.push_str("];\n"); }
+    Ok(render(&tables, &code))
+}
+
+/// The existing translator selects entire verified call closures. Each
+/// candidate is checked with scratch tables; a refusal never changes the
+/// image, and transitive refusals never leave dangling native references.
+pub fn translate_program(functions: &[Function]) -> Emit<(String, Vec<String>)> {
+    let direct_boxed = boxed_results(functions, &[]);
+    let mut entries = vec![None; functions.len()];
+    let mut reasons: Vec<Option<String>> = functions.iter().map(|own| {
+        if own.name == "main" { return Some("the ordinary program driver".into()); }
+        if !own.captured.is_empty() { return Some("captured values".into()); }
+        if own.has_effects { return Some("effects or unresolved callable contract".into()); }
+        function(functions, own, &direct_boxed, &mut Tables::default()).err()
+    }).collect();
+    loop {
+        let mut changed = false;
+        for own in functions {
+            let index = own.index;
+            if reasons[index].is_some() || entries[index].is_some() { continue; }
+            if let Some(dep) = own.calls.iter().find(|dep| reasons[**dep].is_some()) {
+                reasons[index] = Some(format!("calls refused function {} ({})", dep, functions[*dep].name));
+                changed = true;
+            } else if let Some(depths) = own.calls.iter().map(|dep| entries[*dep]).collect::<Option<Vec<usize>>>() {
+                entries[index] = Some(1 + depths.into_iter().max().unwrap_or(0));
+                changed = true;
+            }
+        }
+        if !changed { break; }
+    }
+    // An exact record layout parameter can still be passed by another
+    // compiled function. Until a checked boxed-to-concrete ABI exists, it
+    // is not a native boundary from interpreter-owned arguments.
+    let is_entry = |own: &Function| entries[own.index].is_some() && !own.params.iter().any(is_struct);
+    let indices: Vec<usize> = functions.iter().filter(|own| is_entry(own)).map(|own| own.index).collect();
+    if indices.is_empty() {
+        let explanations = functions.iter().zip(&reasons).take(20).map(|(own, reason)| {
+            format!("  {} {}: {}", own.index, own.name, reason.as_deref().unwrap_or("unproved entry ABI or call closure"))
+        }).collect::<Vec<_>>().join("\n");
+        return refuse(format!("no native entry in verified program:\n{explanations}"));
+    }
+    let mut tables = Tables::default();
+    let mut code = String::new();
+    let selected = reachable(functions, &indices);
+    let mut report = Vec::with_capacity(functions.len());
+    for own in functions {
+        if selected.binary_search(&own.index).is_ok() {
+            code.push_str(&function(functions, own, &direct_boxed, &mut tables)?);
+        }
+        let (label, detail) = if is_entry(own) {
+            ("covered", format!("depth {}", entries[own.index].unwrap_or_default()))
+        } else if selected.binary_search(&own.index).is_ok() {
+            ("internal", "concrete record parameters".into())
+        } else {
+            ("refused", reasons[own.index].clone().unwrap_or_else(|| "unproved entry ABI or call closure".into()))
+        };
+        report.push(format!("{label}\t{}\t{}\t{detail}", own.index, own.name));
+    }
+    code.push_str("\npub const ENTRIES: &[NativeEntry<Image>] = &[\n");
+    for index in indices {
+        let own = &functions[index];
+        let (Returns::Plain(ty) | Returns::Result(ty)) = &own.returns else { return refuse("no native return type"); };
+        let args = own.params.iter().enumerate().map(|(slot, ty)| {
+            let projection = match ty { Ty::Int => ".int()", Ty::Bool => ".bool()", Ty::Str => ".text()", _ => "" };
+            format!(", args.get({slot}){projection}")
+        }).collect::<String>();
+        let result = if scalar(ty) {
+            format!(".map({})", boxed(ty))
+        } else if *ty == Ty::Unit {
+            ".map(|()| V::unit())".into()
+        } else if is_struct(ty) && !direct_boxed.contains(&index) {
+            ".map(|value| value.into_v(image))".into()
+        } else {
+            String::new()
+        };
+        let _ = writeln!(code,
+            "    NativeEntry {{ index: {index}, name: {:?}, depth: {}, fallible: {}, invoke: |rt, image, args| xsh_{index}(rt, image{args}){result} }},",
+            own.name, entries[index].unwrap_or_default(), matches!(own.returns, Returns::Result(_)));
+    }
+    code.push_str("];\n");
+    Ok((render(&tables, &code), report))
+}
+
+fn render(tables: &Tables, code: &str) -> String {
     let mut structs = String::new();
     for (index, layout) in tables.structs.iter().enumerate() {
         let derive = if layout.is_copy() { "#[derive(Clone, Copy)]" } else { "#[derive(Clone)]" };
@@ -1524,7 +1635,7 @@ pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> 
         let _ = writeln!(fields, "    check{index}: Requirement,");
         let _ = writeln!(values, "            check{index}: rt.requirement({function:?}, {id})?,");
     }
-    Ok(format!(
-        "use xsh::native_lex::{{\n    At, Case, Exit, R, Requirement, Runtime, Shape, V, failure, find, present, raise, settle, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{structs}{code}",
-    ))
+    format!(
+        "use xsh::native_lex::{{\n    At, Case, Exit, NativeEntry, R, Requirement, Runtime, Shape, V, failure, find, present, raise, settle, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{structs}{code}",
+    )
 }
