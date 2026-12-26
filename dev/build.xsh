@@ -160,20 +160,19 @@ export proc check(ctx: context.Context) [fs, process, env, error, io] -> Result[
   )
   cargo_steps.run_build(
     stages.command(
-      "check-clippy",
+      "check-rust",
       ctx.target.triple,
       "cargo",
       [
         "cargo",
-        "clippy",
+        "check",
+        "--config",
+        "build.warnings='deny'",
         "--target",
         ctx.target.triple,
         "--all-targets",
         "--all-features",
         "--quiet",
-        "--",
-        "-D",
-        "warnings",
       ],
       ctx.root,
       release_env,
@@ -223,16 +222,6 @@ export proc lint_fix(ctx: context.Context) [fs, process, env, error, io] -> Resu
       ctx.target.triple,
       "cargo",
       ["cargo", "fmt", "--all"],
-      ctx.root,
-      {},
-    ),
-  )
-  cargo_steps.run_build(
-    stages.command(
-      "lint-clippy",
-      ctx.target.triple,
-      "cargo",
-      ["cargo", "clippy", "--fix", "--allow-dirty", "--all-targets", "--all-features", "--quiet"],
       ctx.root,
       {},
     ),

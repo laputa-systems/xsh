@@ -204,7 +204,6 @@ pub(crate) fn repository_root(directory: &Path) -> Result<Option<PathBuf>, Strin
     Ok(None)
 }
 
-#[allow(clippy::single_call_fn)]
 fn collect_xsh_files_parallel(root: &Path) -> Result<Vec<PathBuf>, String> {
     let workers = thread::available_parallelism()
         .map(|count| count.get())
@@ -711,7 +710,6 @@ fn ini_string_list(fields: &xsh::execution::value::RecordMap, key: &str) -> Opti
     Some(value.split('\n').map(|s| s.to_string()).collect())
 }
 
-#[allow(clippy::single_call_fn)]
 fn glob_matches(pattern: &str, path: &str) -> bool {
     let pat: Vec<&str> = pattern.split('/').collect();
     let path: Vec<&str> = path.split('/').collect();

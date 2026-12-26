@@ -4,8 +4,6 @@
 //! spans, payloads, statuses, and errors are emitted here. CLI formatting,
 //! normalization, terminal tables, and syscall presentation belong to `xsht`.
 
-#![allow(clippy::single_call_fn)]
-
 mod error_causes;
 #[cfg(test)]
 mod lean;

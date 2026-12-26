@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[cfg(feature = "native-tests")]
 use super::TestCall;
 use super::{Evaluator, module_error};

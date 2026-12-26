@@ -1306,7 +1306,6 @@ fn verify_scheme_tables(
     Ok(constructor_parameters)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn visit_scheme_type(
     store: &FullStore,
     scheme_index: usize,

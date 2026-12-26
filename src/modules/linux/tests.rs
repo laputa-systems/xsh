@@ -1,5 +1,3 @@
-#![allow(clippy::module_inception)]
-
 #[cfg(test)]
 mod tests {
     use xsh_archive::Codec;
@@ -84,12 +82,10 @@ mod tests {
         }
     }
 
-    #[allow(clippy::single_call_fn)]
     fn write_bytes_at(bytes: &mut [u8], offset: usize, value: &[u8]) {
         bytes[offset..offset + value.len()].copy_from_slice(value);
     }
 
-    #[allow(clippy::single_call_fn)]
     fn unique_bytes() -> [u8; 16] {
         [
             0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x0c, 0x0d, 0x0e,
@@ -159,7 +155,6 @@ mod tests {
         ])
     }
 
-    #[allow(clippy::single_call_fn)]
     fn partition_record(fields: &[(&str, Value)]) -> Value {
         Value::Record(
             fields

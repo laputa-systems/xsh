@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::modules::process::{list_processes, signal_info};
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::process::{

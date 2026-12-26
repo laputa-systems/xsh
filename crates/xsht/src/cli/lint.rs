@@ -1988,7 +1988,6 @@ fn lint_config_for_file(
 }
 
 #[cfg(test)]
-#[allow(clippy::single_call_fn)]
 fn lint_one_file_with_fixes(
     index: usize,
     file: &str,
@@ -2380,7 +2379,6 @@ fn render_diagnostics_with_keys(
 }
 
 #[cfg(test)]
-#[allow(clippy::single_call_fn)]
 fn collect_fix_spans(diagnostics: &[Diagnostic]) -> Vec<(usize, usize, String)> {
     collect_fix_spans_by_code(diagnostics, |_| true)
 }
@@ -2503,7 +2501,6 @@ fn take_known_check_diagnostic(known: &mut FxHashMap<String, usize>, diagnostic:
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn diagnostic_key(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     let span = diagnostic
         .labels

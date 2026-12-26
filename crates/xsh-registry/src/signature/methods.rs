@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     ApiArgCheck, MethodExecution, MethodReceiver, MethodReceiverSig, MethodSig, NamedMethodSigs, ParamSig,
     RuntimeOp, Type, btree_map, default_param, fs_entry_type, fs_file_identity_type,

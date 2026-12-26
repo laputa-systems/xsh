@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[path = "test_command.rs"]
 mod test_command;
 

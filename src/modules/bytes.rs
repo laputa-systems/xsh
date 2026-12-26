@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use data_encoding::{BASE32, BASE32_NOPAD, BASE64, BASE64_NOPAD};
@@ -652,7 +650,6 @@ fn checked_int_width(width: i64, kind: &str, span: Span) -> Result<usize, Runtim
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_blocks(
     source: PathBuf,
     dest: PathBuf,
@@ -744,7 +741,6 @@ pub(crate) fn copy_blocks(
     ])))
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_file(
     source: PathBuf,
     dest: PathBuf,

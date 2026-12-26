@@ -315,7 +315,6 @@ fn parse_test_fake_run(args: &[String]) -> Result<Command, String> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn parse_help(args: &[String]) -> Result<Command, String> {
     match args {
         [] => Ok(Command::Help(root_help())),
@@ -328,7 +327,6 @@ fn parse_help(args: &[String]) -> Result<Command, String> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn help_for_command(command: &str) -> Option<String> {
     generated_command_help(command)
 }

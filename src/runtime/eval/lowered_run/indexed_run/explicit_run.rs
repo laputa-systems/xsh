@@ -2920,7 +2920,6 @@ pub(super) enum ProducerStep {
 pub(in crate::runtime::eval) struct FrameScratch {
     work: Vec<Vec<FrameWork>>,
     slot_scopes: Vec<Vec<u64>>,
-    #[expect(clippy::vec_box, reason = "reuses continuation allocations")]
     continuations: Vec<Box<FrameContinuation>>,
     empty_applications: PreparedInvocationBindings,
     /// A frame's block scopes and their defer offsets, taken when the frame

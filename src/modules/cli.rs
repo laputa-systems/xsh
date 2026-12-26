@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::sema::types::Composite;
 use crate::runtime::value::{DurationValue, PathValue, RecordMap, RuntimeError, Value};
 use crate::source::Span;

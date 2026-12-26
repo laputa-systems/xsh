@@ -524,7 +524,6 @@ impl SyncSession<'_> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn copy_staged(
     source_parent: BorrowedFd<'_>,
     source_name: &OsStr,

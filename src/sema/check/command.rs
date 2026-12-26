@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     Checker, CoreCommand, Diagnostic, Effect, FixHint, Label, ModuleFnSig,
     Name, RunKind, Span, Type, UnaryOp, api_spec,

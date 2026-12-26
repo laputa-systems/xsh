@@ -1,4 +1,3 @@
-#![allow(clippy::single_call_fn)]
 #[path = "lint_declare_export_signature.rs"]
 mod lint_declare_export_signature;
 

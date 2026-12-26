@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use async_executor::Executor;
 use async_io::Async;
 use crossbeam_channel::RecvTimeoutError;

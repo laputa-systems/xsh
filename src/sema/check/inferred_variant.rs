@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 //! Target-typed variants: `.Name` and `.Name(args)` select a variant of the
 //! one enum or error family the expected type names. Stream stages and
 //! implicit item callbacks use `.` for their item, so `.name` there stays a

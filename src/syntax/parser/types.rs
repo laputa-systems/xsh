@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{ArenaProgramBuilder, Name, Parser, Span, TokenKindMatch, TypeExprId};
 use crate::syntax::arena::ArenaCallableTypeExpr;
 use crate::syntax::token::{Keyword, TokenTag};

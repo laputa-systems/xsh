@@ -316,7 +316,6 @@ pub fn archive_entry_type() -> Type {
     ]))
 }
 
-#[allow(clippy::single_call_fn)]
 pub fn regex_match_type() -> Type {
     Type::Record(name_type_map(vec![
         ("start".to_string(), Type::Int),

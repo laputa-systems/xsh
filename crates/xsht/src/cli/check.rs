@@ -859,7 +859,6 @@ fn annotation_source_for_fact(fact: &AnnotationFact) -> Option<String> {
     fact.ty.annotation_source()
 }
 
-#[allow(clippy::single_call_fn)]
 fn annotation_edits(
     checked: &CheckOutput,
     facts: &[AnnotationFact],
@@ -952,7 +951,6 @@ fn clause_edit(source: &str, offset: usize, clause: &str) -> (usize, usize, Stri
     (at, at, text)
 }
 
-#[allow(clippy::single_call_fn)]
 fn validate_annotation_candidate(
     path: &str,
     source: String,
