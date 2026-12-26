@@ -498,6 +498,7 @@ impl PreparedSchema {
                     LoweredValue::EnvPathList(paths) => paths.entries().iter().cloned().map(LoweredValue::Path).collect(),
                     LoweredValue::List(items) => items,
                     LoweredValue::SharedList(items) => super::lower::take_shared(items),
+                    LoweredValue::DenseList(items) => items.to_values(),
                     value => {
                         return Err(failure(format!(
                             "expected List, found {}",
@@ -615,6 +616,7 @@ impl PreparedSchema {
             Self::Optional(schema) => matches!(value, LoweredValue::Null) || schema.accepts_unchanged(value),
             Self::List(schema) => match value {
                 LoweredValue::SharedList(items) => items.iter().all(|item| schema.accepts_unchanged(item)),
+                LoweredValue::DenseList(items) => items.to_values().iter().all(|item| schema.accepts_unchanged(item)),
                 _ => false,
             },
             Self::Map(key_type, schema) => match value {
@@ -698,7 +700,7 @@ fn filesystem_entry_fields(entry: &crate::runtime::value::FsEntryValue) -> Optio
     let mut fields = Vec::new();
     for name in [
         "accessed", "blocks_512", "executable", "ext", "gid", "group_executable", "kind",
-        "mode", "modified", "name", "other_executable", "owner_executable", "path", "setgid",
+        "mode", "modified", "name", "name_bytes", "other_executable", "owner_executable", "path", "setgid",
         "setuid", "size", "sticky", "uid", "world_writable",
     ] {
         let Some(Ok(value)) = entry.field_value(name) else { continue; };

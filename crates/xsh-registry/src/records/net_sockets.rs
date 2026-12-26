@@ -10,9 +10,9 @@ fn record(fields: impl IntoIterator<Item = (&'static str, Type)>) -> Type {
 }
 
 /// Linux socket, option, netlink, and ioctl numbers that a script needs by
-/// name. The values are the generic-architecture kernel ABI, which x86-64 and
-/// AArch64 share; sizes of pointer-bearing structures differ on 32-bit hosts
-/// and are listed separately.
+/// name, sound and seat-device requests included. The values are the
+/// generic-architecture kernel ABI, which x86-64 and AArch64 share; sizes of
+/// pointer-bearing structures differ on 32-bit hosts and are listed separately.
 pub const NET_CONSTANTS: &[(&str, i64)] = &[
     ("AF_UNSPEC", 0),
     ("AF_UNIX", 1),
@@ -321,6 +321,38 @@ pub const NET_CONSTANTS: &[(&str, i64)] = &[
     ("SIOCGIWNAME", 35585),
     ("SIOCINQ", 21531),
     ("SIOCOUTQ", 21521),
+    ("SNDRV_CTL_IOCTL_CARD_INFO", 0x8178_5501),
+    ("SNDRV_CTL_IOCTL_ELEM_INFO", 0xc110_5511),
+    ("SNDRV_CTL_IOCTL_ELEM_READ", 0xc4c8_5512),
+    ("SNDRV_CTL_IOCTL_ELEM_WRITE", 0xc4c8_5513),
+    ("SNDRV_CTL_IOCTL_ELEM_ADD", 0xc110_5517),
+    ("SNDRV_CTL_IOCTL_ELEM_REMOVE", 0xc040_5519),
+    ("SNDRV_CTL_IOCTL_SUBSCRIBE_EVENTS", 0xc004_5516),
+    ("SNDRV_CTL_IOCTL_TLV_READ", 0xc008_551a),
+    ("SNDRV_CTL_IOCTL_TLV_WRITE", 0xc008_551b),
+    ("SNDRV_CTL_IOCTL_PCM_PREFER_SUBDEVICE", 0x4004_5532),
+    ("SNDRV_PCM_IOCTL_HW_REFINE", 0xc260_4110),
+    ("SNDRV_PCM_IOCTL_HW_PARAMS", 0xc260_4111),
+    ("SNDRV_PCM_IOCTL_SW_PARAMS", 0xc088_4113),
+    ("SNDRV_PCM_IOCTL_STATUS", 0x8098_4120),
+    ("SNDRV_PCM_IOCTL_DELAY", 0x8008_4121),
+    ("SNDRV_PCM_IOCTL_PREPARE", 0x4140),
+    ("SNDRV_PCM_IOCTL_START", 0x4142),
+    ("SNDRV_PCM_IOCTL_DROP", 0x4143),
+    ("SNDRV_PCM_IOCTL_DRAIN", 0x4144),
+    ("DRM_IOCTL_SET_MASTER", 0x641e),
+    ("DRM_IOCTL_DROP_MASTER", 0x641f),
+    ("EVIOCREVOKE", 0x4004_4591),
+    ("VT_GETSTATE", 0x5603),
+    ("VT_SETMODE", 0x5602),
+    ("VT_GETMODE", 0x5601),
+    ("VT_ACTIVATE", 0x5606),
+    ("VT_WAITACTIVE", 0x5607),
+    ("VT_RELDISP", 0x5605),
+    ("KDGETMODE", 0x4b3b),
+    ("KDSETMODE", 0x4b3a),
+    ("KDGKBMODE", 0x4b44),
+    ("KDSKBMODE", 0x4b45),
     ("ETHTOOL_GSET", 1),
     ("ETHTOOL_SSET", 2),
     ("ETHTOOL_GDRVINFO", 3),

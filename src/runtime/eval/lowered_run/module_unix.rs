@@ -266,7 +266,11 @@ macro_rules! with_unix_call_rows {
                     None => None,
                 };
                 let wake_fd = lowered_optional_int_arg($values.get(1), "unix.wait_pid1_event", $span)?;
-                match unix_module::wait_pid1_event_native(deadline, wake_fd, $span) {
+                let ready_fds = match $values.get(2).cloned() {
+                    Some(value) => lowered_int_list_arg(Some(value), "unix.wait_pid1_event", $span)?,
+                    None => Vec::new(),
+                };
+                match unix_module::wait_pid1_event_native(deadline, wake_fd, &ready_fds, $span) {
                     Ok(event) => Ok(Value::ok(pid1_event_record(event))),
                     Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
                 }
@@ -525,11 +529,26 @@ macro_rules! with_unix_call_rows {
 }
 pub(crate) use with_unix_call_rows;
 
-/// The log fields that show a faked launch the identity its plan names.
-fn fake_credentials(plan: &CommandPlan) -> Vec<(&'static str, String)> {
-    let Some(credentials) = &plan.credentials else { return Vec::new() };
-    let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    vec![("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]
+/// The log fields that show a faked launch the cgroup, the identity and the domain its plan names.
+fn fake_placement(plan: &CommandPlan) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    if let Some(cgroup) = &plan.cgroup {
+        fields.push(("cgroup", cgroup.display().to_string()));
+    }
+    if let Some(credentials) = &plan.credentials {
+        let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        fields.extend([("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]);
+    }
+    if let Some(confinement) = &plan.confinement {
+        let paths = |paths: &[PathValue]| paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(",");
+        let tcp = confinement.tcp == crate::runtime::confinement::TcpAccess::Allowed;
+        fields.extend([
+            ("confined_read", paths(&confinement.read)),
+            ("confined_write", paths(&confinement.write)),
+            ("confined_tcp", tcp.to_string()),
+        ]);
+    }
+    fields
 }
 
 impl Evaluator {
@@ -773,15 +792,24 @@ impl Evaluator {
                     "children"
                 } else if kind == "poll" {
                     "poll"
+                } else if kind == "ready" {
+                    "ready"
                 } else if kind == "timeout" {
                     "timeout"
                 } else {
                     "signal"
                 };
+                let ready = match values.get(2).cloned() {
+                    Some(fds) if matches!(kind, "poll" | "ready") && self.unix_fake_notified() => {
+                        lowered_int_list_arg(Some(fds), "unix.wait_pid1_event", span)?
+                    }
+                    _ => Vec::new(),
+                };
                 Ok(Value::ok(Value::Record(RecordMap::from([
                     (Arc::from("kind"), Value::Str(kind.into())),
                     (Arc::from("signal"), Value::Str(signal.into())),
                     (Arc::from("children"), Value::List(children)),
+                    (Arc::from("ready"), Value::List(ready.into_iter().map(Value::Int).collect())),
                 ]))))
             }
             RuntimeOp::UnixShutdownProcessGroups => {
@@ -902,12 +930,7 @@ impl Evaluator {
             }
             RuntimeOp::UnixNotifyReady => {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.notify_ready", span)?;
-                let ready = if fd < 0 {
-                    false
-                } else {
-                    let value = self.unix_fake_value("ready", "1");
-                    value == "1" || value == "true" || value == "yes"
-                };
+                let ready = fd >= 0 && self.unix_fake_notified();
                 self.unix_fake_log("notify_ready", &[("ready", ready.to_string())], span)?;
                 Ok(Value::ok(Value::Bool(ready)))
             }
@@ -996,6 +1019,11 @@ impl Evaluator {
         self.unix_fake_wait_children(pid)
     }
 
+    /// Whether the faked services have notified.
+    fn unix_fake_notified(&self) -> bool {
+        matches!(self.unix_fake_value("ready", "1").as_str(), "1" | "true" | "yes")
+    }
+
     fn unix_fake_wait_pid(&self) -> i64 {
         let child_pid = self
             .unix_fake_value("child_pid", "0")
@@ -1052,7 +1080,7 @@ impl Evaluator {
         if let Some(tty) = tty {
             fields.push(("tty", tty));
         }
-        fields.extend(fake_credentials(&plan));
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log(op, &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
@@ -1095,7 +1123,7 @@ impl Evaluator {
         if let Some(path) = stderr_path {
             fields.push(("stderr_path", path));
         }
-        fields.extend(fake_credentials(&plan));
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log("spawn_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
@@ -1135,7 +1163,7 @@ impl Evaluator {
             ("new_session", "false".to_string()),
             ("ignore_hup", "true".to_string()),
         ];
-        fields.extend(fake_credentials(&plan));
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log("spawn_logged_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[path = "test_command.rs"]
 mod test_command;
 
@@ -2843,7 +2841,7 @@ fn external_invocation(
         namespaces: None,
         confinement: None,
         rooted_executable: None,
-        credentials: None,
+        cgroup: None, credentials: None,
     })
 }
 

@@ -15,7 +15,7 @@ classify() {
     -l?*) echo native ;;
     -static-pie|-pie) echo pie ;;
     -B?*|-static|-no-pie|-nodefaultlibs|-nostartfiles|-m64|-Wl,--as-needed|-Wl,-Bstatic|-Wl,-Bdynamic|-Wl,--eh-frame-hdr|-Wl,-z,noexecstack|-Wl,--gc-sections|-Wl,-z,relro,-z,now|-Wl,-O1) echo implied ;;
-    -mfix-cortex-a53-843419|-Wl,--strip-all|-Wl,--strip-debug|--build-id=sha1|-Wl,--build-id=sha1|--defsym=__isoc23_*|-Wl,--defsym=__isoc23_*) echo option ;;
+    -mfix-cortex-a53-843419|-Wl,--strip-all|-Wl,--strip-debug|--build-id=sha1|-Wl,--build-id=sha1|--icf=safe|-Wl,--icf=safe|--defsym=__isoc23_*|-Wl,--defsym=__isoc23_*) echo option ;;
     *) echo unadmitted ;;
   esac
 }

@@ -225,7 +225,7 @@ match dist.build_distribution({context_source}, policy, false) {{
       assert f"linker={linker} " in line, line
       assert "-C debuginfo=1" in line, line
       assert "-C target-feature=+crt-static" in line, line
-      for flag in ["--defsym=__isoc23_sscanf=sscanf", "--defsym=__isoc23_strtol=strtol", "--build-id=sha1"] {
+      for flag in ["--defsym=__isoc23_sscanf=sscanf", "--defsym=__isoc23_strtol=strtol", "--build-id=sha1", "--icf=safe"] {
         assert f"link-arg={prefix}{flag}" in line, line
       }
       let wrong = if prefix == "" { "-Wl," } else { "" }

@@ -1423,7 +1423,9 @@ publishes only after the archive and its compression read to their ends. A TAR
 or CPIO source may be a path, `Bytes`, or a `Stream[Bytes]` such as process
 output; a ZIP source must be a path or `Bytes`, because ZIP needs random access.
 `archive.compress`, `archive.decompress`, and `archive.decompress_bytes` handle
-single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`).
+single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`). For data already in
+memory, `compression.compress` and `compression.decompress` convert `Bytes` with
+the `.Gzip`, `.Zlib`, or `.Deflate` framing; decompressing requires `max_bytes:`.
 
 ## Rendering Config from a Template
 
@@ -1806,6 +1808,8 @@ the [formatter policy](XSHT-FMT.md).
 
 - In the spec, §5 covers inference, `Any`, and narrowing; §12 covers signals,
   cancellation, and process groups; §13 covers pipelines; and §14 covers JSON.
+- `xsht module-graph --root DIR --entry main.xsh` prints every file a program
+  loads, and what each import resolves to, as JSON;
 - `xsht highlight script.xsh` emits lexer classifications as JSON Lines;
   `xsht grammar` prints the language grammar as EBNF or JSON.
 - `xsht trace script.xsh` shows process argv and proc durations. Add

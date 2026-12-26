@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::expr::is_path_like_type;
 use super::{
     ApiArgCheck, BTreeMap, Checker, Diagnostic, FxHashSet, Label,
@@ -329,7 +327,6 @@ impl Checker {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn check_call_arena_with_arguments(
         &mut self,
         arena: &ArenaProgram,
@@ -1028,7 +1025,6 @@ impl Checker {
     /// to a module contract's callable export, or a registered method. `.` and
     /// `?.` calls both end here, so a receiver reached through propagation
     /// resolves exactly as one bound to a name first.
-    #[allow(clippy::too_many_arguments)]
     fn check_receiver_method_call_arena(
         &mut self,
         arena: &ArenaProgram,

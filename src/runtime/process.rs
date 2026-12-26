@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};
@@ -428,10 +426,10 @@ fn signal_owned_children<M: Borrow<TimedChildIdentity>>(
     // before sending an ordinary signal directly to avoid duplicates for
     // stable membership and the observed move back into the group. Always
     // send SIGKILL directly as well; it is idempotent and closes the race.
-    let needs_direct = |pid| {
+    let needs_direct = |pid: rprocess::Pid| {
         !owns_group
             || signal == libc::SIGKILL
-            || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid.as_raw_pid() != group.pgid)
+            || process_group_of(pid.as_raw_pid()).is_ok_and(|pgid| pgid != group.pgid)
     };
     let authenticated = !verified.is_empty();
     verified.retain(|&(pid, running)| running && needs_direct(pid));
@@ -1229,6 +1227,8 @@ pub struct ProcessInvocation {
     /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
     pub address_space: Option<u64>,
     /// Optional identity the child takes before it executes the command.
+    /// The cgroup the child joins before it does anything else.
+    pub cgroup: Option<PathBuf>,
     pub credentials: Option<crate::runtime::credentials::Credentials>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
@@ -3924,12 +3924,33 @@ pub(crate) fn macos_list_pids(kind: u32, argument: u32) -> io::Result<Vec<libc::
     Ok(pids)
 }
 
+/// The process group of `pid`, where 0 names the caller. The group is 0 for a
+/// kernel thread and for a group led from outside the caller's PID namespace;
+/// `rustix::process::getpgid` cannot return that and asserts against it.
+pub(crate) fn process_group_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getpgid only takes and returns integers.
+    process_id_result(unsafe { libc::getpgid(pid) })
+}
+
+/// The session of `pid`, with the same zeros as [`process_group_of`].
+pub(crate) fn session_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getsid only takes and returns integers.
+    process_id_result(unsafe { libc::getsid(pid) })
+}
+
+fn process_id_result(id: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    if id < 0 {
+        return Err(rio::Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(rio::Errno::INVAL));
+    }
+    Ok(id)
+}
+
 /// Lists the live processes in `session`, its leader included.
 #[cfg(target_os = "macos")]
 pub fn session_members(session: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     const PROC_ALL_PIDS: u32 = 1;
     let mut pids = macos_list_pids(PROC_ALL_PIDS, 0)?;
-    pids.retain(|pid| rprocess::getsid(rprocess::Pid::from_raw(*pid)).is_ok_and(|id| id.as_raw_nonzero().get() == session));
+    pids.retain(|pid| session_of(*pid).is_ok_and(|id| id == session));
     Ok(pids)
 }
 
@@ -5144,10 +5165,14 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
     Ok(command)
 }
 
-/// The work of the forked child in the order it needs: namespaces while it has
+/// The work of the forked child in the order it needs: the cgroup by the path
+/// the caller sees, namespaces while it has
 /// the caller's privileges, the requested identity, the Landlock domain, then a
 /// held executable.
 fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
+    if let Some(cgroup) = &invocation.cgroup {
+        command.cgroup(cgroup).map_err(map_spawn_error)?;
+    }
     if let Some(entry) = &invocation.namespaces {
         crate::runtime::namespace::prepare(entry, command)?;
     }
@@ -5840,6 +5865,12 @@ fn map_spawn_error(error: io::Error) -> RunError {
     {
         return failure;
     }
+    if let Some(cause) = crate::runtime::cgroup::join_failure(&error) {
+        return RunError {
+            errno: cause.raw_os_error(),
+            ..RunError::new("cgroup", format!("cannot join the child's cgroup: {cause}"))
+        };
+    }
     if let Some(cause) = crate::runtime::credentials::change_failure(&error) {
         return RunError {
             errno: cause.raw_os_error(),
@@ -5980,7 +6011,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6801,7 +6832,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6875,7 +6906,7 @@ mod tests {
                 cpu_max: None,
                 child_umask: None,
                 address_space: None,
-                credentials: None,
+                cgroup: None, credentials: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -7014,7 +7045,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

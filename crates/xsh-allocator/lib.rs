@@ -15,7 +15,6 @@ mod bits;
 #[allow(unsafe_code)]
 mod block;
 #[allow(unsafe_code)]
-#[allow(clippy::missing_safety_doc, clippy::too_many_arguments)]
 mod capi;
 #[allow(unsafe_code)]
 mod cell;

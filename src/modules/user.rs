@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::{PathValue, RuntimeError, Value};
 use crate::source::Span;
 use std::ffi::{CStr, CString};

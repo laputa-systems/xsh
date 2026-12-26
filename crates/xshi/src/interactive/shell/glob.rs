@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::xshi::interactive::app::ExpansionError;
 use crate::xshi::interactive::session::Session;
 use std::fs;

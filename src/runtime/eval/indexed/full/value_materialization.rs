@@ -230,6 +230,13 @@ impl super::FullProgram {
                 let child = children.first().ok_or_else(materialization_verify_error)?;
                 for item in std::sync::Arc::make_mut(items) { self.materialize_value_node(child.node, item, caller, depth + 1, source_instruction)?; }
             }
+            (FullMaterializationKind::List, value @ V::DenseList(_)) => {
+                let values = match value { V::DenseList(dense) => dense.to_values(), _ => unreachable!() };
+                *value = V::List(values);
+                let child = children.first().ok_or_else(materialization_verify_error)?;
+                let V::List(items) = &mut *value else { unreachable!() };
+                for item in items { self.materialize_value_node(child.node, item, caller, depth + 1, source_instruction)?; }
+            }
             (FullMaterializationKind::MapValues, V::Map(items)) => {
                 let child = children.first().ok_or_else(materialization_verify_error)?;
                 for item in std::sync::Arc::make_mut(items).values_mut() { self.materialize_value_node(child.node, item, caller, depth + 1, source_instruction)?; }

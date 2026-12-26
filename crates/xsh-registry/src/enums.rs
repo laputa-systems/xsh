@@ -36,6 +36,7 @@ const fn event(name: &'static str, payload: fn() -> Type, summary: &'static str)
 
 pub const ARCHIVE_FORMAT: &str = "archive.Format";
 pub const ARCHIVE_COMPRESSION: &str = "archive.Compression";
+pub const COMPRESSION_FORMAT: &str = "compression.Format";
 pub const ARCHIVE_COLLISION: &str = "archive.Collision";
 pub const ARCHIVE_LINKS: &str = "archive.Links";
 pub const ARCHIVE_SPECIAL: &str = "archive.Special";
@@ -149,6 +150,15 @@ static BUILTIN_ENUMS: &[BuiltinEnum] = &[
             variant("Xz", "xz."),
             variant("Lzma", "The legacy lzma-alone format."),
             variant("Zstd", "Zstandard."),
+        ],
+    },
+    BuiltinEnum {
+        name: COMPRESSION_FORMAT,
+        summary: "The framing of a DEFLATE stream held in memory.",
+        variants: &[
+            variant("Gzip", "RFC 1952: a header and a CRC-32 trailer. Decoding accepts concatenated members."),
+            variant("Zlib", "RFC 1950: a two-byte header and an Adler-32 trailer."),
+            variant("Deflate", "RFC 1951: raw DEFLATE, without a header or a checksum."),
         ],
     },
     BuiltinEnum {

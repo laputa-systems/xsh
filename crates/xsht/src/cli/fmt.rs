@@ -160,7 +160,6 @@ const CANCELLATION_POLL: Duration = Duration::from_millis(20);
 /// to end with the process. Nothing is lost by that, because a worker only
 /// computes text and the command alone writes files, after every result is
 /// in.
-#[allow(clippy::single_call_fn)]
 fn format_files_parallel(files: Vec<String>) -> Option<Vec<FormatResult>> {
     if files.is_empty() {
         return Some(Vec::new());
@@ -219,7 +218,6 @@ fn format_files_parallel(files: Vec<String>) -> Option<Vec<FormatResult>> {
     (results.len() == file_count).then_some(results)
 }
 
-#[allow(clippy::single_call_fn)]
 fn format_one_file(index: usize, file: &str) -> FormatResult {
     let config = match config_for_file(file) {
         Ok(config) => config,
@@ -344,7 +342,6 @@ fn diagnostic_key(diagnostic: &Diagnostic, sources: &SourceMap) -> String {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn worker_count(file_count: usize) -> usize {
     thread::available_parallelism()
         .map(|count| count.get())

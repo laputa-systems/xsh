@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::expr::is_path_like_type;
 use super::{Checker, FunctionParamSig, ModuleFnSig, Span, Type};
 use crate::diagnostic::DiagnosticCode;

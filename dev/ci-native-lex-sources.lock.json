@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "inputs": [
+    {
+      "name": "xsh",
+      "version": "60029e002266268430b1cb6759ad4739905db513",
+      "size": 407695,
+      "sha256": "ee479898912214f5f056f0547bacdff5d343795ffb4a2e2d547e69fb47d2ee68",
+      "url": "https://raw.githubusercontent.com/laputa-systems/stuff/60029e002266268430b1cb6759ad4739905db513/tests/fixtures/dashboard/inventory/repos/laputa-systems/xsh.json",
+      "git_blob": "523873c79a1e315ed67180f06935ac89535e84d9"
+    },
+    {
+      "name": "extensions",
+      "version": "60029e002266268430b1cb6759ad4739905db513",
+      "size": 90390,
+      "sha256": "3513ad5a97e30343f117ead6a947779cf422b6bff0958b9e4c175cab06e11635",
+      "url": "https://raw.githubusercontent.com/laputa-systems/stuff/60029e002266268430b1cb6759ad4739905db513/tests/fixtures/dashboard/inventory/repos/joshuarli/extensions.json",
+      "git_blob": "01a0799ae24d8f63c7f66ae04a4b0554a3a556db"
+    },
+    {
+      "name": "mdevd-rs",
+      "version": "60029e002266268430b1cb6759ad4739905db513",
+      "size": 3342,
+      "sha256": "b6c61fd3a51378b121712b5365cb2d9d489fe348e919edb47595dfa7b2885f66",
+      "url": "https://raw.githubusercontent.com/laputa-systems/stuff/60029e002266268430b1cb6759ad4739905db513/tests/fixtures/dashboard/inventory/repos/laputa-systems/mdevd-rs.json",
+      "git_blob": "6fd31cce17b075fde075048979e00f14e51f1e13"
+    }
+  ]
+}

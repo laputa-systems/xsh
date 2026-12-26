@@ -26,6 +26,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "native-lex")]
+#[path = "../experiments/native-lex/start.rs"]
+pub mod native_program;
+
 #[cfg(test)]
 static COMPACT_RUNNER_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
 
@@ -971,7 +975,6 @@ pub fn script_command_name(script: &str) -> String {
     stem.to_string()
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn write_nested_coverage_trace(
     output: &crate::runtime::eval::EvalOutput,
     dir: Option<&PathBuf>,

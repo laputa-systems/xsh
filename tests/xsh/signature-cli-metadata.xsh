@@ -143,3 +143,34 @@ test metadata_invalid_path_defaults_are_check_errors { |ctx|
   let invalid = test.expect(ctx, source, status: 2, stderr: ["check.cli-entry"], args: ["--help"])?
   assert "panicked" not in invalid.stderr
 }
+
+# The interface as one line of JSON.
+proc interface(ctx: TestContext, source: Str) [error, fs, process] -> Str {
+  let answer = test.expect(ctx, source, status: 0, args: ["--help=json"])?
+  json.encode(json.decode(answer.stdout)?)?
+}
+
+test the_interface_as_data_describes_every_command_without_running_the_script { |ctx|
+  let answer = interface(ctx, APP)?
+  assert "DEFAULT" not in answer, answer
+  assert "\"format\":\"xsh-cli-1\"" in answer, answer
+  for command in [
+    r"""{"description":"","help":"top help","name":"pm","parameters":[{"kind":"rest","name":"unknown","required":false,"type":"List[Str]"}],"path":[]}""",
+    r"""{"description":"","help":"repository help","name":"pm repo","parameters":[{"kind":"rest","name":"unknown","required":false,"type":"List[Str]"}],"path":["repo"]}""",
+    r"""{"description":"","help":"build help","name":"pm repo build","parameters":[{"form":"PLAN","kind":"operand","name":"input","required":true,"type":"Path"},{"form":"--store STORE","kind":"option","name":"store","names":["--store"],"required":true,"type":"Path","value":"required"},{"default_source":"default_jobs()","form":"-j --jobs N","kind":"option","min":1,"name":"jobs","names":["-j","--jobs"],"required":false,"type":"Int","value":"required"},{"default":[],"form":"--root PACKAGE","kind":"option","name":"roots","names":["--root"],"required":false,"type":"List[Str]","value":"required"}],"path":["repo","build"]}""",
+  ] {
+    assert command in answer, answer
+  }
+}
+
+test the_interface_as_data_shows_constant_defaults_as_they_are_typed { |ctx|
+  let source = r"""
+## Fetches KEY.
+cli main(key: Str, into: Path = p"a b", pause: Duration = 5s, verbose: Bool = false) { print f"{key} {into} {pause} {verbose}" }
+"""
+  let answer = interface(ctx, source)?
+  assert r"""[{"kind":"operand","name":"key","required":true,"type":"Str"},{"default":"a b","kind":"option","name":"into","names":["--into"],"required":false,"type":"Path","value":"required"},{"default":"5000ms","kind":"option","name":"pause","names":["--pause"],"required":false,"type":"Duration","value":"required"},{"default":false,"kind":"option","name":"verbose","names":["--verbose"],"required":false,"type":"Bool","value":"none"}]""" in answer, answer
+  assert "Fetches KEY." in answer
+  # Only the whole command line `--help=json` asks for it.
+  test.expect(ctx, source, status: 2, stderr: ["usage: "], args: ["k", "--help=json"])?
+}

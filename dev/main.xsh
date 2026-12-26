@@ -13,6 +13,7 @@ use images
 use install as installations
 use internal as container_internal
 use lean
+use native
 use portable
 use prose
 use release as releases
@@ -134,6 +135,7 @@ usage: cargo dev COMMAND [OPTIONS]
 commands:
   build
   pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
+  native PROGRAM.xsh [--out FILE]  build one program as a static executable (default .work/native/bin/PROGRAM)
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
   test-health [--record]  rank the timings of the latest full test run
@@ -206,6 +208,13 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
     "image" => {
       guard args == ["build"] else { return Err(usage("image requires build")) }
       return images.build(ctx.root)
+    }
+    "native" => {
+      let options = cli.parse(args, {program: {form: "PROGRAM", default: ""}, out: {form: "--out FILE", default: ""}})?
+      return Err(usage("native requires a program")) when options.program == ""
+      let program = fp"{options.program}"
+      let out = if options.out == "" { fp"{ctx.root}/.work/native/bin/{program.with_ext("").name()}" } else { fp"{options.out}" }
+      return native.build(ctx, program, out)
     }
     "build" => {
       guard args.is_empty() else {

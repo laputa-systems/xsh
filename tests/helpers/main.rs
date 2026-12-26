@@ -7,8 +7,6 @@
 //! file locks, traced processes, IPC objects and blocked semaphore operations.
 //! `xsh-test-helper MODE ARGS...` selects the mode.
 
-#![allow(clippy::single_call_fn)]
-
 mod fifo;
 #[cfg(target_os = "linux")]
 mod ipc;

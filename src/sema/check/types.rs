@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::sema::types::Composite;
 use super::{
     BTreeMap, CallableParamType, CallableType, Checker, ContractParam, Diagnostic, Effect, FixHint,

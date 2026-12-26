@@ -6,12 +6,12 @@ use crate::error::{Error, ErrorKind, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use xsh_root::{FileKind, NodeKind, OpenOptions, RenameMode, Root};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,7 +215,11 @@ struct Placement {
     stage_name: Option<OsString>,
 }
 
-static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// A name for a directory that goes away again. An archive that could guess it
+/// could hold a link through it, and a later extraction could take the name.
+fn temporary_name(kind: &str) -> OsString {
+    OsString::from(format!(".xsh-archive-{kind}{:016x}", RandomState::new().hash_one(())))
+}
 
 impl Placement {
     fn prepare(root: &Root, dest: &Path) -> Result<Self> {
@@ -273,11 +277,7 @@ impl Placement {
 
     fn open_stage(&mut self) -> Result<Stage> {
         for _ in 0..16 {
-            let name = OsString::from(format!(
-                ".xsh-archive-{}-{}",
-                std::process::id(),
-                STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
+            let name = temporary_name("");
             match self.holder().mkdir(&name, 0o700) {
                 Ok(()) => {
                     self.stage_name = Some(name.clone());
@@ -391,11 +391,7 @@ fn rollback(created: &CreatedAncestors) -> Result<()> {
 }
 
 fn probe_directory_mode(parent: &Root) -> Result<u32> {
-    let name = format!(
-        ".xsh-archive-mode-{}-{}",
-        std::process::id(),
-        STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
+    let name = temporary_name("mode-");
     parent
         .mkdir(&name, 0o777)
         .map_err(|error| Error::from_host(&error))?;
@@ -420,6 +416,12 @@ pub fn remove_tree(root: &Root, path: &Path) -> io::Result<()> {
         remove_tree(root, &path.join(&entry.name))?;
     }
     root.remove_dir(path)
+}
+
+enum Node {
+    Directory,
+    Link(OsString),
+    Other,
 }
 
 struct State<'a> {
@@ -471,7 +473,7 @@ fn run(
         return Err(Error::truncated("archive did not reach its end"));
     }
     budget.checkpoint()?;
-    state.check_links(budget)?;
+    state.check_links(placement, budget)?;
     let report = Report {
         entries: state.entries,
         files: state.file_count,
@@ -765,59 +767,88 @@ impl State<'_> {
         Ok(())
     }
 
-    fn check_links(&self, budget: &Arc<Budget>) -> Result<()> {
+    fn check_links(&self, placement: &Placement, budget: &Arc<Budget>) -> Result<()> {
         if self.policy.links != Links::Contained {
             return Ok(());
         }
+        let destination = match &placement.target {
+            Target::Fresh { .. } => None,
+            Target::Existing { destination } => Some(destination),
+        };
         for (link, entry) in &self.links {
             budget.checkpoint()?;
-            self.check_link(link, entry)?;
+            self.check_link(destination, link, entry)?;
         }
         Ok(())
     }
 
-    fn check_link(&self, link: &Components, entry: &[u8]) -> Result<()> {
+    fn check_link(&self, destination: Option<&Root>, link: &Components, entry: &[u8]) -> Result<()> {
         let mut pending: Components = link.iter().rev().cloned().collect();
         let mut reached: Components = Vec::new();
+        let mut in_directory = true;
         let mut followed = 0;
         while let Some(part) = pending.pop() {
             match part.as_slice() {
                 b"" | b"." => {}
+                // A later extraction could put a link where nothing is now.
+                b".." if !in_directory => {
+                    return Err(Error::unsafe_entry(
+                        entry,
+                        "symbolic link target has `..` after a name that is not a directory",
+                    ));
+                }
                 b".." => {
                     if reached.pop().is_none() {
-                        return Err(Error::unsafe_entry(
-                            entry,
-                            "symbolic link target escapes the extraction root through another link",
-                        ));
+                        return Err(escapes_through_link(entry));
                     }
                 }
                 _ => {
                     reached.push(part);
-                    let target = match self.stage.root.read_link(to_path(&reached)) {
-                        Ok(target) => target,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                io::ErrorKind::InvalidInput
-                                    | io::ErrorKind::NotFound
-                                    | io::ErrorKind::NotADirectory
-                                    | io::ErrorKind::InvalidFilename
-                            ) =>
-                        {
-                            continue;
+                    match self.published_node(destination, &to_path(&reached)).map_err(|error| io_error(&error, entry))? {
+                        Node::Directory => {}
+                        Node::Other => in_directory = false,
+                        Node::Link(target) => {
+                            // Only a link that was in the destination can be absolute.
+                            if target.as_bytes().first() == Some(&b'/') {
+                                return Err(escapes_through_link(entry));
+                            }
+                            followed += 1;
+                            if followed > MAX_FOLLOWED_LINKS {
+                                return Ok(());
+                            }
+                            reached.pop();
+                            pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
                         }
-                        Err(error) => return Err(io_error(&error, entry)),
-                    };
-                    followed += 1;
-                    if followed > MAX_FOLLOWED_LINKS {
-                        return Ok(());
                     }
-                    reached.pop();
-                    pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
                 }
             }
         }
         Ok(())
+    }
+
+    /// What `path` will be once the stage is merged into the destination.
+    fn published_node(&self, destination: Option<&Root>, path: &Path) -> io::Result<Node> {
+        for root in std::iter::once(&self.stage.root).chain(destination) {
+            match root.metadata(path) {
+                Ok(metadata) => {
+                    return Ok(match metadata.kind {
+                        FileKind::Directory => Node::Directory,
+                        FileKind::Symlink => Node::Link(root.read_link(path)?),
+                        _ => Node::Other,
+                    });
+                }
+                // The destination can have a link where the stage has a directory.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::InvalidFilename
+                    ) || error.raw_os_error() == Some(libc::ELOOP) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Node::Other)
     }
 
     fn hardlink(&mut self, meta: &EntryMeta, components: &Components) -> Result<()> {
@@ -956,6 +987,13 @@ fn existing_directories(destination: &Root, directories: &[(Components, u32)]) -
         })
         .map(|(path, _)| path.clone())
         .collect()
+}
+
+fn escapes_through_link(entry: &[u8]) -> Error {
+    Error::unsafe_entry(
+        entry,
+        "symbolic link target escapes the extraction root through another link",
+    )
 }
 
 fn contained(entry: &[u8], link: &Components, target: &[u8]) -> Result<()> {

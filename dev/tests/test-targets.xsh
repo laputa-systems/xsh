@@ -95,9 +95,17 @@ test test_target_flags_native_selection_and_coverage_backend_policy {
   assert "target-cpu=generic -C target-feature=+aes,+sha2" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-C link-arg=--build-id=sha1" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
   assert "-C link-arg=--build-id=sha1" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--icf=safe" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-C link-arg=--icf=safe" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-Cforce-unwind-tables=no" in x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-fno-unwind-tables" in x86_env.CFLAGS_x86_64_unknown_linux_musl.require(Str)?
+  assert "-Cforce-unwind-tables=no" in arm_env.CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require(Str)?
+  assert "-fno-unwind-tables" in arm_env.CFLAGS_aarch64_unknown_linux_musl.require(Str)?
+  assert "unwind" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
+  assert "icf" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert "build-id" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   let driver_flags = target_policy.mold_driver_rustflags(x86_env.CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS.require()?)
-  assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
+  assert "-C link-arg=-Wl,--build-id=sha1" in driver_flags and "-C link-arg=-Wl,--icf=safe" in driver_flags and "link-arg=--" not in driver_flags, driver_flags
   assert darwin_env.MACOSX_DEPLOYMENT_TARGET == "27.0"
   assert "linker=rust-lld" not in darwin_env.CARGO_TARGET_AARCH64_APPLE_DARWIN_RUSTFLAGS.require(Str)?
   assert target_policy.native_execution(x86_target, target_policy.Linux, target_policy.X86_64)
@@ -116,7 +124,8 @@ test test_portable_build_changes_only_the_processor_flags_and_the_cargo_target_d
   let standard_env = target_policy.distribution_env(standard, "", "", "")?.require(Map[Str])?
   let portable_env = target_policy.distribution_env(portable, "", "", "")?.require(Map[Str])?
   assert portable_env == {
-    CFLAGS_x86_64_unknown_linux_musl: "-march=x86-64",
+    CFLAGS_x86_64_unknown_linux_musl: standard_env["CFLAGS_x86_64_unknown_linux_musl"]
+      .replace("-march=x86-64-v3", with: "-march=x86-64"),
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: standard_env["CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS"]
       .replace("target-cpu=x86-64-v3", with: "target-cpu=x86-64"),
   }.require(Map[Str])?
@@ -227,7 +236,7 @@ test test_docker_argv_passes_the_dist_source_identity_into_the_container {
   let ctx = fixtures.linux_aarch64_context(p"/repo", "dist")?
   let revision = "0123456789abcdef0123456789abcdef01234567"
   let with_identity = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [],
-    source_identity: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
+    assignments: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
   assert f"XSH_SOURCE_REVISION={revision}" in with_identity
   assert "XSH_SOURCE_DIRTY=1" in with_identity
   let without = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [])?
@@ -1188,7 +1197,7 @@ test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { 
   let adapter = fp"{repository}/dev/musl-linker.sh"
   let command = process.command_argv(
     adapter,
-    [adapter, "--defsym=__isoc23_sscanf=sscanf", "--build-id=sha1", "a path with spaces", "-Wl,--defsym=already=passed"],
+    [adapter, "--defsym=__isoc23_sscanf=sscanf", "--build-id=sha1", "--icf=safe", "a path with spaces", "-Wl,--defsym=already=passed"],
     cwd: root,
     env: {
       PATH: tools,
@@ -1202,6 +1211,7 @@ test test_musl_linker_translates_direct_linker_arguments_and_preserves_others { 
     "--target=x86_64-unknown-linux-musl",
     "-Wl,--defsym=__isoc23_sscanf=sscanf",
     "-Wl,--build-id=sha1",
+    "-Wl,--icf=safe",
     "a path with spaces",
     "-Wl,--defsym=already=passed",
   ]

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::common::*;
 fn module_namespace_call_allocated_bytes(root: &std::path::Path, calls: usize) -> u64 {
     let report = root.join(format!("report-{calls}.json"));

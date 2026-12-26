@@ -26,7 +26,7 @@ export error CodegenError =
 export const variable = "XSH_CODEGEN"
 
 ## Cargo commands Forge compiles; every other Cargo command runs as written.
-export const forge_commands = ["build", "run", "test", "bench", "check", "clippy", "doc", "rustc"]
+export const forge_commands = ["build", "run", "test", "bench", "check", "doc", "rustc"]
 
 ## Linux targets whose dist steps explicit `XSH_CODEGEN=forge` may compile.
 export const dist_targets = ["x86_64-unknown-linux-musl", "aarch64-unknown-linux-musl"]

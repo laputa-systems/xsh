@@ -29,7 +29,8 @@ fn help() -> String {
     text
 }
 
-pub fn main() -> ExitCode {
+/// Runs the process's program, which takes its arguments, under the signal handlers that every run has.
+pub fn as_process(program: impl FnOnce(Vec<OsString>) -> ExitCode) -> ExitCode {
     clear_cancellation_request();
     let _signal_guard = match install_cancellation_signal_handlers() {
         // Restoring the old dispositions before process exit can let a late signal replace the exit status.
@@ -39,8 +40,12 @@ pub fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let args: Vec<OsString> = std::env::args_os().skip(1).collect();
+    program(std::env::args_os().skip(1).collect())
+}
 
+pub fn main() -> ExitCode { as_process(run) }
+
+fn run(args: Vec<OsString>) -> ExitCode {
     if let Some(option) = args.first().and_then(|word| word.to_str())
         && (VERSION.names.contains(&option) || option == STARTUP.names[0])
     {
@@ -162,7 +167,7 @@ fn write_launcher_stdout(text: &str) -> ExitCode {
     ExitCode::SUCCESS
 }
 
-fn finish(output: ScriptOutput) -> ExitCode {
+pub fn finish(output: ScriptOutput) -> ExitCode {
     use std::io::Write;
 
     let _ = std::io::stdout().lock().write_all(&output.stdout);

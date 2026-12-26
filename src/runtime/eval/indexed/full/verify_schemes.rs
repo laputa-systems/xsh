@@ -1306,7 +1306,6 @@ fn verify_scheme_tables(
     Ok(constructor_parameters)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn visit_scheme_type(
     store: &FullStore,
     scheme_index: usize,
@@ -1627,7 +1626,13 @@ fn constructor_default_matches(decoder: &FullDecoder<'_>, instruction: usize, li
         (schema::ExprView::Null, LoweredValue::Null) => true,
         (schema::ExprView::EmptyMap, LoweredValue::Map(expected)) => expected.is_empty(),
         (schema::ExprView::List(values), expected) => {
-            let expected = match expected { LoweredValue::List(items) => items.as_slice(), LoweredValue::SharedList(items) => items.as_slice(), _ => return Ok(false) };
+            let dense;
+            let expected = match expected {
+                LoweredValue::List(items) => items.as_slice(),
+                LoweredValue::SharedList(items) => items.as_slice(),
+                LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
+                _ => return Ok(false),
+            };
             if values.len() != expected.len() { return Ok(false); }
             let mut matches = true;
             for (actual, expected) in values.zip(expected.iter()) {
@@ -2946,8 +2951,7 @@ fn verify_body_expression(
         }
         schema::ExprView::MapLiteral(mut entries) => {
             let SchemeType::Map(key, item) = ty else { return Err(IrVerifyError::new("generic map producer has no key and value contract")); };
-            let domain = key.closed_ground_type().ok_or_else(|| IrVerifyError::new("generic map key domain is unresolved"))?;
-            if !domain.is_map_key() { return Err(IrVerifyError::new("generic map key domain is invalid")); }
+            if !scheme_map_key(key, scheme_scope) { return Err(IrVerifyError::new("generic map key domain is invalid")); }
             for entry in &mut entries {
                 let (entry_key, value, _) = entry?;
                 if let Some(entry_key) = entry_key {
@@ -3678,6 +3682,20 @@ fn verify_body_expression(
         schema::ExprView::FsTempDir { .. } => {
             SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsTempDir, &[], budget)?)
         }
+        schema::ExprView::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped, .. }
+        | schema::ExprView::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped, .. } => {
+            if !result_wrapped { return Err(IrVerifyError::new("generic filesystem stream has no Result contract")); }
+            let (op, operands) = if store.tags[instruction] == FullTag::ExprFsFiles {
+                (crate::modules::RuntimeOp::FsFiles, vec![Some(root), gitignore, stat, exts, hidden])
+            } else {
+                if exts.is_some() { return Err(IrVerifyError::new("filesystem walk has an unregistered extension option")); }
+                (crate::modules::RuntimeOp::FsWalk, vec![Some(root), gitignore, stat, hidden])
+            };
+            let mut arguments = Vec::with_capacity(operands.len());
+            for operand in operands { arguments.push(operand.map(|value| child(value, budget)).transpose()?); }
+            while arguments.last() == Some(&None) { arguments.pop(); }
+            SchemeType::Ground(commands::native_call(decoder, op, &arguments, budget)?)
+        }
         schema::ExprView::FsMkdir { path, parents, .. } => {
             let arguments = [Some(child(path, budget)?), parents.map(|value| child(value, budget)).transpose()?];
             SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsMkdir, &arguments, budget)?)
@@ -3747,7 +3765,13 @@ fn verify_body_expression(
         }
         _ => return Err(IrVerifyError::new("generic body contains an unsupported executable expression")),
     };
-    if !body_types_equal(ty, &expected) { return Err(IrVerifyError::new("generic body expression disagrees with its checked type")); }
+    if !body_types_equal(ty, &expected) {
+        let admitted = match ty.closed_ground_type() {
+            Some(required) => producers::bounded_integer_literal(store, decoder, instruction, &required)?,
+            None => false,
+        };
+        if !admitted { return Err(IrVerifyError::new("generic body expression disagrees with its checked type")); }
+    }
     Ok(ty.clone())
 }
 
@@ -5280,7 +5304,7 @@ fn verify_instantiated_call_arguments(
                             materialization.charge_clone(&expected)?;
                             expected.clone()
                         }
-                        None => checked_record_argument_type(store, &decoder, value.raw() as usize, &expected, materialization, &mut |field| producer_proof.derived_argument_type(decoder.owner, field))?
+                        None => checked_record_argument_type(store, &decoder, value.raw() as usize, &expected, materialization, 0, &mut |field| producer_proof.derived_argument_type(decoder.owner, field))?
                             .ok_or_else(|| IrVerifyError::new("generic call argument has no closed checked type"))?,
                     },
                 };
@@ -5612,11 +5636,7 @@ fn verify_scheme_list_shape(store: &FullStore, id: SchemeTypeId) -> Result<(), I
 }
 
 enum ArgumentAliasCheck {
-    DriverValidatedAnnotation {
-        type_id: TypeId,
-        step: usize,
-        initializer: usize,
-    },
+    DriverValidatedAnnotation(TypeId),
     Annotation(TypeId),
     Declared(TypeId),
 }
@@ -5659,7 +5679,7 @@ fn checked_argument_type<'store>(
             && let Some(check) = checks.last()
         {
             let type_id = match check {
-                ArgumentAliasCheck::DriverValidatedAnnotation { type_id, .. }
+                ArgumentAliasCheck::DriverValidatedAnnotation(type_id)
                 | ArgumentAliasCheck::Annotation(type_id)
                 | ArgumentAliasCheck::Declared(type_id) => *type_id,
             };
@@ -5667,9 +5687,11 @@ fn checked_argument_type<'store>(
             if let Type::Result(ok, error) = declared.unvalidated() {
                 let expected = if success { ok.as_ref() } else { error.as_ref() };
                 let Some(payload) = checked_argument_type(store, current, use_instruction, value.raw() as usize, materialization, depth + 1)? else { return Ok(None) };
-                let runtime_validated = matches!(check, ArgumentAliasCheck::DriverValidatedAnnotation { .. })
+                let runtime_validated = matches!(check, ArgumentAliasCheck::DriverValidatedAnnotation(_))
                     && matches!(&payload, CheckedArgumentType::Known(actual) if actual.matches_expected(expected));
-                if !runtime_validated { validate_annotated_initializer_type(payload, expected, materialization)?; }
+                if !runtime_validated && !initializer_matches_annotation(&payload, expected, materialization)? {
+                    return Err(IrVerifyError::new("local initializer disagrees with its declaration annotation"));
+                }
                 break Some(CheckedArgumentType::Known(declared));
             }
         }
@@ -5707,11 +5729,7 @@ fn checked_argument_type<'store>(
                     store, source.runtime_type, source.validation_type, &annotated, &checked, materialization,
                 )?;
                 checks.push(if source.validation_type.is_some() {
-                    ArgumentAliasCheck::DriverValidatedAnnotation {
-                        type_id: annotation,
-                        step: source.step,
-                        initializer: source.initializer,
-                    }
+                    ArgumentAliasCheck::DriverValidatedAnnotation(annotation)
                 } else {
                     ArgumentAliasCheck::Annotation(annotation)
                 });
@@ -5756,9 +5774,13 @@ fn checked_argument_type<'store>(
     let Some(mut actual) = actual else {
         return Ok(None);
     };
+    // The innermost annotation describes the initializer itself. Each other
+    // one reads the type that the check before it established.
+    let mut initializer = Some(instruction);
     for check in checks.into_iter().rev() {
+        let literal = initializer.take();
         let type_id = match &check {
-            ArgumentAliasCheck::DriverValidatedAnnotation { type_id, .. }
+            ArgumentAliasCheck::DriverValidatedAnnotation(type_id)
             | ArgumentAliasCheck::Annotation(type_id)
             | ArgumentAliasCheck::Declared(type_id) => *type_id,
         };
@@ -5766,30 +5788,24 @@ fn checked_argument_type<'store>(
             type_id, &mut materialization.semantic_types,
         )?;
         actual = match check {
-            ArgumentAliasCheck::DriverValidatedAnnotation {
-                step,
-                initializer,
-                ..
-            } => {
-                if let CheckedArgumentType::Known(input) = &actual {
-                    ensure_closed_type(input)?;
-                    if !input.matches_expected(&declared)
-                        && !driver_rel_path_literal_matches_annotation(
-                            store,
-                            (step, initializer),
-                            input,
-                            &declared,
-                        )? {
-                            return Err(IrVerifyError::new("local initializer disagrees with its declaration annotation"));
+            ArgumentAliasCheck::DriverValidatedAnnotation(_) | ArgumentAliasCheck::Annotation(_) => {
+                let matches = match &actual {
+                    CheckedArgumentType::Known(input) if matches!(check, ArgumentAliasCheck::DriverValidatedAnnotation(_)) => {
+                        ensure_closed_type(input)?;
+                        input.matches_expected(&declared)
                     }
-                    materialization.charge_clone(&declared)?;
-                    CheckedArgumentType::Known(declared)
-                } else {
-                    validate_annotated_initializer_type(actual, &declared, materialization)?
+                    actual => initializer_matches_annotation(actual, &declared, materialization)?,
+                };
+                if !matches {
+                    let current = owned_decoder.as_ref().unwrap_or(decoder);
+                    let proven = match literal {
+                        Some(literal) => literal_proves_type(store, current, literal, &declared, materialization, depth)?,
+                        None => false,
+                    };
+                    if !proven { return Err(IrVerifyError::new("local initializer disagrees with its declaration annotation")); }
                 }
-            }
-            ArgumentAliasCheck::Annotation(_) => {
-                validate_annotated_initializer_type(actual, &declared, materialization)?
+                materialization.charge_clone(&declared)?;
+                CheckedArgumentType::Known(declared)
             }
             ArgumentAliasCheck::Declared(_) => match actual {
                 CheckedArgumentType::Known(actual) if actual.matches_expected(&declared) => {
@@ -5819,13 +5835,14 @@ fn checked_record_argument_type<'store>(
     instruction: usize,
     expected: &Type,
     materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
     derive_field: &mut dyn FnMut(usize) -> Result<Option<Type>, IrVerifyError>,
 ) -> Result<Option<Type>, IrVerifyError> {
     let Type::Record(expected_fields) = expected.unvalidated() else { return Ok(None) };
     let schema::ExprView::Record(mut entries) = decoder.expression_view(instruction)? else { return Ok(None) };
     let mut spread_failure = None;
     let writers = decoder.checked_record_field_writers(&mut entries, |spread| {
-        match checked_argument_type(store, decoder, instruction, spread, materialization, 0) {
+        match checked_argument_type(store, decoder, instruction, spread, materialization, depth) {
             Ok(Some(CheckedArgumentType::Known(source))) if matches!(source.unvalidated(), Type::Record(_)) => Ok(Arc::new(source)),
             Ok(_) => Err(IrVerifyError::new("checked record spread has no closed record type")),
             Err(error) => {
@@ -5852,7 +5869,7 @@ fn checked_record_argument_type<'store>(
                 }
             }
         };
-        match checked_argument_type(store, decoder, instruction, value, materialization, 0)? {
+        match checked_argument_type(store, decoder, instruction, value, materialization, depth + 1)? {
             Some(CheckedArgumentType::Known(actual)) if actual.matches_expected(expected_field) => {}
             Some(CheckedArgumentType::EmptyList(None)) if matches!(expected_field.unvalidated(), Type::List(_)) => {}
             Some(CheckedArgumentType::EmptyList(Some(actual))) if actual.matches_expected(expected_field) => {}
@@ -5865,6 +5882,7 @@ fn checked_record_argument_type<'store>(
                 Some(actual) if actual.matches_expected(expected_field) => {}
                 _ => return Ok(None),
             },
+            _ if literal_proves_type(store, decoder, value, expected_field, materialization, depth + 1)? => {}
             _ => return Ok(None),
         };
         fields.insert(name, expected_field.clone());
@@ -5930,25 +5948,57 @@ fn annotated_local_argument_type(
     Ok(Some(annotation))
 }
 
-fn driver_rel_path_literal_matches_annotation(
-    store: &FullStore,
-    (step, initializer): (usize, usize),
-    actual: &Type,
-    annotation: &Type,
+/// Whether the literal at `instruction` holds a `required` where its own type
+/// does not say so: an integer within the bounds, a relative path, or a list,
+/// record, map or branch whose parts each do.
+fn literal_proves_type<'store>(
+    store: &'store FullStore,
+    decoder: &FullDecoder<'store>,
+    instruction: usize,
+    required: &Type,
+    materialization: &mut SchemeInstantiationBudget,
+    depth: usize,
 ) -> Result<bool, IrVerifyError> {
-    if actual != &Type::Path || annotation != &Type::rel_path() {
-        return Ok(false);
+    if depth > 128 {
+        return Err(IrVerifyError::new("annotated initializer nesting is too deep"));
     }
-    let decoder = decoder_for_driver_step(store, step)?;
-    if !decoder.instruction_range.contains(&initializer) {
-        return Err(IrVerifyError::new(
-            "driver local initializer belongs to another step",
-        ));
+    materialization.charge(1)?;
+    if producers::bounded_integer_literal(store, decoder, instruction, required)? { return Ok(true); }
+    let mut part = |value: usize, required: &Type| {
+        if let Some(actual) = checked_argument_type(store, decoder, value, value, materialization, depth + 1)?
+            && initializer_matches_annotation(&actual, required, materialization)?
+        { return Ok(true); }
+        literal_proves_type(store, decoder, value, required, materialization, depth + 1)
+    };
+    let payload = match required { Type::Optional(payload) => payload.as_ref(), required => required };
+    match decoder.expression_view(instruction)? {
+        schema::ExprView::Path(path) => return Ok(payload == &Type::rel_path() && crate::sema::validated::is_rel_path(path)),
+        schema::ExprView::List(items) => {
+            let Some(item_type) = expected_list_item(payload, items.len() != 0) else { return Ok(false) };
+            for item in items {
+                if !part(item?.raw() as usize, item_type)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        schema::ExprView::MapLiteral(entries) => {
+            let Type::Map(key_type, value_type) = payload else { return Ok(false) };
+            for entry in entries {
+                let (key, value, _) = entry?;
+                let Some(key) = key else { return Ok(false) };
+                if !part(key.raw() as usize, key_type)? || !part(value.raw() as usize, value_type)? { return Ok(false); }
+            }
+            return Ok(true);
+        }
+        schema::ExprView::Record(_) =>
+            return Ok(checked_record_argument_type(store, decoder, instruction, payload, materialization, depth + 1, &mut |_| Ok(None))?.is_some()),
+        _ => {}
     }
-    Ok(matches!(
-        decoder.expression_view(initializer)?,
-        schema::ExprView::Path(path) if crate::sema::validated::is_rel_path(path)
-    ))
+    let mut results = Vec::new();
+    if !producers::push_selected_results(decoder, instruction, &mut results)? || results.is_empty() { return Ok(false); }
+    for result in results {
+        if !part(result, required)? { return Ok(false); }
+    }
+    Ok(true)
 }
 
 fn closed_literal_argument_type(actual: CheckedArgumentType, materialization: &mut SchemeInstantiationBudget) -> Result<Option<Type>, IrVerifyError> {
@@ -6284,22 +6334,44 @@ fn verify_driver_annotation_runtime_type(
     super::verify_driver_annotation(annotation, runtime_type, validation_type.as_ref(), Some(checked))
 }
 
-fn validate_annotated_initializer_type(
-    actual: CheckedArgumentType,
+fn initializer_matches_annotation(
+    actual: &CheckedArgumentType,
     annotation: &Type,
     materialization: &mut SchemeInstantiationBudget,
-) -> Result<CheckedArgumentType, IrVerifyError> {
-    let matches = match actual {
-        CheckedArgumentType::Known(actual) => {
-            ensure_closed_type(&actual)?;
-            initializer_type_matches_annotation(&actual, annotation, materialization, 0)?
+) -> Result<bool, IrVerifyError> {
+    // A collection literal has no one type of its own: it is each list or map
+    // that takes its parts, and a value of any wider type that holds one.
+    if !matches!(actual, CheckedArgumentType::Known(_)) {
+        match annotation {
+            Type::Any => {
+                if let CheckedArgumentType::ListItems(items) = actual {
+                    for item in items { ensure_closed_type(item)?; }
+                }
+                return Ok(true);
+            }
+            Type::Optional(payload) => {
+                materialization.charge(1)?;
+                return initializer_matches_annotation(actual, payload, materialization);
+            }
+            Type::Union(members) => {
+                for member in members {
+                    materialization.charge(1)?;
+                    if initializer_matches_annotation(actual, member, materialization)? { return Ok(true); }
+                }
+                return Ok(false);
+            }
+            _ => {}
+        }
+    }
+    Ok(match actual {
+        CheckedArgumentType::Known(actual) | CheckedArgumentType::EmptyList(Some(actual)) => {
+            ensure_closed_type(actual)?;
+            initializer_type_matches_annotation(actual, annotation, materialization, 0)?
         }
         CheckedArgumentType::ListItems(items) => {
-            let Some(expected_item) = expected_list_item(annotation, !items.is_empty()) else {
-                return Err(IrVerifyError::new("local initializer disagrees with its declaration annotation"));
-            };
+            let Some(expected_item) = expected_list_item(annotation, !items.is_empty()) else { return Ok(false) };
             let mut matches = true;
-            for item in &items {
+            for item in items {
                 ensure_closed_type(item)?;
                 if !initializer_type_matches_annotation(
                     item,
@@ -6313,26 +6385,9 @@ fn validate_annotated_initializer_type(
             }
             matches
         }
-        CheckedArgumentType::EmptyList(Some(actual)) => {
-            ensure_closed_type(&actual)?;
-            matches!(&actual, Type::List(_))
-                && initializer_type_matches_annotation(
-                    &actual,
-                    annotation,
-                    materialization,
-                    0,
-                )?
-        }
         CheckedArgumentType::EmptyList(None) => matches!(annotation, Type::List(_)),
         CheckedArgumentType::EmptyMap => matches!(annotation, Type::Map(_, _)),
-    };
-    if !matches {
-        return Err(IrVerifyError::new(
-            "local initializer disagrees with its declaration annotation",
-        ));
-    }
-    materialization.charge_clone(annotation)?;
-    Ok(CheckedArgumentType::Known(annotation.clone()))
+    })
 }
 
 fn initializer_type_matches_annotation(

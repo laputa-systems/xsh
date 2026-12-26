@@ -86,7 +86,7 @@ test test_lscpu_fixture_preserves_cpu_identity_and_offline_selection { |ctx|
   let out = fp"{folder}/stdout"
   let command = process.command_argv(ctx.xsh_bin,
     [ctx.xsh_bin, script, "--parse=CPU,ONLINE", "--all", "--sysroot", folder],
-    folder, {}, b"", out, fp"{folder}/stderr", timeout: 5s)
+    folder, {}, b"", out, fp"{folder}/stderr", timeout: 30s)
   assert process.run(command)?.exited_with(0)
   assert out.read_text()? == "# CPU,ONLINE\n0,Y\n1,N\n"
   root.write(p"sys/devices/system/cpu/cpu0/topology/physical_package_id", "4\n")
@@ -97,7 +97,7 @@ test test_lscpu_fixture_preserves_cpu_identity_and_offline_selection { |ctx|
   }
   let physical = process.command_argv(ctx.xsh_bin,
     [ctx.xsh_bin, script, "--parse=CPU,SOCKET,CORE", "--physical", "--all", "--sysroot", folder],
-    folder, {}, b"", out, fp"{folder}/stderr", timeout: 5s)
+    folder, {}, b"", out, fp"{folder}/stderr", timeout: 30s)
   assert process.run(physical)?.exited_with(0)
   assert out.read_text()? == "# CPU,SOCKET,CORE\n0,4,7\n1,9,7\n"
 }

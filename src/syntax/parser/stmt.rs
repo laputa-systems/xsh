@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     AssignOp, BlockParam, Diagnostic, DurationLiteral, Effect, FixHint, IntLiteral, Keyword, Label,
     Name, Parser, SignalHookOptions, TokenKindMatch, TokenTag, result_unit_type_expr,

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::syntax::grammar;
 use crate::syntax::lexer::{InterpolationEnd, interpolation_end};
 

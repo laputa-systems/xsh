@@ -263,7 +263,13 @@ on USR1 [process, fs, error] {
 }
 
 defer cleanup_marker.write("cleanup")?
-defer time.sleep(300ms)?
+defer {
+  var waits = 0
+  while !hook_marker.exists() and waits < 2000 {
+    time.sleep(10ms)?
+    waits += 1
+  }
+}
 let _sender = process.spawn(process.command_argv("sh", ["sh", "-c", r"sleep 0.05; kill -USR1 $PPID"]))?
 """,
     status: 0,
@@ -543,18 +549,20 @@ proc main() [process, error, io, time] {
 }
 
 # A shell without job control starts a background command that ignores INT and
-# QUIT, so the forwarded signal ends the shell and leaves its child. The child
-# keeps the captured output open, so a survivor also delays this test.
+# QUIT, so the forwarded signal ends the shell and leaves its child. `run_xsh`
+# waits until the captured output closes, so the child gives up its share of it:
+# a survivor is then seen here and does not end on its own first.
 test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
   let root = test.temp_dir(ctx, name: "interrupted-command")?
   let pid_file = fp"{root}/pid"
-  let command = r"""run sh -c r"sleep 5 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let command = r"""run sh -c r"sleep 60 >/dev/null 2>&1 & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal)"""
+  let piped = r"""run sh -c r"sleep 60 2>/dev/null & echo $! > $1; kill -$2 $PPID; wait" sh (pid_file) (signal) | run cat"""
   let cases = [
     {signal: "INT", hooked: false},
     {signal: "INT", hooked: true},
     {signal: "QUIT", hooked: true},
   ]
-  for form in [command, f"{command} | run cat"] {
+  for form in [command, piped] {
     for item in cases {
       for round in range(3) {
         let label = f"{item.signal} hooked={item.hooked} round {round}: {form}"
@@ -563,7 +571,13 @@ test test_an_interrupted_command_leaves_no_child_that_ignores_the_signal { |ctx|
         let ran = test.run_xsh(ctx, source: f"{values}{hook}{form}\n")?
         assert ran.status != 0, label
         let child = pid_file.read_text()?.trim() as Int
-        let survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+        # The kernel lists a killed process as running for a moment more.
+        var survived = true
+        for _ in range(200) {
+          survived = (process.list()? |> where .pid == child and .status != "Z" |> count()) > 0
+          break unless survived
+          time.sleep(10ms)
+        }
         if survived { let _ = process.kill(child, signal: "KILL") }
         assert ! survived, label
       }

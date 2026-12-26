@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub use crate::map_key::{MapKey, MapKeyRef};
 mod error_cause;
 mod resource_values;
@@ -280,6 +278,7 @@ impl FsEntryValue {
                 | "uid"
                 | "path"
                 | "name"
+                | "name_bytes"
                 | "ext"
                 | "kind"
                 | "executable"
@@ -309,6 +308,12 @@ impl FsEntryValue {
                     .file_name()
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
+            )),
+            "name_bytes" => Ok(Value::Bytes(
+                self.path
+                    .file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
             )),
             "ext" => Ok(Value::Str(
                 self.path
@@ -344,6 +349,7 @@ impl FsEntryValue {
             "mode",
             "modified",
             "name",
+            "name_bytes",
             "other_executable",
             "owner_executable",
             "path",
@@ -1153,7 +1159,17 @@ pub struct CommandPlan {
     /// Contradicts `detach` and `new_session`, which create a group or session.
     pub same_group: bool,
     pub rooted_executable: Option<crate::runtime::process::RootedExecutable>,
+    pub cgroup: Option<PathValue>,
     pub credentials: Option<crate::runtime::credentials::Credentials>,
+    pub confinement: Option<ConfinementPlan>,
+}
+
+/// The Landlock domain a planned child enters, with paths as the script wrote them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfinementPlan {
+    pub read: Vec<PathValue>,
+    pub write: Vec<PathValue>,
+    pub tcp: crate::runtime::confinement::TcpAccess,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -2336,7 +2352,7 @@ impl RunError {
             "invalid-utf8" => "InvalidUtf8",
             "pipeline-failure" => "PipelineFailure",
             "exec-failure" | "exec-format" => "ExecFailure",
-            "spawn" | crate::runtime::confinement::KIND | crate::runtime::credentials::KIND => "Spawn",
+            "spawn" | "cgroup" | crate::runtime::confinement::KIND | crate::runtime::credentials::KIND => "Spawn",
             "io" => "Io",
             "redirection" => "Redirection",
             "nul-target" | "empty-command" => "InvalidTarget",

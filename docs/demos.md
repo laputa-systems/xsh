@@ -72,6 +72,7 @@ The example reports what remains in its temporary directory.
 | Workload | Read the implementation and evidence |
 | --- | --- |
 | Operating system inventory | [system-report](../core/system-report.xsh) |
+| CPU time, waiting time and peak memory of one program | [workload](../core/workload.xsh) |
 | Interactive system monitor with replay | [btop](../core/btop.xsh), [core commands](../core/README.md) |
 | Source-tree analysis | [tokei](../showcase/tokei.xsh) |
 | An MCP server with schema derived from a type | [XMCP example](https://github.com/laputa-systems/xmcp/blob/main/examples/greeter.xsh) |

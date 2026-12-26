@@ -11,18 +11,22 @@ use super::lowered_ops;
 use super::lowered_run;
 use super::require;
 use super::type_view::ValueView;
-use super::{Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
+use super::prepared_image::PreparedImageSelection;
+use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
 use crate::runtime::value::{RecordMap, Value, error_constructor, identified_structured_error_constructor};
 use crate::source::{SourceId, SourceMap, Span};
+use crate::sema::types::CallableKind;
 use crate::symbol::Name;
 use crate::syntax::node::BinaryOp;
 use crate::syntax::parser::Parser;
 use crate::trace::{TracebackFrame, TracebackRenderer};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// An owned XSH value, in the evaluator's own representation.
@@ -31,11 +35,23 @@ pub struct V(LoweredValue);
 
 /// A borrowed XSH value.
 #[derive(Clone, Copy, Debug)]
-pub struct R<'a>(&'a LoweredValue);
+pub struct R<'a>(ReadValue<'a>);
 
-/// A byte range of the compiled module, named only when an operation fails.
 #[derive(Clone, Copy, Debug)]
-pub struct At(pub u32, pub u32);
+enum ReadValue<'a> {
+    Borrowed(&'a LoweredValue),
+    Int(i64),
+    Null,
+}
+
+/// A byte range of a source of the program, named only when an operation fails.
+#[derive(Clone, Copy, Debug)]
+pub struct At(pub u32, pub u32, pub u32);
+
+impl At {
+    #[inline]
+    fn span(self) -> Span { Span::new(SourceId::new(self.0 as usize), self.1 as usize, self.2 as usize) }
+}
 
 /// Why compiled code left a function before its end.
 #[derive(Debug)]
@@ -63,12 +79,133 @@ impl Exit {
 #[derive(Debug)]
 pub struct Requirement(LoweredTypeCheck);
 
-/// Compiled code that takes an `Int` and a `Str`, with the constants `I` of its module.
-pub struct Case<I> {
+/// A compiled function, with the constants `I` of its module.
+#[derive(Debug)]
+pub struct Native<I> {
+    /// The place of the function in the program it was compiled from.
+    pub index: usize,
     pub name: &'static str,
+    /// The most calls that are open while the function runs, its own included.
+    pub depth: usize,
     /// Whether the function returns a `Result`.
     pub fallible: bool,
-    pub run: fn(&mut Runtime<'_>, &I, i64, &str) -> Result<V, Exit>,
+    pub run: fn(&mut Runtime<'_>, &I, Args<'_>) -> Result<V, Exit>,
+}
+
+/// The checked arguments of a call.
+#[derive(Clone, Copy, Debug)]
+pub struct Args<'a>(&'a [LoweredValue]);
+
+impl<'a> Args<'a> {
+    #[inline]
+    pub fn at(self, index: usize) -> R<'a> { R::borrow(&self.0[index]) }
+
+    /// An argument, or the default of its parameter when the call omits it.
+    #[inline]
+    pub fn or(self, index: usize, default: &'a V) -> R<'a> {
+        if matches!(self.0[index], LoweredValue::OmittedArgument) { default.borrow() } else { self.at(index) }
+    }
+}
+
+type Run = dyn Fn(&mut Runtime<'_>, Args<'_>) -> Result<V, Exit> + Send + Sync;
+
+/// A compiled function as the interpreter calls it.
+pub(super) struct Entry {
+    depth: usize,
+    fallible: bool,
+    run: Box<Run>,
+    index: usize,
+    name: &'static str,
+    witnessed: AtomicBool,
+}
+
+/// The compiled functions of a program, each at the index of its function.
+#[derive(Default)]
+pub(super) struct Table(Vec<Option<Entry>>, bool);
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} compiled functions", self.0.iter().flatten().count())
+    }
+}
+
+/// What a compiled function made of its call.
+pub(super) enum Ran {
+    Returned(LoweredValue),
+    Failed(RuntimeError),
+    /// The function handled an error whose traceback the interpreter would keep until the next call.
+    /// Compiled code performs no effect, so the interpreter can run the call again and keep it.
+    Handled,
+}
+
+impl Table {
+    /// Installs compiled functions, with their constants, in the program they were compiled from.
+    fn install<I: Send + Sync + 'static>(
+        runtime: &Runtime<'_>, natives: &'static [Native<I>], image: fn(&Runtime<'_>) -> Result<I, String>,
+    ) -> Result<(), String> {
+        let identities = runtime.program.function_identities().map_err(|error| error.message.to_string())?;
+        let image = Arc::new(image(runtime)?);
+        let witness = std::env::var_os("XSH_NATIVE_TEST_DISPATCH").is_some_and(|value| value == "1");
+        let mut table = Self((0..identities.len()).map(|_| None).collect(), witness);
+        for native in natives {
+            if identities.get(native.index).is_none_or(|(key, _)| key.display_name() != native.name) {
+                return Err(format!("function {} of the program is not {}", native.index, native.name));
+            }
+            let (image, run) = (Arc::clone(&image), native.run);
+            table.0[native.index] = Some(Entry {
+                depth: native.depth,
+                fallible: native.fallible,
+                index: native.index,
+                name: native.name,
+                witnessed: AtomicBool::new(false),
+                run: Box::new(move |runtime, args| run(runtime, &image, args)),
+            });
+        }
+        runtime.program.native.set(Arc::new(table)).map_err(|_| "the program already has compiled functions".into())
+    }
+
+    /// The compiled code of the function at an index.
+    #[inline]
+    pub(super) fn get(&self, index: usize) -> Option<&Entry> { self.0.get(index)?.as_ref() }
+}
+
+impl Entry {
+    /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
+    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
+
+    // A signal hook can observe the ordinary stack. Until nested native frames
+    // are available to hooks, only a native leaf can enter with an armed hook.
+    pub(super) fn fits_hook(&self, hooks_armed: bool) -> bool { !hooks_armed || self.depth == 1 }
+
+    #[cold]
+    fn witness(&self) {
+        if !self.witnessed.swap(true, Ordering::Relaxed) {
+            eprintln!("xsh-native-dispatch\t{}\t{}", self.index, self.name);
+        }
+    }
+
+    /// Runs the call whose frame is the innermost of the evaluator's call stack.
+    pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
+        let mut runtime = Runtime::new(evaluator, program);
+        runtime.call_span = Some(call_span);
+        if runtime.witness { self.witness(); }
+        let result = (self.run)(&mut runtime, Args(slots));
+        let raised = match result {
+            // A checkpoint may already have delivered a signal or deadline.
+            // Replaying after a fault can swallow that interruption (and
+            // discard its original source attribution).
+            Err(Exit::Fault(error)) => return Ran::Failed(error),
+            _ if runtime.caught.get() => return Ran::Handled,
+            Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
+            Err(Exit::Raised(raised)) => raised,
+        };
+        if let Some((span, path)) = raised.path {
+            let mut frames = evaluator.call_stack.clone();
+            frames.extend(path.into_iter().rev());
+            evaluator.record_returned_failure(&raised.error, span, frames);
+        }
+        Ran::Returned(LoweredValue::ResultErr(Box::new(raised.error)))
+    }
 }
 
 /// Record fields in the order the evaluator stores them.
@@ -100,16 +237,91 @@ impl<const N: usize> Shape<N> {
     }
 
     #[inline]
-    pub fn field<'a>(&self, record: R<'a>, field: usize, at: At, runtime: &Runtime<'_>) -> Result<R<'a>, Exit> {
-        if let LoweredValue::RecordVec(fields) = record.0
+    pub fn field<'a>(&self, record: R<'a>, field: usize, at: At) -> Result<R<'a>, Exit> {
+        if let LoweredValue::RecordVec(fields) = record.borrowed()
             && let Some((name, value)) = fields.get(self.stored[field])
             && *name == self.names[field]
         {
-            return Ok(R(value));
+            return Ok(R::borrow(value));
         }
-        lower::lowered_record_field(record.0, self.names[field]).map(R).ok_or_else(|| {
-            Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(runtime.span(at)))
+        lower::lowered_record_field(record.borrowed(), self.names[field]).map(R::borrow).ok_or_else(|| {
+            Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
         })
+    }
+
+    #[inline]
+    fn field_mut<'a>(&self, record: &'a mut V, field: usize, at: At) -> Result<&'a mut LoweredValue, Exit> {
+        let stored = matches!(&record.0, LoweredValue::RecordVec(fields)
+            if fields.get(self.stored[field]).is_some_and(|(name, _)| *name == self.names[field]));
+        match &mut record.0 {
+            LoweredValue::RecordVec(fields) if stored => Ok(&mut Arc::make_mut(fields)[self.stored[field]].1),
+            record => lowered_ops::lowered_record_field_mut(record, self.names[field], at.span()).map_err(Exit::Fault),
+        }
+    }
+
+    /// `record.field = value`
+    #[inline]
+    pub fn store(&self, record: &mut V, field: usize, value: V, at: At) -> Result<(), Exit> {
+        *self.field_mut(record, field, at)? = lowered_run::lowered_held_value(value.0);
+        Ok(())
+    }
+
+    /// `record.field += list`
+    #[inline]
+    pub fn extend(&self, record: &mut V, field: usize, list: &V, at: At) -> Result<(), Exit> {
+        extend(self.field_mut(record, field, at)?, list);
+        Ok(())
+    }
+
+    /// `record.field += [item]`
+    #[inline]
+    pub fn push(&self, record: &mut V, field: usize, item: V, at: At) -> Result<(), Exit> {
+        push(self.field_mut(record, field, at)?, item);
+        Ok(())
+    }
+}
+
+fn extend(list: &mut LoweredValue, other: &V) {
+    let source = other.borrow();
+    for index in 0..source.len() {
+        push(list, source.at(index).expect("index in list").to_owned());
+    }
+}
+
+/// Appends to a list, which is copied only when another value shares it.
+#[inline]
+fn push(list: &mut LoweredValue, item: V) {
+    let item = lowered_run::lowered_held_value(item.0);
+    match list {
+        LoweredValue::DenseList(items) => {
+            if let Err(item) = items.push_scalar(item) {
+                let mut values = items.to_values();
+                values.push(item);
+                *list = lowered_run::lowered_held_value(LoweredValue::List(values));
+            }
+        }
+        LoweredValue::SharedList(items) => Arc::make_mut(items).push(item),
+        LoweredValue::List(items) => {
+            items.push(item);
+            let items = std::mem::replace(list, LoweredValue::Unit);
+            *list = lowered_run::lowered_held_value(items);
+        }
+        other => unreachable!("a checked list, not {}", other.type_name()),
+    }
+}
+
+/// The numbers of `range(start, end)`, which counts down when it starts above its end.
+pub struct Range { next: i64, remaining: u64, descending: bool }
+
+impl Iterator for Range {
+    type Item = i64;
+
+    #[inline]
+    fn next(&mut self) -> Option<i64> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        let value = self.next;
+        self.next = if self.descending { value.wrapping_sub(1) } else { value.wrapping_add(1) };
+        Some(value)
     }
 }
 
@@ -117,34 +329,76 @@ impl<const N: usize> Shape<N> {
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
     program: &'e FullProgram,
-    source: SourceId,
+    /// Whether the code handled an error that a `?` had propagated.
+    caught: Cell<bool>,
+    /// Ordinary while checkpoints use the logical function call's span.
+    call_span: Option<Span>,
+    /// Test-only real entry witnesses, shared across all calls of a program.
+    witness: bool,
 }
 
-impl Runtime<'_> {
-    #[cold]
-    fn span(&self, at: At) -> Span {
-        Span::new(self.source, at.0 as usize, at.1 as usize)
+impl<'e> Runtime<'e> {
+    fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self {
+        let witness = program.native.get().is_some_and(|table| table.1);
+        Self { evaluator, program, caught: Cell::new(false), call_span: None, witness }
+    }
+
+    /// Change the checkpoint location only after the arguments have been evaluated.
+    #[inline]
+    pub fn enter_call(&mut self, function: usize, at: At) -> Option<Span> {
+        if self.witness && let Some(entry) = self.program.native.get().and_then(|table| table.get(function)) {
+            entry.witness();
+        }
+        let prior = self.call_span;
+        if prior.is_some() { self.call_span = Some(at.span()); }
+        prior
+    }
+
+    #[inline]
+    pub fn leave_call(&mut self, prior: Option<Span>) { self.call_span = prior; }
+
+    /// Drops an error that the program handles. A fault still leaves the function.
+    pub fn caught(&self, exit: Exit) -> Result<(), Exit> {
+        match exit {
+            Exit::Raised(raised) => {
+                if raised.path.is_some() { self.caught.set(true); }
+                Ok(())
+            }
+            fault @ Exit::Fault(_) => Err(fault),
+        }
+    }
+
+    /// A `Result` as a value. A fault still leaves the function.
+    pub fn settle(&self, result: Result<V, Exit>) -> Result<V, Exit> {
+        match result {
+            Ok(value) => Ok(V::ok(value)),
+            Err(Exit::Raised(raised)) => {
+                if raised.path.is_some() { self.caught.set(true); }
+                Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
+            }
+            Err(fault) => Err(fault),
+        }
     }
 
     #[cold]
     fn fault(&self, kind: &str, message: &str, at: At) -> Exit {
-        Exit::Fault(RuntimeError::new(kind, message).with_span(self.span(at)))
+        Exit::Fault(RuntimeError::new(kind, message).with_span(at.span()))
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
     #[cold]
     pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
         if let Exit::Raised(raised) = &mut exit {
-            raised.path.get_or_insert_with(|| (self.span(at), Vec::new()));
+            raised.path.get_or_insert_with(|| (at.span(), Vec::new()));
         }
         exit
     }
 
-    /// Records that a propagated error leaves the call of `function` at `at`.
+    /// Records that a propagated error leaves the call at `at` of the function at an index.
     #[cold]
-    pub fn left(&self, mut exit: Exit, function: &str, at: At) -> Exit {
+    pub fn left(&self, mut exit: Exit, function: usize, at: At) -> Exit {
         if let Exit::Raised(raised) = &mut exit && let Some((_, frames)) = &mut raised.path {
-            frames.push(read::frame(self.program, function, self.span(at)));
+            frames.push(read::frame(self.program, function, at.span()));
         }
         exit
     }
@@ -152,20 +406,43 @@ impl Runtime<'_> {
     /// Answers signals, deadlines and cancellation at a loop's back edge.
     #[inline]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
+        self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
+        self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+    }
+
+    /// A while loop in the ordinary frame machine uses its function's
+    /// logical call site, unlike a for/comprehension's explicit value span.
+    #[inline]
+    pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
+        let span = self.call_span.unwrap_or_else(|| at.span());
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
 
-    pub fn requirement(&self, function: &str, id: u32) -> Result<Requirement, String> {
+    pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)
+    }
+
+    /// The constant that instruction `id` of the function at an index holds.
+    pub fn prepared(&self, function: usize, id: u32) -> Result<V, String> { read::prepared(self.program, function, id).map(V) }
+
+    /// `json.decode(text)`
+    pub fn decode(&self, text: &str, at: At) -> Result<V, Exit> {
+        crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
+    }
+
+    /// `regex.matches(text)`
+    pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
+        let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
+        self.evaluator.interruptible_search(at.span(), |interrupt| regex.regex.try_is_match(text, interrupt)).map_err(Exit::Fault)
     }
 
     /// `value.require(Type)`
     pub fn require(&self, value: V, requirement: &Requirement, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         unwrap(V(require::require_value(self.evaluator, value.0, &requirement.0, span)))
     }
 
@@ -178,18 +455,18 @@ impl Runtime<'_> {
 
     /// `needle in list`
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
-        lowered_ops::lowered_membership_value(needle.0, list.0, span).map_err(Exit::Fault)
+        let span = at.span();
+        lowered_ops::lowered_membership_value(&needle.value(), list.borrowed(), span).map_err(Exit::Fault)
     }
 
     /// Appends what an interpolation of the value shows.
     pub fn show(&self, text: &mut String, value: &V, at: At) -> Result<(), Exit> {
-        ValueView::Lowered(&value.0).push_display(text, self.span(at)).map_err(Exit::Fault)
+        ValueView::Lowered(&value.0).push_display(text, at.span()).map_err(Exit::Fault)
     }
 
     #[cold]
     fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, at: At) -> Exit {
-        match lowered_ops::checked_int_binary(op, left, right, self.span(at)) {
+        match lowered_ops::checked_int_binary(op, left, right, at.span()) {
             Err(error) => Exit::Fault(error),
             Ok(_) => unreachable!("the inline operation overflowed"),
         }
@@ -210,6 +487,16 @@ impl Runtime<'_> {
         left.checked_mul(right).ok_or_else(|| self.arithmetic(BinaryOp::Mul, left, right, at))
     }
 
+    #[inline]
+    pub fn div(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
+        left.checked_div(right).ok_or_else(|| self.arithmetic(BinaryOp::Div, left, right, at))
+    }
+
+    #[inline]
+    pub fn rem(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
+        left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
+    }
+
     pub fn split(&self, text: &str, separator: &str) -> V {
         let parts = split_text(text, separator, None, |part| LoweredValue::Str(part.into()));
         V(lowered_run::lowered_held_value(LoweredValue::List(parts)))
@@ -217,14 +504,14 @@ impl Runtime<'_> {
 
     #[inline]
     pub fn byte_slice(&self, text: &str, offset: i64, length: i64, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         lowered_ops::lowered_byte_slice_text(text, offset, Some(length), span)
             .map(|text| V(LoweredValue::Str(text)))
             .map_err(Exit::Fault)
     }
 
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", Vec::new(), self.span(at))
+        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
             .map_err(Exit::Fault)
     }
@@ -232,16 +519,65 @@ impl Runtime<'_> {
     /// `list[index]`
     #[inline]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
-        list.items().get(index as usize).map(R).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+        list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+    }
+
+    /// `map[key]` for an `Int` key.
+    #[inline]
+    pub fn int_at<'a>(&self, map: R<'a>, key: i64, at: At) -> Result<R<'a>, Exit> {
+        map.int_entry(key).ok_or_else(|| self.missing(map, key, at))
+    }
+
+    #[cold]
+    fn missing(&self, map: R<'_>, key: i64, at: At) -> Exit {
+        match lowered_ops::lowered_index_ref(map.borrowed(), &LoweredValue::Int(key), at.span()) {
+            Err(error) => Exit::Fault(error),
+            Ok(_) => unreachable!("a missing key"),
+        }
+    }
+
+    /// `list.join(separator)`
+    pub fn join(&self, list: R<'_>, separator: R<'_>, at: At) -> Result<V, Exit> {
+        let dense;
+        let items = match list.borrowed() {
+            LoweredValue::DenseList(values) => {
+                dense = values.to_values();
+                dense.as_slice()
+            }
+            _ => list.items(),
+        };
+        lowered_ops::lowered_join_list(items, std::slice::from_ref(separator.borrowed()), at.span()).map(V).map_err(Exit::Fault)
+    }
+
+    /// `range(start, end)`
+    #[inline]
+    pub fn range(&self, start: i64, end: i64, at: At) -> Result<Range, Exit> {
+        lowered_run::indexed_run::indexed_range_bounds(&LoweredValue::Int(start), &LoweredValue::Int(end), at.span())
+            .map(|(start, end)| Range { next: start, remaining: start.abs_diff(end), descending: start > end })
+            .map_err(Exit::Fault)
+    }
+
+    /// `list[-distance]`
+    #[inline]
+    pub fn from_end<'a>(&self, list: R<'a>, distance: usize, at: At) -> Result<R<'a>, Exit> {
+        list.len().checked_sub(distance).and_then(|index| list.at(index))
+            .ok_or_else(|| self.fault("index-out-of-range", "list index", at))
     }
 
     /// `list[index] = value`
     #[inline]
     pub fn list_store(&self, list: &mut V, index: i64, value: V, at: At) -> Result<(), Exit> {
-        if index as usize >= list.borrow().items().len() {
+        if index as usize >= list.borrow().len() {
             return Err(self.fault("index-out-of-range", "list index", at));
         }
         match &mut list.0 {
+            LoweredValue::DenseList(items) => {
+                if items.assign(index as usize, &value.0).is_err() {
+                    let mut values = items.to_values();
+                    values[index as usize] = lowered_run::lowered_held_value(value.0);
+                    list.0 = lowered_run::lowered_held_value(LoweredValue::List(values));
+                }
+            }
             LoweredValue::List(items) => items[index as usize] = lowered_run::lowered_held_value(value.0),
             LoweredValue::SharedList(items) => lowered_run::store_list_item(items, index as usize, value.0),
             other => unreachable!("a checked list, not {}", other.type_name()),
@@ -251,18 +587,10 @@ impl Runtime<'_> {
 
     /// `list += [value]`
     #[inline]
-    pub fn list_push(&self, list: &mut V, value: V) {
-        let value = lowered_run::lowered_held_value(value.0);
-        match &mut list.0 {
-            LoweredValue::SharedList(items) => Arc::make_mut(items).push(value),
-            LoweredValue::List(items) => {
-                items.push(value);
-                let items = std::mem::replace(&mut list.0, LoweredValue::Unit);
-                list.0 = lowered_run::lowered_held_value(items);
-            }
-            other => unreachable!("a checked list, not {}", other.type_name()),
-        }
-    }
+    pub fn list_push(&self, list: &mut V, value: V) { push(&mut list.0, value); }
+
+    /// `list += other`
+    pub fn list_extend(&self, list: &mut V, other: &V) { extend(&mut list.0, other); }
 
     /// `map[key] = value` for a map whose keys are `Int`.
     #[inline]
@@ -282,7 +610,12 @@ impl V {
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     pub fn null() -> Self { Self(LoweredValue::Null) }
+    pub fn unit() -> Self { Self(LoweredValue::Unit) }
     pub fn string(text: String) -> Self { Self(LoweredValue::Str(text.into())) }
+    /// The texts one after the other.
+    pub fn concat(parts: &[&str]) -> Self { Self(LoweredValue::Str(lowered_ops::arc_str_concat(parts.iter().copied()))) }
+    #[inline]
+    pub fn optional(value: Option<i64>) -> Self { value.map_or_else(Self::null, Self::int) }
 
     pub fn list(items: Vec<Self>) -> Self {
         let items = items.into_iter().map(|item| lowered_run::lowered_held_value(item.0)).collect();
@@ -298,16 +631,50 @@ impl V {
     fn ok(value: Self) -> Self { Self(LoweredValue::ResultOk(Box::new(value.0))) }
 
     #[inline]
-    pub fn text(&self) -> &str { R(&self.0).text() }
+    pub fn text(&self) -> &str { self.borrow().text() }
 
     #[inline]
-    pub fn borrow(&self) -> R<'_> { R(&self.0) }
+    pub fn borrow(&self) -> R<'_> { R::borrow(&self.0) }
 }
 
 impl<'a> R<'a> {
+    fn borrow(value: &'a LoweredValue) -> Self { Self(ReadValue::Borrowed(value)) }
+
+    fn borrowed(self) -> &'a LoweredValue {
+        let ReadValue::Borrowed(value) = self.0 else { unreachable!("expected a non-scalar") };
+        value
+    }
+
+    fn value(self) -> std::borrow::Cow<'a, LoweredValue> {
+        use std::borrow::Cow;
+        match self.0 {
+            ReadValue::Borrowed(value) => Cow::Borrowed(value),
+            ReadValue::Int(value) => Cow::Owned(LoweredValue::Int(value)),
+            ReadValue::Null => Cow::Owned(LoweredValue::Null),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self.borrowed() {
+            LoweredValue::DenseList(items) => items.len(),
+            _ => self.items().len(),
+        }
+    }
+
+    fn at(self, index: usize) -> Option<Self> {
+        match self.borrowed() {
+            LoweredValue::DenseList(items) => Some(Self(match items.get(index)? {
+                LoweredValue::Int(value) => ReadValue::Int(value),
+                LoweredValue::Null => ReadValue::Null,
+                _ => unreachable!("dense lists hold optional integers"),
+            })),
+            _ => self.items().get(index).map(Self::borrow),
+        }
+    }
+
     #[inline]
     fn items(self) -> &'a [LoweredValue] {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::SharedList(items) => items,
             LoweredValue::List(items) => items,
             other => unreachable!("a checked list, not {}", other.type_name()),
@@ -315,36 +682,45 @@ impl<'a> R<'a> {
     }
 
     #[inline]
-    pub fn count(self) -> i64 { self.items().len() as i64 }
+    pub fn count(self) -> i64 { self.len() as i64 }
 
     /// `list.get(index)` whose `Err` a following `??` discards.
     #[inline]
     pub fn get(self, index: i64) -> Option<R<'a>> {
-        usize::try_from(index).ok().and_then(|index| self.items().get(index)).map(R)
+        usize::try_from(index).ok().and_then(|index| self.at(index))
     }
 
     /// `map.get(key)` for a `Str` key.
     #[inline]
-    pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R) }
+    pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R::borrow) }
 
     /// `map.get(key)` for an `Int` key.
     #[inline]
-    pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R) }
+    pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R::borrow) }
 
     #[inline]
     fn entries(self) -> &'a BTreeMap<MapKey, LoweredValue> {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Map(entries) => entries,
             other => unreachable!("a checked map, not {}", other.type_name()),
         }
     }
 
+    /// Whether the value is the variant of its enum with that name.
     #[inline]
-    pub fn is_null(self) -> bool { matches!(self.0, LoweredValue::Null) }
+    pub fn is(self, variant: &str) -> bool {
+        match self.borrowed() {
+            LoweredValue::Tag(tag) => &*tag.name == variant,
+            other => unreachable!("a checked enum, not {}", other.type_name()),
+        }
+    }
+
+    #[inline]
+    pub fn is_null(self) -> bool { matches!(self.0, ReadValue::Null | ReadValue::Borrowed(LoweredValue::Null)) }
 
     #[inline]
     pub fn text(self) -> &'a str {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Str(text) => text,
             LoweredValue::StrView(view) => view.as_str(),
             other => unreachable!("a checked Str, not {}", other.type_name()),
@@ -354,21 +730,22 @@ impl<'a> R<'a> {
     #[inline]
     pub fn int(self) -> i64 {
         match self.0 {
-            LoweredValue::Int(value) => *value,
-            other => unreachable!("a checked Int, not {}", other.type_name()),
+            ReadValue::Int(value) => value,
+            ReadValue::Borrowed(LoweredValue::Int(value)) => *value,
+            _ => unreachable!("expected an Int"),
         }
     }
 
     #[inline]
     pub fn bool(self) -> bool {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Bool(value) => *value,
             other => unreachable!("a checked Bool, not {}", other.type_name()),
         }
     }
 
     #[inline]
-    pub fn to_owned(self) -> V { V(self.0.clone()) }
+    pub fn to_owned(self) -> V { V(self.value().into_owned()) }
 }
 
 /// `Err(Family.Variant(field: value, ..))`
@@ -398,15 +775,6 @@ pub fn unwrap(result: V) -> Result<V, Exit> {
     }
 }
 
-/// A `Result` as a value. A fault still leaves the function.
-pub fn settle(result: Result<V, Exit>) -> Result<V, Exit> {
-    match result {
-        Ok(value) => Ok(V::ok(value)),
-        Err(Exit::Raised(raised)) => Ok(V(LoweredValue::ResultErr(Box::new(raised.error)))),
-        Err(fault) => Err(fault),
-    }
-}
-
 /// The value that `??` keeps.
 pub fn present(value: V) -> Option<V> {
     match value.0 {
@@ -422,11 +790,88 @@ pub fn text_in(needle: &str, text: &str) -> bool {
     crate::runtime::text_bytes::contains_bytes(text.as_bytes(), needle.as_bytes())
 }
 
+/// `left == right`
+pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantically_equal(&left.value(), &right.value()) }
+
+#[test]
+fn dense_list_reads_and_writes_preserve_snapshots() {
+    let mut program = Program::load("lists.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let mut values = V::empty_list();
+        for n in 0..16 { runtime.list_push(&mut values, V::int(n)); }
+        assert!(matches!(values.0, LoweredValue::DenseList(_)));
+        let original = values.clone();
+        runtime.list_push(&mut values, V::null());
+        runtime.list_store(&mut values, 0, V::int(42), at).unwrap();
+        assert_eq!(original.borrow().count(), 16);
+        assert_eq!(original.borrow().get(0).unwrap().int(), 0);
+        assert_eq!(runtime.list_at(values.borrow(), 0, at).unwrap().int(), 42);
+        let last = runtime.from_end(values.borrow(), 1, at).unwrap();
+        assert!(last.is_null() && same(last, V::null().borrow()));
+        assert!(runtime.member(last, values.borrow(), at).unwrap());
+        assert!(runtime.list_at(values.borrow(), -1, at).is_err());
+        assert!(runtime.list_store(&mut values, 17, V::int(0), at).is_err());
+        runtime.list_extend(&mut values, &original);
+        assert_eq!(values.borrow().count(), 33);
+        assert_eq!(values.borrow().get(32).unwrap().to_owned().borrow().int(), 15);
+        let mut mixed = original.clone();
+        runtime.list_store(&mut mixed, 1, V::str("one"), at).unwrap();
+        assert_eq!(mixed.borrow().get(1).unwrap().text(), "one");
+        assert_eq!(original.borrow().get(1).unwrap().int(), 1);
+        let mut extended = original.clone();
+        runtime.list_push(&mut extended, V::str("end"));
+        assert_eq!(extended.borrow().get(16).unwrap().text(), "end");
+    });
+}
+
+/// `text.byte_at(index)`
+#[inline]
+pub fn byte_at(text: &str, index: i64) -> Option<i64> {
+    usize::try_from(index).ok().and_then(|index| text.as_bytes().get(index)).copied().map(i64::from)
+}
+
+/// `text.count_chars()`
+#[inline]
+pub fn count_chars(text: &str) -> i64 { text.chars().count() as i64 }
+
+/// `text.ord()`
+#[inline]
+pub fn ord(text: &str) -> Option<i64> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(scalar), None) => Some(i64::from(u32::from(scalar))),
+        _ => None,
+    }
+}
+
+/// `text.parse_int()` whose error nothing reads.
+#[inline]
+pub fn parse_int(text: &str) -> Option<i64> { crate::modules::text::parse_int_text(text, Span::new(SourceId::new(0), 0, 0)).ok() }
+
 /// `text.find(needle)`
 #[inline]
 pub fn find(text: &str, needle: &str) -> Option<i64> {
     let position = lowered_ops::lowered_find_text_bytes(text, needle, 0);
     (position >= 0).then_some(position)
+}
+
+impl Evaluator {
+    /// The image of a prepared program, and its verified functions, each at its own index.
+    pub(crate) fn native_parts(&self, plan: &CompactIndexedRunPlan) -> Result<(Vec<u8>, Vec<read::Function>), String> {
+        let program = self.indexed_program.as_ref().ok_or("the program was not lowered")?;
+        let prepared = self.prepared_image(plan, program.verified_byte_arguments()).ok_or("the program has no image")?;
+        if prepared.selection != PreparedImageSelection::WholeEntry { return Err("the image holds only a part of the program".into()); }
+        Ok((prepared.image, read::functions(program)?))
+    }
+
+    pub(crate) fn install_native<I: Send + Sync + 'static>(
+        &mut self, natives: &'static [Native<I>], constants: fn(&Runtime<'_>) -> Result<I, String>,
+    ) -> Result<(), String> {
+        let program = Arc::clone(self.indexed_program.as_ref().ok_or("no program")?);
+        let _symbols = program.symbol_owner().enter();
+        Table::install(&Runtime::new(self, &program), natives, constants)
+    }
 }
 
 /// What stops a running program from outside.
@@ -466,8 +911,16 @@ impl Program {
         Ok(Self { evaluator, program, source })
     }
 
-    /// The verified code of the functions and of every function they call.
-    pub fn read(&self, roots: &[String]) -> Result<Vec<read::Function>, String> { read::functions(&self.program, roots) }
+    /// The verified code of every function, each at its own index.
+    pub fn read(&self) -> Result<Vec<read::Function>, String> { read::functions(&self.program) }
+
+    /// The function that a name of the program's own module declares.
+    fn index(&self, function: &str) -> usize {
+        let key = LoweredFunctionKey::Name(self.program.symbol_owner().with_current(|| Name::intern(function)));
+        let view = [CallableKind::Pure, CallableKind::Proc].into_iter()
+            .find_map(|kind| self.program.function_view(key, kind).ok().flatten());
+        view.unwrap_or_else(|| panic!("the program has no function {function}")).index()
+    }
 
     /// Stops what the program runs next `after` a time, as a deadline block or the signal handler does.
     /// A deadline stays open for the life of the program.
@@ -485,11 +938,13 @@ impl Program {
     }
 
     pub fn interpret(&mut self, function: &str, arguments: Vec<V>) -> Result<V, RuntimeError> {
-        let key = LoweredFunctionKey::Name(self.program.symbol_owner().with_current(|| Name::intern(function)));
+        let index = self.index(function);
+        let (key, kind) = self.program.symbol_owner().with_current(|| self.program.function_identity(index))
+            .expect("a verified function has a declaration");
         self.evaluator.eval_indexed_with_invocation(
             &self.program,
             key,
-            read::kind(&self.program, key),
+            kind,
             arguments.into_iter().map(|value| value.0).collect(),
             PreparedInvocationBindings::default(),
             Span::new(self.source, 0, 0),
@@ -523,19 +978,18 @@ impl Program {
     /// Lends the runtime that compiled code and its constants need.
     pub fn with_runtime<T>(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> T) -> T {
         let _symbols = self.program.symbol_owner().enter();
-        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, source: self.source })
+        body(&mut Runtime::new(&mut self.evaluator, &self.program))
     }
 
-    /// Runs compiled code as the body of `function`, which returns a `Result` if it is `fallible`.
-    pub fn native(
-        &mut self,
-        function: &str,
-        fallible: bool,
-        body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>,
-    ) -> Result<V, RuntimeError> {
+    /// Calls a compiled function in place of the interpreted one.
+    pub fn native<I>(&mut self, native: &Native<I>, image: &I, arguments: &[V]) -> Result<V, RuntimeError> {
+        let start = At(self.source.raw() as u32, 0, 0);
+        let arguments: Vec<LoweredValue> = arguments.iter().map(|value| value.0.clone()).collect();
         self.evaluator.pending_traceback = None;
-        let raised = match self.with_runtime(|runtime| body(runtime).map_err(|exit| runtime.left(exit, function, At(0, 0)))) {
-            Ok(value) => return Ok(if fallible { V::ok(value) } else { value }),
+        let raised = match self.with_runtime(|runtime| {
+            (native.run)(runtime, image, Args(&arguments)).map_err(|exit| runtime.left(exit, native.index, start))
+        }) {
+            Ok(value) => return Ok(if native.fallible { V::ok(value) } else { value }),
             Err(Exit::Raised(raised)) => raised,
             Err(Exit::Fault(error)) => return Err(error),
         };

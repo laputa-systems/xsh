@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     Checker, Diagnostic, Label, MethodReceiver, Span, Type, api_spec, call_arg_span_arena,
     common_module_overload_expected_arena, module_overload_matches_arena,

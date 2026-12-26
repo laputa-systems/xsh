@@ -758,7 +758,6 @@ pub(crate) fn exec_stream_to_writers<O: Write + Send + 'static, E: Write + Send 
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run(
     connection: &mut Connection,
     command: Option<&str>,

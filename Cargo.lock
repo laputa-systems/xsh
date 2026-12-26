@@ -2709,6 +2709,7 @@ name = "xsh-archive"
 version = "0.0.1"
 dependencies = [
  "flate2",
+ "libc",
  "lzma-rust2",
  "rawzip",
  "tar",
@@ -2759,9 +2760,11 @@ name = "xsh-net"
 version = "0.0.1"
 dependencies = [
  "crossbeam-channel",
+ "data-encoding",
  "futures-io",
  "graviola-cpu",
  "h12tiny-client",
+ "h12tiny-core",
  "http",
  "http-body-util",
  "httparse",

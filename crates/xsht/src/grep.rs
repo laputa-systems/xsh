@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use rustc_hash::FxHashMap;
 use xsh::frontend::source::Span;
 use xsh::frontend::syntax::arena::{

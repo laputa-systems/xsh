@@ -1076,7 +1076,6 @@ fn proc_decl_name(line: &str) -> Option<&str> {
     if end == 0 { None } else { Some(&rest[..end]) }
 }
 
-#[allow(clippy::single_call_fn)]
 fn standard_api_ids() -> BTreeSet<String> {
     let mut ids = BTreeSet::new();
     for (module_name, module) in api_spec().module_entries() {
@@ -1106,7 +1105,6 @@ fn standard_api_ids() -> BTreeSet<String> {
     ids
 }
 
-#[allow(clippy::single_call_fn)]
 fn coverage_receiver_name(receiver: MethodReceiver) -> &'static str {
     match receiver {
         MethodReceiver::PathConstructor => "PathConstructor",

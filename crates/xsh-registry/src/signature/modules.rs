@@ -1,4 +1,3 @@
-#![allow(clippy::single_call_fn)]
 use crate::records::{linux_sample_type, linux_module_plan_type, linux_blockdev_info_type, linux_privileges_type, linux_namespace_type};
 use crate::records::linux_system_v_semaphore_element_type;
 
@@ -813,6 +812,73 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "read_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadLe,
+            ),
+        ),
+        (
+            "read_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadBe,
+            ),
+        ),
+        (
+            "with_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithLe,
+            ),
+        ),
+        (
+            "with_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBe,
+            ),
+        ),
+        (
+            "with_bytes",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::UInt),
+                    param("patch", Type::Bytes),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBytes,
+            ),
+        ),
+        (
             "pack_signed",
             sig(
                 vec![
@@ -837,6 +903,20 @@ fn bytes_module() -> ModuleSig {
                 result(Type::Int),
                 true,
                 RuntimeOp::BytesUnpackSigned,
+            ),
+        ),
+        (
+            "read_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadSigned,
             ),
         ),
         (
@@ -1123,6 +1203,8 @@ fn compression_module() -> ModuleSig {
     module_sig(vec![
         ("transform", sig(vec![default_param("source", Type::Optional(Box::new(Type::Path))), default_param("destination", Type::Optional(Box::new(Type::Path))), default_param("format", Type::Str), default_param("decode", Type::Bool), default_param("level", Type::Int), default_param("test", Type::Bool), default_param("metadata", Type::Bool), default_param("overwrite", Type::Bool), default_param("pass_through", Type::Bool)], result(Type::Unit), false, RuntimeOp::CompressionTransform)),
         ("gzip_name", sig(vec![param("source", Type::Path)], result(Type::Optional(Box::new(Type::Path))), false, RuntimeOp::CompressionGzipName)),
+        ("compress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), default_param("level", Type::Int)], archive_result(Type::Bytes), true, RuntimeOp::CompressionCompress)),
+        ("decompress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), param("max_bytes", Type::UInt)], archive_result(Type::Bytes), true, RuntimeOp::CompressionDecompress)),
     ])
 }
 
@@ -3530,6 +3612,7 @@ fn unix_module() -> ModuleSig {
                 vec![
                     default_param("timeout", Type::Duration),
                     default_param("wake_fd", Type::Optional(Box::new(Type::Int))),
+                    default_param("ready_fds", Type::List(Box::new(Type::Int))),
                 ],
                 result(unix_pid1_event_type()),
                 false,
@@ -4300,6 +4383,29 @@ fn process_module() -> ModuleSig {
                 Type::Result(Box::new(process_capture_type()), Box::new(Type::ProcessError)),
                 false,
                 RuntimeOp::ProcessCapture,
+            ),
+        ),
+        (
+            "with_cgroup",
+            sig(
+                vec![param("command", Type::Command), param("path", Type::Path)],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithCgroup,
+            ),
+        ),
+        (
+            "with_confinement",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("read", Type::List(Box::new(Type::Path))),
+                    labeled_param("write", Type::List(Box::new(Type::Path))),
+                    labeled_param("tcp", Type::Bool),
+                ],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithConfinement,
             ),
         ),
         (
@@ -5316,7 +5422,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "FsEntry" => (
             "Describes one filesystem directory entry and its metadata.",
-            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read.",
+            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read. name and ext are lossy text views; name_bytes preserves the raw filename bytes.",
             &["filesystem", "metadata", "record"],
         ),
         "FsCopyFileResult" => (

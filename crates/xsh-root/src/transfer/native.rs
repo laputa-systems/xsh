@@ -60,12 +60,6 @@ const WRITE_NEW_FLAGS: OFlags = OFlags::RDWR
     .union(OFlags::NOFOLLOW)
     .union(OFlags::CLOEXEC);
 
-#[allow(
-    clippy::useless_conversion,
-    clippy::unnecessary_cast,
-    clippy::cast_sign_loss,
-    reason = "stat field types differ between hosts, and the device cast matches std's MetadataExt::dev"
-)]
 fn observation_from_stat(stat: &fs::Stat) -> Observation {
     let timestamp = |seconds, nanoseconds| Timestamp { seconds, nanoseconds };
     Observation {

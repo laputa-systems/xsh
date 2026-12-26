@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::modules::time::{format_epoch_ms_utc, now_epoch_ms};
 use crate::modules::user::name_for_uid;
 use crate::runtime::value::{

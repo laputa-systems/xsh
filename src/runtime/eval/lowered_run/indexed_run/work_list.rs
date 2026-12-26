@@ -2,7 +2,7 @@ use crate::runtime::eval::{LoweredSharedState, TracebackFrame};
 use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed, worker_refused};
 use super::serial_pipeline::ParMapCallback;
 use super::{
-    Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
+    Arc, Evaluator, FullExecution, LoweredValue, MethodArgs, ParMapItemOutcome, RuntimeError, Span,
     StmtFlow, StreamValue, TraceKind, Traceback, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
@@ -18,7 +18,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        mut values: Vec<LoweredValue>,
+        mut values: MethodArgs,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         match (name, receiver) {
@@ -26,6 +26,7 @@ impl Evaluator {
                 let items = match receiver.materialize_list() {
                     LoweredValue::List(items) => items,
                     LoweredValue::SharedList(items) => (*items).clone(),
+                    LoweredValue::DenseList(items) => items.to_values(),
                     other => {
                         return Err(RuntimeError::new(
                             "type-error",
@@ -74,7 +75,7 @@ impl Evaluator {
 
 pub(in crate::runtime::eval) fn is_queue_method(receiver: &LoweredValue, name: &str, arguments: usize) -> bool {
     match receiver {
-        LoweredValue::List(_) | LoweredValue::SharedList(_) => name == "to_queue" && arguments == 0,
+        LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) => name == "to_queue" && arguments == 0,
         LoweredValue::Stream(_) => name == "push" && arguments == 1,
         _ => false,
     }

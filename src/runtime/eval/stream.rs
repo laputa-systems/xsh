@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{Evaluator, ScopedProducerContext};
 use crate::runtime::value::{
     LineScanStep, LiveStream, RuntimeError, ScriptStreamState, ScriptStreamStep, StreamValue, Value,

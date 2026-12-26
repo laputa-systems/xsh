@@ -234,6 +234,86 @@ fn a_symbolic_link_target_is_resolved_through_the_other_links() {
 }
 
 #[test]
+fn a_symbolic_link_target_is_resolved_through_links_already_in_the_destination() {
+    let sandbox = Sandbox::new();
+    let outside = sandbox.outside();
+    let refuse = Policy::default();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let absolute = outside.to_str().unwrap();
+    for (index, (name, target, link)) in [
+        ("s", ".", "s/../outside/sentinel"),
+        ("s", "../outside", "s/sentinel"),
+        ("s", absolute, "s/sentinel"),
+        ("d/up", "..", "d/up/../outside/sentinel"),
+        ("d/out", "../../outside", "d/out/sentinel"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for (policy, kind) in [(&refuse, "refuse"), (&replace, "replace")] {
+            let dest = sandbox.path(&format!("there-{index}-{kind}"));
+            fs::create_dir_all(dest.join("d")).unwrap();
+            std::os::unix::fs::symlink(target, dest.join(name)).unwrap();
+            let error = run(tar_of(&[symlink(b"t", link.as_bytes()), file(b"new", b"1")]), &dest, policy).unwrap_err();
+            assert_eq!(error.kind(), ErrorKind::Unsafe, "case {index}: {error}");
+            assert!(fs::symlink_metadata(dest.join("t")).is_err(), "case {index}");
+            assert!(!dest.join("new").exists(), "case {index}");
+            assert!(sandbox.leftovers(&dest).is_empty());
+            let below = run(tar_of(&[file(b"s/planted", b"1"), file(b"d/up/planted", b"1"), file(b"d/out/planted", b"1")]), &dest, &Policy::default());
+            assert!(below.is_err(), "case {index}");
+        }
+    }
+    sandbox.assert_outside_untouched();
+}
+
+#[test]
+fn two_extractions_cannot_build_an_escape_in_either_order() {
+    let sandbox = Sandbox::new();
+    let policy = Policy::default();
+    let dest = sandbox.path("first");
+    run(tar_of(&[symlink(b"s", b".")]), &dest, &policy).unwrap();
+    let error = run(tar_of(&[symlink(b"t", b"s/..")]), &dest, &policy).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unsafe);
+
+    // The link that would complete the escape is harmless by itself, so the
+    // one that climbs out of a missing name is refused.
+    for specs in [vec![symlink(b"t", b"s/..")], vec![symlink(b"t", b"s/.."), file(b"s", b"1")]] {
+        let error = run(tar_of(&specs), &sandbox.path("second"), &policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsafe);
+        assert!(!sandbox.path("second").exists());
+    }
+}
+
+#[test]
+fn links_that_stay_in_an_existing_destination_are_still_created() {
+    let sandbox = Sandbox::new();
+    let dest = sandbox.path("dest");
+    let first = tar_of(&[file(b"lib/v1/data", b"1"), symlink(b"lib/now", b"v1"), symlink(b"lib/v1/up", b"..")]);
+    run(first, &dest, &Policy::default()).unwrap();
+    let second = tar_of(&[
+        symlink(b"a", b"lib/now/data"),
+        symlink(b"b", b"lib/now/../v1/data"),
+        symlink(b"bin/c", b"../lib/now/up/now/data"),
+        symlink(b"d", b"lib/v1/../../lib/v1/data"),
+        symlink(b"e", b"not/there/yet"),
+        symlink(b"lib/f", b"now"),
+    ]);
+    run(second, &dest, &Policy::default()).unwrap();
+    for name in ["a", "b", "bin/c", "d", "lib/f/data"] {
+        assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), "1", "{name}");
+    }
+
+    // A staged directory takes the place of a link, so nothing goes through it.
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let own = sandbox.path("own");
+    fs::create_dir(&own).unwrap();
+    std::os::unix::fs::symlink(sandbox.outside(), own.join("s")).unwrap();
+    run(tar_of(&[file(b"s/data", b"1"), symlink(b"t", b"s/data"), symlink(b"u", b"s/none")]), &own, &replace).unwrap();
+    assert_eq!(fs::read_to_string(own.join("t")).unwrap(), "1");
+    sandbox.assert_outside_untouched();
+}
+
+#[test]
 fn hard_links_need_an_earlier_regular_file_of_the_same_extraction() {
     let sandbox = Sandbox::new();
     let policy = Policy::default();

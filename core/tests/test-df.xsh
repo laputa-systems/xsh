@@ -1,3 +1,5 @@
+use support.terminal
+
 pure normalize_df_mount(line: Str) -> Str {
   let fields = line.words()
   return fields.join(" ") when (fields.get(0) ?? "") == "Filesystem"
@@ -21,8 +23,7 @@ proc run_df_on_terminal(ctx: TestContext, args: List[Str]) [fs, process, net, er
   let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/df.xsh".display()].extend(args)
   let plan = process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", stdout, fp"{pty.name}")
   let status = process.run(plan)?
-  let stderr = unix.read_fd(pty.master, 8192)?.utf8()?
-  Ok({status: status.exit_code()?, stderr: stderr.replace("\r\n", with: "\n")})
+  Ok({status: status.exit_code()?, stderr: terminal.text_left(pty.master)?})
 }
 
 test test_df { |ctx|

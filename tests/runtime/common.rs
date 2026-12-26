@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) use std::collections::BTreeMap;
 pub(crate) use std::io::{BufRead, BufReader, Read, Write};
 use std::io::Seek;

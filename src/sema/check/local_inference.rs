@@ -4,8 +4,15 @@ use crate::diagnostic::DiagnosticCode;
 use crate::sema::constraints::TypeVariableId;
 use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaExprKind, ArenaExprOrRun, ArenaProgram,
-    ArenaStmtKind, BindingTargetId, ExprId, ArenaListElementRange, ArenaRecordFieldKind,
+    ArenaStmtKind, BindingTargetId, ExprId, StmtId, ArenaListElementRange, ArenaRecordFieldKind,
 };
+
+fn untyped_empty_list(span: Span) -> Diagnostic {
+    Diagnostic::error("the item type of this empty list is not known")
+        .with_code(DiagnosticCode::CheckLocalInference)
+        .with_label(Label::primary(span, "nothing gives it an item type"))
+        .with_note("bind it with its type first, such as `let items: List[Int] = []`")
+}
 
 #[derive(Clone, Default)]
 pub(super) struct LocalInference {
@@ -249,8 +256,33 @@ impl Checker {
     }
 
     pub(super) fn report_untyped_empty_list(&mut self, span: Span) {
-        self.report_untyped_constructor(span, "the item type of this empty list is not known", "nothing gives it an item type",
-            "bind it with its type first, such as `let items: List[Int] = []`");
+        if self.covered_by_specific_error(span) { return; }
+        self.diagnostics.push(untyped_empty_list(span));
+    }
+
+    /// Why a checked program that preparation refused holds an item it can
+    /// give no type: the first empty list literal that a `for` loop draws an
+    /// item from and reads. Such a loop is no error where preparation accepts
+    /// it, since its body never runs.
+    pub(crate) fn untyped_loop_source(program: &ArenaProgram, bodies: &super::CompactBodyFacts) -> Option<Diagnostic> {
+        let arena = &program.arena;
+        let within = |inner: Span, outer: Span| inner.source_id == outer.source_id && outer.start() <= inner.start() && inner.end() <= outer.end();
+        let expressions = || (0..arena.expr_tags.len()).map(ExprId::from_index);
+        (0..arena.stmt_tags.len()).map(StmtId::from_index).filter_map(|statement| {
+            let ArenaStmtKind::For { target, iter, block } = arena.stmt_kind(statement) else { return None };
+            if !bodies.expr_types.get(&iter)?.contains_recovery() { return None; }
+            let mut names = Vec::new();
+            super::decl::append_binding_target_names_arena(program, target, &mut names);
+            let (source, body) = (arena.expr_span(iter), arena.span(arena.block(block).span));
+            expressions().find(|&read| {
+                matches!(arena.expr_kind(read), ArenaExprKind::Ident(name) if names.contains(&name)) && within(arena.expr_span(read), body)
+            })?;
+            expressions()
+                .filter(|&list| matches!(arena.expr_kind(list), ArenaExprKind::List(items) if items.is_empty()))
+                .map(|list| arena.expr_span(list))
+                .filter(|&list| within(list, source))
+                .min_by_key(|list| list.start())
+        }).min_by_key(|list| (list.source_id, list.start())).map(untyped_empty_list)
     }
 
     pub(super) fn report_untyped_empty_map(&mut self, span: Span) {

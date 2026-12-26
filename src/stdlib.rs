@@ -152,6 +152,12 @@ pub(crate) fn imported_library(path: &[Name]) -> Option<&'static StdlibLibrary> 
     LIBRARIES.iter().find(|library| *name == library.name)
 }
 
+/// Every library name, for tests that must cover the whole table.
+#[cfg(test)]
+pub(crate) fn library_names() -> impl Iterator<Item = &'static str> {
+    LIBRARIES.iter().map(|library| library.name)
+}
+
 /// The library with this module key.
 pub fn library_by_key(key: &str) -> Option<&'static StdlibLibrary> {
     LIBRARIES.iter().find(|library| library.key == key)

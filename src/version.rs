@@ -39,6 +39,13 @@ const _: () = if let Some(revision) = REVISION {
     );
 };
 
+/// The commit this build is exactly the source of, if it was given one. A
+/// modified tree has none.
+#[must_use]
+pub const fn source_revision() -> Option<&'static str> {
+    if DIRTY { None } else { REVISION }
+}
+
 /// `PROGRAM VERSION`, then ` (REVISION)` or ` (REVISION-dirty)` when `revision`
 /// is given.
 #[must_use]

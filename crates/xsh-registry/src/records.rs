@@ -157,6 +157,7 @@ pub fn fs_entry_type() -> Type {
         ("blocks_512".to_string(), Type::Int),
         ("executable".to_string(), Type::Bool),
         ("name".to_string(), Type::Str),
+        ("name_bytes".to_string(), Type::Bytes),
         ("kind".to_string(), Type::Str),
         ("ext".to_string(), Type::Str),
         ("group_executable".to_string(), Type::Bool),
@@ -316,7 +317,6 @@ pub fn archive_entry_type() -> Type {
     ]))
 }
 
-#[allow(clippy::single_call_fn)]
 pub fn regex_match_type() -> Type {
     Type::Record(name_type_map(vec![
         ("start".to_string(), Type::Int),
@@ -1329,6 +1329,7 @@ pub fn unix_pid1_event_type() -> Type {
             "children".to_string(),
             Type::List(Box::new(unix_child_event_type())),
         ),
+        ("ready".to_string(), Type::List(Box::new(Type::Int))),
     ]))
 }
 

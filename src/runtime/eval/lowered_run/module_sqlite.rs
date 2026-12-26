@@ -29,6 +29,7 @@ fn parameters(value: Option<&LoweredValue>, span: Span) -> Result<Vec<Value>, Ru
         None => Ok(Vec::new()),
         Some(LoweredValue::List(values)) => Ok(values.iter().cloned().map(LoweredValue::into_value).collect()),
         Some(LoweredValue::SharedList(values)) => Ok(values.iter().cloned().map(LoweredValue::into_value).collect()),
+        Some(LoweredValue::DenseList(values)) => Ok(values.to_values().into_iter().map(LoweredValue::into_value).collect()),
         _ => Err(RuntimeError::new("type-error", "sqlite parameters must be a list").with_span(span)),
     }
 }

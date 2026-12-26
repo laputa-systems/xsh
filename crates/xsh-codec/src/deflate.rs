@@ -53,7 +53,7 @@ impl Deflate {
                 return output.flush();
             }
             if consumed == 0 && written == 0 {
-                return Err(io::Error::new(io::ErrorKind::InvalidData, "incomplete DEFLATE stream"));
+                return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "incomplete DEFLATE stream"));
             }
         }
     }

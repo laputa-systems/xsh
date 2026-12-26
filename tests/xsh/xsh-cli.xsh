@@ -145,7 +145,10 @@ test test_xsh_adds_the_maintainer_footer_to_its_version_on_a_terminal { |ctx|
   defer unix.close_fd(pty.replica)
   let status = process.run(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin, p"--version"], stdout: fp"{pty.name}"))?
   assert status.exited_with(0)
-  let shown = unix.read_fd(pty.master, 8192)?.utf8()?.replace("\r\n", with: "\n")
+  # The last piece of a terminal's output can arrive after the writer has ended.
+  var written = b""
+  while "readable" in unix.poll_fd(pty.master, ["readable"], timeout_ms: 200)? { written = bytes.concat([written, unix.read_fd(pty.master, 8192)?]) }
+  let shown = written.utf8()?.replace("\r\n", with: "\n")
   assert shown.starts_with(plain), shown
   let footer = shown.byte_slice(plain.byte_len())
   assert footer.starts_with("Maintained by Joshua Li: https://github.com/laputa-systems/xsh\n"), shown

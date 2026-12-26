@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::path::{Path, PathBuf};
 
 use walkdir::WalkDir;

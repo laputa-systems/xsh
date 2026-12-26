@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
 use diffy::apply_bytes;
@@ -148,7 +146,6 @@ fn apply_in(
     )))
 }
 
-#[allow(clippy::too_many_arguments)]
 fn apply_copy_or_rename(
     root: &Root,
     from: &[u8],

@@ -927,7 +927,6 @@ fn render_prompt_region(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render_active_mode(
     tw: &mut TermWriter,
     mode: &Mode,
@@ -1174,7 +1173,6 @@ impl UndoState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_normal_key(
     key: KeyEvent,
     line: &mut LineBuffer,
@@ -2011,7 +2009,6 @@ enum HistoryAction {
     Cancel,
 }
 
-#[allow(clippy::too_many_arguments)]
 fn handle_history_search_key(
     key: KeyEvent,
     query: &mut LineBuffer,

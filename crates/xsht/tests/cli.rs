@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::fs;
 use std::os::unix::ffi::OsStringExt;
 use std::path::{Path, PathBuf};
