@@ -307,6 +307,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
     match arguments {
         [command, script, directory] if command == "emit-program" => program::emit(script, std::path::Path::new(directory)),
         [command] if command == "seal-native-runtime" => program::seal(),
+        [command, directory] if command == "probe-native-runtime" => program::probe(std::path::Path::new(directory)),
         [command, script, output] if command == "build-program" => program::build(script, std::path::Path::new(output)),
         [command, module, function] if command == "translate" => {
             print!("{}", translate_function(module, function)?);

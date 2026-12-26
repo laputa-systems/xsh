@@ -77,7 +77,7 @@ proc publish_result_files(source: Path, dest: Path) [fs, error] {
 export proc publish_evidence(work: Path) [fs, error] {
   let published = fp"{work}/evidence"
   public_dir(published)
-  for name in ["runtime-identity.json", "native-runtime.txt", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr"] {
+  for name in ["runtime-identity.json", "native-runtime.txt", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-link-inputs.txt", "native-link-paired.log", "native-link-rlib-only.log"] {
     publish_file(fp"{work}/{name}", fp"{published}/{name}")
   }
   let generated = fp"{work}/regenerated"
@@ -176,6 +176,12 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       fail "matched interpreter must come from the exact clean source revision"
     }
     verify_regeneration(native, root, work, scratch)
+    env ({XSH_NATIVE_RUNTIME: runtime.display()}) {
+      checked([native.display(), "seal-native-runtime"])
+      fp"{runtime}/native-runtime.receipt".copy(to: fp"{work}/native-runtime.txt")
+      checked([native.display(), "probe-native-runtime", work.display()])
+      verify_static(fp"{work}/native-link-probe", root, scratch)
+    }
     # The documented cargo dev alias uses plain Cargo for its bootstrap.
     # Warm that actual launcher only after the generators reproduce, but
     # do not substitute a direct adapter for the timed invocation.
@@ -185,7 +191,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       fail "launcher must come from the exact clean source revision"
     }
     env ({XSH_NATIVE_RUNTIME: runtime.display()}) {
-      checked([native.display(), "seal-native-runtime"])
       let seal = fp"{runtime}/native-runtime.receipt"
       let sealed = seal.read_text()?
       let identity = {
@@ -205,7 +210,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
         seal_sha256: bytes.from_text(sealed).sha256().hex(),
       }
       measure.write_json(fp"{work}/runtime-identity.json", identity)
-      seal.copy(to: fp"{work}/native-runtime.txt")
       let input = fp"{work}/real-xsh.json"
       let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "ratchets"] } else { ["inventory", "interruptions"] }
       var failed = false
