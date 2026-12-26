@@ -405,6 +405,23 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         examples: &["xsht ast hello.xsh", "xsht ast --at 42 --format json hello.xsh"],
     },
     CommandSpec {
+        name: "module-graph",
+        summary: "Print the files that entry modules load as JSON",
+        quick_label: "Resolve imports",
+        args: "",
+        usage: &[&[UsagePart::Req("--root"), UsagePart::Req("--entry"), UsagePart::Opt("--format")]],
+        options: &[
+            OptionSpec { names: &["--root"], arg: OptionArg::value_or_equals("DIR"), repeatable: false, description: "Directory that holds the modules, given once" },
+            OptionSpec { names: &["--entry"], arg: OptionArg::value_or_equals("MODULE"), repeatable: true, description: "Slash path of an entry file below DIR; repeat for more entries" },
+            OptionSpec { names: &["--format"], arg: OptionArg::value_or_equals("FORMAT").in_usage("json"), repeatable: false, description: "json, the only format and the default" },
+        ],
+        removed: &[],
+        options_end_at_first_argument: false,
+        details: help_text::MODULE_GRAPH,
+        notes: &[],
+        examples: &["xsht module-graph --root . --entry main.xsh --entry lib/client.xsh"],
+    },
+    CommandSpec {
         name: "highlight",
         summary: "Print syntax highlighting runs as JSON Lines",
         quick_label: "Highlight source",

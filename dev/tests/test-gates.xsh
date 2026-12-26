@@ -974,6 +974,7 @@ test test_rust_harnesses_beyond_the_primary_gates_run_in_their_owner_cases {
     {path: "src/trace.rs", stage: "test-trace-unit", words: ["-p", "xsh", "--lib", "trace::"], debug: true},
     {path: "src/stdlib.rs", stage: "test-stdlib-unit", words: ["-p", "xsh", "--lib", "stdlib::", "--skip", "stdlib::tests::cold_start_phase_profile"], debug: true},
     {path: "src/loader.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
+    {path: "src/loader/module_graph.rs", stage: "test-loader-unit", words: ["-p", "xsh", "--lib", "loader::"], debug: true},
     {path: "tests/sema_bundle_view.rs", stage: "test-sema-bundle-view", words: ["-p", "xsh", "--test", "integration", "sema_bundle_view::"], debug: false},
     {path: "tests/stdlib_port.rs", stage: "test-stdlib-port", words: ["-p", "xsh", "--test", "integration", "stdlib_port::"], debug: false},
     {path: "src/diagnostic.rs", stage: "test-core-unit", words: ["-p", "xsh", "--lib", "--skip", "sema::"], debug: true},

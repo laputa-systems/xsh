@@ -39,16 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-712 · P2 · Expose the resolved module graph to tooling as typed JSON
-
-- **Area:** Tooling, module loading
-- **Where:** `src/loader.rs` (`UserModuleResolution`, `resolve_user_module`, `CompactModuleGraph`), `crates/xsht/src/cli/` (`check`, `ast`), Buildlib `scripts/package_xsh.xsh`
-- **Problem:** Buildlib's nested module packager (`scripts/package_xsh.xsh --root --entry`) reconstructs each closure with a regex over `syntax.inspect` use findings and copied `STANDARD_MODULES`/`STDLIB_LIBRARIES` lists. The loader already resolves imports beside the importer, skipping the importer, through `XSH_MODULE_PATH` and project roots, and classifies standard modules, embedded `stdlib.*` libraries and files, but tooling cannot read that resolution as typed output. `xsht ast` prints only syntax and `xsht check --format json` emits diagnostics. The copies drift with module or library changes, and the producer cannot reproduce project roots, `XSH_MODULE_PATH`, embedded-library file conflicts or cycles. Buildlib fixed the self-shadow case (`foo/bar.xsh` `use bar`) locally; the second authority remains.
-- **Recommendation:** Add an `xsht module-graph` command beside `check` and `ast` sharing the loader's registry and candidate order, with explicit module roots (`--root DIR --entry MODULE ...`), deterministic resolution without ambient `XSH_MODULE_PATH` or project config, and one typed JSON object listing entries and each resolved module's imports (`file`, `standard`, `library` with root-relative path or library name). Fail nonzero on missing, unreadable, cyclic or conflicting imports, naming the importer and candidates. Buildlib then drops its regex and copied lists and packages the emitted graph. Fields and acceptance criteria are recorded in Buildlib's `docs/module-graph.md` and BLIB-28; coordinate the consumer change with Buildlib.
-- **Acceptance:** `xsht module-graph --root DIR --entry MODULE --format json` emits the graph for XMCP's `mcp.xsh`, `mcp/client.xsh`, `mcp/stdio.xsh` closure and for the `bar.xsh`/`foo/bar.xsh` self-shadow fixture, classifies standard and `stdlib.*` imports from the executable's own tables, and fails on a missing import, cycle and `stdlib` candidate conflict.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
