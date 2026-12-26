@@ -494,7 +494,7 @@ impl<'e> Runtime<'e> {
     }
 
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", Vec::new(), at.span())
+        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
             .map_err(Exit::Fault)
     }
