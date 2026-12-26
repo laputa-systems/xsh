@@ -6,12 +6,12 @@ use crate::error::{Error, ErrorKind, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use xsh_root::{FileKind, NodeKind, OpenOptions, RenameMode, Root};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -215,7 +215,11 @@ struct Placement {
     stage_name: Option<OsString>,
 }
 
-static STAGE_COUNTER: AtomicU64 = AtomicU64::new(0);
+/// A name for a directory that goes away again. An archive that could guess it
+/// could hold a link through it, and a later extraction could take the name.
+fn temporary_name(kind: &str) -> OsString {
+    OsString::from(format!(".xsh-archive-{kind}{:016x}", RandomState::new().hash_one(())))
+}
 
 impl Placement {
     fn prepare(root: &Root, dest: &Path) -> Result<Self> {
@@ -273,11 +277,7 @@ impl Placement {
 
     fn open_stage(&mut self) -> Result<Stage> {
         for _ in 0..16 {
-            let name = OsString::from(format!(
-                ".xsh-archive-{}-{}",
-                std::process::id(),
-                STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
-            ));
+            let name = temporary_name("");
             match self.holder().mkdir(&name, 0o700) {
                 Ok(()) => {
                     self.stage_name = Some(name.clone());
@@ -391,11 +391,7 @@ fn rollback(created: &CreatedAncestors) -> Result<()> {
 }
 
 fn probe_directory_mode(parent: &Root) -> Result<u32> {
-    let name = format!(
-        ".xsh-archive-mode-{}-{}",
-        std::process::id(),
-        STAGE_COUNTER.fetch_add(1, Ordering::Relaxed)
-    );
+    let name = temporary_name("mode-");
     parent
         .mkdir(&name, 0o777)
         .map_err(|error| Error::from_host(&error))?;
