@@ -48,6 +48,7 @@ export const policy = Policy(
     "docs/bun-product-dec04.md",
     "docs/charter.md",
     "docs/getting-started.md",
+    "docs/high-performance-xsh.md",
     "docs/python-porting-cases.md",
     "docs/python-porting-guide.md",
     "docs/roadmap.md",

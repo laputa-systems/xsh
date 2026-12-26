@@ -20,6 +20,7 @@ checked effects, explicit failures and a structured toolchain. Read the
    make the binaries executable. Linux amd64/arm64 and Apple Silicon macOS
    are the normal targets.
 3. Read [agent-context.md](../../docs/agent-context.md) for current idioms.
+   Read [High Performance XSH](../../docs/high-performance-xsh.md) before writing or porting a workload.
    Query the installed toolchain for exact syntax and API signatures; a
    checkout's documentation may describe a different revision.
 
@@ -41,6 +42,11 @@ host state, review its effects, inputs and intended scope. Prefer temporary
 fixtures and a plan-only mode for initial tests.
 
 ## Authoring
+
+Count repeated work at the caller. When a caller needs only a yes or no,
+consider returning on the first match. Preserve error and effect order.
+Profile the real entry point before changing data structures. Keep the
+reproducer with the change and add reusable results to the guide.
 
 - Start from the [tour](../../docs/user-tour.md) or a tested
   [example](../../examples/README.md), not guessed shell syntax.
