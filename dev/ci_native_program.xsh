@@ -76,7 +76,7 @@ pure result(program: Program, status: Int, stdout: Bytes, stderr: Bytes, observe
 }
 
 pure saw(calls: List[Str], name: Str) -> Bool {
-  (calls |> where . == name or .ends_with("::" + name) |> count()) > 0
+  (calls |> where . == name or .ends_with("." + name) |> count()) > 0
 }
 
 pure parity(name: Str, baseline: Exit, candidate: Exit) -> Result[Unit, Error] {
@@ -352,6 +352,58 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   child_gone(left)
   child_gone(right)
   print "changed import rebuild invalidates the previous key"
+}
+
+proc traceback_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+  let sources = fp"{ctx.work}/traceback-sources"
+  sources.mkdir()
+  for name in ["traceback.xsh", "traceback_inner.xsh", "traceback_outer.xsh"] {
+    fp"{ctx.repo}/{FIXTURES}/{name}".copy(to: fp"{sources}/{name}")
+  }
+  let script = fp"{sources}/traceback.xsh"
+  let reference = Program(xsh: ctx.interpreter, script:, artifact: null)
+  let candidate = build_program(ctx, script, "traceback-program", self_test)?
+  for action in ["hard_outer", "checked_hard", "checked_direct", "checked_store", "checked_cleared"] {
+    let original = checked_invocation(ctx, reference, [action], false)?
+    let diagnostic = original.stderr.utf8()?
+    guard original.status == 3 and original.stdout.is_empty() else {
+      fail f"{action}: expected only the reference failure, got {original.status}: {diagnostic}"
+    }
+    if action in ["hard_outer", "checked_hard"] {
+      guard "integer-overflow" in diagnostic and "/traceback_inner.xsh:" in diagnostic and "call path:" not in diagnostic else {
+        fail f"{action}: ordinary unwind changed source attribution or added a frame"
+      }
+    } else if action == "checked_direct" {
+      guard "validation: negative" in diagnostic and "/traceback_inner.xsh:" in diagnostic and
+        ".checked_direct at " in diagnostic and ".checked_inner at " in diagnostic else {
+        fail "direct checked failure did not retain both original frames"
+      }
+    } else {
+      guard "validation: negative" in diagnostic and f".{action} at " in diagnostic else {
+        fail f"{action}: stored checked failure lost its ordinary caller frame"
+      }
+      if action == "checked_cleared" {
+        guard "/traceback_outer.xsh:" in diagnostic and ".checked_inner at " not in diagnostic else {
+          fail "a subsequent verified call did not clear the prior checked traceback"
+        }
+      }
+    }
+    fp"{ctx.work}/traceback-{action}-interp.stderr".write(original.stderr)
+    if !self_test {
+      let actual = checked_invocation(ctx, candidate, [action], true)?
+      fp"{ctx.work}/traceback-{action}-native.stderr".write(actual.stderr)
+      fp"{ctx.work}/traceback-{action}-dispatch.txt".write(actual.dispatch.join("\n"))
+      parity(f"nested traceback {action}", original, actual)
+      if action in ["checked_store", "checked_cleared"] {
+        guard !saw(actual.dispatch, action) and saw(actual.dispatch, "checked_inner") else {
+          fail f"{action}: stored Result must stay interpreted but still enter the admitted inner callable"
+        }
+      } else {
+        guard saw(actual.dispatch, action) else { fail f"{action}: expected an actual native dispatch" }
+      }
+    }
+    print f"traceback {action}: {original.status}"
+  }
 }
 
 proc ratchet_trial(ctx: Context, plain: Program, native: Program, tree: Path, name: Str, expected: Int, diagnostic: Str, self_test: Bool) [fs, process, env, time, error, io] {
@@ -688,6 +740,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     signals(ctx, sources, self_test)
     fixture_results(ctx, sources, self_test)
+    traceback_routes(ctx, self_test)
   }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }

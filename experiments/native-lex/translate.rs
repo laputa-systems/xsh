@@ -337,6 +337,7 @@ struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
     boxed_results: &'f [usize],
+    whole_program: bool,
     slots: Vec<Ty>,
     /// The loop items that stay borrowed, because nothing writes them.
     items: Vec<usize>,
@@ -1055,6 +1056,9 @@ impl Translator<'_> {
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
                 _ => return refuse(format!("method {name}")),
             },
+            Expr::Call { .. } if self.whole_program && matches!(ty, Ty::Result(_)) => {
+                return refuse("a returned Result stored as a value needs the ordinary traceback state");
+            }
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
             Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
             Expr::Call { function, args, at: span } => format!("{}?", self.call(function, args, *span)?),
@@ -1421,7 +1425,7 @@ fn boxed_results(functions: &[Function], roots: &[usize]) -> Vec<usize> {
     }).collect()
 }
 
-fn function(functions: &[Function], function: &Function, boxed_results: &[usize], tables: &mut Tables) -> Emit {
+fn function(functions: &[Function], function: &Function, boxed_results: &[usize], whole_program: bool, tables: &mut Tables) -> Emit {
     if recursive(functions, function) { return refuse("recursion"); }
     let mut captured = None;
     walk(&function.body, &mut |node| {
@@ -1440,7 +1444,7 @@ fn function(functions: &[Function], function: &Function, boxed_results: &[usize]
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
-    let mut translator = Translator { functions, function, boxed_results, slots, items: items(&function.body), last: Vec::new(), tables };
+    let mut translator = Translator { functions, function, boxed_results, whole_program, slots, items: items(&function.body), last: Vec::new(), tables };
     while translator.infer(&function.body)? {}
     let body = translator.block(&function.body)?;
     let params: String = function.params.iter().enumerate()
@@ -1489,7 +1493,7 @@ pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> 
     let boxed_results = boxed_results(functions, &indices);
     for index in selected {
         let own = &functions[index];
-        let rendered = function(functions, own, &boxed_results, &mut tables)
+        let rendered = function(functions, own, &boxed_results, false, &mut tables)
             .map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
         code.push_str(&rendered);
     }
@@ -1528,7 +1532,7 @@ pub fn translate_program(functions: &[Function]) -> Emit<(String, Vec<String>)> 
         if own.name == "main" { return Some("the ordinary program driver".into()); }
         if !own.captured.is_empty() { return Some("captured values".into()); }
         if own.has_effects { return Some("effects or unresolved callable contract".into()); }
-        function(functions, own, &direct_boxed, &mut Tables::default()).err()
+        function(functions, own, &direct_boxed, true, &mut Tables::default()).err()
     }).collect();
     loop {
         let mut changed = false;
@@ -1562,7 +1566,7 @@ pub fn translate_program(functions: &[Function]) -> Emit<(String, Vec<String>)> 
     let mut report = Vec::with_capacity(functions.len());
     for own in functions {
         if selected.binary_search(&own.index).is_ok() {
-            code.push_str(&function(functions, own, &direct_boxed, &mut tables)?);
+            code.push_str(&function(functions, own, &direct_boxed, true, &mut tables)?);
         }
         let (label, detail) = if is_entry(own) {
             ("covered", format!("depth {}", entries[own.index].unwrap_or_default()))
