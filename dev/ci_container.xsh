@@ -293,14 +293,14 @@ proc run_suite(arguments: List[Str]) [fs, process, env, time, error, io] {
 
   let requested = env.get("XSH_CI_TARGET")
   let target = native_target(requested ?? ARM64_TRIPLE)?
-  if let Ok(_) = requested {
+  let suite = host_suite(arguments)?
+  if suite == NativePolling or requested is Ok(_) {
     let host = system.uname()?
     guard host.sysname == "Linux" and host.machine == target_settings(target).machine else {
       return Err(CiContainerError.NonNativeTarget(target: target_settings(target).triple, host: f"{host.sysname}/{host.machine}"))
     }
   }
-  let suite = host_suite(arguments)?
-  if suite in [NativeProgram, NativeRatchets, NativePolling] and target != X86_64 {
+  if suite in [NativeProgram, NativeRatchets] and target != X86_64 {
     return Err(CiContainerError.UnsupportedTarget(target: target_settings(target).triple))
   }
   run_all([host_argv(suite, host_inputs()?, target)])
