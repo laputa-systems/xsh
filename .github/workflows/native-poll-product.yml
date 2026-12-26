@@ -1,0 +1,261 @@
+name: Native polling shipping-product qualification
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions: {}
+
+jobs:
+  linux-product:
+    # Deliberately a nonpublishing PR gate, not the Release workflow.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-poll-product-qualification -->') &&
+      (github.event.action != 'edited' ||
+       (github.event.changes.body != null &&
+        !contains(github.event.changes.body.from, '<!-- xsh-native-poll-product-qualification -->')))
+    name: Qualify Crabc/LLVM Linux ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-26.04
+            machine: x86_64
+            platform: linux/amd64
+            elf_machine: X86-64
+            artifact_suffix: x86_64-linux-musl
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-26.04-arm
+            machine: aarch64
+            platform: linux/arm64
+            elf_machine: AArch64
+            artifact_suffix: aarch64-linux-musl
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 180
+    concurrency:
+      group: native-poll-product-${{ github.event.pull_request.number }}-${{ matrix.target }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    env:
+      CARGO_INCREMENTAL: 0
+      XSH_CODEGEN: llvm
+      XSH_LIBC: crabc
+      CFLAGS_x86_64_unknown_linux_musl: --target=x86_64-unknown-linux-musl
+      CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
+      CFLAGS_aarch64_unknown_linux_musl: --target=aarch64-unknown-linux-musl
+      CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS: -C target-feature=+crt-static -C link-arg=--defsym=__isoc23_sscanf=sscanf -C link-arg=--defsym=__isoc23_strtol=strtol
+      POLL_BASE: ${{ github.event.pull_request.base.sha }}
+      POLL_HEAD: ${{ github.event.pull_request.head.sha }}
+      POLL_MERGE: ${{ github.sha }}
+      POLL_TARGET: ${{ matrix.target }}
+      POLL_MACHINE: ${{ matrix.machine }}
+      POLL_PLATFORM: ${{ matrix.platform }}
+      POLL_ELF_MACHINE: ${{ matrix.elf_machine }}
+      POLL_ARTIFACT_SUFFIX: ${{ matrix.artifact_suffix }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          lfs: true
+          persist-credentials: false
+
+      - name: Verify the exact poll-only production delta and unchanged release inputs
+        run: |
+          test "$(uname -s):$(uname -m)" = "Linux:$POLL_MACHINE"
+          test "$(git rev-parse HEAD)" = "$POLL_MERGE"
+          test "$(git show -s --format=%P HEAD)" = "$POLL_BASE $POLL_HEAD"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          test "$(git diff --name-only "$POLL_BASE" HEAD -- src crates experiments stdlib core)" = "$(printf 'src/runtime/eval.rs\nsrc/source.rs')"
+          expected_paths=(
+            .github/workflows/native-lex.yml
+            .github/workflows/native-poll-product.yml
+            dev/ci_container.xsh
+            dev/ci_native_poll.xsh
+            dev/ci_native_poll_container.xsh
+            dev/ci_native_program.xsh
+            dev/ci_poll_product_control.xsh
+            dev/fixtures/native-program/polling.xsh
+            dev/tests/test-ci-container.xsh
+            dev/tests/test-native-poll-measure.xsh
+            src/runtime/eval.rs
+            src/source.rs
+          )
+          test "$(git diff --name-only "$POLL_BASE" HEAD | LC_ALL=C sort)" = "$(printf '%s\n' "${expected_paths[@]}" | LC_ALL=C sort)"
+          git diff --exit-code "$POLL_BASE" HEAD -- \
+            Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml \
+            .github/tools.lock.json .github/forge.env .github/workflows/release.yml \
+            Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock dev/crabc.lock \
+            dev/libc.xsh dev/crabc-linker.sh dev/crabc-cc.sh dev/dist.xsh dev/targets.xsh \
+            dev/codegen.xsh dev/docker.xsh dev/release.xsh dev/test_workflows.xsh dev/verify.xsh
+          evidence="$PWD/.work/native-poll-product/evidence"
+          mkdir -p "$evidence"
+          {
+            printf 'base=%s\nhead=%s\nmerge=%s\ntarget=%s\n' "$POLL_BASE" "$POLL_HEAD" "$POLL_MERGE" "$POLL_TARGET"
+            printf 'base_tree=%s\nhead_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$POLL_BASE^{tree}")" "$(git rev-parse "$POLL_HEAD^{tree}")" "$(git rev-parse 'HEAD^{tree}')"
+            printf 'profile=dist\ncodegen=llvm\nlibc=crabc\n'
+            sha256sum Cargo.toml Cargo.lock rust-toolchain.toml .cargo/config.toml \
+              .github/tools.lock.json .github/workflows/release.yml Dockerfile.test \
+              dev/images.lock dev/bootstrap/xsh-runtime.lock dev/crabc.lock
+            lscpu
+          } | tee "$evidence/identity.txt"
+
+      # A separate root with its own .git directory is necessary: both dist's
+      # receipt and the container build read the checkout's real Git identity.
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: .work/native-poll-product/base-source
+          lfs: true
+          persist-credentials: false
+
+      - name: Install the same pinned Rust target as Release
+        run: |
+          toolchain="$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)"
+          test -n "$toolchain"
+          rustup toolchain install "$toolchain" --profile minimal --component rust-src --component llvm-tools
+          rustup default "$toolchain"
+          rustup toolchain list | awk '{print $1}' | while read -r installed; do
+            case "$installed" in
+              "$toolchain"|"$toolchain"-*) ;;
+              *) rustup toolchain uninstall "$installed" || true ;;
+            esac
+          done
+          rustup target add "$POLL_TARGET"
+          rustc -vV | tee -a .work/native-poll-product/evidence/identity.txt
+
+      - name: Pull and identify the pinned native release image
+        run: |
+          image="$(dev/bootstrap/xsh-run "$POLL_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          timeout --kill-after=10s 180s docker pull --platform "$POLL_PLATFORM" "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$POLL_PLATFORM"
+          {
+            printf 'image=%s\n' "$image"
+            docker image inspect --format 'image_id={{.Id}} os={{.Os}} arch={{.Architecture}} repo_digests={{json .RepoDigests}}' "$image"
+          } | tee -a .work/native-poll-product/evidence/identity.txt
+
+      - name: Build and record both exact dist products, qualifying the candidate
+        run: |
+          work="$PWD/.work/native-poll-product"
+          evidence="$work/evidence"
+          base="$work/base-source"
+          test "$(git -C "$base" rev-parse HEAD)" = "$POLL_BASE"
+          test "$(git -C "$base" rev-parse 'HEAD^{tree}')" = "$(git rev-parse "$POLL_BASE^{tree}")"
+          test -z "$(git -C "$base" status --porcelain --untracked-files=no)"
+          fixture="$PWD/dev/fixtures/native-program/polling.xsh"
+          test -f "$fixture"
+          sha256sum "$fixture" | tee -a "$evidence/identity.txt"
+
+          # Use the default dist profile and pinned Crabc archive, not any
+          # local override or custom set of distribution features.
+          unset CARGO_TARGET_DIR DIST_PROFILE XSH_CRABC XSH_PORTABLE XSH_TEST_IMAGE_BUILD XSH_SOURCE_DIRTY
+          unset XSH_TEST_IMAGE DOCKER_PLATFORM DIST_BUILD_STD_FLAGS
+          export XSH_CODEGEN=llvm XSH_LIBC=crabc CARGO_INCREMENTAL=0
+          programs=(xsh xsht)
+          products=("${programs[@]}" xshi xsh-test-helper)
+          check_alias() {
+            local dir="$1"
+            test -L "$dir/xshi"
+            test "$(readlink "$dir/xshi")" = xsh
+            cmp "$dir/xsh" "$dir/xshi"
+          }
+          record_dist() {
+            local root="$1" label="$2" revision="$3"
+            local dir="$root/target/$POLL_TARGET/dist" output="$evidence/$label" product digest line trace
+            mkdir -p "$output"
+            test "$(git -C "$root" rev-parse HEAD)" = "$revision"
+            test -z "$(git -C "$root" status --porcelain --untracked-files=no)"
+            cp "$root/.work/ci-plan/native-products.json" "$output/"
+            check_alias "$dir"
+            printf 'xshi -> %s\n' "$(readlink "$dir/xshi")" > "$output/aliases.txt"
+            (cd "$dir" && sha256sum "${products[@]}") > "$output/products.sha256"
+            for product in "${products[@]}"; do
+              test -x "$dir/$product"
+              readelf -h -lW -dW "$dir/$product" > "$output/$product.elf.txt"
+              grep -Eq "Machine:.*$POLL_ELF_MACHINE" "$output/$product.elf.txt"
+              if grep -Eq 'INTERP|\(NEEDED\)' "$output/$product.elf.txt"; then
+                echo "Dynamic product: $dir/$product" >&2
+                return 1
+              fi
+              printf '%s %s\n' "$(stat -Lc %s "$dir/$product")" "$product"
+            done > "$output/sizes.txt"
+            "$dir/xsh" --version | tee "$output/xsh-version.txt" | grep -F "($revision)"
+            # The actual dist build's verify.crabc_links enforces matching,
+            # byte-identical Crabc traces before returning success.
+            for product in "${programs[@]}"; do
+              read -r digest _ < <(grep -E "  $product$" "$output/products.sha256")
+              line="$(grep -F "[verify-crabc-link target=$POLL_TARGET] $product sha256=$digest libc.a members=" "$output/dist.log")"
+              [[ "$line" != *$'\n'* ]]
+              printf '%s\n' "$line"
+              trace="${line##* trace=}"
+              case "$trace" in
+                /work/target/"$POLL_TARGET"/*) trace="$root/target/${trace#/work/target/}" ;;
+                *) echo "Unexpected Crabc link trace path: $trace" >&2; return 1 ;;
+              esac
+              test -f "$trace"
+              cp "$trace" "$output/$product.crabc-link-trace"
+            done > "$output/crabc-link-receipts.txt"
+            mkdir -p "$work/$label-bin"
+            cp "$dir/xsh" "$work/$label-bin/xsh"
+            cmp "$dir/xsh" "$work/$label-bin/xsh"
+          }
+
+          mkdir -p "$evidence/base" "$evidence/candidate"
+          (
+            cd "$base"
+            export XSH_SOURCE_REVISION="$POLL_BASE"
+            cargo dev dist --target "$POLL_TARGET" --docker always --ci
+          ) 2>&1 | tee "$evidence/base/dist.log"
+          record_dist "$base" base "$POLL_BASE"
+          # The baseline has no further build steps; discard only its
+          # disposable target to keep room for the candidate's release suite.
+          test "$(realpath "$base")" = "$work/base-source"
+          rm -rf -- "$base/target"
+
+          export XSH_SOURCE_REVISION="$POLL_MERGE" RELEASE_TAG="release-$POLL_MERGE"
+          cargo dev dist --target "$POLL_TARGET" --docker always --ci 2>&1 | tee "$evidence/candidate/dist.log"
+          record_dist "$PWD" candidate "$POLL_MERGE"
+
+          # Exact same commands as the repository's Linux Release package job.
+          # They use the already built dist files; no release or tag is created.
+          cargo dev release test-runner linux --target "$POLL_TARGET" 2>&1 | tee "$evidence/candidate/test-runner.log"
+          cargo dev release smoke --target "$POLL_TARGET" 2>&1 | tee "$evidence/candidate/smoke.log"
+          cargo dev release package --target "$POLL_TARGET" 2>&1 | tee "$evidence/candidate/package.log"
+          dir="$PWD/target/$POLL_TARGET/dist"
+          check_alias "$dir"
+          (cd "$dir" && sha256sum -c "$evidence/candidate/products.sha256")
+          cmp "$dir/xsh" "$work/candidate-bin/xsh"
+          cmp .work/ci-plan/native-products.json "$evidence/candidate/native-products.json"
+          (cd dist && sha256sum -c ./*.sha256) | tee "$evidence/candidate/package-checksums.txt"
+          for product in "${programs[@]}"; do
+            cmp "$dir/$product" "dist/$product-$RELEASE_TAG-$POLL_ARTIFACT_SUFFIX"
+          done
+          cp dist/*.sha256 "$evidence/candidate/"
+          # No build outputs or release assets are uploaded. The GitHub
+          # Actions artifact below contains only the qualification evidence.
+          test -z "$(git status --porcelain --untracked-files=no)"
+
+      - name: Compare the fixed interpreted release-product control on one CPU
+        run: |
+          work="$PWD/.work/native-poll-product"
+          affinity="$(taskset -pc "$$")"
+          cpus="${affinity##*: }"
+          cpu="${cpus%%[-,]*}"
+          [[ "$cpu" =~ ^[0-9]+$ ]]
+          printf 'cpu=%s\naffinity=%s\n' "$cpu" "$cpus" | tee -a "$work/evidence/identity.txt"
+          taskset -c "$cpu" "$work/candidate-bin/xsh" dev/ci_poll_product_control.xsh -- \
+            "$work/base-bin/xsh" "$work/candidate-bin/xsh" "$PWD/dev/fixtures/native-program/polling.xsh" \
+            "$work/evidence/measure" "$POLL_BASE" "$POLL_MERGE" | tee "$work/evidence/control.log"
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-poll-product-${{ matrix.target }}-${{ github.sha }}
+          path: .work/native-poll-product/evidence/
+          if-no-files-found: error
+          retention-days: 7
