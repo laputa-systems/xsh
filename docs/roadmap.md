@@ -1971,7 +1971,7 @@ when it can compile none.
 | --- | --- |
 | Effects | A function that performs an effect is refused, so the interpreter performs all of them, in order |
 | Limits | Recursion is refused. A native function is interpreted when the calls below it could pass the limit on open calls |
-| Cancellation, deadlines, signals | Every native loop checks for them, as the interpreter's loops do. While one is pending, a call is interpreted |
+| Cancellation, deadlines, signals | Every native loop checks for them, as the interpreter's loops do. While one is pending, a call is interpreted. The error can name the loop where the interpreter names the call around it |
 | Tracebacks | The call is on the interpreter's call stack, and the native frames below it are added when an error propagates |
 | Coverage, trace, profile | They run `xsh`, which has no native code |
 
@@ -2008,9 +2008,29 @@ million, and it would never be cold. So the hook needs two more steps:
 Running the executable without the launcher could save more, up to 2.8 ms, and so could one `git` command fewer.
 Neither needs native code. Those numbers decide whether the hook is worth compiling.
 
-**State on 2026-12-25: designed, not built.** `cargo dev native` does not exist yet. The inventory stays the
-end-to-end test, and is dropped as a product if native code makes the whole run less than about twice as
-fast. A bound from its profile is 2.5 to 3 times.
+**Results on 2026-12-26.** Both programs give output identical to `xsh`. The interpreter is the shipped build with a
+warm prepared cache, on the x86-64 host:
+
+| Program | Interpreted | Native | |
+| --- | ---: | ---: | ---: |
+| Inventory, 18 files, 3.2 MB, whole run | 0.36 s | 0.036 s | 10 times faster |
+| Inventory, one small file | 3.8 ms | 3.6 ms | Same |
+| Inventory, no input | 2.1 ms | 3.3 ms | Slower: the start verifies the image in full |
+| XTS scanner, 463,300 tokens, whole run | 7.0 s | 0.15 s | 47 times faster |
+
+The inventory run peaks at 30 MB of memory instead of 25 MB. After the runtime is built, a changed program builds
+in about 3 s.
+
+The scanner is XTS's own source at commit `7f12fb2`, unmodified: every scanner function compiles, and all 2,776
+rows of XTS's scanner oracle match. A small program calls it on 190 files.
+
+**A record is handed over, not copied.** The scanner passes one record of 48 fields from call to call, and each
+function copies it to change the copy. The first native version took 0.40 s, and four fifths of that was copying
+this record and dropping the copies. The rule that removed most of it: a function whose body says `var own = param` takes the record
+itself, after reading the fields of `param` that it needs later. A caller whose last use of a record is that call
+moves it. The caller cannot see the difference, because it never reads the record again. What still costs most
+is the first write after a copy that this rule doesn't cover. Typed native record layouts, PR #1663, would make each remaining copy
+cheaper instead of removing it, so they wait until a profile asks for them.
 
 **The first program to ship: `dev/ratchets.xsh check`.** It was approved from this table, on the conditions
 below it:
@@ -2037,10 +2057,10 @@ below it:
    the checkout would make every build cold.
 4. Output, exit status and error text are identical on the real tree and on a planted failure of each kind of
    ratchet.
-5. The translator gains five constructs and no more: indexing a map by integer, constant records, paths with
-   interpolation, integer division, and the optional joins and pipelines of small functions.
+5. The translator gains four more constructs for it: indexing a map by integer, constant records, paths with
+   interpolation, and the optional joins and pipelines of small functions.
 
-**Decisions for the implementation.**
+**How it fits the interpreter.**
 
 - The table of native functions belongs to the loaded program, so the workers of a parallel map share it. An
   entry has the function's index and name, the depth of the calls below it and whether it can fail.
@@ -2052,14 +2072,12 @@ below it:
 - The program that starts the image prepares it with every entry lowered and refuses a program that loads
   modules at run time.
 
-**Next.** Give `experiments/native-lex/read.rs` functions by program index instead of by name, so that one
-translation covers a whole program. The branch `wip/native-program` has that file and does not compile. Its
-callers `experiments/native-lex/runtime.rs`, `experiments/native-lex/translate.rs` and
-`experiments/native-lex/main.rs` follow, then the five constructs, the entry in the
-interpreter, the program that starts the image, and `cargo dev native`.
+**Next.**
 
-**Later: XTS.** It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000 open
-calls, and a native stack reserved for that depth. The larger part is enum values and `match` patterns.
+1. The four constructs for `dev/ratchets.xsh check`, and the prebuilt runtime that its second condition needs.
+2. The proof beside the embedded image, so that a small input is not slower than `xsh`.
+3. The rest of XTS. It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000
+   open calls, and a native stack reserved for that depth.
 
 ### Sequence
 

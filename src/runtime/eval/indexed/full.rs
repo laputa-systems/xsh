@@ -2013,6 +2013,9 @@ pub(in crate::runtime::eval) struct FullProgram {
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
     links: ProgramLinks,
+    /// The functions of this program that were compiled ahead of time.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) native: std::sync::OnceLock<Arc<crate::runtime::eval::native_lex::Table>>,
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
@@ -2513,6 +2516,8 @@ impl FullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&temporary.store);
         let caller = PreparedInvocationBindings::default();
@@ -3769,7 +3774,7 @@ impl FullProgram {
         })
     }
 
-    fn function_identity(
+    pub(in crate::runtime::eval) fn function_identity(
         &self,
         function_index: usize,
     ) -> Result<(LoweredFunctionKey, CallableKind), IrVerifyError> {
@@ -5868,6 +5873,8 @@ impl FullBuilder {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         let contexts = if self.producer_contexts.is_empty() {
             FullVerifier::verify(&program).map(|()| Vec::new())
@@ -63321,6 +63328,8 @@ let rejected = captured(stopped)
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         FullVerifier::verify(&program).unwrap();
 

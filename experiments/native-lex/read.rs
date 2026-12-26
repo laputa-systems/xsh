@@ -9,11 +9,13 @@ use super::super::indexed::full::decode::{
     TypeCheckView, ValueCheckView,
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
-use super::super::{FullProgram, IndexOperand, LoweredFunctionKey, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp};
+use super::super::{
+    FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredTypeCheck, LoweredValue, RuntimeOp,
+};
 use super::At;
+use crate::map_key::MapKey;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
-use crate::symbol::Name;
 use crate::trace::{TracebackFrame, TracebackFrameKind};
 pub use crate::syntax::node::{AssignOp, BinaryOp};
 
@@ -34,6 +36,9 @@ pub enum Ty {
     Record(Vec<(String, Ty)>),
     Optional(Box<Ty>),
     Result(Box<Ty>),
+    /// The enum of that name.
+    Tag(String),
+    Regex,
     Other(String),
 }
 
@@ -55,13 +60,24 @@ pub enum Expr {
     Index { base: Box<Expr>, index: Box<Expr>, at: At },
     Field { base: Box<Expr>, name: String, at: At },
     Method { receiver: Box<Expr>, name: String, args: Vec<Expr>, at: At },
-    Call { function: String, args: Vec<Expr>, at: At },
+    /// A call of the function at an index of the program.
+    Call { function: usize, args: Vec<Expr>, at: At },
     Ok(Box<Expr>),
     Err(Box<Expr>),
     /// `value?`
     Try { value: Box<Expr>, at: At },
     /// `error.failure(message)`
     Failure(Box<Expr>),
+    /// The variant of an enum, without fields, that instruction `id` of a function names.
+    Tag { family: String, variant: String, function: usize, id: u32 },
+    /// The constant that instruction `id` of a function holds.
+    Prepared { ty: Ty, function: usize, id: u32 },
+    /// The argument that a call leaves to the default of a parameter.
+    Omitted(usize),
+    /// `base[-distance]`
+    FromEnd { base: Box<Expr>, distance: usize, at: At },
+    /// `json.decode(text)`
+    Decode { text: Box<Expr>, at: At },
     /// `value.require(T)`, whose check belongs to the instruction `id` of the program.
     Require { value: Box<Expr>, id: u32, ty: Ty, at: At },
     Format(Vec<Part>),
@@ -85,7 +101,7 @@ pub enum Clause { For { slot: usize, iter: Expr, at: At }, If(Expr) }
 pub struct Check { pub ty: Ty, pub name: String }
 
 #[derive(Clone, Debug)]
-pub enum Pattern { Any, Bind(usize), Is(Expr), Refused(String) }
+pub enum Pattern { Any, Bind(usize), Is(Expr), Tag(String), Refused(String) }
 
 /// What a call hands back.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -96,13 +112,17 @@ pub enum Returns {
 }
 
 #[derive(Clone, Debug)]
-pub enum Step { Index(Expr), Refused(String) }
+pub enum Step { Index(Expr), Field(String) }
 
 #[derive(Clone, Debug)]
 pub enum Stmt {
     Let { slot: usize, value: Expr, ty: Ty },
     /// `guard let slot = value else { otherwise }`
     Guard { slot: usize, value: Expr, otherwise: Vec<Stmt> },
+    /// `if let slot = value { body } else { otherwise }` for a value that may be null.
+    IfLet { slot: usize, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
+    /// The default of a parameter, for a call that omits it.
+    Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
     Store { slot: usize, path: Vec<Step>, op: AssignOp, value: Expr, check: Option<Check>, at: At },
     Expr { value: Expr, at: At },
@@ -118,10 +138,16 @@ pub enum Stmt {
 
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// The place of the function in its program.
+    pub index: usize,
     pub name: String,
+    /// The functions that the body calls, in the order in which it names them.
+    pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
     pub captured: Vec<(usize, String)>,
     pub params: Vec<Ty>,
+    /// What a call that omits a parameter passes for it.
+    pub defaults: Vec<Option<Expr>>,
     pub returns: Returns,
     pub slots: usize,
     pub body: Vec<Stmt>,
@@ -129,7 +155,10 @@ pub struct Function {
 
 type Read<T> = Result<T, IrVerifyError>;
 
-fn at(span: Span) -> At { At(span.start() as u32, span.end() as u32) }
+/// The place of an operation that cannot fail.
+const NOWHERE: At = At(0, 0, 0);
+
+fn at(span: Span) -> At { At(span.source_id.raw() as u32, span.start() as u32, span.end() as u32) }
 
 fn ty(ty: &Type) -> Ty {
     match ty {
@@ -148,6 +177,8 @@ fn ty(ty: &Type) -> Ty {
         Type::Record(fields) => {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
         }
+        Type::Tag(name) => Ty::Tag(name.to_string()),
+        Type::Regex => Ty::Regex,
         other => Ty::Other(format!("{other:?}")),
     }
 }
@@ -169,9 +200,26 @@ fn constant(value: &LoweredValue) -> Expr {
     }
 }
 
+/// The type of a map of texts, the only prepared map that is covered.
+fn text_map(value: &LoweredValue) -> Option<Ty> {
+    let LoweredValue::Map(entries) = value else { return None };
+    entries.iter().all(|(key, value)| matches!((key, value), (MapKey::Str(_), LoweredValue::Str(_))))
+        .then(|| Ty::Map(Box::new(Ty::Str), Box::new(Ty::Str)))
+}
+
+/// The slot that the condition of an `if let` binds to a value that is not null.
+fn optional_binding(arms: &[(Pattern, Expr)]) -> Option<usize> {
+    match arms {
+        [(Pattern::Is(Expr::Null), Expr::Bool(false)), (Pattern::Bind(slot), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some(*slot),
+        _ => None,
+    }
+}
+
 struct Reader<'e, 'p> {
+    /// The index of the function that is read.
+    function: usize,
     execution: &'e FullExecution<'p>,
-    calls: Vec<(LoweredFunctionKey, CallableKind)>,
+    calls: Vec<usize>,
 }
 
 impl Reader<'_, '_> {
@@ -179,7 +227,7 @@ impl Reader<'_, '_> {
         args.map(|arg| match arg? {
             CallArgView::Single(value) => self.expr(value.raw()),
             CallArgView::Splice(_) => Ok(Expr::Refused("spliced argument".into())),
-            CallArgView::Default(_) => Ok(Expr::Refused("defaulted argument".into())),
+            CallArgView::Default(slot) => Ok(Expr::Omitted(slot)),
         }).collect()
     }
 
@@ -207,7 +255,23 @@ impl Reader<'_, '_> {
             ExprView::Int(value) => Expr::Int(value),
             ExprView::Bool(value) => Expr::Bool(value),
             ExprView::Str(value) => Expr::Str(value.to_string()),
-            ExprView::PreparedConstant(value) => constant(&value.0),
+            ExprView::PreparedConstant(value) => match text_map(&value.0) {
+                Some(ty) if !matches!(&value.0, LoweredValue::Map(entries) if entries.is_empty()) => {
+                    Expr::Prepared { ty, function: self.function, id: raw }
+                }
+                _ => constant(&value.0),
+            },
+            ExprView::PreparedRegex(_) => Expr::Prepared { ty: Ty::Regex, function: self.function, id: raw },
+            ExprView::Tag { type_name, name, fields, .. } if fields.len() == 0 => {
+                Expr::Tag { family: type_name.to_string(), variant: name.to_string(), function: self.function, id: raw }
+            }
+            ExprView::IndexFromEnd { base, distance, span } => {
+                Expr::FromEnd { base: Box::new(self.expr(base.raw())?), distance: distance.get(), at: at(span) }
+            }
+            ExprView::StrByteAt { receiver, index, span } => {
+                let (receiver, index) = (self.expr(receiver.raw())?, self.expr(index.raw())?);
+                self.method(receiver, "byte_at", vec![index], span)
+            }
             ExprView::Param(slot) => Expr::Slot(slot),
             ExprView::Binary { op, left, right, span } => self.binary(op, left.raw(), right.raw(), at(span))?,
             ExprView::IfExpr { branches, else_value, .. } => {
@@ -263,8 +327,11 @@ impl Reader<'_, '_> {
             }
             ExprView::Call { function, args, span } | ExprView::DirectPureCall { function, args, span } => {
                 let (key, kind) = function.identity(self.execution)?;
-                self.calls.push((key, kind));
-                Expr::Call { function: key_name(key), args: self.arguments(args)?, at: at(span) }
+                let Some(callee) = self.execution.program().function_view(key, kind)? else {
+                    return Ok(Expr::Refused(format!("a call to {}", key.display_name())));
+                };
+                self.calls.push(callee.index());
+                Expr::Call { function: callee.index(), args: self.arguments(args)?, at: at(span) }
             }
             ExprView::Ok(value) => Expr::Ok(Box::new(self.expr(value.raw())?)),
             ExprView::Err { value, cause: None } => Expr::Err(Box::new(self.expr(value.raw())?)),
@@ -275,6 +342,13 @@ impl Reader<'_, '_> {
                 match args[..] {
                     [Some(message)] => Expr::Failure(Box::new(self.expr(message.raw())?)),
                     _ => Expr::Refused("error.failure without a message".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::JsonDecode, args, span, .. } => {
+                let args = args.collect::<Read<Vec<_>>>()?;
+                match args[..] {
+                    [Some(text)] => Expr::Decode { text: Box::new(self.expr(text.raw())?), at: at(span) },
+                    _ => Expr::Refused("json.decode with options".into()),
                 }
             }
             ExprView::Require { value, check, span, .. } => Expr::Require {
@@ -341,6 +415,10 @@ impl Reader<'_, '_> {
             PatternView::Wildcard => Pattern::Any,
             PatternView::Bind { slot } => Pattern::Bind(slot),
             PatternView::Literal(value) => Pattern::Is(constant(&value.materialize()?)),
+            PatternView::Tag { name, slots, .. } => match slots.count() {
+                0 => Pattern::Tag(name.to_string()),
+                _ => Pattern::Refused("a pattern of a variant with fields".into()),
+            },
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -351,6 +429,13 @@ impl Reader<'_, '_> {
             IntView::Slot(slot) => Expr::Slot(slot),
             IntView::Binary { op, left, right, span } => self.binary(op, left.raw(), right.raw(), at(span))?,
             IntView::StrByteLenSlot { slot, span } => self.method(Expr::Slot(slot), "byte_len", Vec::new(), span),
+            IntView::StrByteAtSlot { slot, index, default, span } => {
+                let index = self.expr(index.raw())?;
+                Expr::Fallback {
+                    left: Box::new(self.method(Expr::Slot(slot), "byte_at", vec![index], span)),
+                    right: Box::new(default.map_or(Ok(Expr::Int(-1)), |default| self.expr(default.raw()))?),
+                }
+            }
             IntView::FieldSlot { slot, field, span } => {
                 Expr::Field { base: Box::new(Expr::Slot(slot)), name: field.to_string(), at: at(span) }
             }
@@ -367,14 +452,14 @@ impl Reader<'_, '_> {
         Ok(match view {
             BoolView::Bool(value) => Expr::Bool(value),
             BoolView::Slot(slot) => Expr::Slot(slot),
-            BoolView::And(left, right) => self.binary(BinaryOp::And, left.raw(), right.raw(), At(0, 0))?,
-            BoolView::Or(left, right) => self.binary(BinaryOp::Or, left.raw(), right.raw(), At(0, 0))?,
-            BoolView::IntCompare { op, left, right } => self.binary(op, left.raw(), right.raw(), At(0, 0))?,
+            BoolView::And(left, right) => self.binary(BinaryOp::And, left.raw(), right.raw(), NOWHERE)?,
+            BoolView::Or(left, right) => self.binary(BinaryOp::Or, left.raw(), right.raw(), NOWHERE)?,
+            BoolView::IntCompare { op, left, right } => self.binary(op, left.raw(), right.raw(), NOWHERE)?,
             BoolView::LiteralCompareSlot { op, slot, value } => Expr::Binary {
                 op,
                 left: Box::new(Expr::Slot(slot)),
                 right: Box::new(constant(&value.materialize()?)),
-                at: At(0, 0),
+                at: NOWHERE,
             },
             BoolView::StrPredicateSlot { slot, predicate, needle, span } => match std::str::from_utf8(needle) {
                 Ok(needle) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Str(needle.into())], span),
@@ -390,7 +475,7 @@ impl Reader<'_, '_> {
 
     fn stmt(&mut self, raw: u32) -> Read<Stmt> {
         let (tag, payload) = self.execution.instruction_id(raw)?;
-        let here = self.execution.statement_span(raw).map_or(At(0, 0), at);
+        let here = self.execution.statement_span(raw).map_or(NOWHERE, at);
         Ok(match StmtView::decode(self.execution, tag, payload)? {
             StmtView::Let { slot, value, annotation } => Stmt::Let {
                 slot,
@@ -415,11 +500,34 @@ impl Reader<'_, '_> {
             StmtView::AssignBool { slot, value } => {
                 Stmt::Assign { slot, op: AssignOp::Set, value: self.expr(value.raw())?, check: None, at: here }
             }
+            StmtView::AssignField { slot, field, op, value, span } => Stmt::Store {
+                slot, path: vec![Step::Field(field.to_string())], op, value: self.expr(value.raw())?, check: None, at: at(span),
+            },
+            StmtView::AssignFieldInt { slot, field, op, value, span } => Stmt::Store {
+                slot, path: vec![Step::Field(field.to_string())], op, value: self.expr(value.raw())?, check: None, at: at(span),
+            },
+            StmtView::DefaultParameter { slot, value, .. } => Stmt::Default { slot, value: self.expr(value.raw())? },
+            StmtView::PatternIf { branches, else_body, .. } => {
+                let mut read = Vec::new();
+                for branch in branches {
+                    let (condition, body, _) = branch?;
+                    read.push((self.expr(condition.raw())?, self.block(body)?));
+                }
+                let otherwise = else_body.map_or(Ok(Vec::new()), |body| self.block(body))?;
+                let mut chain = read.into_iter().rev().fold(otherwise, |otherwise, (condition, body)| vec![match condition {
+                    Expr::Match { value, arms } => match optional_binding(&arms) {
+                        Some(slot) => Stmt::IfLet { slot, value: *value, body, otherwise },
+                        None => Stmt::Refused("a condition with a pattern".into()),
+                    },
+                    condition => Stmt::If { branches: vec![(condition, body)], otherwise },
+                }]);
+                chain.pop().unwrap_or(Stmt::Refused("an if without a branch".into()))
+            }
             StmtView::AssignPath { slot, path, op, value, check: constraint, span } => {
                 let mut steps = Vec::new();
                 for step in path {
                     match step? {
-                        AssignStepView::Field(name) => steps.push(Step::Refused(format!("a store to field {name}"))),
+                        AssignStepView::Field(name) => steps.push(Step::Field(name.to_string())),
                         AssignStepView::Index(index) | AssignStepView::IndexStore(index, _) => {
                             steps.push(Step::Index(self.expr(index.raw())?));
                         }
@@ -475,24 +583,10 @@ fn predicate_name(predicate: LoweredStrPredicate) -> &'static str {
     }
 }
 
-fn key_name(key: LoweredFunctionKey) -> String {
-    match key {
-        LoweredFunctionKey::Name(name) => name.to_string(),
-        LoweredFunctionKey::Qualified(name) => format!("{name:?}"),
-    }
-}
-
-/// The kind of the declaration that `key` names.
-pub(super) fn kind(program: &FullProgram, key: LoweredFunctionKey) -> CallableKind {
-    let is_proc = program.function_view(key, CallableKind::Proc).is_ok_and(|view| view.is_some());
-    if is_proc { CallableKind::Proc } else { CallableKind::Pure }
-}
-
-/// The traceback frame of a call to `function` at `call`.
-pub(super) fn frame(program: &FullProgram, function: &str, call: Span) -> TracebackFrame {
-    let key = LoweredFunctionKey::Name(Name::intern(function));
-    let kind = kind(program, key);
-    let view = program.function_view(key, kind).ok().flatten().expect("a translated function belongs to its program");
+/// The traceback frame of a call to the function at `index`.
+pub(super) fn frame(program: &FullProgram, index: usize, call: Span) -> TracebackFrame {
+    let view = program.function_view_at(index).expect("a translated function belongs to its program");
+    let (_, kind) = program.function_identity(index).expect("a verified function has a declaration");
     TracebackFrame {
         kind: if kind == CallableKind::Proc { TracebackFrameKind::Proc } else { TracebackFrameKind::Pure },
         name: view.traceback_name().expect("a verified function has a name"),
@@ -501,58 +595,81 @@ pub(super) fn frame(program: &FullProgram, function: &str, call: Span) -> Traceb
     }
 }
 
-/// The check of the `require` that is instruction `id` of `function`.
-pub(super) fn requirement(program: &FullProgram, function: &str, id: u32) -> Result<LoweredTypeCheck, String> {
-    let key = LoweredFunctionKey::Name(Name::intern(function));
+/// The constant that instruction `id` of the function at `index` holds.
+pub(super) fn prepared(program: &FullProgram, index: usize, id: u32) -> Result<LoweredValue, String> {
     let read = || {
-        let Some(view) = program.function_view(key, kind(program, key))? else { return Ok(None) };
+        let Some(view) = program.function_view_at(index) else { return Ok(None) };
+        let execution = view.execution()?;
+        let (tag, payload) = execution.instruction_id(id)?;
+        Ok(match ExprView::decode(&execution, tag, payload)? {
+            ExprView::PreparedConstant(value) => Some(value.0.clone()),
+            ExprView::PreparedRegex(value) => Some(LoweredValue::Regex(Box::new(value.clone()))),
+            ExprView::Tag { type_name, name, wire, fields } if fields.len() == 0 => Some(LoweredValue::Tag(Box::new(LoweredTagValue {
+                type_name, wire: wire.cloned(), name: name.into(), fields: Vec::new(),
+            }))),
+            _ => None,
+        })
+    };
+    read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no constant {id}"))
+}
+
+/// The check of the `require` that is instruction `id` of the function at `index`.
+pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Result<LoweredTypeCheck, String> {
+    let read = || {
+        let Some(view) = program.function_view_at(index) else { return Ok(None) };
         let execution = view.execution()?;
         let (tag, payload) = execution.instruction_id(id)?;
         let ExprView::Require { check, .. } = ExprView::decode(&execution, tag, payload)? else { return Ok(None) };
         Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?, name: check.name.into(), schema: check.schema.cloned() }))
     };
-    read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("{function} has no requirement {id}"))
+    read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
 
-/// Reads the roots and every function they call, callers first.
-pub(super) fn functions(program: &FullProgram, roots: &[String]) -> Result<Vec<Function>, String> {
-    let _symbols = program.symbol_owner().enter();
-    let mut pending: Vec<_> = roots.iter().rev().map(|root| {
-        let key = LoweredFunctionKey::Name(Name::intern(root));
-        (key, kind(program, key))
-    }).collect();
-    let mut seen = Vec::new();
-    let mut functions = Vec::new();
-    while let Some((key, kind)) = pending.pop() {
-        if seen.contains(&(key, kind)) { continue; }
-        seen.push((key, kind));
-        let name = key_name(key);
-        let mut read = || {
-            let Some(view) = program.function_view(key, kind)? else { return Ok(None); };
-            let header = view.header()?;
-            let execution = view.execution()?;
-            let mut reader = Reader { execution: &execution, calls: Vec::new() };
-            let (block, _) = view.body(&execution)?;
-            let body = reader.block(execution.statement_block_view_id(block)?)?;
-            pending.append(&mut reader.calls);
-            let Some(signature) = program.verified_callable_type(key, kind) else { return Ok(None) };
-            Ok(Some(Function {
-                name: name.clone(),
-                captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
-                params: signature.params.iter().map(|param| match param.rest {
-                    true => Ty::Other("rest parameter".into()),
-                    false => ty(&param.ty),
-                }).collect(),
-                returns: match (header.return_kind, ty(&signature.return_ty)) {
-                    (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
-                    (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
-                    (kind, _) => Returns::Other(format!("{kind:?}")),
-                },
-                slots: header.slot_count,
-                body,
-            }))
-        };
-        functions.push(read().map_err(|error: IrVerifyError| format!("{name}: {}", error.message))?.ok_or_else(|| format!("{name}: no such function"))?);
+fn function(program: &FullProgram, index: usize) -> Read<Function> {
+    let (key, kind) = program.function_identity(index)?;
+    let view = program.function_view_at(index).expect("the program has a function at each index");
+    let header = view.header()?;
+    let mut read = Function {
+        index,
+        name: key.display_name(),
+        calls: Vec::new(),
+        captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
+        params: Vec::new(),
+        defaults: header.param_defaults.iter().map(|default| default.as_ref().map(constant)).collect(),
+        returns: Returns::Other("a stream".into()),
+        slots: header.slot_count,
+        body: Vec::new(),
+    };
+    let signature = match program.verified_callable_type(key, kind) {
+        Some(signature) if kind != CallableKind::Stream => signature,
+        _ => {
+            read.body.push(Stmt::Refused(if kind == CallableKind::Stream { "a stream" } else { "a generic function" }.into()));
+            return Ok(read);
+        }
+    };
+    let execution = view.execution()?;
+    let mut reader = Reader { function: index, execution: &execution, calls: Vec::new() };
+    let (block, _) = view.body(&execution)?;
+    read.body = reader.block(execution.statement_block_view_id(block)?)?;
+    for statement in &read.body {
+        if let Stmt::Default { slot, value } = statement { read.defaults[*slot] = Some(value.clone()); }
     }
-    Ok(functions)
+    read.calls = reader.calls;
+    read.params = signature.params.iter().map(|param| match param.rest {
+        true => Ty::Other("rest parameter".into()),
+        false => ty(&param.ty),
+    }).collect();
+    read.returns = match (header.return_kind, ty(&signature.return_ty)) {
+        (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
+        (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
+        (kind, _) => Returns::Other(format!("{kind:?}")),
+    };
+    Ok(read)
+}
+
+/// Reads every function of a program, each at its own index.
+pub(super) fn functions(program: &FullProgram) -> Result<Vec<Function>, String> {
+    let _symbols = program.symbol_owner().enter();
+    let count = program.function_identities().map_err(|error| error.message.to_string())?.len();
+    (0..count).map(|index| function(program, index).map_err(|error| format!("function {index}: {}", error.message))).collect()
 }
