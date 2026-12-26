@@ -273,6 +273,46 @@ destination does not replace the same way.
     },
 ];
 
+pub(crate) const MODULE_GRAPH: &[HelpSection] = &[
+    HelpSection {
+        title: "Resolution",
+        text: r#"
+The loader that runs a program resolves each `use`. It looks beside the
+importing file and then in DIR. `XSH_MODULE_PATH` and `xsht-config.ini` take no
+part, so the same files always give the same graph. Nothing is type-checked or
+run.
+"#,
+    },
+    HelpSection {
+        title: "Output",
+        text: r#"
+One JSON object on stdout:
+
+- `schema_version`: 1. A change in the meaning of a field changes it.
+- `runtime_revision`: the 40-digit commit this `xsht` was built from, or `null`
+for a build of a modified tree or without a recorded commit.
+- `entries`: the entries, as given.
+- `modules`: every file the entries load, themselves included, sorted by
+`path`, its slash path below DIR. `imports` lists the file's `use` statements in
+order.
+
+Each import has its dotted `name` and a `resolution`: `standard` for a module of
+this executable; `library` for an embedded `stdlib.NAME`, with NAME in
+`library`; or `file`, with the `path` of an entry in `modules`.
+"#,
+    },
+    HelpSection {
+        title: "Exit status",
+        text: r#"
+0 prints the graph. 2 prints nothing on stdout and reports every problem on
+stderr, each at the import that has it: a module that is missing, with the
+candidate files; one that cannot be read or parsed; an import cycle; a file that
+conflicts with an embedded library; an imported `cli main`. Bad arguments also
+exit with 2.
+"#,
+    },
+];
+
 pub(crate) const PROFILE: &[HelpSection] = &[
     HelpSection {
         title: "Script mode",

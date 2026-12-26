@@ -355,7 +355,7 @@ mod command;
 mod compact;
 #[path = "check/decl.rs"]
 mod decl;
-pub(crate) use decl::{declared_parameter_schema, declared_return_schema};
+pub(crate) use decl::{IMPORTED_CLI_MAIN, declared_parameter_schema, declared_return_schema, unknown_import};
 #[path = "check/scheme_body.rs"]
 mod scheme_body;
 mod recursive_components;

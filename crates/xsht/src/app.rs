@@ -2,7 +2,7 @@ use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
     AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
-    highlight_script, lint_files_selected_timed, refactor_scripts, trace_script,
+    highlight_script, lint_files_selected_timed, module_graph, refactor_scripts, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
 use crate::xsht::guide;
@@ -77,6 +77,7 @@ pub fn main() -> ExitCode {
             lint_files_selected_timed(&files, fix, runless, only, exact, deny_notes, timings)
         }),
         Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
+        Ok(Command::ModuleGraph { root, entries }) => finish_command(|| module_graph(&root, &entries)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
@@ -163,6 +164,10 @@ enum Command {
         name: Option<String>,
         json: bool,
     },
+    ModuleGraph {
+        root: String,
+        entries: Vec<String>,
+    },
     Highlight {
         script: String,
     },
@@ -217,6 +222,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "fmt" => parse_fmt(&args[1..]),
         "lint" => parse_lint(&args[1..]),
         "ast" => parse_ast(&args[1..]),
+        "module-graph" => parse_module_graph(&args[1..]),
         "grammar" => parse_grammar(&args[1..]),
         "highlight" => parse_highlight(&args[1..]),
         "desugar" => parse_desugar(&args[1..]),
@@ -505,6 +511,29 @@ fn parse_ast(args: &[String]) -> Result<Command, String> {
             Some(_) => return Err("`xsht ast --format` accepts text or json".to_string()),
         };
         Ok(Command::Ast { script: script.clone(), at, kind: parsed.value("--kind").map(str::to_string), name: parsed.value("--name").map(str::to_string), json })
+    })
+}
+
+fn parse_module_graph(args: &[String]) -> Result<Command, String> {
+    parse_command("module-graph", args, |parsed| {
+        if !parsed.positionals.is_empty() {
+            return Err("`xsht module-graph` takes its modules from `--entry MODULE`".to_string());
+        }
+        if !matches!(parsed.value("--format"), None | Some("json")) {
+            return Err("`xsht module-graph --format` accepts json".to_string());
+        }
+        let roots = parsed.occurrences("--root");
+        let [Some(root)] = roots.as_slice() else {
+            return Err("`xsht module-graph` requires one `--root DIR`".to_string());
+        };
+        let entries: Vec<String> = parsed.values("--entry").into_iter().map(str::to_string).collect();
+        if entries.is_empty() {
+            return Err("`xsht module-graph` requires at least one `--entry MODULE`".to_string());
+        }
+        if let Some(repeated) = entries.iter().enumerate().find_map(|(index, entry)| entries[..index].contains(entry).then_some(entry)) {
+            return Err(format!("`xsht module-graph --entry {repeated}` is given twice"));
+        }
+        Ok(Command::ModuleGraph { root: root.to_string(), entries })
     })
 }
 

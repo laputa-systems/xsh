@@ -1854,11 +1854,7 @@ impl Checker {
                 program.arena.stmt_kind(statement),
                 ArenaStmtKind::CliMain(_)
             ) {
-                self.error(
-                    program.arena.stmt_span(statement),
-                    "`cli main` is only permitted in the entry module",
-                    DiagnosticCode::CheckCliEntry,
-                );
+                self.error(program.arena.stmt_span(statement), IMPORTED_CLI_MAIN, DiagnosticCode::CheckCliEntry);
             }
         }
         self.collect_type_imports_arena(program, stmt_ids.iter().copied());
@@ -2822,6 +2818,39 @@ fn params_arena(program: Arc<ArenaProgram>, range: ArenaRange) -> Vec<ContractPa
         .collect()
 }
 
+/// An import that names no standard module, library or file, with the
+/// candidates the loader searched.
+pub(crate) fn unknown_import(path: &[Name], searched_candidates: Option<&[std::path::PathBuf]>, span: Span) -> Diagnostic {
+    let mut diagnostic = Diagnostic::error("only standard modules can be imported")
+        .with_code(DiagnosticCode::CheckUnknownModule)
+        .with_label(Label::primary(span, "unknown module"));
+    if let Some(paths) = searched_candidates {
+        diagnostic.labels.push(Label::secondary(
+            span,
+            format!(
+                "module search tried {}",
+                paths.iter()
+                    .map(|path| format!("`{}`", path.display()))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        ));
+    }
+    if let [root, name] = path
+        && *root == "stdlib"
+        && api_spec().module(&name.as_str()).is_some()
+    {
+        diagnostic.labels.push(Label::secondary(
+            span,
+            format!("`{name}` is a standard module: write `{name}.…` without `use`"),
+        ));
+    }
+    diagnostic
+}
+
+/// Why a module that is not the entry may not declare `cli main`.
+pub(crate) const IMPORTED_CLI_MAIN: &str = "`cli main` is only permitted in the entry module";
+
 impl Checker {
     pub(super) fn check_use_arena(
         &mut self,
@@ -2851,31 +2880,7 @@ impl Checker {
         }
         let path_names: Vec<Name> = arena.arena.names(path).collect();
         if path_names.len() != 1 || api_spec().module(&path_names[0].as_str()).is_none() {
-            let mut diagnostic = Diagnostic::error("only standard modules can be imported")
-                .with_code(DiagnosticCode::CheckUnknownModule)
-                .with_label(Label::primary(span, "unknown module"));
-            if let Some(paths) = searched_candidates {
-                diagnostic.labels.push(Label::secondary(
-                    span,
-                    format!(
-                        "module search tried {}",
-                        paths.iter()
-                            .map(|path| format!("`{}`", path.display()))
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    ),
-                ));
-            }
-            if let [root, name] = path_names.as_slice()
-                && *root == "stdlib"
-                && api_spec().module(&name.as_str()).is_some()
-            {
-                diagnostic.labels.push(Label::secondary(
-                    span,
-                    format!("`{name}` is a standard module: write `{name}.…` without `use`"),
-                ));
-            }
-            self.diagnostics.push(diagnostic);
+            self.diagnostics.push(unknown_import(&path_names, searched_candidates, span));
             return;
         }
         if let Some(alias) = alias {
