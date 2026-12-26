@@ -1708,9 +1708,38 @@ fn field_reads_changed(program: &FullProgram, from: &str, to: &str) -> Vec<FullP
 
 const NO_METHOD: &str = "ground method has no registered parameter contract";
 const NO_NULL_TEST: &str = "checked optional field receiver has no non-null branch proof";
+const NO_INPUT_TYPE: &str = "checked value input has no producer contract";
 
 fn refusals(forged: &[FullProgram]) -> Vec<String> {
     forged.iter().map(refusal).collect()
+}
+
+#[test]
+fn a_type_test_in_a_block_of_a_top_level_statement_proves_only_the_reads_it_holds_for() {
+    for (name, statement, from, to, reads) in [
+        ("pipeline", "print ${nodes |> any { |n| n.kind is Str and n.kind.starts_with(\"a\") }}\n", "kind", "size", 2),
+        ("comprehension", "print ${[1 for n in nodes if n.kind is Str and n.kind.starts_with(\"a\")].len()}\n", "kind", "size", 2),
+        ("null test", "print ${nodes |> any { |n| n.seen != null and n.seen is Str and n.seen.starts_with(\"a\") }}\n", "seen", "last", 3),
+    ] {
+        let program = checked_program("tested-block-read.xsh", &format!("{NODES}{statement}"));
+        FullVerifier::verify(&program).unwrap();
+        assert_eq!(refusal(&answers_swapped(&program, 0..program.store.tags.len())), NO_METHOD, "{name}");
+        assert_eq!(refusals(&null_tests_negated(&program)), vec![NO_METHOD; reads - 2], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, from, to)), vec![NO_METHOD; reads], "{name}");
+    }
+}
+
+#[test]
+fn a_type_test_in_a_block_of_a_top_level_statement_does_not_prove_a_read_after_a_write() {
+    let program = checked_program("tested-block-var.xsh", &format!("{NODES}print ${{nodes |> any {{ |n|\n  var kind = n.kind\n  let size = n.size\n  if kind is Str {{\n    let found = kind.starts_with(\"a\")\n    kind = size\n    found\n  }} else {{ false }}\n}}}}\n"));
+    FullVerifier::verify(&program).unwrap();
+    let write = only(&program, FullTag::StmtAssign) as u32;
+    let position = program.store.blocks.iter().filter(|block| block.flags & BLOCK_STATEMENTS != 0)
+        .filter_map(|block| block.instructions.bounds(program.store.extra.len()))
+        .find_map(|words| (words.start + 1..words.end).find(|&at| program.store.extra[at] == write)).expect("the block writes the var");
+    let mut moved = program.clone();
+    moved.store.extra.swap(position - 1, position);
+    assert_eq!(refusal(&moved), NO_METHOD);
 }
 
 #[test]
@@ -1730,5 +1759,20 @@ fn a_type_test_and_a_null_test_prove_one_member_of_a_nullable_union_together() {
         assert_eq!(refusal(&answers_swapped(&program, instructions)), type_refusal, "{name}");
         assert_eq!(refusals(&null_tests_negated(&program)), null_refusals, "{name}");
         if name != "local" { assert_eq!(refusals(&field_reads_changed(&program, "seen", "last")), field_refusals, "{name}"); }
+    }
+}
+
+#[test]
+fn null_tests_of_two_levels_in_a_block_of_a_top_level_statement_prove_the_read_together() {
+    for (name, statement) in [
+        ("pipeline", "print ${nodes |> any { |n| n.inner != null and n.inner.name != null and n.inner.name.starts_with(\"b\") }}\n"),
+        ("comprehension", "print ${[1 for n in nodes if n.inner != null and n.inner.name != null and n.inner.name.starts_with(\"b\")].len()}\n"),
+        ("branches", "print ${nodes |> any { |n| if n.inner != null { if n.inner.name != null { n.inner.name.starts_with(\"b\") } else { false } } else { false } }}\n"),
+    ] {
+        let program = checked_program("two-null-tests.xsh", &format!("{NODES}{statement}"));
+        FullVerifier::verify(&program).unwrap();
+        assert_eq!(refusals(&null_tests_negated(&program)), [NO_INPUT_TYPE, NO_NULL_TEST], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, "inner", "outer")), [NO_INPUT_TYPE, NO_NULL_TEST, NO_INPUT_TYPE], "{name}");
+        assert_eq!(refusals(&field_reads_changed(&program, "name", "tag")), [NO_NULL_TEST, NO_NULL_TEST], "{name}");
     }
 }

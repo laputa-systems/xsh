@@ -894,6 +894,15 @@ impl<'a> ProducerPrefixContext<'a> {
                 .is_some_and(|function| matches!(function.contract, super::super::FullCallableContract::Scheme(_)))
     }
 
+    /// Whether no stored type describes the reads of `slot`, so that the type
+    /// its verifier derived for the read is the only one: in a scheme body,
+    /// and in a temporary of a top-level statement.
+    fn reads_take_derived_type(&self, decoder: &FullDecoder<'_>, slot: usize) -> Result<bool, IrVerifyError> {
+        Ok(self.reads_are_scheme_facts(decoder)
+            || super::super::driver_owner_index(self.owner).is_some()
+                && decoder.is_temporary_slot(slot, &mut |amount| self.evidence.work.borrow_mut().charge(amount))?)
+    }
+
     /// The binding paths that a type test can name for a field of the value
     /// of a read: the path as written and, in a scheme body, the one behind
     /// the temporaries that hold each step of it.
@@ -926,7 +935,7 @@ impl<'a> ProducerPrefixContext<'a> {
     fn tested_path_type(&self, decoder: &FullDecoder<'_>, instruction: usize, target: (usize, Vec<Name>), stored: &Type) -> Result<Option<Type>, IrVerifyError> {
         let mut charge = |amount| self.evidence.work.borrow_mut().charge(amount);
         let slot_type = decoder.checked_binding_path_type(instruction, &target, &mut charge)?;
-        if slot_type.as_ref() != Some(stored) && !(slot_type.is_none() && (target.1.is_empty() || self.reads_are_scheme_facts(decoder))) { return Ok(None); }
+        if slot_type.as_ref() != Some(stored) && !(slot_type.is_none() && (target.1.is_empty() || self.reads_take_derived_type(decoder, target.0)?)) { return Ok(None); }
         let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
         let snapshot = self.evidence.binding_path_is_snapshot(decoder, binding, target.0, &mut charge)? || self.immutable_driver_definition(decoder, binding)?;
         let matched = RefCell::new(None);
@@ -1025,7 +1034,7 @@ impl<'a> ProducerPrefixContext<'a> {
             let stored = decoder.store.semantic.to_type_with_budget(stored_id, &mut self.evidence.work.borrow_mut().semantic_types)?;
             self.evidence.work.borrow_mut().charge_clone(stored_contract)?;
             if &stored != stored_contract { return Ok(None); }
-        } else if !self.reads_are_scheme_facts(decoder) { return Ok(None); }
+        } else if !self.reads_take_derived_type(decoder, target.0)? { return Ok(None); }
         self.evidence.work.borrow_mut().charge(1)?;
         if let Some(completed) = completed && let Some(survivors) = self.evidence.completed_union_reads.borrow().get(&completed) {
             return Self::narrowed_union(members, survivors, &mut self.evidence.work.borrow_mut()).map(Some);
@@ -1266,8 +1275,9 @@ impl<'a> ProducerPrefixContext<'a> {
                     let source = value.raw() as usize;
                     let Some(binding) = self.guard_value_binding_path(decoder, source, use_site, target, charge)? else { return Ok(None) };
                     let checked = check.ty.materialize()?;
-                    if decoder.checked_value_optional_source_for_binding(instruction, source, check.ty.id, &checked, &binding, charge)?.is_none()
-                        || binding.1.len() + fields.len() > 128
+                    if binding.1.len() + fields.len() > 128
+                        || decoder.checked_value_optional_source_for_binding(instruction, source, check.ty.id, &checked, &binding, charge)?.is_none()
+                            && !(self.reads_take_derived_type(decoder, binding.0)? && self.null_tests_prove_path(decoder, source, &binding, charge)?)
                     { return Ok(None); }
                     charge(fields.len())?;
                     let mut path = binding.1;
@@ -7056,7 +7066,10 @@ impl<'a> ProducerProof<'a> {
         Ok(())
     }
 
-    fn optional_read_is_narrowed(&mut self, decoder: &FullDecoder<'a>, mut instruction: usize, actual: &Type) -> Result<bool, IrVerifyError> {
+    /// `actual` is the type derived for the read at `instruction`.
+    fn optional_read_is_narrowed(&mut self, decoder: &FullDecoder<'a>, instruction: usize, actual: &Type) -> Result<bool, IrVerifyError> {
+        let read = instruction;
+        let mut instruction = instruction;
         let Type::Optional(payload) = actual.unvalidated() else { return Ok(false) };
         for _ in decoder.instruction_range.clone() {
             self.budget.charge(1)?;
@@ -7066,7 +7079,8 @@ impl<'a> ProducerProof<'a> {
             if target.1.is_empty()
                 && self.index.owners[&decoder.owner].optional_binding_read_is_narrowed(decoder, instruction, target.0, binding, &mut |amount| self.budget.charge(amount))?
             { return Ok(true); }
-            if self.index.owners[&decoder.owner].optional_path_read_is_narrowed(decoder, instruction, &target, payload, binding, decoder.producer_prefix.as_ref(), None, &mut |amount| self.budget.charge(amount))?
+            let source = (instruction == read).then(|| GuardedRecordSource { owner: decoder.owner, path: target.clone(), actual });
+            if self.index.owners[&decoder.owner].optional_path_read_is_narrowed(decoder, instruction, &target, payload, binding, decoder.producer_prefix.as_ref(), source.as_ref(), &mut |amount| self.budget.charge(amount))?
             { return Ok(true); }
             if !target.1.is_empty() { return Ok(false); }
             let Some(prefix) = &decoder.producer_prefix else { return Ok(false) };

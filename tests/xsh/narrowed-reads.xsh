@@ -267,6 +267,33 @@ print rows.len()
   assert "compact.indexed-build" not in output.stderr, output.stderr
 }
 
+test test_type_tests_narrow_reads_in_a_block { |ctx|
+  test.expect(
+    ctx,
+    f"""{TESTED_NODES}pure whole(n: Node) -> Int {{ n.n }}
+# At the top level of a file.
+assert nodes |> any {{ |n| n.kind is Int and n.kind > 2 }}
+assert nodes |> any .kind is Str and .kind.starts_with("a")
+assert (nodes |> where {{ |n| n.kind is Int and whole(n) == 1 }} |> count()) == 1
+let sums: List[Int] = nodes |> map {{ |n| if n.kind is Int {{ n.kind + n.n }} else {{ 0 }} }} |> collect()
+assert sums == [4, 0, 4]
+let locals: List[Int] = nodes |> map {{ |n| let k = n.kind; if k is Int {{ k + 1 }} else {{ 0 }} }} |> collect()
+assert locals == [4, 0, 2]
+assert [n.n for n in nodes if n.kind is Str and n.kind.starts_with("a")] == [2]
+assert [n.n for n in nodes if n.any is Str and n.any.starts_with("a")] == [2]
+assert (nodes |> where {{ |n| n.inner != null and n.inner.tag is Str and n.inner.tag.starts_with("t") }} |> count()) == 1
+for n in nodes {{ if n.kind is Str and n.kind.starts_with("a") {{ print f"{{n.kind.upper()}}" }} }}
+# In a function.
+pure big(nodes: List[Node]) -> Bool {{ nodes |> any {{ |n| n.kind is Int and n.kind > 2 }} }}
+pure texts(nodes: List[Node]) -> List[Str] {{ nodes |> map {{ |n| if n.kind is Str {{ n.kind.upper() }} else {{ "-" }} }} |> collect() }}
+pure tagged(nodes: List[Node]) -> Int {{ nodes |> where .inner != null and .inner.tag is Int and .inner.tag > 0 |> count() }}
+assert big(nodes) and texts(nodes) == ["-", "A", "-"] and tagged(nodes) == 1
+""",
+    status: 0,
+    stdout: ["A\n"],
+  )?
+}
+
 test test_a_type_test_and_a_null_test_leave_one_member_of_a_nullable_union { |ctx|
   test.expect(
     ctx,
@@ -287,5 +314,24 @@ assert [either(n, 1) for n in nodes] == [false, false, true]
 assert (nodes |> where {{ |n| n.seen != null and n.seen is Str and n.seen.starts_with("a") }} |> count()) == 1
 """,
     status: 0,
+  )?
+}
+
+test test_null_tests_of_two_levels_narrow_a_read_at_the_top_level { |ctx|
+  test.expect(
+    ctx,
+    f"""{TESTED_NODES}let first = nodes |> where {{ |n| n.inner != null and n.inner.name != null and n.inner.name != "a" }} |> collect()
+assert first.len() == 1
+assert nodes |> any .inner != null and .inner.name != null and .inner.name.starts_with("b")
+assert [n.n for n in nodes if n.inner != null and n.inner.name != null and n.inner.name.starts_with("b")] == [1]
+assert nodes |> any {{ |n| let i = n.inner; i != null and i.name != null and i.name.starts_with("b") }}
+for n in nodes {{
+  if n.inner != null {{
+    if n.inner.name != null {{ print f"{{n.inner.name.upper()}}" }}
+  }}
+}}
+""",
+    status: 0,
+    stdout: ["B\n"],
   )?
 }
