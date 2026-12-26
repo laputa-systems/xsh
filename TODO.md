@@ -59,16 +59,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-713 · P2 · A confined command without network can still open UDP and other sockets
-
-- **Area:** Runtime, confinement
-- **Where:** `linux.run_confined`
-- **Problem:** The Landlock rules refuse TCP, but UDP, raw and netlink sockets stay open. A confined build action can still send data out or ask a DNS server. Buildlib's confined actions and Laputa's kernel build are the consumers. It is step 2 of [Stuff's order of work](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#system-operations-in-xsh-order-of-work).
-- **Recommendation:** Add one policy that refuses every socket except Unix ones. It must hold for the whole descendant tree and be refused on a kernel that can't enforce it. This doesn't make it a boundary for an agent.
-- **Acceptance:** A UDP, a raw and a netlink attempt each fail in a test, a Unix socket pair still works, and Laputa's kernel build passes under the policy.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
