@@ -335,3 +335,26 @@ for n in nodes {{
     stdout: ["B\n"],
   )?
 }
+
+test test_a_null_test_narrows_a_local_and_an_item_of_generic_code { |ctx|
+  test.expect(
+    ctx,
+    r"""type Node = {verdict: Str?}
+let nodes: List[Node] = [{verdict: "b"}, {verdict: null}]
+pure item(nodes) { nodes |> any { |x| x.verdict != null and x.verdict != "a" } }
+pure short(nodes) { nodes |> any .verdict != null and .verdict != "a" }
+pure mapped(nodes) { nodes |> map { |x| x.verdict != null and x.verdict.starts_with("b") } |> collect() }
+pure comprehended(nodes) { [x.verdict != null and x.verdict != "a" for x in nodes] }
+pure local(nodes) { let x = nodes[0]; x.verdict != null and x.verdict != "a" }
+pure copied(nodes) { let x = nodes[0]; let v = x.verdict; v != null and v.starts_with("b") }
+pure whole(words) { words |> any { |w| w != null and w != "a" } }
+let words: List[Str?] = ["a", null]
+let none: List[Node] = [{verdict: null}]
+assert item(nodes) and short(nodes) and mapped(nodes) == [true, false]
+assert comprehended(nodes) == [true, false]
+assert local(nodes) and copied(nodes) and !whole(words)
+assert !item(none) and !local(none)
+""",
+    status: 0,
+  )?
+}

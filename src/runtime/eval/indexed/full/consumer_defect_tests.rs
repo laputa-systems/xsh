@@ -1776,3 +1776,31 @@ fn null_tests_of_two_levels_in_a_block_of_a_top_level_statement_prove_the_read_t
         assert_eq!(refusals(&field_reads_changed(&program, "name", "tag")), [NO_NULL_TEST, NO_NULL_TEST], "{name}");
     }
 }
+
+#[test]
+fn a_null_test_in_generic_code_proves_only_the_reads_of_the_value_it_tests() {
+    for (name, body) in [
+        ("local", "let n = nodes[1]\n n.note != null and n.note != \"a\""),
+        ("method", "let n = nodes[1]\n n.note != null and n.note.starts_with(\"b\")"),
+        ("pipeline", "nodes |> any { |n| n.note != null and n.note != \"a\" }"),
+        ("comprehension", "[n.note != null and n.note != \"a\" for n in nodes].len() == 1"),
+    ] {
+        let program = checked_program("generic-null-test.xsh", &format!("{NODES}pure f(nodes) {{ let other = nodes[0]\n let _ = other.note\n {body} }}\nprint ${{f(nodes)}}\n"));
+        FullVerifier::verify(&program).unwrap();
+        let not_equal = program.store.binary_ops.iter().position(|operation| *operation == crate::syntax::node::BinaryOp::Ne).unwrap() as u32;
+        let mut negated = program.clone();
+        let test = (0..program.store.tags.len()).find(|&site| program.store.tags[site] == FullTag::ExprBinary && program.store.extra[first_word(&program, site)] == not_equal)
+            .expect("the body tests for null first");
+        negated.store.binary_ops.push(crate::syntax::node::BinaryOp::Eq);
+        negated.store.extra[first_word(&program, test)] = program.store.binary_ops.len() as u32;
+        assert_eq!(refusal(&negated), "guard-local body fact has no dominating non-null source proof", "{name}");
+
+        let note = owned_field_symbol(&program, "note");
+        let slots = (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == FullTag::ExprField && program.store.extra[first_word(&program, site) + 1] == note)
+            .map(|site| first_word(&program, program.store.extra[first_word(&program, site)] as usize)).collect::<Vec<_>>();
+        let [other, _, read] = slots[..] else { panic!("{name}: {slots:?}") };
+        let mut elsewhere = program.clone();
+        elsewhere.store.extra[read] = program.store.extra[other];
+        assert_eq!(refusal(&elsewhere), "generic body expression disagrees with its checked type", "{name}");
+    }
+}

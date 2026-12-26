@@ -1307,11 +1307,18 @@ impl<'a> ProducerPrefixContext<'a> {
         self.guard_source_binding_path_through(decoder, source, use_site, false, charge)
     }
 
+    /// Through declarations, the path starts at the parameter or at the
+    /// immutable local that the declarations lead to.
     fn guard_source_binding_path_through(&self, decoder: &FullDecoder<'_>, source: usize, use_site: usize,
         through_declarations: bool, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
     ) -> Result<Option<(usize, Vec<Name>)>, IrVerifyError> {
         let mut at = source;
         let mut suffix = Vec::new();
+        let mut root = None;
+        let proven = |target: (usize, Vec<Name>), charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>|
+            Ok(self.guard_value_binding_path(decoder, source, use_site, &target, charge)?.filter(|actual| actual == &target));
+        let settled = |root: Option<(usize, Vec<Name>)>, charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>|
+            root.map_or(Ok(None), |target| proven(target, charge));
         for _ in self.evidence.range.clone() {
             charge(1)?;
             if let schema::ExprView::ValueBlock { mut body, .. } = decoder.expression_view(at)? {
@@ -1319,20 +1326,27 @@ impl<'a> ProducerPrefixContext<'a> {
                 at = decoder.checked_block_tail_expression(&mut body)?;
                 continue;
             }
-            let Some((slot, mut path)) = decoder.checked_binding_path(at, charge)? else { return Ok(None); };
+            let Some((slot, mut path)) = decoder.checked_binding_path(at, charge)? else { return settled(root, charge) };
             path.extend(suffix);
             if path.len() > 128 { return Ok(None); }
             let binding = self.evidence.binding(decoder.store, decoder.owner, at, slot)?;
-            let follows_declaration = through_declarations && matches!(binding, ProducerBinding::ScopedDeclaration(..));
-            if !follows_declaration && self.evidence.visible_binding(decoder.store, decoder.owner, use_site, slot)? == Some(binding) {
-                let target = (slot, path);
-                return Ok(self.guard_value_binding_path(decoder, source, use_site, &target, charge)?.filter(|actual| actual == &target));
+            let visible = self.evidence.visible_binding(decoder.store, decoder.owner, use_site, slot)? == Some(binding);
+            let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding else {
+                return if visible { proven((slot, path), charge) } else { Ok(None) };
+            };
+            if visible {
+                if !through_declarations { return proven((slot, path), charge); }
+                // No write reaches the item of a pipeline block while the block runs.
+                let item = self.evidence.pipeline_sources.contains_key(&binding) && self.evidence.writers.get(&binding).is_none_or(Vec::is_empty);
+                if item || self.evidence.binding_path_is_snapshot(decoder, binding, slot, charge)? {
+                    charge(path.len())?;
+                    root = Some((slot, path.clone()));
+                }
             }
-            let ProducerBinding::ScopedDeclaration(declaration, declared_slot) = binding else { return Ok(None); };
             if declared_slot != slot || self.evidence.storage_bindings.contains_key(&binding)
                 || self.evidence.writers.get(&binding).map(Vec::as_slice) != Some(&[declaration][..])
-            { return Ok(None); }
-            let schema::StmtView::Let { value, .. } = decoder.statement_view(declaration)? else { return Ok(None); };
+            { return settled(root, charge); }
+            let schema::StmtView::Let { value, .. } = decoder.statement_view(declaration)? else { return settled(root, charge) };
             at = value.raw() as usize;
             suffix = path;
         }
