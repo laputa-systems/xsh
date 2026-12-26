@@ -2528,16 +2528,16 @@ fn split_command_options(
                 continue;
             }
         } else if token.starts_with('-') && token.len() > 1 && !looks_negative_number(token) {
-            let mut known = false;
-            for ch in token.trim_start_matches('-').chars() {
-                if short_specs.contains_key(&ch.to_string()) {
-                    known = true;
-                    break;
-                }
-            }
-            if known {
+            let shorts = token.trim_start_matches('-');
+            if shorts.chars().any(|ch| short_specs.contains_key(&ch.to_string())) {
                 option_argv.push(token.clone());
                 index += 1;
+                if short_cluster_takes_next(shorts, &short_specs, specs)
+                    && let Some(next) = values.get(index)
+                {
+                    option_argv.push(next.clone());
+                    index += 1;
+                }
                 continue;
             }
         }
@@ -2545,6 +2545,25 @@ fn split_command_options(
         index += 1;
     }
     Ok(())
+}
+
+/// Whether the value of a short option cluster is the next argument: its first
+/// option that takes a value has nothing attached to it.
+fn short_cluster_takes_next(
+    shorts: &str,
+    short_specs: &BTreeMap<String, String>,
+    specs: &BTreeMap<String, OptionSpec>,
+) -> bool {
+    let mut rest = shorts.chars();
+    while let Some(ch) = rest.next() {
+        let Some(spec) = short_specs.get(&ch.to_string()).and_then(|name| specs.get(name)) else {
+            return false;
+        };
+        if !spec.flag {
+            return rest.as_str().is_empty();
+        }
+    }
+    false
 }
 
 fn command_key(command: &str) -> String {

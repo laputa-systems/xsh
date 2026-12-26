@@ -6717,6 +6717,18 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                             span,
                         };
                         push_build_row!(self, expr, BuildExprRow::ProcessCommandArgv(Box::new(command)))
+                    } else if receiver.is_none() && matches!(plan.signature.op, RuntimeOp::FsFiles | RuntimeOp::FsWalk) {
+                        let argument = |name: &str| {
+                            let slot = plan.signature.params.iter().position(|param| param.name == name)?;
+                            ordered.get(slot).copied().flatten()
+                        };
+                        let (root, gitignore, stat, hidden, exts) =
+                            (argument("path")?, argument("gitignore"), argument("stat"), argument("hidden"), argument("exts"));
+                        push_build_row!(self, expr, if plan.signature.op == RuntimeOp::FsFiles {
+                            BuildExprRow::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped: true, span }
+                        } else {
+                            BuildExprRow::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped: true, span }
+                        })
                     } else if let (Some(receiver), Some(crate::modules::MethodReceiver::Path | crate::modules::MethodReceiver::FsRoot | crate::modules::MethodReceiver::FsFile | crate::modules::MethodReceiver::SharedMap | crate::modules::MethodReceiver::SqliteDb
                         | crate::modules::MethodReceiver::TcpListener | crate::modules::MethodReceiver::TcpConnection | crate::modules::MethodReceiver::UdpSocket | crate::modules::MethodReceiver::HttpStream| crate::modules::MethodReceiver::Http2Connection)) = (receiver, plan.receiver)
                         && !plan.signature.pure
@@ -7603,12 +7615,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             } => {
                 let optional = self.bodies.optional_binding_guards.contains(&id);
                 let checked = match initializer {
-                    ArenaExprOrRun::Expr(value) => self.concrete_checked_type(value).or_else(|| {
-                        self.bodies.expr_types.get(&value)
-                            .filter(|ty| matches!(guard_bound_type(ty, optional), Some(Type::Module(_)))
-                                && !ty.contains_inference() && !ty.contains_recovery())
-                            .cloned()
-                    }),
+                    ArenaExprOrRun::Expr(value) => self.bodies.expr_types.get(&value)
+                        .filter(|ty| !ty.contains_inference() && !ty.contains_recovery())
+                        .cloned()
+                        .or_else(|| self.concrete_checked_type(value)),
                     ArenaExprOrRun::Run(_) => None,
                 };
                 for (name, checked) in record_binding_types(
