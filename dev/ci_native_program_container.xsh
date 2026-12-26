@@ -58,7 +58,7 @@ proc publish_file(source: Path, destination: Path) [fs, error] {
 }
 
 pure evidence_file(name: Str) -> Bool {
-  name in ["stdout", "stderr", "cleanup", "hooks"] or
+  name in ["stdout", "stderr", "cleanup", "hooks", "resumed"] or
     ([".json", ".txt", ".log", ".stderr", ".package.json"] |> any name.ends_with(.))
 }
 
@@ -93,7 +93,9 @@ export proc publish_evidence(work: Path) [fs, error] {
   let cases = [
     "TERM-interp", "TERM-native", "INT-interp", "INT-native",
     "escalation-interp", "escalation-native", "short-interp", "short-native",
-    "overflow-interp", "overflow-native", "stale-interp", "stale-native",
+    "overflow-interp", "overflow-native", "overflow_scalar-interp", "overflow_scalar-native", "stale-interp", "stale-native",
+    "caught-short-interp", "caught-short-native", "caught-term-interp", "caught-term-native",
+    "caught-deadline-interp", "caught-deadline-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
   for scope in ["inventory", "interruptions", "scanner", "ratchets", "timing"] {

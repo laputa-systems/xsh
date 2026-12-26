@@ -205,12 +205,12 @@ proc child_gone(root: Path) [fs, error] {
   guard !fp"/proc/{pid}".exists() else { fail f"owned child {pid} outlived program cleanup" }
 }
 
-proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path) [fs, process, time, error] -> Result[Exit, Error] {
+proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path, deadline = false) [fs, process, time, error] -> Result[Exit, Error] {
   slot.mkdir()
   let out = fp"{slot}/stdout"
   let err = fp"{slot}/stderr"
   let sleep = process.which("sleep")?.display()
-  let argv = command(program, [slot.display(), sleep, "spin"])
+  let argv = command(program, [slot.display(), sleep, if deadline { "deadline" } else { "spin" }])
   let observing = program.artifact != null
   let env: Map[Bytes] = {
     LC_ALL: b"C",
@@ -223,17 +223,22 @@ proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path) [fs,
   spinning(handle, err, observing)
   let owned_pid = fp"{slot}/child".read_text()? as Int
   guard fp"/proc/{owned_pid}".exists() else { fail "owned sleeper was not live before signal delivery" }
-  process.kill(handle.pid, signal:)
+  if !deadline { process.kill(handle.pid, signal:) }
   if escalate {
     wait_for(fp"{slot}/hook-ready", handle)
     process.kill(handle.pid, signal: "INT")
   }
-  guard let done = process.wait_timeout([handle], 5s)? else { fail "signal failed to interrupt the owned loop" }
+  guard let done = process.wait_timeout([handle], 5s)? else { fail "interruption failed to stop the owned loop" }
   let status = done.status.shell_code()?
   let output = result(program, status, out.read_bytes()?, err.read_bytes()?, observing)?
   child_gone(slot)
   guard status == 3 else { fail f"unexpected {signal} exit {status}; stderr={output.stderr.utf8() ?? "<bytes>"}" }
-  if escalate {
+  if deadline {
+    guard "the block did not finish within 750ms" in (output.stderr.utf8() ?? "") and
+      fp"{slot}/cleanup".read_text()? == "outer\n" and output.stdout == b"outer\n" else {
+      fail "deadline did not interrupt the caught-error loop with its outer defer"
+    }
+  } else if escalate {
     guard fp"{slot}/hooks".read_text()? == "term\n" and output.stdout == b"term-hook\nouter\n" and
       fp"{slot}/cleanup".read_text()? == "outer\n" else { fail "escalation changed the first hook or outer defer" }
   } else {
@@ -369,6 +374,65 @@ proc scanner(ctx: Context) [fs, process, env, time, error, io] {
   guard after.status == 0 and after.stdout.is_empty() else { fail "scanner qualification changed the consumer checkout" }
 }
 
+proc caught_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+  let sources = fp"{ctx.work}/caught-sources"
+  sources.mkdir()
+  for name in ["caught_interrupt.xsh", "spin.xsh", "traceback_inner.xsh"] {
+    fp"{ctx.repo}/{FIXTURES}/{name}".copy(to: fp"{sources}/{name}")
+  }
+  let script = fp"{sources}/caught_interrupt.xsh"
+  let plain = Program(xsh: ctx.interpreter, script:, artifact: null)
+  let native = build_program(ctx, script, "caught-program", self_test)?
+  let refused = if self_test { [] } else {
+    let lines = fp"{ctx.work}/caught-program.build.log".read_lines()?
+    [line for line in lines if line.starts_with("interpreted: ") and "caught_spin: " in line]
+  }
+  guard refused.len() <= 1 else { fail "ambiguous caught_spin native refusal" }
+  if !refused.is_empty() { guard !refused[0].split("caught_spin: ")[1].trim().is_empty() else { fail "empty caught_spin refusal reason" } }
+  let sleeper = process.which("sleep")?.display()
+  let short_ref = fp"{ctx.work}/caught-short-interp"
+  short_ref.mkdir()
+  let original = checked_invocation(ctx, plain, [short_ref.display(), sleeper, "short"], false)?
+  child_gone(short_ref)
+  guard original.status == 0 and original.stdout == b"8\nouter\n" and original.stderr.is_empty() and
+    fp"{short_ref}/cleanup".read_text()? == "outer\n" else { fail "reference did not actually catch the propagated failure" }
+  if !self_test {
+    let right = fp"{ctx.work}/caught-short-native"
+    right.mkdir()
+    let actual = checked_invocation(ctx, native, [right.display(), sleeper, "short"], true)?
+    parity("caught propagated short", original, actual)
+    child_gone(right)
+    guard fp"{right}/cleanup".read_text()? == "outer\n" and saw(actual.dispatch, "spin") and saw(actual.dispatch, "caught_spin") == refused.is_empty() else {
+      fail "caught result neither entered a compiled caught_spin nor recorded its exact refusal"
+    }
+    fp"{ctx.work}/caught-short-dispatch.txt".write_lines(actual.dispatch)
+  }
+  for action in ["term", "deadline"] {
+    let deadline = action == "deadline"
+    let left = fp"{ctx.work}/caught-{action}-interp"
+    let expected = interrupted(plain, "TERM", false, left, deadline:)?
+    let span = if deadline { "24:15-26:5" } else { "8:3-8:28" }
+    guard f"at {script}:{span}" in expected.stderr as Str and !fp"{left}/resumed".exists() else {
+      fail "reference changed interruption source span or resumed computation"
+    }
+    if !self_test {
+      let right = fp"{ctx.work}/caught-{action}-native"
+      let actual = interrupted(native, "TERM", false, right, deadline:)?
+      parity(f"caught propagated {action}", expected, actual)
+      guard !fp"{right}/resumed".exists() and saw(actual.dispatch, "spin") and
+        saw(actual.dispatch, "caught_spin") == refused.is_empty() else {
+        fail "caught-error interruption resumed or failed to prove its admitted/refused route"
+      }
+      fp"{ctx.work}/caught-{action}-dispatch.txt".write_lines(actual.dispatch)
+    }
+    print f"caught propagated {action}: {expected.status}"
+  }
+  if !refused.is_empty() {
+    fp"{ctx.work}/caught-spin-refusal.txt".write_lines(refused)
+    print f"caught_spin explicitly refused: {refused[0]}"
+  }
+}
+
 proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process, env, time, error, io] {
   let script = fp"{sources}/interrupt.xsh"
   let plain = Program(xsh: ctx.interpreter, script:, artifact: null)
@@ -377,7 +441,7 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
   let native = Program(xsh: ctx.interpreter, script:, artifact: binary)
   let sleep = process.which("sleep")?.display()
   var references: Map[Exit] = {}
-  for action in ["short", "overflow"] {
+  for action in ["short", "overflow_scalar", "overflow"] {
     let left = fp"{ctx.work}/{action}-interp"
     left.mkdir()
     let original = checked_invocation(ctx, plain, [left.display(), sleep, action], false)?
@@ -399,13 +463,18 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
     # Refuse any hidden source fallback: the compiled fixture has a second
     # source in its bundle and must still render that diagnostic after removal.
     sources.remove()
-    for action in ["short", "overflow"] {
+    for action in ["short", "overflow_scalar", "overflow"] {
       let right = fp"{ctx.work}/{action}-native"
       right.mkdir()
       let observed = checked_invocation(ctx, native, [right.display(), sleep, action], true)?
       parity(action, references[action], observed)
-      let function = if action == "short" { "spin" } else { "increment" }
-      guard saw(observed.dispatch, function) else { fail f"missing native dispatch for {function}" }
+      if action != "overflow_scalar" {
+        let function = if action == "short" { "spin" } else { "increment_native" }
+        guard saw(observed.dispatch, function) else { fail f"missing native dispatch for {function}" }
+      }
+      # The simple scalar plan may legitimately execute before native entry;
+      # retain its exact parity as a distinct control without claiming dispatch.
+      fp"{ctx.work}/{action}-dispatch.txt".write_lines(observed.dispatch)
       child_gone(right)
     }
     stale_import(ctx, sources, plain, native, sleep)
@@ -962,6 +1031,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     signals(ctx, sources, self_test)
     fixture_results(ctx, sources, self_test)
     traceback_routes(ctx, self_test)
+    caught_routes(ctx, self_test)
   }
   if !self_test and scope in ["all", "scanner"] { scanner(ctx) }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
