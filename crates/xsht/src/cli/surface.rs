@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use xsh::api::{MethodReceiver, api_spec};
+use xsh::api::{MethodReceiver, ModuleFnSig, api_spec};
 use xsh::diagnostic::Diagnostic;
 use xsh::execution::evaluator::Evaluator;
 use xsh::frontend::check::{CheckOptions, CheckOutput, Checker, Type};
@@ -180,6 +180,7 @@ struct Catalog {
     methods_by_name: BTreeMap<String, BTreeSet<String>>,
     module_function_effects: BTreeMap<String, BTreeSet<String>>,
     method_effects: BTreeMap<String, BTreeSet<String>>,
+    signature_module_calls: BTreeMap<usize, (String, String)>,
     records: BTreeSet<String>,
     enums: BTreeSet<String>,
     errors: BTreeSet<String>,
@@ -196,6 +197,7 @@ impl Catalog {
             methods_by_name: BTreeMap::new(),
             module_function_effects: BTreeMap::new(),
             method_effects: BTreeMap::new(),
+            signature_module_calls: BTreeMap::new(),
             records: BTreeSet::new(),
             enums: BTreeSet::new(),
             errors: BTreeSet::new(),
@@ -212,6 +214,10 @@ impl Catalog {
                     for effect in overload.effects {
                         effects.insert(effect.as_str().to_string());
                     }
+                    catalog.signature_module_calls.insert(
+                        overload as *const ModuleFnSig as usize,
+                        (module.to_string(), function.name.to_string()),
+                    );
                 }
                 catalog.module_function_effects.insert(id, effects);
             }
@@ -710,8 +716,18 @@ impl<'a> Extractor<'a> {
     }
 
     fn collect_checked(&mut self, checked: &CheckOutput) {
+        for (span, call) in &checked.api_calls {
+            if span.source_id != self.entry_source_id || call.receiver.is_some() {
+                continue;
+            }
+            if let Some((module, function)) =
+                self.catalog.signature_module_calls.get(&(call.sig as *const ModuleFnSig as usize))
+            {
+                self.add_module_function_call(module, function);
+            }
+        }
         for (span, (module, function)) in &checked.standard_call_spans {
-            if span.source_id != self.entry_source_id {
+            if span.source_id != self.entry_source_id || checked.api_calls.contains_key(span) {
                 continue;
             }
             self.add_module_function_call(module, function);
@@ -1794,6 +1810,24 @@ mod tests {
         assert_eq!(missing_row.diagnostics[0].severity, "error");
         assert!(missing_row.api.is_empty());
         assert!(missing_row.language.is_empty());
+    }
+
+    #[test]
+    fn records_specialized_module_factories() {
+        let directory = fixture(&[(
+            "sets.xsh",
+            "use set\nuse map\n\nproc empty() -> Set[Str] { set.empty() }\nproc none() -> Map[Str, Int] { map.empty() }\n",
+        )]);
+        let file = directory.path().join("sets.xsh").to_string_lossy().into_owned();
+        let rows = rows(&[file]);
+        assert_eq!(rows.len(), 1);
+        let row = &rows[0];
+        assert_eq!(row.status, "ok", "{:?}", row.diagnostics);
+        let ids = api_ids(row);
+        for expected in ["module.set", "module.set.empty", "module.map", "module.map.empty"] {
+            assert!(ids.contains(expected), "missing {expected}: {ids:?}");
+        }
+        assert!(row.api.iter().any(|entry| entry.id == "module.set.empty" && entry.kind == "module_function"));
     }
 
     #[test]

@@ -75,7 +75,8 @@ status 2 reports tool failures on stderr.
 - `api`: sorted `{"id", "kind", "count"}` entries using the `xsht api` catalog
   namespace: `module.MODULE`, `module.MODULE.FUNCTION`, `method.RECEIVER.METHOD`,
   `record.NAME`, `enum.NAME`, `error.NAME`, and `language.GROUP.ITEM`.
-  `module_function` ids and `module.MODULE` come from standard module calls;
+  `module_function` ids and `module.MODULE` come from the checker's API call
+  table, including specialized factories such as `set.empty` and `map.empty`;
   method ids use the checker's receiver type, falling back to a unique catalog
   method name only when the receiver type is unavailable or unresolved.
 - `language`: sorted `{"id", "kind"}` entries. Construct tags such as

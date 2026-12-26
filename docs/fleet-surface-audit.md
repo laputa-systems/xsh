@@ -34,7 +34,7 @@ stderr.
 - `api`: sorted `id`, `kind` and `count` entries in the `xsht api` catalog
   namespace (`module.MODULE`, `module.MODULE.FUNCTION`,
   `method.RECEIVER.METHOD`, `record.NAME`, `enum.NAME`, `error.NAME`, and
-  `language.GROUP.ITEM`). Module function ids come from standard module calls.
+  `language.GROUP.ITEM`). Module function ids come from the checker's API call table, including specialized factories such as `set.empty` and `map.empty`.
   Method ids use the checker's receiver type; when that type is unavailable or
   unresolved, the extractor emits a method id only if exactly one catalog
   receiver defines the method name.
