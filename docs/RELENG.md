@@ -479,6 +479,11 @@ Write in the notes where each target was built and tested, and name any test
 that failed on a host for a host reason. Compare each uploaded asset's size and
 `sha256` digest with the local file.
 
+The notes of the first release with XSH-717 also say this: "HTTP requests now use
+the proxy that `HTTPS_PROXY`, `http_proxy`, `ALL_PROXY` and `NO_PROXY` name. A
+program that already runs with these variables set starts using the proxy. To
+keep a host direct, list it in `NO_PROXY`."
+
 Build each target on a host of its architecture. Only macOS hosts may run arm64
 emulation; Linux hosts never register binfmt or qemu. On an x86-64 Linux host,
 leave the outer target `RUSTFLAGS` unset; the Docker dist sets its own. Hosts that differ from the hosted runners produce known

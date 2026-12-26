@@ -14,13 +14,13 @@
 
 use super::{
     Async, Bytes, Duration, Executor, Full, H12RequestOptions, HeaderValue, Incoming, IpAddr, NetError, NetResult,
-    Request, RequestConfig, Response, SocketAddr, AddressFamily, UrlParts, async_connect_resolved_tcp,
+    PROXY_AUTHORIZATION, Request, RequestConfig, Response, SocketAddr, AddressFamily, UrlParts, async_connect_resolved_tcp,
     async_resolve_socket_addrs, async_with_timeout_kind, net_transport_error, parse_authority, phase_timeout,
 };
 use data_encoding::BASE64;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use h12tiny_core::io::FuturesIo;
-use http::header::{HOST, PROXY_AUTHORIZATION};
+use http::header::HOST;
 use std::fmt;
 use std::sync::Arc;
 
@@ -82,10 +82,18 @@ impl ProxyEnvironment {
         }
     }
 
+    fn setting(&self, scheme: &str) -> Option<&Setting> {
+        if scheme == "https" { self.https.as_ref() } else { self.http.as_ref() }
+    }
+
+    /// Whether the environment names a proxy for `scheme`, whatever the host.
+    pub(crate) fn serves(&self, scheme: &str) -> bool {
+        self.setting(scheme).is_some()
+    }
+
     /// The proxy a request to `host` uses, or `None` for a direct connection.
     pub(crate) fn proxy_for(&self, scheme: &str, host: &str) -> NetResult<Option<Proxy>> {
-        let setting = if scheme == "https" { &self.https } else { &self.http };
-        let Some(setting) = setting else {
+        let Some(setting) = self.setting(scheme) else {
             return Ok(None);
         };
         let host = Host::parse(host);
@@ -256,7 +264,8 @@ impl Proxy {
     }
 
     /// Sends a plain `http` request to the proxy, which forwards it. Each request
-    /// has its own connection.
+    /// has its own connection. Its driver ends with the request: hyper closes the
+    /// connection when the caller drops the unanswered call or the unread body.
     pub(crate) async fn forward(
         &self,
         url: &UrlParts,
@@ -272,8 +281,9 @@ impl Proxy {
             let host = HeaderValue::from_str(&url.authority()).map_err(|error| NetError::new("net-url", error.to_string()))?;
             headers.insert(HOST, host);
         }
+        // The caller's own header wins, as in curl.
         if let Some(authorization) = &self.authorization {
-            headers.insert(PROXY_AUTHORIZATION, authorization.clone());
+            headers.entry(PROXY_AUTHORIZATION).or_insert_with(|| authorization.clone());
         }
         let failed = |kind: &str, error: hyper::Error| NetError::new(kind, format!("proxy {}: {error}", self.address()));
         let (mut sender, connection) = hyper::client::conn::http1::handshake(FuturesIo::new(socket))
@@ -447,5 +457,92 @@ mod tests {
         }
         let shown = format!("{:?}", environment(&[("https_proxy", "http://user:hunter2@proxy.test:1")]));
         assert!(!shown.contains("hunter2") && !shown.contains("proxy.test"), "{shown}");
+    }
+
+    /// Sends one request to a proxy that answers `answer` and then says nothing.
+    /// Returns the failure, with the settings' `Debug` text, once the proxy saw
+    /// the connection close and the executor has no task left.
+    fn abandoned(answer: &'static [u8], limits: fn(&mut crate::NetRequest), cancel: bool) -> String {
+        use std::io::{Read as _, Write as _};
+        let second = Duration::from_secs(5);
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind proxy");
+        let port = listener.local_addr().expect("proxy address").port();
+        let (asked, was_asked) = crossbeam_channel::bounded(1);
+        let proxy = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().expect("accept request");
+            stream.set_read_timeout(Some(second)).expect("limit reads");
+            let mut head = Vec::new();
+            let mut chunk = [0_u8; 1024];
+            while !head.ends_with(b"\r\n\r\n") {
+                let count = stream.read(&mut chunk).expect("read request");
+                assert_ne!(count, 0, "the request ended early");
+                head.extend_from_slice(&chunk[..count]);
+            }
+            stream.write_all(answer).expect("answer");
+            asked.send(()).expect("report request");
+            // Zero is a closed connection. One that stays open fails at the limit.
+            match stream.read(&mut chunk) {
+                Ok(count) => count == 0,
+                Err(error) => error.kind() == std::io::ErrorKind::ConnectionReset,
+            }
+        });
+        let mut owner = crate::NetRuntimeOwner::new().expect("create runtime owner");
+        let key = crate::NetAgentKey {
+            pool: "abandoned".into(),
+            tls_verify: false,
+            ca_certificate: None,
+            system_ca_file: None,
+            proxy: environment(&[("http_proxy", &format!("http://user:hunter2@127.0.0.1:{port}"))]),
+            max_idle_per_host: 1,
+            idle_timeout: second,
+        };
+        let agent = crate::make_agent(&key, owner.executor()).expect("make agent");
+        let mut request = crate::NetRequest {
+            method: "GET".into(),
+            url: "http://origin.test/".into(),
+            headers: Vec::new(),
+            body: crate::NetBody::Empty,
+            timeout: Some(second),
+            dns_timeout: None,
+            connect_timeout: None,
+            tls_timeout: None,
+            headers_timeout: None,
+            body_idle_timeout: None,
+            redirects: 0,
+            redirect_limit: crate::RedirectLimit::Error,
+            fail_status: false,
+            max_body_bytes: 1024,
+            truncate_body: false,
+        };
+        limits(&mut request);
+        let shown = format!("{key:?} {agent:?}");
+        let operation = owner.submit_request(agent, request, crate::NetProtocol::Http1).expect("submit request");
+        was_asked.recv_timeout(second).expect("the proxy reads the request");
+        if cancel {
+            operation.cancel().expect("cancel request");
+        }
+        let error = operation.receive().expect("runtime answers").expect_err("the request fails");
+        assert!(proxy.join().expect("proxy"), "the connection stayed open after {}", error.kind);
+        let executor = owner.executor();
+        let give_up = std::time::Instant::now() + second;
+        while !executor.is_empty() {
+            assert!(std::time::Instant::now() < give_up, "a task was left after {}", error.kind);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        owner.shutdown();
+        assert!(!format!("{shown} {error:?}").contains("hunter2"), "{shown} {error:?}");
+        error.kind
+    }
+
+    #[test]
+    fn an_abandoned_forward_closes_its_connection_and_leaves_no_task() {
+        const PART: &[u8] = b"HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\npart";
+        const SOON: Option<Duration> = Some(Duration::from_millis(100));
+        assert_eq!(abandoned(b"", |request| request.headers_timeout = SOON, false), "net-headers-timeout");
+        assert_eq!(abandoned(PART, |request| request.body_idle_timeout = SOON, false), "net-body-idle-timeout");
+        assert_eq!(abandoned(b"", |request| request.timeout = SOON, false), "net-timeout");
+        assert_eq!(abandoned(PART, |request| request.timeout = SOON, false), "net-timeout");
+        abandoned(b"", |_| (), true);
+        abandoned(PART, |_| (), true);
     }
 }

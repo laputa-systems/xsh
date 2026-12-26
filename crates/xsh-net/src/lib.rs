@@ -9,7 +9,7 @@ use hickory_proto::op::{Header, Message, MessageType, OpCode, Query, ResponseCod
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
 use http::{Request, Response};
-use http::header::{HeaderValue, USER_AGENT};
+use http::header::{HeaderValue, PROXY_AUTHORIZATION, USER_AGENT};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use rustc_hash::FxHashSet;
@@ -1077,13 +1077,21 @@ async fn h12_send(
     request: &HttpRequest,
     config: &RequestConfig,
 ) -> NetResult<Response<Incoming>> {
-    if request.url.scheme == "https" {
+    let https = request.url.scheme == "https";
+    if https {
         client.trust.check()?;
-    } else if let Some(proxy) = client.proxy.proxy_for("http", &request.url.host)? {
-        return proxy.forward(&request.url, h12_request(request)?, config, &client.executor).await;
+    }
+    let mut outgoing = h12_request(request)?;
+    if !https && let Some(proxy) = client.proxy.proxy_for("http", &request.url.host)? {
+        return proxy.forward(&request.url, outgoing, config, &client.executor).await;
+    }
+    // From here on the server reads the headers itself, through a tunnel or not,
+    // so what the caller meant for the proxy stays here.
+    if client.proxy.serves(&request.url.scheme) {
+        outgoing.headers_mut().remove(PROXY_AUTHORIZATION);
     }
     client.inner
-        .request_with_options(h12_request(request)?, h12_request_options(config))
+        .request_with_options(outgoing, h12_request_options(config))
         .await
         .map_err(|error| {
             if request.url.scheme == "https"
