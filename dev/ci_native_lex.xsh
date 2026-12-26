@@ -6,6 +6,7 @@ use performance.measure
 
 const FORGE = "/opt/forge/bin/forge"
 const LEX_FILES = ["crates/xsh-fs/src/lib.rs", "src/syntax/parser.rs"]
+const REAL_INVENTORIES = ["xsh", "extensions", "mdevd-rs"]
 const INVENTORY = "{\"repository\":\"ci-native-lex\",\"tags\":[\"offline-fixture\"],\"inputs\":[{\"path\":\"Cargo.toml\",\"blob\":\"example\"}],\"inputs_fingerprint\":\"ci-fixture-v1\",\"projects\":[{\"id\":\"xsh\",\"ecosystem\":\"cargo\",\"directory\":\".\"}],\"components\":[{\"purl\":\"pkg:cargo/xsh\",\"ecosystem\":\"cargo\",\"name\":\"xsh\",\"display_name\":\"XSH\"}],\"instances\":[{\"id\":\"xsh:test\",\"purl\":\"pkg:cargo/xsh\",\"component\":\"xsh\",\"version\":\"0.0.1\",\"source_kind\":\"registry\",\"context\":\"verification\",\"registry_url\":null,\"repository_url\":\"example\",\"vcs_url\":null,\"first_party\":true}],\"edges\":[{\"from\":\"xsh\",\"to\":\"xsh:test\",\"relation\":\"direct\",\"scope\":\"dev\",\"optional\":false,\"constraint\":\"^1\",\"condition\":null,\"source_kind\":\"git\",\"resolution\":\"resolved\",\"evidence\":[{\"path\":\"Cargo.toml\",\"locator\":\"workspace\"}]}],\"issues\":[{\"kind\":\"parse_error\",\"message\":\"fixture\",\"path\":\"Cargo.toml\"}]}"
 
 type Product = {root: Path, binary: Path}
@@ -68,7 +69,7 @@ proc timed(product: Product, name: Str, row: Workload, count: Int, work: Path, p
   {product: name, wall_ns: observed.wall_ns, user_ns: observed.user_ns, system_ns: observed.system_ns, engine_us: lines[0].words()[0] as Int, peak: lines[1], instructions}
 }
 
-proc measurements(base: Product, head: Product, work: Path, lex: List[Str], inventory: Str) [fs, process, env, time, error, io] {
+proc measurements(base: Product, head: Product, work: Path, lex: List[Str], inventory: Str, real_inventories: List[Str]) [fs, process, env, time, error, io] {
   let probe_output = fp"{work}/perf-probe.csv"
   var perf = null
   if let Ok(program) = process.which("perf") {
@@ -86,6 +87,8 @@ proc measurements(base: Product, head: Product, work: Path, lex: List[Str], inve
     {name: "lex-interpreter", engine: "interpreter", count: 3, files: lex},
     {name: "inventory-native", engine: "native", count: 2000, files: [inventory]},
     {name: "inventory-interpreter", engine: "interpreter", count: 200, files: [inventory]},
+    {name: "stuff-inventory-native", engine: "native", count: 30, files: real_inventories},
+    {name: "stuff-inventory-interpreter", engine: "interpreter", count: 3, files: real_inventories},
   ]
   for row in rows {
     let zero_base = timed(base, "base", row, 0, work, perf)?
@@ -112,6 +115,7 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
   let head = Product(root:, binary: fp"{work}/candidate-lex")
   let fixture = fp"{work}/inventory.json"
   let lex = [fp"{root}/{path}".display() for path in LEX_FILES]
+  let real_inventories = [fp"{work}/real-{name}.json".display() for name in REAL_INVENTORIES]
   guard base.root.exists() else { fail "expected the verified base tree at .work/native-lex/base" }
   match arguments {
     ["build", triple] => {
@@ -120,11 +124,11 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
       }
       run rustc -vV
       fixture.write(INVENTORY, mode: 0o644)
-      let files = [@lex, fixture.display()]
+      let files = [@lex, fixture.display(), @real_inventories]
       build(work, base, "base", triple, files)
       build(work, head, "candidate", triple, files)
     }
-    ["measure"] => measurements(base, head, work, lex, fixture.display())?
+    ["measure"] => measurements(base, head, work, lex, fixture.display(), real_inventories)?
     else => fail "usage: ci_native_lex.xsh -- build TARGET | measure",
   }
 }
