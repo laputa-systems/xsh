@@ -424,7 +424,7 @@ pure ranked(value: Union[Rank, Str]?) -> MaybeText { value }
 pure through_generic_code(value: Str?, marker) -> Str {
   let _ = marker
   let bound: MaybeText = value
-  let holder: MaybeHolder = MaybeHolder(cell: value)
+  let holder: MaybeHolder = MaybeHolder(value)
   let listed: List[MaybeText] = [value, 3, null]
   let mapped: Map[Str, MaybeText] = {a: value, b: 1}
   var assigned: MaybeText = 1
