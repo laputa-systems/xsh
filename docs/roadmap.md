@@ -721,16 +721,20 @@ Run checkpoint timings in one serialized window on identified shipping products,
 **Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, also in
 Laputa, and XSH-639 holds what is left to remove. The
 rest of this section is side work for after stabilization, not part of the next
-performance checkpoint. It has no size target yet; set one from the refreshed size map.
+performance checkpoint. It has no size target.
+
+**Done on 2026-12-26: folding and unwind tables.** Safe folding saves 0.41 MB of x86-64 `xsh`, and leaving out
+the unwind tables, which nothing read, 1.46 MB: 5.7% together
+([settings](RELENG.md#profiles)). Folding without the address rule would save another 0.09 MB and is
+not worth its risk. Graviola at `opt-level=s` would save 0.25 MB, less than a TLS measurement is worth.
 
 Candidates, best first. The byte estimates are from the
 [2026-10-29 investigation](RELENG.md#size-investigation-2026-10-29) and have not been refreshed.
 
 | Candidate | Expected on `xsh` |
 | --- | --- |
-| Safe identical-code folding in mold | Unknown; one link shows it |
 | `#[optimize(size)]` on code that rarely runs: help text, diagnostics, setup | Unknown. All of XSH at `opt-level=s` saved 18.4% for 5 to 15% more CPU; this aims for part of the saving without the CPU cost |
-| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it, or sorted vectors where a map is small or never changes | 0.8 to 1.5 MB |
+| Fewer `BTreeMap` types on cold paths: one shared `u32` map with the values beside it, or sorted vectors where a map is small or never changes | Up to 1.5 MB, but spread over 972 types: the largest group, the checker's maps by `Span`, is 0.16 MB and would save about 0.1 MB |
 | Table-driven host-call errors | 0.2 to 0.4 MB |
 | What ZXSH does differently | A stripped ReleaseSafe build of `c6eddc12` is 16,531,920 bytes, about half of `xsh`; compare the two by subsystem before drawing conclusions |
 
@@ -780,12 +784,8 @@ has 31,393,232 bytes in stripped `xsh`, of which 27,711,916 are `.text`;
 `xsh` added 491,184 bytes, 446,073 in `.text`. These are unpacked artifact
 sizes, not source attribution or performance measurements.
 
-1. **Refresh the size map.** Measure the stripped `dist` artifact and
-   attribute sections and symbol owners using a source- and flag-matched
-   unstripped twin. Recheck the [earlier generic-instantiation audit](RELENG.md#size-investigation-2026-10-29).
-   In one separate link experiment, try mold's safe identical-code folding
-   and record what actually folds; do not enable aggressive address folding.
-   Treat LLVM's earlier no-gain merge-functions test separately.
+1. **Refresh the size map** as code changes: sum the symbols of an unstripped `dist` twin with the same
+   source and flags ([last totals](RELENG.md#where-the-size-goes)).
 2. **Generate less cold code first.** Pick one measured large duplicate
    family: name-keyed sort, checker maps over symbol IDs, iterator adapters,
    or repeated cold error construction. Share the non-hot body while keeping

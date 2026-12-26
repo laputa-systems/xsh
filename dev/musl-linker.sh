@@ -2,7 +2,7 @@
 arguments=()
 for argument in "$@"; do
   case "$argument" in
-    --defsym=*|--build-id=*) arguments+=("-Wl,$argument") ;;
+    --defsym=*|--build-id=*|--icf=*) arguments+=("-Wl,$argument") ;;
     *) arguments+=("$argument") ;;
   esac
 done

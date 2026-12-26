@@ -33,6 +33,12 @@ Every Linux product link passes `--build-id=sha1` (`build_id_link_argument` in
 `dev/verify.xsh` rejects a Linux product without one. Neither linker emits the
 note by default, nor does the pinned clang driver; lld rejects `sha256`.
 
+Two more settings only make Linux products smaller. `--icf=safe` keeps one copy of the
+functions whose code is identical, except those whose address the compiler marked as significant.
+The Rust and C code is compiled without unwind tables: a panic aborts, and the allocator's
+backtrace follows frame pointers. Together they took the released x86-64 `xsh` from 32,871,400 to
+30,999,536 bytes on 2026-12-26, and neither changes the code of a function that stays.
+
 Shipped products are compiled by rustc's LLVM backend by default. Development,
 test and CI builds use Forge instead ([Codegen backend](DEVELOPMENT.md#codegen-backend));
 `dev/codegen.xsh` keeps every `dist` step on LLVM unless `XSH_CODEGEN=forge` is
@@ -104,8 +110,13 @@ work during the pairs, so these bound the cost rather than measure it exactly.
 
 ## Where the size goes
 
-The unstripped O2 `dist` `xsh` holds 23.1 MB of code, 1.2 MB of read-only data
-and 1.1 MB of unwind tables. By symbol owner:
+Refreshed in part on 2026-12-26: 28.3 MB of code in 24,899 functions. The totals that a size change
+would aim at are `BTreeMap` at 2.14 MB over 972 types, about 2.2 KB for each; the checker at 4.15 MB;
+the verifier at 2.66 MB; Graviola at 1.58 MB; iterators at 0.88 MB; SQLite at 0.78 MB; drop glue at 0.64 MB;
+and sorting at 0.15 MB, down from 2.25 MB before the small algorithms.
+
+The owners below are from the earlier map, when `xsh` held 23.1 MB of code, 1.2 MB of read-only data
+and 1.1 MB of unwind tables:
 
 | Owner | Code |
 |---|---|
