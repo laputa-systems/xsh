@@ -241,6 +241,30 @@ pure case_layout_boxed_field(n: Int, text: Str) -> Int {
   rows[0].left + rows[0].right
 }
 
+# These helpers have the same output shape but different consumers. The
+# first never needs a native record result; the second also has a typed use.
+pure layout_list_item(n: Int, text: Str) -> Result[LayoutMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+pure case_layout_direct_boxed(n: Int, text: Str) -> Result[List[LayoutMixed]] {
+  Ok([layout_list_item(i, text)? for i in [n, 0]])
+}
+
+pure layout_mixed_item(n: Int, text: Str) -> Result[LayoutMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+type LayoutConsumers = {first: Int, rows: List[LayoutMixed]}
+
+pure case_layout_mixed_consumer(n: Int, text: Str) -> Result[LayoutConsumers] {
+  let native = layout_mixed_item(n, text)?
+  let rows = [layout_mixed_item(i, text)? for i in [0, n]]
+  Ok({first: native.left, rows})
+}
+
 type LayoutNarrow = {left: Int}
 
 pure layout_narrow(row: LayoutNarrow) -> LayoutNarrow { row }
@@ -256,6 +280,11 @@ test test_native_layout_controls {
   let mixed = case_layout_mixed(3, "abc")
   assert mixed.left == 3 and mixed.right == 3 and mixed.flag and mixed.word == "abc"
   assert case_layout_boxed_field(2, "a") == 6
+  let boxed = case_layout_direct_boxed(2, "abc")?
+  assert boxed.len() == 2 and boxed[0].left == 4 and boxed[0].right == 3 and !boxed[0].flag and boxed[0].word == "abc"
+  assert boxed[1].left == 2 and boxed[1].right == 1 and boxed[1].flag
+  let both = case_layout_mixed_consumer(2, "abc")?
+  assert both.first == 4 and both.rows[0] == boxed[1] and both.rows[1] == boxed[0]
   let wider = {left: 1, extra: "kept"}
   let narrowed = layout_narrow(wider)
   assert "extra" in narrowed

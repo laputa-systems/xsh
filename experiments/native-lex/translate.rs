@@ -336,6 +336,7 @@ fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
 struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
+    boxed_results: &'f [String],
     slots: Vec<Ty>,
     /// The loop items that stay borrowed, because nothing writes them.
     items: Vec<usize>,
@@ -964,6 +965,20 @@ impl Translator<'_> {
         items.iter().map(|item| self.value(item, &Ty::Any)).collect()
     }
 
+    /// Construct the boxed shape directly, retaining source field evaluation order.
+    fn boxed_record(&mut self, fields: &[(String, Expr)], ty: &Ty) -> Emit {
+        let (shape, names) = self.shape(ty)?;
+        let mut code = String::from("{ ");
+        for (field, (_, value)) in fields.iter().enumerate() {
+            let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+        }
+        let sorted: Vec<String> = names.iter()
+            .filter_map(|name| fields.iter().position(|field| field.0 == *name))
+            .map(|field| format!("f{field}"))
+            .collect();
+        Ok(format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", ")))
+    }
+
     /// An expression of type V, Rec{id}, or () for Unit.
     fn owned(&mut self, expr: &Expr) -> Emit {
         let ty = self.ty(expr)?;
@@ -1001,16 +1016,7 @@ impl Translator<'_> {
                         .collect();
                     format!("{code}Rec{id} {{ {} }} }}", inits.join(", "))
                 } else {
-                    let (shape, names) = self.shape(&ty)?;
-                    let mut code = String::from("{ ");
-                    for (field, (_, value)) in fields.iter().enumerate() {
-                        let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
-                    }
-                    let sorted: Vec<String> = names.iter()
-                        .filter_map(|name| fields.iter().position(|field| field.0 == *name))
-                        .map(|field| format!("f{field}"))
-                        .collect();
-                    format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", "))
+                    self.boxed_record(fields, &ty)?
                 }
             }
             Expr::Format(parts) => {
@@ -1077,6 +1083,12 @@ impl Translator<'_> {
                     Expr::Call { function, args, at: span } => {
                         let code = self.call(function, args, *span)?;
                         if !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                        if self.boxed_results.contains(function) {
+                            // Selection proves that this call is immediately used as a
+                            // boxed comprehension item, not as a concrete record.
+                            if *want != Ty::Any { return refuse("a boxed-only call used as a concrete result"); }
+                            return Ok(code);
+                        }
                         let from_s = self.tables.record_struct(&ty);
                         let want_s = self.tables.record_struct(want);
                         return Ok(match (from_s, want_s) {
@@ -1314,6 +1326,18 @@ impl Translator<'_> {
     }
 
     fn returned(&mut self, value: &Expr) -> Emit {
+        if self.boxed_results.contains(&self.function.name) {
+            let Returns::Result(want) = &self.function.returns else { return refuse("a boxed-only non-Result return"); };
+            if let Expr::Ok(record) = value && let Expr::Record(fields) = &**record {
+                let ty = self.ty(record)?;
+                if !exact_type(&ty, want) { return refuse("a non-identical native record result conversion"); }
+                return Ok(format!("return Ok::<V, Exit>({});", self.boxed_record(fields, &ty)?));
+            }
+            if let Expr::Err(_) = value {
+                return Ok(format!("return {};", self.attempt(value, &Ty::Any)?));
+            }
+            return refuse("a non-constructor boxed-only return");
+        }
         Ok(match (self.ty(value)?, &self.function.returns) {
             (Ty::Result(_), Returns::Result(want)) => {
                 let want = want.clone();
@@ -1357,7 +1381,49 @@ fn recursive(functions: &[Function], function: &Function) -> bool {
     seen.contains(&function.name.as_str())
 }
 
-fn function(functions: &[Function], function: &Function, tables: &mut Tables) -> Emit {
+/// A fallible record helper may return V directly when all known call sites
+/// immediately put its successful result in a boxed list. No indirect or
+/// mixed-use call is admitted, and externally invoked roots keep their ABI.
+fn boxed_results(functions: &[Function], roots: &[String]) -> Vec<String> {
+    let mut totals = vec![(0_usize, 0_usize); functions.len()];
+    for own in functions {
+        walk(&own.body, &mut |node| match node {
+            Node::Expr(Expr::Call { function, .. }) => {
+                if let Some(i) = functions.iter().position(|f| f.name == *function) { totals[i].0 += 1; }
+            }
+            Node::Expr(Expr::Comprehension { value, .. }) => {
+                if let Expr::Try { value, .. } = &**value
+                    && let Expr::Call { function, .. } = &**value
+                    && let Some(i) = functions.iter().position(|f| f.name == *function) {
+                    totals[i].1 += 1;
+                }
+            }
+            _ => {}
+        });
+    }
+    functions.iter().zip(totals).filter_map(|(own, (all, boxed))| {
+        if all == 0 || all != boxed || roots.contains(&own.name)
+            || !matches!(&own.returns, Returns::Result(ty) if is_struct(ty)) {
+            return None;
+        }
+        // This is a representation choice only for exact direct constructors;
+        // the regular translator still rejects all unsupported body constructs.
+        let mut success = false;
+        let mut eligible = true;
+        walk(&own.body, &mut |node| {
+            if let Node::Stmt(Stmt::Return(value)) = node {
+                match value {
+                    Expr::Ok(value) if matches!(&**value, Expr::Record(_)) => success = true,
+                    Expr::Err(_) => {},
+                    _ => eligible = false,
+                }
+            }
+        });
+        (eligible && success).then(|| own.name.clone())
+    }).collect()
+}
+
+fn function(functions: &[Function], function: &Function, boxed_results: &[String], tables: &mut Tables) -> Emit {
     if recursive(functions, function) { return refuse("recursion"); }
     let mut captured = None;
     walk(&function.body, &mut |node| {
@@ -1376,13 +1442,13 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
-    let mut translator = Translator { functions, function, slots, items: items(&function.body), last: Vec::new(), tables };
+    let mut translator = Translator { functions, function, boxed_results, slots, items: items(&function.body), last: Vec::new(), tables };
     while translator.infer(&function.body)? {}
     let body = translator.block(&function.body)?;
     let params: String = function.params.iter().enumerate()
         .map(|(slot, ty)| format!(", s{slot}: {}", rust_type(ty, true, translator.tables)))
         .collect();
-    let ret_ty = rust_type(returned, false, translator.tables);
+    let ret_ty = if boxed_results.contains(&function.name) { "V".into() } else { rust_type(returned, false, translator.tables) };
     let end = match (function.body.last(), returned) {
         (Some(Stmt::Return(_)), _) => "",
         (_, Ty::Unit) => "Ok(())\n",
@@ -1395,11 +1461,12 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
 }
 
 /// The Rust module for the functions, with a table of the `cases` that take an Int and a Str.
-pub fn translate(functions: &[Function], cases: &[String]) -> Emit {
+pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> Emit {
     let mut tables = Tables::default();
     let mut code = String::new();
+    let boxed_results = boxed_results(functions, roots);
     for own in functions {
-        let own = function(functions, own, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
+        let own = function(functions, own, &boxed_results, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
         code.push_str(&own);
     }
     if !cases.is_empty() { code.push_str("\npub const CASES: &[Case<Image>] = &[\n"); }
