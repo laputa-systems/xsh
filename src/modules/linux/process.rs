@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::block::path_value;
 use super::str_value;
 use crate::runtime::value::{LiveStream, RuntimeError, Value};

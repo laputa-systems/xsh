@@ -5,7 +5,6 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn unified(
     original: PathBuf,
     modified: PathBuf,

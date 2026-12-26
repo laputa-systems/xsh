@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[cfg(unix)]
 use rustix::{stdio as rstdio, termios};
 

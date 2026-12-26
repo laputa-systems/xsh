@@ -365,7 +365,6 @@ impl Evaluator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lowered_native_test_run(
         &mut self,
         kind: NativeTestRunKind,
@@ -1104,7 +1103,6 @@ fn lowered_record_vec_append_or_replace_unsorted(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 /// The delays a `retry` takes between its attempts.
 enum LoweredRetryDelays {
     /// The written delays, one after each failed attempt but the last.
@@ -3174,7 +3172,7 @@ fn empty_command_plan() -> CommandPlan {
         ignore_hup: false,
         same_group: false,
         rooted_executable: None,
-        credentials: None,
+        cgroup: None, credentials: None, confinement: None,
     }
 }
 
@@ -3364,6 +3362,7 @@ fn unix_require_arg(
 
 fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
     let kind = match event.kind {
+        unix_module::Pid1EventKind::Ready => "ready",
         unix_module::Pid1EventKind::Signal => "signal",
         unix_module::Pid1EventKind::Children => "children",
         unix_module::Pid1EventKind::Poll => "poll",
@@ -3387,6 +3386,7 @@ fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
                     .collect(),
             ),
         ),
+        (Arc::from("ready"), Value::List(event.ready.into_iter().map(Value::Int).collect())),
     ]))
 }
 
@@ -7617,6 +7617,8 @@ impl Evaluator {
                 invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
+            callable; RuntimeOp::ProcessWithCgroup if values.len() == 2 => module_process::with_cgroup(values, span)?,
+            callable; RuntimeOp::ProcessWithConfinement if values.len() == 4 => module_process::with_confinement(values, span)?,
             callable; RuntimeOp::ProcessWithCredentials if values.len() == 4 => module_process::with_credentials(values, span)?,
             callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
@@ -7765,6 +7767,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));

@@ -7,6 +7,8 @@ use crate::runtime::eval::indexed::full::{PreparedInvocationBindings, PreparedIn
 use crate::runtime::eval::indexed::full::in_place::{CallStore, ImmediateOperand, ImmediateRange, ImmediateRow, NO_ELSE, NO_NODE, OperandMode};
 use crate::runtime::eval::indexed::full::static_calls::{StaticArgument, StaticCall, StaticCallTarget};
 use crate::runtime::eval::indexed::full::scalar_calls::{FastCallableSite, FastRegexSource, MAX_SCALAR_LOGICAL_FRAMES, ScalarCall, ScalarCallSite};
+#[cfg(feature = "native-lex")]
+use crate::runtime::eval::native_lex;
 use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
     IndexedLiveSerialStage, IndexedSerialPipeline, IndexedSerialStep, IndexedStageEngine,
@@ -898,7 +900,7 @@ impl ProcessInvocationBuilder {
             cpu_max: self.cpu_max,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: self.accepted_exit_codes,
             namespaces: None,
             confinement: None,
@@ -2918,7 +2920,6 @@ pub(super) enum ProducerStep {
 pub(in crate::runtime::eval) struct FrameScratch {
     work: Vec<Vec<FrameWork>>,
     slot_scopes: Vec<Vec<u64>>,
-    #[expect(clippy::vec_box, reason = "reuses continuation allocations")]
     continuations: Vec<Box<FrameContinuation>>,
     empty_applications: PreparedInvocationBindings,
     /// A frame's block scopes and their defer offsets, taken when the frame
@@ -4447,6 +4448,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
+        #[cfg(feature = "native-lex")]
+        if self.native_entry(index, &resolved).is_some() {
+            return self.run_native(index, resolved, arguments, span, next);
+        }
         if let Some(row) = self.leaf_row(index, &resolved) {
             match self.run_leaf(resolved, arguments, row, span) {
                 Ok(value) => {
@@ -4473,11 +4478,74 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.push_call_in_owner(index, resolved, arguments, span, Some(next))
     }
 
+    /// The compiled code of `resolved` when nothing has to see the calls it makes, and all of them fit.
+    #[cfg(feature = "native-lex")]
+    fn native_entry<'r>(&self, index: usize, resolved: &'r ResolvedCall<'p>) -> Option<&'r native_lex::Entry> {
+        let program = resolved.program.program();
+        let entry = program.native.get()?.get(resolved.index)?;
+        let evaluator = &*self.evaluator;
+        (std::ptr::eq(self.calls[index].execution.program(), program)
+            && entry.fits(evaluator.call_stack.len(), MAX_CALL_DEPTH)
+            && entry.fits_hook(!evaluator.signal_hooks.is_empty())
+            && evaluator.coverage.is_none() && evaluator.profile.is_none() && !evaluator.trace_enabled
+            && evaluator.scalar_fast_path_ready()
+            && !evaluator.indexed_root_publication_pending())
+            .then_some(entry)
+    }
+
+    /// Runs a call in compiled code, which leaves everything as the interpreter would.
+    #[cfg(feature = "native-lex")]
+    fn run_native(
+        &mut self,
+        index: usize,
+        resolved: ResolvedCall<'p>,
+        arguments: CallArguments,
+        span: Span,
+        next: FrameContinuation,
+    ) -> Result<(), RuntimeError> {
+        let execution = FullExecution::for_function(resolved.program.clone(), resolved.index).map_err(|error| indexed_error(error, span))?;
+        let program = execution.program();
+        let view = program.function_view_at(resolved.index)
+            .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", resolved.function.display_name()).with_span(span))?;
+        let header = view.header().map_err(|error| indexed_error(error, span))?;
+        let slots = match arguments {
+            CallArguments::Slots(slots) => slots,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, span)?,
+        };
+        let definition_span = view.definition_span().map_err(|error| indexed_error(error, span))?;
+        let name = view.traceback_name().map_err(|error| indexed_error(error, span))?;
+        self.observe_call_enter(resolved.function, name, CallEntry::Frame(resolved.kind), execution.sources(), definition_span, span);
+        let entry = program.native.get().and_then(|table| table.get(resolved.index)).expect("the call has compiled code");
+        let ran = entry.run(self.evaluator, program, &slots, span);
+        self.observe_call_return(resolved.function, resolved.kind, span);
+        match ran {
+            native_lex::Ran::Handled => {
+                if resolved.kind == CallableKind::Proc { self.lend_caller_bindings(index); }
+                self.push_call_in_owner(index, resolved, CallArguments::Slots(slots), span, Some(next))
+            }
+            native_lex::Ran::Returned(value) => {
+                self.release_slots(FrameSlots::Owned(slots));
+                self.refresh_caller_bindings(index, span)?;
+                self.deliver_call_value(index, value, next)
+            }
+            native_lex::Ran::Failed(error) => {
+                self.release_slots(FrameSlots::Owned(slots));
+                self.refresh_caller_bindings(index, span)?;
+                self.begin_error_unwind(error);
+                Ok(())
+            }
+        }
+    }
+
     /// The first row of `resolved` when its whole body can run without the
     /// scheduler: every row it can reach is evaluated in place, and nothing
     /// needs to see it as a frame of its own work.
     fn leaf_row(&self, index: usize, resolved: &ResolvedCall<'p>) -> Option<u32> {
         let program = resolved.program.program();
+        #[cfg(feature = "native-lex")]
+        if program.native.get().is_some_and(|table| table.get(resolved.index).is_some()) {
+            return None;
+        }
         let row = program.leaf_row(resolved.index)?;
         if self.leaf.is_some()
             || !std::ptr::eq(self.calls[index].execution.program(), program)

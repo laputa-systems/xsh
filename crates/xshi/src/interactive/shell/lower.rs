@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{RedirectionKind as ShellRedirectionKind, SimpleCommand};
 use crate::xshi::interactive::app::xsh_word;
 

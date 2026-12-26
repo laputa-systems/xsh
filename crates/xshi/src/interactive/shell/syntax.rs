@@ -101,7 +101,6 @@ pub(crate) enum ShellWordPart {
 }
 
 impl ShellWord {
-    #[allow(clippy::single_call_fn)]
     pub(crate) fn text(&self) -> String {
         let mut output = String::new();
         for part in &self.parts {

@@ -376,6 +376,15 @@ cli main(src: Path, dest: Path, jobs: UInt = 4, verbose = false) {
   and exit `0`. Unknown or duplicate options and malformed values print usage
   and exit `2`. Both happen before any top-level statement or module
   initializer runs.
+- `--help=json`, as the only argument, prints the same interface as JSON and
+  exits `0`: `{format: "xsh-cli-1", name, description, commands}`, with every
+  subcommand in `commands`. A command has its `path` (a list of words, empty
+  for the script's own entry), `description`, `parameters`, and its declared
+  `name` and `help`. A parameter has its `name`, `type`, `kind` (`operand`,
+  `option` or `rest`), `required`, a constant `default` or the `default_source`
+  of a computed one, and its declared `form` and `min`. An option also has its
+  `names` as typed and whether it takes a `value` (`none`, `optional` or
+  `required`).
 - `cli main` is not callable or exportable, appears only at the entry script's
   top level, and cannot coexist with `proc main`. A `cli` entry in an imported
   module is a check error (`check.cli-entry`). `cli NAME(...)` with any other
@@ -1629,7 +1638,8 @@ a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
 request head that `net.parse_request_head` refuses, and `Other` the rest, such
 as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
 
-`ArchiveError` is the family of failures the `archive` module returns. Every
+`ArchiveError` is the family of failures the `archive` module returns, along
+with `compression.compress` and `compression.decompress`. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
 member name) and `offset: UInt?`. `Open` and `Io` are host failures and
 implement the facet their OS error maps to; `Corrupt` is a malformed header,
@@ -4868,7 +4878,8 @@ effects inferred for, or declared by, the enclosing proc.
 This is a claim the checker proves about XSH code. It does not sandbox a
 spawned process or say what an external program does: `without net` still
 allows `run curl ...` where `process` is permitted. The kernel-enforced
-boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`). `without` is a word only
+boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`), or
+`process.with_confinement` for a child that something else starts. `without` is a word only
 at the start of such a statement, written on one line up to `{`; elsewhere it
 is an ordinary name.
 

@@ -160,7 +160,6 @@ fn export_mismatch(
 /// A callable entry, exported as a function or as a value, is held to the
 /// contract's schema declarations when the caller found a schema requirement
 /// the export must keep, and otherwise to [`callable_export_mismatch`].
-#[allow(clippy::too_many_arguments)]
 fn callable_entry_mismatch(
     evaluator: &Evaluator,
     value: &LoweredValue,

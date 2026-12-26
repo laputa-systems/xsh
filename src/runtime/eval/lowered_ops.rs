@@ -183,7 +183,7 @@ pub(super) fn lowered_binary_op(op: BinaryOp) -> bool {
     )
 }
 
-fn arc_str_concat<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Arc<str> {
+pub(super) fn arc_str_concat<'a>(parts: impl Iterator<Item = &'a str> + Clone) -> Arc<str> {
     let len = parts.clone().map(str::len).sum();
     let mut bytes = Arc::<[u8]>::new_uninit_slice(len);
     let target = Arc::get_mut(&mut bytes).expect("new Arc has no aliases");

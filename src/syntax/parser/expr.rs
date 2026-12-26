@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::Span;
 use super::{
     BinaryOp, Diagnostic, DurationLiteral, FixHint, FloatLiteral, IntLiteral, Keyword, Label, Name,

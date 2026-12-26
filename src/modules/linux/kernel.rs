@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::block::path_value;
 use super::{MODULE_EXTENSIONS, ModuleEntry, ModuleIndex, ModuleMetadata, str_value};
 use crate::modules::compression::linux_module_reader;

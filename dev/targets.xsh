@@ -68,6 +68,16 @@ export const host_driver_rustflags = "-C target-feature=+crt-static -C link-arg=
 ## accept; lld rejects `sha256`.
 export const build_id_link_argument = "--build-id=sha1"
 
+## The linker argument that keeps one copy of functions with identical code in
+## every Linux distribution product. `safe` leaves alone each function whose
+## address the compiler marked as significant.
+export const fold_link_argument = "--icf=safe"
+
+# A Linux distribution product aborts on a panic, and its allocator follows frame
+# pointers for a backtrace, so nothing reads tables that describe the frames.
+const no_unwind_rustflag = "-Cforce-unwind-tables=no"
+const no_unwind_cflags = "-fno-asynchronous-unwind-tables -fno-unwind-tables"
+
 ## The variable that selects the portable x86-64 build when it is `1`.
 export const portable_variable = "XSH_PORTABLE"
 
@@ -225,6 +235,7 @@ export pure target_rustflags(target: Target, inherited: Str) -> Str {
 
   if target.static_musl {
     flags += [
+      no_unwind_rustflag,
       "-C",
       "target-feature=+crt-static",
       "-C",
@@ -233,6 +244,8 @@ export pure target_rustflags(target: Target, inherited: Str) -> Str {
       "link-arg=--defsym=__isoc23_strtol=strtol",
       "-C",
       f"link-arg={build_id_link_argument}",
+      "-C",
+      f"link-arg={fold_link_argument}",
     ]
   }
 
@@ -266,6 +279,7 @@ export pure distribution_env(
       CFLAGS_x86_64_unknown_linux_musl: ([
         inherited_cflags.trim(),
         target.cpu_cflags.join(" "),
+        no_unwind_cflags,
       ]
         |> where . != ""
         |> collect()).join(" "),
@@ -281,6 +295,7 @@ export pure distribution_env(
       CFLAGS_aarch64_unknown_linux_musl: ([
         inherited_cflags.trim(),
         target.cpu_cflags.join(" "),
+        no_unwind_cflags,
       ]
         |> where . != ""
         |> collect()).join(" "),
@@ -362,6 +377,7 @@ export pure mold_driver_rustflags(flags: Str) -> Str {
   flags.replace("link-arg=--defsym=__isoc23_sscanf=sscanf", with: "link-arg=-Wl,--defsym=__isoc23_sscanf=sscanf")
     .replace("link-arg=--defsym=__isoc23_strtol=strtol", with: "link-arg=-Wl,--defsym=__isoc23_strtol=strtol")
     .replace(f"link-arg={build_id_link_argument}", with: f"link-arg=-Wl,{build_id_link_argument}")
+    .replace(f"link-arg={fold_link_argument}", with: f"link-arg=-Wl,{fold_link_argument}")
 }
 
 ## Produces the static-link flags needed by Linux container test builds.

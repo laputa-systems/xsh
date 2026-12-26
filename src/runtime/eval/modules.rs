@@ -1,11 +1,10 @@
-#![allow(clippy::single_call_fn)]
-
 #[cfg(feature = "native-tests")]
 use super::TestCall;
 use super::{Evaluator, module_error};
 #[cfg(feature = "native-tests")]
 use crate::modules::api_spec;
 use crate::modules::net::{NetBody, NetHeader};
+use crate::runtime::confinement::{Confinement, FilesystemAuthority};
 use crate::runtime::process::{
     FileRedirectionMode, ProcessInvocation, ProcessRedirection, RedirectionStream,
 };
@@ -107,10 +106,16 @@ impl Evaluator {
             cpu_max: plan.cpu_max,
             child_umask: None,
             address_space: None,
+            cgroup: plan.cgroup.as_ref().map(|path| self.host_path(path)),
             credentials: plan.credentials.clone(),
             accepted_exit_codes: plan.accepted_exit_codes,
             namespaces: None,
-            confinement: None,
+            confinement: plan.confinement.as_ref().map(|plan| {
+                let authorities = |paths: &[PathValue]| {
+                    paths.iter().map(|path| FilesystemAuthority::Path(self.host_path(path))).collect()
+                };
+                Confinement { read: authorities(&plan.read), write: authorities(&plan.write), tcp: plan.tcp }
+            }),
             rooted_executable: plan.rooted_executable.clone(),
         })
     }

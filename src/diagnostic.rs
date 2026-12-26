@@ -375,7 +375,6 @@ pub struct MachineLabel {
 }
 
 impl MachineLabel {
-    #[allow(clippy::single_call_fn)]
     fn from_label(sources: &SourceMap, label: &Label) -> Option<Self> {
         Some(Self {
             style: match label.style {
@@ -759,7 +758,6 @@ fn highlight_xsh_line(line: &str, output: &mut String) {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn underline_width(
     file: &crate::source::SourceFile,
     span: Span,

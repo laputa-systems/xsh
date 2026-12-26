@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::diagnostic::{DiagnosticCode, DiagnosticFamily, Severity};
 use crate::map_key::MapKey;
 
@@ -610,7 +608,6 @@ pub fn probe_compact_runtime_declarations(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum EvalFlow {
     Value(Value),
@@ -9496,7 +9493,6 @@ impl CancellationPolicy for Evaluator {
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum Flow {
     Continue(Value),

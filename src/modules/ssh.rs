@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 #[cfg(feature = "ssh")]
 use std::collections::BTreeMap;
 #[cfg(feature = "ssh")]
@@ -644,7 +642,7 @@ pub(crate) fn transfer(_id: u64, _owner: &Arc<()>, _target: u64) -> Option<u64> 
 /// The client crate's scripted SSH server, so session tests run without a real server.
 #[cfg(all(test, feature = "ssh"))]
 #[path = "../../crates/oxish-client/tests/support/mod.rs"]
-#[allow(clippy::all, clippy::wildcard_imports, unused_imports)]
+#[allow(unused_imports)]
 mod scripted_peer;
 
 #[cfg(all(test, feature = "ssh"))]

@@ -218,6 +218,13 @@ pure parse_repository(document: Any) -> Result[RepositoryData, Error] {
   })
 }
 
+proc main(...files: List[Str]) [fs, io, error] {
+  for file in files {
+    let data = parse_repository(json.read(fp"{file}")?)?
+    print f"{data.repository}: {data.components.len()} components, {data.instances.len()} instances, {data.edges.len()} edges, {data.issues.len()} issues"
+  }
+}
+
 test test_an_empty_inventory_is_read {
   let data = parse_repository({repository: "a", tags: [], inputs: [], inputs_fingerprint: "b"})?
   assert data.repository == "a"

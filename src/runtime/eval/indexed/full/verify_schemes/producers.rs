@@ -2026,6 +2026,19 @@ impl ProducerOwner {
                     return self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge);
                 }
             }
+            schema::StmtView::PatternIf { mut branches, else_body, .. } => {
+                for (index, branch) in (&mut branches).enumerate() {
+                    charge(1)?;
+                    let (condition, body, _) = branch?;
+                    if index < branch_index { continue; }
+                    if !decoder.checked_expression_preserves_binding_path(condition.raw() as usize, target, charge)?
+                        || !self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge)?
+                    { return Ok(false); }
+                }
+                if let Some(body) = else_body {
+                    return self.completing_block_preserves_binding_path(decoder, body.block_identity().index(), target, charge);
+                }
+            }
             schema::StmtView::Assert { value, .. } if branch_index == 0 => {
                 return decoder.checked_expression_preserves_binding_path(value.raw() as usize, target, charge);
             }
@@ -9483,7 +9496,9 @@ impl<'a> ProducerProof<'a> {
                         }
                     if unresolved.remove(&value) {
                         let ty = expected.get(&name).ok_or_else(|| IrVerifyError::new("checked record field has no producer contract"))?;
-                        if !contextual && !matches!(self.store.tags[value], FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprRecord | FullTag::ExprMethod | FullTag::ExprPreparedConstant) {
+                        if !contextual && !matches!(self.store.tags[value], FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprRecord | FullTag::ExprMethod | FullTag::ExprPreparedConstant)
+                            && !self.checked_empty_collection_module_call(decoder, value, if let Type::Optional(payload) = ty { payload } else { ty })?
+                        {
                             return Err(IrVerifyError::new("checked record field has no producer contract"));
                         }
                         self.budget.charge_clone(ty)?;
@@ -10118,7 +10133,12 @@ impl<'a> ProducerProof<'a> {
             { continue; }
             let mut fits = true;
             for (&argument, parameter) in arguments.iter().zip(&signature.params[first_parameter..]) {
-                if let Some(actual) = self.need_context(decoder, argument)? && !actual.matches_expected(&parameter.ty) { fits = false; break; }
+                if let Some(actual) = self.need_context(decoder, argument)? && !actual.matches_expected(&parameter.ty)
+                    // Nothing else holds a literal, so its items may widen to the `Any` of the
+                    // parameter. Each item is verified against the parameter below.
+                    && !(parameter.ty.contains_any() && matches!((self.store.tags[argument], parameter.ty.unvalidated()),
+                        (FullTag::ExprList, Type::List(_)) | (FullTag::ExprMapLiteral, Type::Map(_, _)) | (FullTag::ExprRecord, Type::Record(_))))
+                { fits = false; break; }
             }
             if !fits { continue; }
             if selected.replace((signature, first_parameter)).is_some() { return Err(IrVerifyError::new("ground method parameter contract is ambiguous")); }

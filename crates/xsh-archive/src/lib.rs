@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 mod archive;
 mod budget {
     pub(crate) use xsh_codec::{Budget, Metered};
@@ -25,7 +23,7 @@ mod zip_reader;
 pub use archive::Archive;
 pub use xsh_codec::{Budget, Limits, Metered};
 pub use xsh_codec::{
-    BUFFER_SIZE, Codec, Compression, DEFAULT_LEVEL, Deflate, Encode, Encoder, GzipHeader, SNIFF_LEN,
+    BUFFER_SIZE, Codec, Compression, DEFAULT_LEVEL, Deflate, Encode, Encoder, Framing, GzipHeader, SNIFF_LEN,
     borrowed_decoder, decoder, decoder_with_mtime, gzip_header_name,
 };
 pub use create::{CreateOptions, create};

@@ -1004,7 +1004,7 @@ pub(super) fn indexed_range_value(
 }
 
 /// The checked bounds of `range(start, end)`.
-pub(super) fn indexed_range_bounds(start: &LoweredValue, end: &LoweredValue, span: Span) -> Result<(i64, i64), RuntimeError> {
+pub(in crate::runtime::eval) fn indexed_range_bounds(start: &LoweredValue, end: &LoweredValue, span: Span) -> Result<(i64, i64), RuntimeError> {
     let start = indexed_range_bound(start, "start", span)?;
     let end = indexed_range_bound(end, "end", span)?;
     let fits_in_list = usize::try_from(start.abs_diff(end))

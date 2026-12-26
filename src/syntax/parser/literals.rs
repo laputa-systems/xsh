@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{Diagnostic, EscapeIssueKind, InterpolationChunk, Label, Lexer, Parser, Span, literal};
 use crate::diagnostic::{DiagnosticCode, FixHint};
 use crate::syntax::arena::{ArenaProgramBuilder, ArenaRange, ExprId, MAX_FORMAT_WIDTH};

@@ -2013,6 +2013,9 @@ pub(in crate::runtime::eval) struct FullProgram {
     identities:
         std::sync::OnceLock<Option<FxHashMap<(LoweredFunctionKey, CallableKind), usize>>>,
     links: ProgramLinks,
+    /// The functions of this program that were compiled ahead of time.
+    #[cfg(feature = "native-lex")]
+    pub(in crate::runtime::eval) native: std::sync::OnceLock<Arc<crate::runtime::eval::native_lex::Table>>,
 }
 
 const _: () = assert!(std::mem::offset_of!(FullProgram, store) == 0);
@@ -2513,6 +2516,8 @@ impl FullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         let mut budget = verify_schemes::SchemeInstantiationBudget::new(&temporary.store);
         let caller = PreparedInvocationBindings::default();
@@ -3769,7 +3774,7 @@ impl FullProgram {
         })
     }
 
-    fn function_identity(
+    pub(in crate::runtime::eval) fn function_identity(
         &self,
         function_index: usize,
     ) -> Result<(LoweredFunctionKey, CallableKind), IrVerifyError> {
@@ -5868,6 +5873,8 @@ impl FullBuilder {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         let contexts = if self.producer_contexts.is_empty() {
             FullVerifier::verify(&program).map(|()| Vec::new())
@@ -15370,7 +15377,11 @@ impl<'a> FullDecoder<'a> {
                         _ => None,
                     };
                     let ty = match projected { Some(ty) => Some(ty), None => self.derive_checked_expression_type(value.raw() as usize)? };
-                    let Some(ty) = ty else { return Ok(None) };
+                    let Some(ty) = ty else {
+                        if indexed_expr_can_complete(self, value.raw() as usize, 0)? { return Ok(None); }
+                        subject = self.subject_after_arm(pattern.raw(), guard.is_some(), subject)?;
+                        continue;
+                    };
                     match &result {
                         Some(previous) if !ty.matches_expected(previous) => {
                             if !previous.matches_expected(&ty) { return Ok(None); }
@@ -40653,7 +40664,17 @@ if true {
   print ${opaque.len()}
 }
 ";
+            let widened_literal = "type Row = {id: Int, extra: Map[Any]}
+if true {
+  let number = 5
+  let word = \"a\"
+  let _ = word.byte_len()
+  let rows: List[Row] = []
+  print ${rows.push({id: number, extra: {a: 1}}).len()}
+}
+";
             for (label, source, tag, nth, from, to, expected) in [
+                ("widened literal field", widened_literal, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
                 ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
                 ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
@@ -63307,6 +63328,8 @@ let rejected = captured(stopped)
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native: std::sync::OnceLock::new(),
         };
         FullVerifier::verify(&program).unwrap();
 

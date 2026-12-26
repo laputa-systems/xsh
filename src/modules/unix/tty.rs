@@ -196,7 +196,6 @@ fn status_names(flags: rustix::fs::OFlags, span: Span) -> Vec<Value> {
     names
 }
 
-#[allow(clippy::useless_conversion, reason = "st_mode is narrower than u32 on macOS")]
 fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let fd = borrow(fd_arg(args, 0, 0)?);
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;
@@ -387,7 +386,6 @@ const fn group(
 // x86_64 musl declares some delay values (`CR1`, `TAB1`, `BS1`, ...) as `c_int`
 // where other targets use `tcflag_t`, so those are cast; the cast is a no-op
 // elsewhere.
-#[allow(clippy::unnecessary_cast)]
 const FLAGS: &[Flag] = &[
     bit("ignbrk", "iflag", libc::IGNBRK, false),
     bit("brkint", "iflag", libc::BRKINT, true),

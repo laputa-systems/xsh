@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;

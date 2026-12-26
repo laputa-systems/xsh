@@ -263,7 +263,13 @@ on USR1 [process, fs, error] {
 }
 
 defer cleanup_marker.write("cleanup")?
-defer time.sleep(300ms)?
+defer {
+  var waits = 0
+  while !hook_marker.exists() and waits < 2000 {
+    time.sleep(10ms)?
+    waits += 1
+  }
+}
 let _sender = process.spawn(process.command_argv("sh", ["sh", "-c", r"sleep 0.05; kill -USR1 $PPID"]))?
 """,
     status: 0,

@@ -67,7 +67,7 @@ documentation owner, the repository checks and the structural ratchets. It is
 not part of the cold first-run proof.
 
 `cargo dev check` is a non-mutating development gate. It builds the release
-products and runs clippy, `xsht check`, `xsht lint`, the core contracts, the
+products and runs `cargo check` with warnings denied, `xsht check`, `xsht lint`, the core contracts, the
 generated-documentation check, the deprecated-import contract and
 `git diff --check`.
 
@@ -87,7 +87,7 @@ pull requests with a pointer to that commit.
 
 The dev tooling compiles every Cargo step with
 [Forge](https://github.com/laputa-systems/forge) instead of rustc's LLVM
-backend: builds, tests, clippy, benchmarks and the tools themselves, in CI and
+backend: builds, tests, checks, benchmarks and the tools themselves, in CI and
 locally. Coverage steps and the Release workflow stay on LLVM. `dist` steps
 also stay on LLVM by default; explicit `XSH_CODEGEN=forge` selects them on a
 Linux target, passing `--no-store --no-llvm-fallback` through the build.

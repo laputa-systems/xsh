@@ -1,3 +1,8 @@
+type Token = {text: Str, at: List[Int], next: Int?}
+
+const names: Map[Str] = {a: "first", ab: "second"}
+const FIRST = Token("first", [3, 4], null)
+
 error Case = Failed(message: Str, code: Int)
 
 type Kept = {first: Result[Int], second: Int}
@@ -156,6 +161,239 @@ pure case_spin(n: Int, text: Str) -> Int {
   turn
 }
 
+enum Size { Empty, Short, Long }
+
+type Cursor = {size: Size, start: Int, name: Str, seen: List[Int], note: Str? = null}
+
+pure size_of(text: Str, limit = 3, longest: Size = .Long) -> Size {
+  return .Empty when text == ""
+  if text.byte_len() < limit { .Short } else { longest }
+}
+
+pure moved(state: Cursor, by: Int, why = "moved") -> Cursor {
+  var next = state
+  next.start += by
+  next.name += why
+  next.seen += [by]
+  next.note = why
+  next
+}
+
+pure size_name(size: Size) -> Str {
+  match size {
+    Empty => "empty"
+    Short => "short"
+    Long => "long"
+  }
+}
+
+pure case_variants(n: Int, text: Str) -> Str {
+  let size = size_of(text)
+  let other = size_of(text, longest: .Short)
+  let same = if size == other { "same" } else { "other" }
+  let wanted: Size = if n > 1 { .Long } else { .Empty }
+  return size_name(size) + "!" + same when size != wanted and size != .Short
+  size_name(size) + same + size_name(size_of(text, n))
+}
+
+# A store changes only its own copy of a record, and an overflow stops it.
+pure case_record_stores(n: Int, text: Str) -> List[Cursor] {
+  let first = Cursor(.Empty, 1, text, [])
+  var second = first
+  second.size = size_of(text)
+  second.start += n
+  second.start -= 1
+  let third = moved(second, n)
+  second.seen = third.seen
+  second.seen += [n]
+  [first, second, third, moved(third, 1, why: "again")]
+}
+
+pure wound(state: Cursor, by: Int) -> Cursor {
+  var next = state
+  next.start = by
+  next.name = f"{state.start}{state.name}{next.start}"
+  next.seen += [state.seen.len()]
+  if state.seen.is_empty() or state.name.is_empty() { next.note = null }
+  next
+}
+
+# A record that is handed on keeps the fields it had for whoever still reads them.
+pure case_record_handed(n: Int, text: Str) -> List[Cursor] {
+  var state = Cursor(.Short, n, text, [n])
+  let first = state
+  state = wound(state, 2)
+  state = wound(state, state.start)
+  let second = state
+  for step in [1, 2] { state = wound(moved(state, step), step) }
+  [first, second, state, wound(first, 9)]
+}
+
+pure case_bytes(n: Int, text: Str) -> List[Int] {
+  var found = [text.byte_at(n) ?? -1, text.byte_at(-1) ?? -2]
+  if text.byte_at(n) == 98 { found += [1] }
+  if text.byte_at(n + 1) != 44 { found += [2] }
+  if (text.byte_at(0) ?? -1) in [97, 98] { found += [3] }
+  let letter = text.byte_slice(0, 1)
+  found += [letter.ord() ?? 0, text.ord() ?? 0]
+  found
+}
+
+pure case_byte_overflow(n: Int, text: Str) -> Int { text.byte_at(n + 9223372036854775807) ?? n }
+
+pure case_division(n: Int, text: Str) -> Int {
+  let low = -9223372036854775807 - 1
+  return low / (n - 1) when text == ""
+  return low % n when text == "ab"
+  (n * 7 + 3) / 2 - n % (text.byte_len() - 8)
+}
+
+pure case_regex(n: Int, text: Str) -> Bool {
+  let two = rx"^[ab]{2}$".matches(text)
+  two or (n > 1 and rx"é$".matches(text + "é".byte_slice(0, 0)))
+}
+
+pure case_numbers(n: Int, text: Str) -> Int {
+  guard let given = f"{n}".parse_int() else { return -5 }
+  guard let other = text.parse_int() else { return given }
+  given + other
+}
+
+pure lookup(n: Int, text: Str) -> Str? {
+  return null when n == 0
+  return null when n == 1 and text == ""
+  names.get(text) ?? text
+}
+
+pure case_optional_binding(n: Int, text: Str) -> Str {
+  var answer = "none"
+  if let found = lookup(n, text) {
+    answer = found + "."
+  } else if n == 0 {
+    answer += "zero"
+  } else {
+    answer += text
+  }
+  answer
+}
+
+pure case_from_end(n: Int, text: Str) -> Str {
+  let parts = text.split(",")
+  let last = parts[-1]
+  return last when n < 2
+  last + parts[-3]
+}
+
+pure case_decode(n: Int, text: Str) -> Str {
+  guard let value = json.decode("\"" + text + (if n == 2 { "" } else { "\"" })) else { return "not JSON" }
+  guard let decoded = value.require(Str) else { return "not a text" }
+  decoded
+}
+
+pure case_decode_error(n: Int, text: Str) -> Result[Str] {
+  let value = json.decode(if n > 2 { text } else { f"[{n}]" })?
+  Ok(value.require()?)
+}
+
+pure case_ranges(n: Int, text: Str) -> List[Int] {
+  var seen = [line for line in range(1, n + 1)]
+  for down in range(n, n - 3) { seen += [down * 10] }
+  for never in range(n, n) { seen += [never] }
+  for step in range(0, text.count_chars()) {
+    continue when step == 1
+    break when step > 3
+    seen += [step + 100]
+  }
+  seen
+}
+
+pure case_range_ends(n: Int, text: Str) -> Int {
+  var total = 0
+  for item in range(9223372036854775807 - n, 9223372036854775807) { total += item - 9223372036854775800 }
+  for item in range(total + text.byte_len(), total - 90) { break when item < total; total += 1 }
+  for item in range(-9223372036854775807, if n > 3 { 9223372036854775807 } else { 0 - 9223372036854775807 }) { total += item }
+  total
+}
+
+pure case_map_index(n: Int, text: Str) -> Int {
+  var places: Map[Int, Int] = {}
+  var groups: Map[Int, List[Str]] = {}
+  for part in text.split(",") { places[part.byte_len()] = n; groups[n] = [part, text] }
+  let own = groups[n]
+  places[1] + own.len() + groups[n][1].count_chars() + (if n > 3 { places[n] } else { 0 })
+}
+
+pure case_join(n: Int, text: Str) -> Str {
+  let parts = text.split(",")
+  let none = [part for part in parts if part.byte_len() > 40]
+  parts.join("+") + parts.join("") + none.join(text) + [f"{n}", text].join(text)
+}
+
+pure case_constant_records(n: Int, text: Str) -> List[Token] {
+  let empty = Token("", [], null)
+  var own = FIRST
+  own.next = n
+  own.at += [n]
+  var found: List[Token] = [FIRST, own, empty]
+  if "a" in text { found += [FIRST] }
+  found
+}
+
+# Record controls also exercise the boxed ownership-transfer route: source
+# evaluation order, width subtyping, and returned records in mixed consumers.
+type ControlPair = {left: Int, right: Int}
+
+pure record_argument(row: ControlPair, offset: Int) -> Int {
+  row.left + offset
+}
+
+# Later argument evaluation changes the caller's binding, never the earlier
+# argument's value. This remains a named translator refusal until supported.
+pure record_argument_snapshot(n: Int, text: Str) -> Int {
+  var row = {left: n, right: text.byte_len()}
+  let observed = record_argument(row, { row = {left: 0, right: 0}; 1 })
+  observed + row.left
+}
+
+# At MAX both operands fail. The error belongs to the first source field,
+# although the physical layout sorts field names in the opposite order.
+pure case_record_field_order(n: Int, text: Str) -> ControlPair {
+  {right: n + 1, left: n + text.byte_len() + 2}
+}
+
+type ControlMixed = {left: Int, flag: Bool, word: Str, right: Int}
+
+pure record_list_item(n: Int, text: Str) -> Result[ControlMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+pure case_record_direct_list(n: Int, text: Str) -> Result[List[ControlMixed]] {
+  Ok([record_list_item(i, text)? for i in [n, 0]])
+}
+
+pure record_mixed_item(n: Int, text: Str) -> Result[ControlMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+type ControlConsumers = {first: Int, rows: List[ControlMixed]}
+
+pure case_record_mixed_consumer(n: Int, text: Str) -> Result[ControlConsumers] {
+  let first = record_mixed_item(n, text)?
+  let rows = [record_mixed_item(i, text)? for i in [0, n]]
+  Ok({first: first.left, rows})
+}
+
+type ControlNarrow = {left: Int}
+
+pure record_narrow(row: ControlNarrow) -> ControlNarrow { row }
+
+pure case_record_width(n: Int, text: Str) -> ControlNarrow {
+  let wider = {left: n, extra: text}
+  record_narrow(wider)
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -182,4 +420,39 @@ test test_cases_keep_their_results {
   assert case_path_handled(3, "ab")? == 5
   assert case_path_unpropagated(2, "")? == 2
   assert case_spin(2, "") == 2
+  assert case_variants(1, "ab") == "shortsamelong"
+  assert case_variants(1, "abcd") == "long!other"
+  assert [state.start for state in case_record_stores(5, "ab")?] == [1, 5, 10, 11]
+  let handed = case_record_handed(4, "a")
+  assert [state.name for state in handed] == ["a", "24a22", "3324a22moved1moved2", "4a9"]
+  assert [state.seen.len() for state in handed] == [1, 3, 7, 2]
+  assert case_bytes(1, "ab") == [98, -2, 1, 2, 3, 97, 0]
+  assert case_byte_overflow(0, "") == 0
+  assert case_division(3, "a,b,,é") == 12
+  assert case_regex(0, "ab")
+  assert case_numbers(2, "40") == 42
+  assert case_optional_binding(1, "ab") == "second."
+  assert case_optional_binding(1, "x") == "x."
+  assert case_optional_binding(1, "") == "none"
+  assert case_from_end(2, "a,b,c") == "ca"
+  assert case_decode(1, "ab") == "ab"
+  assert case_decode_error(3, "\"x\"")? == "x"
+  assert case_ranges(2, "aébcde") == [1, 2, 20, 10, 0, 100, 102, 103]
+  assert case_range_ends(2, "ab") == 13
+  assert case_map_index(2, "a,éb") == 8
+  assert case_join(2, "a,b") == "a+bab2a,ba,b"
+  assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
+}
+
+test test_record_semantic_controls {
+  assert record_argument_snapshot(2, "abc") == 3
+  let ordered = case_record_field_order(2, "abc")
+  assert ordered.left == 7 and ordered.right == 3
+  let boxed = case_record_direct_list(2, "abc")?
+  assert boxed.len() == 2 and boxed[0].left == 4 and boxed[0].right == 3 and !boxed[0].flag and boxed[0].word == "abc"
+  assert boxed[1].left == 2 and boxed[1].right == 1 and boxed[1].flag
+  let both = case_record_mixed_consumer(2, "abc")?
+  assert both.first == 4 and both.rows[0] == boxed[1] and both.rows[1] == boxed[0]
+  let narrowed = case_record_width(1, "kept")
+  assert narrowed.left == 1 and "extra" in narrowed
 }

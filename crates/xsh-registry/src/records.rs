@@ -316,7 +316,6 @@ pub fn archive_entry_type() -> Type {
     ]))
 }
 
-#[allow(clippy::single_call_fn)]
 pub fn regex_match_type() -> Type {
     Type::Record(name_type_map(vec![
         ("start".to_string(), Type::Int),
@@ -1329,6 +1328,7 @@ pub fn unix_pid1_event_type() -> Type {
             "children".to_string(),
             Type::List(Box::new(unix_child_event_type())),
         ),
+        ("ready".to_string(), Type::List(Box::new(Type::Int))),
     ]))
 }
 

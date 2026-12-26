@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::process::{
     CancellationPolicy, ProcessEnd, ProcessInvocation, ProcessStatus, completion_error,
     rejected_segment, run_capture_with_policy, run_capture_with_stderr_policy,
@@ -312,7 +310,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

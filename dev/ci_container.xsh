@@ -1,11 +1,11 @@
-##! Runs a CI lint, test, or native-lex suite inside the pinned Linux test image.
+##! Runs a CI lint, test, or opt-in native suite inside the pinned Linux test image.
 ##!
 ##! The host half starts the container with the Forge store, the Forge and
 ##! CPython installs and this XSH runtime mounted; the container half builds
 ##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
 ##!
-##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test|native-lex
+##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test|native-lex|native-program|native-ratchets
 ##!
 ##! A native x86-64 pilot can opt in with XSH_CI_TARGET=x86_64-unknown-linux-musl.
 ##! The target must match the host, the bootstrap binary, and mounted tools.
@@ -13,7 +13,7 @@
 use ci_image
 
 ## The CI suites.
-export enum Suite { Lint, Test, NativeLex }
+export enum Suite { Lint, Test, NativeLex, NativeProgram, NativeRatchets }
 
 ## The pinned test image supports these native Linux hosts.
 export enum NativeTarget { Arm64, X86_64 }
@@ -86,15 +86,19 @@ pure suite_name(suite: Suite) -> Str {
     Lint => "lint"
     Test => "test"
     NativeLex => "native-lex"
+    NativeProgram => "native-program"
+    NativeRatchets => "native-ratchets"
   }
 }
 
-## The suite a host command line names: `lint`, `test`, or `native-lex`.
+## The suite a host command line names.
 export pure host_suite(arguments: List[Str]) -> Result[Suite, Error] {
   match arguments {
     ["lint"] => Lint
     ["test"] => Test
     ["native-lex"] => NativeLex
+    ["native-program"] => NativeProgram
+    ["native-ratchets"] => NativeRatchets
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
@@ -105,6 +109,8 @@ export pure container_suite(arguments: List[Str]) -> Result[Suite, Error] {
     ["--lint-container"] => Lint
     ["--test-container"] => Test
     ["--native-lex-container"] => NativeLex
+    ["--native-program-container"] => NativeProgram
+    ["--native-ratchets-container"] => NativeRatchets
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
@@ -126,6 +132,18 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
       f"XSH_CI_TEST_PART={inputs.test_part}",
       "-e",
       f"XSH_CI_SHARD={inputs.test_shard}",
+    ]
+  } else {
+    []
+  }
+  let program_environment = if suite in [NativeProgram, NativeRatchets] {
+    [
+      "-e", "XSH_SOURCE_REVISION",
+      "-e", "GIT_CONFIG_COUNT=2",
+      "-e", "GIT_CONFIG_KEY_0=safe.directory",
+      "-e", f"GIT_CONFIG_VALUE_0={CONTAINER_ROOT}",
+      "-e", "GIT_CONFIG_KEY_1=safe.directory",
+      "-e", f"GIT_CONFIG_VALUE_1={CONTAINER_ROOT}/.work/native-program/xts",
     ]
   } else {
     []
@@ -168,6 +186,7 @@ export pure host_argv(suite: Suite, inputs: HostInputs, target: NativeTarget) ->
     "-e",
     f"TARGET={settings.triple}",
     @test_environment,
+    @program_environment,
     "-e",
     f"{settings.rustflags}={LINK_FLAGS}",
     inputs.image,
@@ -196,6 +215,12 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
     ],
     NativeLex => [
       [CONTAINER_XSH, "dev/ci_native_lex.xsh", "--", "build", triple],
+    ],
+    NativeProgram => [
+      [CONTAINER_XSH, "dev/ci_native_program_container.xsh", "--", "correctness", triple],
+    ],
+    NativeRatchets => [
+      [CONTAINER_XSH, "dev/ci_native_program_container.xsh", "--", "ratchets", triple],
     ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
@@ -258,7 +283,11 @@ proc run_suite(arguments: List[Str]) [fs, process, env, time, error, io] {
       return Err(CiContainerError.NonNativeTarget(target: target_settings(target).triple, host: f"{host.sysname}/{host.machine}"))
     }
   }
-  run_all([host_argv(host_suite(arguments)?, host_inputs()?, target)])
+  let suite = host_suite(arguments)?
+  if suite in [NativeProgram, NativeRatchets] and target != X86_64 {
+    return Err(CiContainerError.UnsupportedTarget(target: target_settings(target).triple))
+  }
+  run_all([host_argv(suite, host_inputs()?, target)])
 }
 
 proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
@@ -269,7 +298,7 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
       exit code
     }
     Err(CiContainerError.Usage {..}) => {
-      eprint "ci_container: expected lint, test, native-lex, or a matching --*-container suite"
+      eprint "ci_container: expected lint, test, native-lex, native-program, native-ratchets, or a matching --*-container suite"
       exit 2
     }
     Err(CiContainerError.UnsupportedTarget {target, ..}) => {

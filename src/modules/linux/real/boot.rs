@@ -2,6 +2,7 @@ use super::common::{cstring_text, error_value, io_error, ok_unit};
 use super::mount::read_mounts;
 use super::{LinuxRtcTime, RTC_RD_TIME, RTC_SET_TIME};
 use crate::modules::linux::str_value;
+use crate::runtime::process::session_of;
 use crate::runtime::value::{LiveStream, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use rustix::mount::{UnmountFlags, unmount};
@@ -16,7 +17,7 @@ use std::sync::Arc;
 
 pub(crate) fn kill_all(signal: i32, except_pid1: bool, span: Span) -> Result<Value, RuntimeError> {
     let self_pid = rprocess::getpid();
-    let current_sid = match rprocess::getsid(None) {
+    let current_sid = match session_of(0) {
         Ok(sid) => sid,
         Err(error) => return Ok(io_error("linux-kill-all", io::Error::from(error), span)),
     };
@@ -40,7 +41,7 @@ pub(crate) fn kill_all(signal: i32, except_pid1: bool, span: Span) -> Result<Val
         if pid == self_pid || (except_pid1 && pid == rprocess::Pid::INIT) {
             continue;
         }
-        let process_sid = match rprocess::getsid(Some(pid)) {
+        let process_sid = match session_of(pid.as_raw_pid()) {
             Ok(sid) => sid,
             Err(_) => continue,
         };

@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 716
+Next: 717
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -39,55 +39,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-688 · P2 · cli.commands rejects separated short option value like -n 4 while -n4 works
-
-- **Area:** stdlib / cli
-- **Where:** src/modules/cli.rs (`parse_commands`)
-- **Problem:** `cli.commands` rejects a short option followed by a separate argument value (for example `-n 4`), while accepting the attached form (`-n4`). Callers using standard POSIX short-option syntax fail unexpectedly.
-- **Recommendation:** Fix short-option value parsing in `cli.commands` so both `-n 4` and `-n4` parse identically and add regression tests covering separated and attached short option values.
-- **Acceptance:** `cli.commands` accepts both `-n 4` and `-n4` with identical parsed values, verified by unit tests.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-689 · P2 · Debug build of xsh running as PID 1 can crash guest during shutdown
-
-- **Area:** runtime / unix
-- **Where:** src/modules/unix.rs (`shutdown_process_groups_native`), src/modules/linux/real/boot.rs (`kill_all`), src/runtime/process.rs
-- **Problem:** A debug build of `xsh` running as PID 1 can panic/crash the guest during shutdown, likely when reading the process group (`getpgid`) of kernel threads (which have pgid 0 and fail a debug assertion or non-zero PID/PGID assumption).
-- **Recommendation:** Audit PID 1 shutdown and process-group inspection paths for kernel threads (pgid 0 / non-positive pid/pgid), handle them without panicking in debug builds, and add a regression test.
-- **Acceptance:** A debug build of `xsh` running as PID 1 completes guest shutdown cleanly without crashing, with a regression test covering kernel-thread / pgid-0 entries.
-- **Fix with:** root-cause
-- **Effort:** S
-
-### XSH-696 · P2 · A block after `??` whose value is dropped is refused at load
-
-- **Area:** Lowering, IR verifier
-- **Where:** "implicit discard has no executable value contract" in `full_ir_verification`
-- **Problem:** `proc may(x: Int) -> Result[Unit, E] { fail .Bad("no") when x < 0 }` and then, in a function that returns `Result[Unit, E]`, the statement `may(x) ?? { |lost| return Err(lost) }` passes `xsht check` and is refused at load. It runs as `let _ = may(x) ?? { … }`. Seen on `93f6b993` and `5ea434df` (big-pile-of-xsh FB-64).
-- **Recommendation:** Give the dropped value the contract the `let _` form has.
-- **Acceptance:** The program runs, with a regression test.
-- **Fix with:** none
-- **Effort:** S
-
-### XSH-697 · P2 · Compressed bytes cannot be decompressed in memory with a limit
-
-- **Area:** Standard library · compression
-- **Where:** `archive.decompress_bytes`, `compression.transform`
-- **Problem:** `decompress_bytes` reads only a file and has no zlib or raw DEFLATE. `compression.transform` goes from file to file without an output limit: 291,170 bytes of gzip became 300,000,000. gRPC messages and Automerge documents with compression stay out of big-pile-of-xsh for this reason (FB-63; reproducer in `projects/xgrpc/FEEDBACK.md` F-19).
-- **Recommendation:** Compress and decompress from `Bytes` to `Bytes` for gzip, zlib and raw DEFLATE, with a required `max_bytes` when decompressing.
-- **Acceptance:** Round trips match zlib, and output over the limit is a typed error that allocates no more than the limit.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-711 · P2 · fs.files and fs.walk are refused at load in a function with an inferred parameter
-
-- **Area:** Checker, IR verifier
-- **Where:** "module call operation has no executable dispatch" in `src/runtime/eval/indexed/full/verify_schemes/`
-- **Problem:** `proc f(x) { let _ = x; for p in fs.files(p"/etc")? { let _ = p } }`, called as `f(1)?`, passes `xsht check` and is refused at load. With `x: Int` it runs. The form is ordinary code. Older than #1613.
-- **Recommendation:** Give the two calls a dispatch in a generic body, then sweep the other module calls that return a stream for the same gap.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-712 · P2 · Expose the resolved module graph to tooling as typed JSON
 
 - **Area:** Tooling, module loading
@@ -97,26 +48,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** `xsht module-graph --root DIR --entry MODULE --format json` emits the graph for XMCP's `mcp.xsh`, `mcp/client.xsh`, `mcp/stdio.xsh` closure and for the `bar.xsh`/`foo/bar.xsh` self-shadow fixture, classifies standard and `stdlib.*` imports from the executable's own tables, and fails on a missing import, cycle and `stdlib` candidate conflict.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-713 · P2 · A confined command without network can still open UDP and other sockets
-
-- **Area:** Runtime, confinement
-- **Where:** `linux.run_confined`
-- **Problem:** The Landlock rules refuse TCP, but UDP, raw and netlink sockets stay open. A confined build action can still send data out or ask a DNS server. Buildlib's confined actions and Laputa's kernel build are the consumers. It is step 2 of [Stuff's order of work](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#system-operations-in-xsh-order-of-work).
-- **Recommendation:** Add one policy that refuses every socket except Unix ones. It must hold for the whole descendant tree and be refused on a kernel that can't enforce it. This doesn't make it a boundary for an agent.
-- **Acceptance:** A UDP, a raw and a netlink attempt each fail in a test, a Unix socket pair still works, and Laputa's kernel build passes under the policy.
-- **Fix with:** none
-- **Effort:** M
-
-### XSH-715 · P2 · A root `guard let` over a type with `List[Any]` or `Map[Any]` is refused at load
-
-- **Area:** IR verifier
-- **Where:** "driver slot type differs from its defining binding writer" in `src/runtime/eval/indexed/full.rs` (the driver slot check that calls `checked_binding_identity_type`)
-- **Problem:** A valid program fails `xsht check` with the internal error `compact.indexed-build`, whose span is line 1 and which names nothing the author wrote. `guard let s = json.read(p"/x")?.require(List[Any]) else { exit 2 }` followed by `print (s.len())` is enough. A record type with a `List[Any]` or `Map[Any]` field fails too; a record with a plain `Any` field passes. The same read with `?` in place of `guard let`, or inside a `proc`, passes, and so does a later step that reads the value only through an annotated `let`. Seen in a Code Mode program that parses a list of records from JSON. Reproduced on release `ba7e3f2ce` and on `aefac4c66`, macOS arm64.
-- **Recommendation:** Find where the slot of a guarded root binding gets a type ID other than its writer's when the type holds a container of `Any`, and give both the same type. Keep the check that refuses a forged slot.
-- **Acceptance:** A native test checks and runs the `List[Any]`, `Map[Any]` and record forms above, and the forged slot test in `full.rs` still passes.
-- **Fix with:** root-cause
-- **Effort:** S
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
@@ -136,16 +67,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-632 · P3 · PID1 event waiting cannot observe readiness descriptors directly
-
-- **Area:** Unix process events · Laputa xinit
-- **Where:** `unix.wait_pid1_event` and the process-group notification-fd spawn path; Laputa `xinit/docs/SUPERVISION.md`.
-- **Problem:** xinit's notify readiness uses a 100 ms polling cadence because the wait primitive cannot return events for a set of readiness descriptors alongside child exits, control wakeups, signals and deadlines.
-- **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
-- **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
 ### XSH-686 · P3 · A list that holds an item of an empty list is refused at load
 
 - **Area:** Checker, IR verifier
@@ -153,6 +74,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` passes `xsht check` and is refused at load, with a message at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. The check now reports an operation on such an item, but not one that is only stored in a list. Nobody writes this on purpose, but the check should give the answer.
 - **Recommendation:** Report the empty list without an item type in the check, as for an operation on its item.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-716 · P3 · A CPU limit misses early children and leaves its cgroup behind
+
+- **Area:** Runtime · cgroups
+- **Where:** `CgroupScope` in `src/runtime/cgroup.rs`; `assign_cgroup_pid` in `src/modules/unix.rs`, `assign_pid` in `src/runtime/process.rs`
+- **Problem:** `--cpumax` moves the child into its cgroup after the spawn, so a process the child started before that runs without the limit. `unix.spawn_process_group` and its variants drop the scope on return, while the child still runs, so the directory cannot be removed and stays for good.
+- **Recommendation:** Let the child join before it executes, with the hook `process.with_cgroup` uses, and give the directory an owner that outlives the call, or refuse the limit on launches that return a running process and point to `process.with_cgroup`.
+- **Acceptance:** A child that forks at once is limited with its children, and no launch leaves a cgroup after its processes ended.
+- **Fix with:** os-boundaries
 - **Effort:** S
 
 ### XSH-690 · P3 · An optional value is refused where an optional union holds its type
@@ -193,16 +124,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-714 · P3 · Export a program's `cli main` signature as data
-
-- **Area:** Tooling, CLI
-- **Where:** `cli main` and its generated help
-- **Problem:** The checker knows a program's parameters, their types, defaults and descriptions, but a caller can only get them as help text. An agent has to read prose to call the program.
-- **Recommendation:** Print the same signature as JSON from one owner, beside the help text, without running the program. Keep the result type and errors out until a consumer needs them.
-- **Acceptance:** The export of a program with positional, optional, repeated and Boolean parameters is enough to build a valid call, and help and export can't disagree.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
@@ -220,15 +141,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Record the destination directory's path as well. The `.fdu-quarantine-v2` format is shared with ish and big-pile-of-zig, so all three change together. Not worth a format change of its own.
 - **Fix with:** durable-state
 - **Effort:** M
-
-### XSH-683 · P4 · `cargo dev check` stops at Clippy
-
-- **Area:** Developer tools · CI
-- **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
-- **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
-- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules. The owner decides whether the hosted Lint job then runs the same Clippy command: its image has no Clippy component by its Dockerfiles, so `rustup` would fetch it in each run unless the image gains it.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-692 · P4 · A constant record with an Any field is refused
 
