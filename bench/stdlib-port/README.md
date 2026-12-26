@@ -16,6 +16,23 @@ discard results if it fails. A busy host defers the timing gate. The paired-roun
 least five rounds; see [Benchmarking](../../docs/TESTING.md#benchmarking) for
 the rule.
 
+## Suggestion ranking
+
+Run these from the checkout root. The XSH candidate accepts validated
+arguments. The public method still owns argument errors. Parity compares
+the two on ties, Unicode, cutoffs and the popular-character threshold.
+
+```sh
+export XSH_MODULE_PATH="$PWD/bench/stdlib-port"
+xsh bench/stdlib-port/close_matches_test.xsh -- parity
+xsht test tests/xsh/stdlib/str_close_matches.xsh
+```
+
+Use modes `builtin` and `candidate` instead of `parity` to rank the same
+100 names 20 times and compare stdout. This screens the algorithm.
+Promotion still requires equivalent binaries under the paired gate above
+and the usr mdtool command, Markdown and Sphinx fixtures.
+
 ## Historical reports
 
 The port campaign's paired B0/B1 reports and the B01–B11 follow-up reports

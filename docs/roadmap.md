@@ -315,6 +315,31 @@ The performance execution order below takes priority over the older slice depend
 | L2 | Performance / semantic soundness: bring forward `MODE-EQUIV`, `STREAM-CURSOR` or `CLEAN-ORDER` | `formal/` | dependent optimization slice | `xsh formal/scripts/check-inventory.xsh` and `leanchecker --fresh`; close the relevant obligation in `formal/coverage.json`. |
 | MG1 | Performance: migrate excluded lint rules | corpus `.xsh`, `xsht-config.ini` | after M2; complete 2026-11-28 (`583023955`) | `xsht lint --only RULE` and `cargo dev test linux`; rule reports nothing and native suite passes. |
 
+## Handwritten Rust in the runtime
+
+Try ordinary XSH first. For a host binding, bootstrap path or faster kernel,
+name the caller, the missing capability or measured limit and the test that
+would let us remove the Rust. Apply the same test to Rust moved here from
+applications. Review the declarations in `src/modules/mod.rs` alongside
+`stdlib/*.xsh`. Decide per operation, even within one module.
+
+| Native declarations | First boundary to test | Evidence to change it |
+| --- | --- | --- |
+| cli, close_matches, ini, mime, shlex, text | Argument, ranking and format rules in XSH | Compare actual diagnostics, quoting and startup with the builtin |
+| archive, codec, diff, dns, elf, json, patch | Move format semantics above scanning and I/O | Replay malformed inputs and bounded streaming with consumer memory and throughput checks |
+| group, locale, system, time, tui, user | Split presentation and selection from host queries and terminal control | Exercise core tools, locales and PTY recovery on target hosts |
+| fs, linux, net, net_socket, process, ssh, unix | Extend existing process and Unix wrappers around host operations | Preserve descriptor lifetime, cancellation and isolation through failure |
+| bytes, compression, cpu, crypto, hash, numeric, random, regex, signature, sqlite | Retain machine operations, audited primitives and measured kernels | Move caller policy first. Require independent correctness and resource evidence for kernel changes |
+
+Start with [suggestion ranking](../bench/stdlib-port/README.md#suggestion-ranking).
+The interpreted candidate is too costly to promote on current evidence.
+Recheck it as native coverage improves. Keep the method adapter and option
+errors in place until the paired binary gate passes. Track XSHT policy below
+independently of compiler self-hosting. For standalone compilation, measure
+installed bytes, cold launch and peak memory for a small utility, first input
+latency for fz and steady resident memory for the Stats agent. Include the
+fallback runtime and test installation without a Rust toolchain.
+
 ## Campaign: agent-first XSHT tooling
 
 **Goal.** Move substantial tooling and behavioral tests out of Rust, not
