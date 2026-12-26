@@ -55,6 +55,17 @@ with db = sqlite.memory()? {
   assert failed.stdout == ""
 }
 
+test test_sqlite_binds_an_optional_value {
+  with db = sqlite.memory()? {
+    let _ = db.execute("CREATE TABLE item (name TEXT, size INTEGER)")?
+    let name: Str? = "a"
+    let size: Int? = null
+    let _ = db.execute("INSERT INTO item VALUES (?, ?)", [name, size])?
+    assert sqlite_rows(db.query("SELECT name, size FROM item WHERE name = ?", [name])?.rows, [["a", null]])
+    assert db.query("SELECT name FROM item WHERE size = ?", [size])?.rows == []
+  }
+}
+
 test test_sqlite_binds_values_without_interpreting_text {
   with db = sqlite.memory()? {
     let _ = db.execute("CREATE TABLE item (value)")?

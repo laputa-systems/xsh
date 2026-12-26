@@ -1456,3 +1456,215 @@ fn a_driver_type_test_proves_an_operand_only_where_it_holds_and_before_a_write()
         }
     }
 }
+
+// Each function holds the literal 5, which the bounds admit, the literal 0,
+// which they do not, and a text.
+const BOUNDED_LITERALS: &str = "type Port = Int range 1..=65535\n\
+type Byte = UInt range 1..=255\n\
+type Server = {port: Port}\n\
+pure slot(x) -> Int { let _ = x\n let _ = \"\"\n let port: Port = 5\n if port == 9 { 0 } else { 1 } }\n\
+pure optional(x) -> Int { let _ = x\n let _ = \"\"\n let port: Port? = 5\n if port == 9 { 0 } else { 1 } }\n\
+pure unsigned(x) -> Int { let _ = x\n let _ = \"\"\n let byte: Byte = 5\n if byte == 9 { 0 } else { 1 } }\n\
+pure whole(port: Port, x) -> Int { let _ = x\n port }\n\
+pure listed(ports: List[Port], x) -> Int { let _ = x\n ports.len() }\n\
+pure field(server: Server, x) -> Int { let _ = x\n server.port }\n\
+pure named(ports: Map[Str, Port], x) -> Int { let _ = x\n ports.len() }\n\
+pure passes() -> Int { whole(5, \"\") + 0 }\n\
+pure passes_item() -> Int { listed([5], \"\") + 0 }\n\
+pure passes_field() -> Int { field({port: 5}, \"\") + 0 }\n\
+pure passes_value() -> Int { named({a: 5}, \"\") + 0 }\n\
+pure passes_branch(first: Bool) -> Int { whole(if first { 5 } else { 6 }, \"\") + 0 }\n\
+pure passes_below(x) -> Int { let _ = x\n let _ = \"\"\n whole(5, x) + 0 }\n\
+pure same(x, y) { let _ = y\n x }\n\
+pure passes_bound() -> Bool { let port: Port? = 5\n same(port, \"\") == 0 }\n\
+assert slot(\"\") + optional(\"\") + unsigned(\"\") + passes() + passes_item() + passes_field() + passes_value() + passes_branch(true) + passes_below(\"\") == 25\n\
+assert !passes_bound()\n";
+
+#[test]
+fn a_bounded_literal_in_generic_code_is_proven_by_its_value_and_base() {
+    let program = checked_program("bounded-literals.xsh", BOUNDED_LITERALS);
+    FullVerifier::verify(&program).unwrap();
+    let body = "generic body expression disagrees with its checked type";
+    let argument = "generic call argument does not match its checked parameter slot";
+    let annotation = "local initializer disagrees with its declaration annotation";
+    for (function, outside_bounds, other_base) in [
+        ("slot", body, body),
+        ("optional", body, body),
+        ("unsigned", body, body),
+        ("passes_below", body, body),
+        ("passes", argument, argument),
+        ("passes_item", "ground producer value disagrees with its checked contract", argument),
+        ("passes_field", argument, argument),
+        ("passes_value", argument, argument),
+        ("passes_branch", argument, "generic call argument has no closed checked type"),
+        ("passes_bound", annotation, annotation),
+    ] {
+        let decoder = function_view_decoder(&program.store, function_index(&program, function));
+        let find = |matches: &dyn Fn(&schema::ExprView<'_>) -> bool| decoder.instruction_range.clone()
+            .find(|&instruction| decoder.expression_view(instruction).is_ok_and(|view| matches(&view)))
+            .unwrap_or_else(|| panic!("{function} holds the literal"));
+        let admitted = find(&|view| matches!(view, schema::ExprView::Int(5)));
+        let excluded = find(&|view| matches!(view, schema::ExprView::Int(0)));
+        let text = find(&|view| matches!(view, schema::ExprView::Str(_)));
+        for (other, message) in [(excluded, outside_bounds), (text, other_base)] {
+            let mut forged = program.clone();
+            forged.store.data.swap(admitted, other);
+            forged.store.tags.swap(admitted, other);
+            assert_eq!(refusal(&forged), message, "{function}");
+        }
+    }
+}
+
+#[test]
+fn a_bounded_literal_bound_at_the_top_level_is_proven_by_its_value() {
+    let source = |annotation: &str, literal: &str| format!("type Port = Int range 1..=65535\n\
+type Server = {{port: Port}}\n\
+pure same(x, y) {{ let _ = y\n x }}\n\
+pure zero() -> Int {{ 0 }}\n\
+let value: {annotation} = {literal}\n\
+let bound = same(value, 1)\n");
+    for (annotation, literal) in [
+        ("Port", "5"), ("Port?", "5"), ("Union[Port, Str]", "5"), ("List[Port]", "[5]"), ("Server", "{port: 5}"),
+        ("Map[Str, Port]", "{a: 5}"), ("Port", "if zero() == 0 { 5 } else { 5 }"),
+    ] {
+        let program = checked_program(&format!("bound-{}.xsh", annotation.len() + literal.len()), &source(annotation, literal));
+        FullVerifier::verify(&program).unwrap();
+        let zero = program.store.data[instruction_with_tag(&program, function_index(&program, "zero"), FullTag::ExprInt, 0)];
+        let mut forged = program.clone();
+        let mut literals = 0;
+        for step in 0..program.store.driver_steps.len() {
+            let decoder = verify_schemes::decoder_for_driver_step(&program.store, step).unwrap();
+            for instruction in decoder.instruction_range.clone() {
+                if matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Int(5))) {
+                    forged.store.data[instruction] = zero;
+                    literals += 1;
+                }
+            }
+        }
+        assert!(literals > 0, "{annotation}");
+        assert_eq!(refusal(&forged), "local initializer disagrees with its declaration annotation", "{annotation}");
+    }
+}
+
+#[test]
+fn a_list_literal_reaches_a_wider_annotation_only_with_items_it_takes() {
+    let program = checked_program("wider-annotations.xsh", "pure same(x) { x }\n\
+pure text() -> Str { \"a\" }\n\
+let either: Union[List[Int], List[Bool]] = [2]\n\
+pure maybe() -> Bool { let items: List[Int]? = [2]\n items == null }\n\
+let bound = same(either)\n\
+let empty = same(maybe())\n");
+    FullVerifier::verify(&program).unwrap();
+    let text = instruction_with_tag(&program, function_index(&program, "text"), FullTag::ExprStr, 0);
+    let item = (0..program.store.driver_steps.len()).find_map(|step| {
+        let decoder = verify_schemes::decoder_for_driver_step(&program.store, step).unwrap();
+        decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt)
+    }).expect("the list holds an item");
+    let mut wrong_item = program.clone();
+    wrong_item.store.tags[item] = program.store.tags[text];
+    wrong_item.store.data[item] = program.store.data[text];
+    assert_eq!(refusal(&wrong_item), "local initializer disagrees with its declaration annotation");
+
+    // The checked value tests the items when it runs, so what is proven here
+    // is that a list can have the type it tests for.
+    let maybe = function_index(&program, "maybe");
+    let checked = instruction_with_tag(&program, maybe, FullTag::ExprCheckedValue, 0);
+    let words = program.store.data[checked].range().bounds(program.store.extra.len()).unwrap();
+    let mut wrong_type = program.clone();
+    let mut pool = SemanticPoolBuilder::default();
+    let optional = |payload: Type| Type::Optional(Box::new(payload));
+    let listed = optional(Type::List(Box::new(Type::Int)));
+    let text = pool.intern_type(&mut wrong_type.store.semantic, &optional(Type::Str)).unwrap().raw();
+    let mut changed = 0;
+    for word in &mut wrong_type.store.extra[words] {
+        if TypeId::from_raw(*word).is_some_and(|ty| program.store.semantic.to_type(ty).is_ok_and(|ty| ty == listed)) { *word = text; changed += 1; }
+    }
+    assert_eq!(changed, 1, "the check names its type once");
+    assert_eq!(refusal(&wrong_type), "ground producer value disagrees with its checked contract");
+}
+
+#[test]
+fn a_map_literal_needs_the_key_requirement_of_its_inferred_key() {
+    let program = checked_program("inferred-map-key.xsh", "pure keyed(k) { {[k]: 1} }\nassert keyed(\"a\")[\"a\"] == 1\n");
+    FullVerifier::verify(&program).unwrap();
+    let mut forged = program.clone();
+    let keys = forged.store.scheme_type_parameters.iter_mut().filter(|parameter| parameter.map_key).map(|parameter| parameter.map_key = false).count();
+    assert_eq!(keys, 1);
+    assert_eq!(refusal(&forged), "generic Map key has no MapKey requirement");
+}
+
+#[test]
+fn a_generic_capture_names_every_error_of_a_tempdir_and_of_a_source() {
+    let program = checked_program("capture-errors.xsh", "error First = A\n\
+proc scoped(x) { try { let made = tempdir d { let _ = d\n 1 }\n let _ = made\n x? } }\n\
+proc thru(x) { if x == \"bad\" { return Err(First.A()) }\n Ok(x) }\n\
+proc looped(x, y) { try { let _ = y?\n for item in [thru(x)?] { let _ = item } } }\n\
+assert scoped(Ok(1))? == 1\n\
+let _ = looped(\"a\", Ok(1))?\n");
+    FullVerifier::verify(&program).unwrap();
+    let captures = program.store.wrapper_captures.iter().map(|capture| capture.contributions.bounds(program.store.wrapper_contributions.len()).unwrap()).collect::<Vec<_>>();
+    let [scoped, looped] = captures.as_slice() else { panic!("each body holds one capture") };
+    assert_eq!((scoped.len(), looped.len()), (3, 2), "a fresh scope has two steps");
+    for (first, second) in [(scoped.start, scoped.end - 1), (scoped.start + 1, scoped.end - 1), (looped.start, looped.end - 1)] {
+        let mut forged = program.clone();
+        forged.store.wrapper_contributions.swap(first, second);
+        assert_eq!(refusal(&forged), "capture contributions disagree with its actual body", "{first}");
+    }
+}
+
+/// The program with the member `from` of its one `Union[Int, Str]` turned into
+/// `to`, a type that the program stores before the union.
+fn with_other_union_member(program: &FullProgram, from: &Type, to: &Type) -> FullProgram {
+    let raw = program.store.semantic.export_raw(&program.symbols);
+    let id = |wanted: &Type| {
+        let mut ids = (0..raw.tables.type_tags.len()).map(|index| TypeId::new(index).unwrap())
+            .filter(|&id| program.store.semantic.to_type(id).unwrap() == *wanted);
+        let id = ids.next().unwrap_or_else(|| panic!("the program stores {wanted}"));
+        assert!(ids.next().is_none(), "a type is stored once");
+        id
+    };
+    let members = raw.tables.type_data[id(&Type::Union(vec![Type::Int, Type::Str])).index()];
+    let (from, to) = (id(from).raw(), id(to).raw());
+    let mut raw = raw.clone();
+    let mut changed = 0;
+    for word in raw.tables.type_extra[members.rhs as usize..][..members.lhs as usize].iter_mut().filter(|word| **word == from) {
+        *word = to;
+        changed += 1;
+    }
+    assert_eq!(changed, 1, "the union holds the member once");
+    let mut forged = program.clone();
+    (forged.store.semantic, forged.symbols) = SemanticPools::from_raw(raw);
+    forged
+}
+
+#[test]
+fn an_optional_value_reaches_only_an_optional_union_that_holds_its_type() {
+    for (name, source, refused) in [
+        ("bound", "pure bound(v: Str?) -> Bool { let x: Union[Int, Str]? = v\n x == null }\nassert !bound(\"a\")\n",
+            "ground producer value disagrees with its checked contract"),
+        ("returned", "pure returned(v: Str?) -> Union[Int, Str]? { v }\nassert returned(\"a\") != null\n",
+            "ground producer value disagrees with its checked contract"),
+        ("passed", "pure taken(v: Union[Int, Str]?) -> Bool { v == null }\npure passed(v: Str?) -> Bool { taken(v) }\nassert !passed(\"a\")\n",
+            "ground producer value disagrees with its checked contract"),
+        ("listed", "pure listed(v: Str?) -> List[Union[Int, Str]?] { [v] }\nassert listed(\"a\").len() == 1\n",
+            "ground producer value disagrees with its checked contract"),
+        ("generic binding", "pure bound(v: Str?, x) -> Bool { let _ = x\n let y: Union[Int, Str]? = v\n y == null }\nassert !bound(\"a\", 1)\n",
+            "generic checked value is not a complete storage contract"),
+        ("generic return", "pure returned(v: Str?, x) -> Union[Int, Str]? { let _ = x\n v }\nassert returned(\"a\", 1) != null\n",
+            "generic body return does not match its scheme return"),
+        ("generic argument", "pure taken(v: Union[Int, Str]?) -> Bool { v == null }\npure passed(v: Str?, x) -> Bool { let _ = x\n taken(v) }\nassert !passed(\"a\", 1)\n",
+            "generic body call argument disagrees with its checked parameter"),
+        ("generic list", "pure listed(v: Str?, x) -> List[Union[Int, Str]?] { let _ = x\n [v] }\nassert listed(\"a\", 1).len() == 1\n",
+            "generic body return does not match its scheme return"),
+        ("top level", "pure same(x) { x }\nlet seen: Str? = \"a\"\nlet top: Union[Int, Str]? = seen\nlet kept = same(top)\nassert kept != null\n",
+            "local initializer disagrees with its declaration annotation"),
+    ] {
+        let program = checked_program("optional-union.xsh", &format!("pure ready() -> Bool {{ true }}\nassert ready()\n{source}"));
+        FullVerifier::verify(&program).unwrap();
+        if !name.starts_with("generic") {
+            // The member that the value does not use may be another type.
+            FullVerifier::verify(&with_other_union_member(&program, &Type::Int, &Type::Bool)).unwrap();
+        }
+        assert_eq!(refusal(&with_other_union_member(&program, &Type::Str, &Type::Bool)), refused, "{name}");
+    }
+}
