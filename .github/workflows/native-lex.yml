@@ -254,22 +254,7 @@ jobs:
           name: native-program-qualification-${{ github.sha }}
           path: |
             .work/native-program/identity.txt
-            .work/native-program/runtime-identity.json
-            .work/native-program/native-runtime.txt
-            .work/native-program/affinity.txt
             .work/native-program/container.log
-            .work/native-program/native-cargo.jsonl
-            .work/native-program/forge-build.stderr
-            .work/native-program/regenerated/*.rs
-            .work/native-program/regenerated/*.stderr
-            .work/native-program/qualify-*/**/*.json
-            .work/native-program/qualify-*/**/*.txt
-            .work/native-program/qualify-*/**/*.log
-            .work/native-program/qualify-*/**/*.stderr
-            .work/native-program/qualify-*/**/*.native-receipt
-            .work/native-program/qualify-*/**/stdout
-            .work/native-program/qualify-*/**/stderr
-            .work/native-program/qualify-*/**/cleanup
-            .work/native-program/qualify-*/**/hooks
+            .work/native-program/evidence/
           if-no-files-found: error
           retention-days: 7

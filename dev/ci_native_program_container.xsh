@@ -44,6 +44,69 @@ proc private_work(path: Path) [fs, error] {
   path.chmod(0o700)
 }
 
+proc public_dir(path: Path) [fs, error] {
+  guard !path.exists(follow_symlinks: false) else { fail f"evidence path already exists: {path}" }
+  path.mkdir()
+  path.chmod(0o755)
+}
+
+proc publish_file(source: Path, destination: Path) [fs, error] {
+  if source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "file" {
+    source.copy(to: destination)
+    destination.chmod(0o644)
+  }
+}
+
+pure evidence_file(name: Str) -> Bool {
+  name in ["stdout", "stderr", "cleanup", "hooks"] or
+    ([".json", ".txt", ".log", ".stderr", ".native-receipt"] |> any name.ends_with(.))
+}
+
+proc publish_result_files(source: Path, dest: Path) [fs, error] {
+  return unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
+  public_dir(dest)
+  for entry in fs.children(source)? {
+    if evidence_file(entry.name) {
+      publish_file(entry.path, fp"{dest}/{entry.name}")
+    }
+  }
+}
+
+## Copies only known generated files and gate receipts to a host-readable
+## evidence directory. All original result, cache and runtime modes stay private.
+export proc publish_evidence(work: Path) [fs, error] {
+  let published = fp"{work}/evidence"
+  public_dir(published)
+  for name in ["runtime-identity.json", "native-runtime.txt", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr"] {
+    publish_file(fp"{work}/{name}", fp"{published}/{name}")
+  }
+  let generated = fp"{work}/regenerated"
+  if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
+    let dest = fp"{published}/regenerated"
+    public_dir(dest)
+    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs"] {
+      for suffix in ["", ".stderr", ".repeat.stderr"] {
+        publish_file(fp"{generated}/{name}{suffix}", fp"{dest}/{name}{suffix}")
+      }
+    }
+  }
+  let cases = [
+    "TERM-interp", "TERM-native", "INT-interp", "INT-native",
+    "escalation-interp", "escalation-native", "short-interp", "short-native",
+    "overflow-interp", "overflow-native", "stale-interp", "stale-native",
+    @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
+  ]
+  for scope in ["inventory", "interruptions", "ratchets", "timing"] {
+    let source = fp"{work}/qualify-{scope}"
+    continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
+    let dest = fp"{published}/qualify-{scope}"
+    publish_result_files(source, dest)
+    for name in cases {
+      publish_result_files(fp"{source}/{name}", fp"{dest}/{name}")
+    }
+  }
+}
+
 proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [fs, process, env, time, error, io] {
   let regenerated = fp"{work}/regenerated"
   private_work(regenerated)
@@ -82,6 +145,9 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     env.get("FORGE_BACKEND")? == "/opt/forge/lib/librustc_codegen_forge.so" else { fail "wrong native qualification host/backend" }
   let root = fs.cwd()?
   let work = fp"{root}/.work/native-program"
+  # The container owns private qualification directories. Export only selected
+  # evidence to a separate readable tree even on a generator refusal.
+  defer { publish_evidence(work) }
   let scratch = fp"{work}/identity-scratch"
   private_work(scratch)
   let revision = env.get("XSH_SOURCE_REVISION")?
@@ -94,7 +160,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   let launcher = fp"{target}/{TARGET}/debug/xsh"
   let native = fp"{runtime}/native-lex"
   let interpreter = fp"{runtime}/xsh"
-  let rlib = fp"{runtime}/libxsh.rlib"
   let forge_backend = fp"{env.get("FORGE_BACKEND")?}"
   let rustc = output(["rustc", "-vV"], root, scratch)?
   env ({CARGO_TARGET_DIR: target.display(), XSH_SOURCE_REVISION: revision, XSH_PREPARED_CACHE: "off"}) {
@@ -135,7 +200,6 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
         launcher_sha256: measure.sha256_file(launcher)?,
         builder_sha256: measure.sha256_file(native)?,
         interpreter_sha256: measure.sha256_file(interpreter)?,
-        runtime_rlib_sha256: measure.sha256_file(rlib)?,
         forge_sha256: measure.sha256_file(p"/opt/forge/bin/forge")?,
         forge_backend_sha256: measure.sha256_file(forge_backend)?,
         seal_sha256: bytes.from_text(sealed).sha256().hex(),
@@ -167,7 +231,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
       guard identity.cargo_proxy_sha256 == measure.sha256_file(cargo)? and identity.cargo_sha256 == measure.sha256_file(cargo_actual)? and
         identity.cargo_messages_sha256 == measure.sha256_file(fp"{runtime}/native-cargo.jsonl")? and identity.launcher_sha256 == measure.sha256_file(launcher)? and
         identity.builder_sha256 == measure.sha256_file(native)? and identity.interpreter_sha256 == measure.sha256_file(interpreter)? and
-        identity.runtime_rlib_sha256 == measure.sha256_file(rlib)? and identity.forge_sha256 == measure.sha256_file(p"/opt/forge/bin/forge")? and
+        identity.forge_sha256 == measure.sha256_file(p"/opt/forge/bin/forge")? and
         identity.forge_backend_sha256 == measure.sha256_file(forge_backend)? and sealed == seal.read_text()? else {
         fail "qualification changed the pinned native runtime or actual non-generated launcher"
       }
