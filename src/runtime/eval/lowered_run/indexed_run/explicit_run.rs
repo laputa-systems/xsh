@@ -5353,6 +5353,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 if !publication_pending && let Some(taken) = self.take_handed_over(index, instruction, span) {
                     return Ok(InlineOperand::Value(taken));
                 }
+                if !publication_pending && let Some((_, taken)) = self.take_handed_over_bytes(index, instruction, span) {
+                    return Ok(InlineOperand::Value(taken));
+                }
                 let call = &mut self.calls[index];
                 match call.slots.get_mut(slot) {
                     Some(LoweredValue::Int(value)) => {
