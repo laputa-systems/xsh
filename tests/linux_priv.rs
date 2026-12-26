@@ -589,6 +589,41 @@ proc main() {
     linux.umount(one)
   }
 
+  # The outer disk comes late, or stands below the inner one in the file. The inner one is not left hidden below it.
+  let inner = fp"{one}/photos"
+  linux.mount(bytes.from_text(first), one, fstype: "ext4")
+  inner.mkdir()
+  linux.umount(one)
+  inner.mkdir()
+  linux.mount(bytes.from_text(second), two, fstype: "ext4")
+  fp"{two}/mark".write("")
+  linux.umount(two)
+  let disk = fp"{work}/disk"
+  let outer = f"{disk} {one} ext4 defaults 0 2\n"
+  let photos = f"{second} {inner} ext4 defaults 0 2\n"
+  for text in [outer + photos, photos + outer] {
+    fp"{work}/fstab".write(text)
+    test.ok(linux.mount_all() is Err(_))?
+    disk.symlink(to: Path(first))
+    linux.mount_all()
+    test.ok(fp"{inner}/mark".exists()?, f"a disk is hidden: {text}")?
+    let stack = p"/proc/self/mounts".read_text()?
+    linux.mount_all()
+    test.eq(p"/proc/self/mounts".read_text()?, stack)?
+    for place in [inner, one, inner] { linux.umount(place) }
+    disk.remove()
+  }
+
+  # Lines that share a mount point are mounted once each, and a directory can be bound to itself.
+  fp"{work}/fstab".write(f"{first} {one} ext4 defaults 0 2\n{second} {one} ext4 defaults 0 2\n{place} {place} none bind,ro 0 0\n{place} {one} none bind 0 0\ntmpfs {one} tmpfs defaults 0 0\n")
+  linux.mount_all()
+  test.ok(" ro," in mounts()?["two"])?
+  let shared = p"/proc/self/mounts".read_text()?
+  linux.mount_all()
+  test.eq(p"/proc/self/mounts".read_text()?, shared)?
+  linux.umount(two)
+  for _ in [1, 2, 3, 4] { linux.umount(one) }
+
   # Two devices with one label: neither is a guess worth making.
   run mke2fs -q -F -t ext4 -L $label $second
   let twins = booted(f"{spec} {one} ext4 defaults 0 2\n")?

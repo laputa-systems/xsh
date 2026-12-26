@@ -1,8 +1,8 @@
 //! The filesystems and swap areas that `/etc/fstab` lists. One line that fails holds up no other line.
 
 use super::common::{cstring_text, io_error, ok_unit};
-use super::mount::{mount_one, read_mounts, sets_flags, unescape_field};
-use super::{MountEntry, SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
+use super::mount::{mount_one, sets_flags, unescape_field};
+use super::{SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
 use crate::modules::linux::block::{blkid_info, partition_uuid};
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
@@ -10,7 +10,8 @@ use rustix::fs::{StatVfsMountFlags, statvfs};
 use rustix::mount::{UnmountFlags, unmount};
 use std::fs;
 use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 const FSTAB: &str = "/etc/fstab";
@@ -28,6 +29,17 @@ struct FstabEntry {
     mntops: Vec<String>,
 }
 
+/// A line of mountinfo.
+struct MountInfo {
+    id: u64,
+    parent: u64,
+    device: String,
+    root: PathBuf,
+    target: PathBuf,
+    fstype: String,
+    source: String,
+}
+
 /// The lines of an fstab, and the numbers of those that have too few fields.
 struct Fstab {
     entries: Vec<FstabEntry>,
@@ -41,6 +53,17 @@ impl FstabEntry {
 
     fn is_swap(&self) -> bool {
         self.vfstype == "swap"
+    }
+
+    fn is_bind(&self) -> bool {
+        self.has("bind") || self.has("rbind")
+    }
+
+    /// Whether the mount point, or what is bound to it, is in a directory below the mount point of OUTER.
+    fn is_below(&self, outer: &Self) -> bool {
+        [&self.file, &self.spec]
+            .iter()
+            .any(|path| path.as_str() != outer.file && Path::new(path).starts_with(&outer.file))
     }
 
     fn makes_filesystem(&self) -> bool {
@@ -60,11 +83,22 @@ pub(crate) fn mount_all(span: Span) -> Result<Value, RuntimeError> {
         .iter()
         .map(|line| RuntimeError::new("linux-mount", format!("line {line} of {FSTAB} has fewer than four fields")))
         .collect::<Vec<_>>();
-    for entry in &fstab.entries {
-        if entry.is_swap() || entry.has("noauto") || entry.file == "/" {
-            continue;
-        }
-        if let Err(error) = mount_entry(entry, span) {
+    let entries = fstab
+        .entries
+        .iter()
+        .filter(|entry| !entry.is_swap() && !entry.has("noauto") && entry.file != "/")
+        .collect::<Vec<_>>();
+    let mut results = entries.iter().map(|entry| mount_entry(entry, span)).collect::<Vec<_>>();
+    // A later line can mount over what an earlier one needs, so such an earlier one comes again, the outer ones first.
+    let mut again = (0..entries.len())
+        .filter(|index| entries[index + 1..].iter().any(|later| entries[*index].is_below(later)))
+        .collect::<Vec<_>>();
+    again.sort_by_key(|index| (entries[*index].is_bind(), Path::new(&entries[*index].file).components().count()));
+    for index in again {
+        results[index] = mount_entry(entries[index], span);
+    }
+    for (entry, result) in entries.iter().zip(results) {
+        if let Err(error) = result {
             failures.push(named(&format!("{} ({})", entry.file, entry.spec), error));
         }
     }
@@ -132,7 +166,7 @@ fn mount_entry(entry: &FstabEntry, span: Span) -> Result<(), RuntimeError> {
         }
     }
     mount_one(source.as_bytes(), target, &fstype, &entry.mntops, span)?;
-    if (entry.has("bind") || entry.has("rbind"))
+    if entry.is_bind()
         && let Err(error) = set_bind_flags(entry, target, span)
     {
         let _ = unmount(target, UnmountFlags::DETACH);
@@ -198,24 +232,68 @@ fn missing_device(entry: &FstabEntry, kind: &str) -> Result<(), RuntimeError> {
         .with_host_facet(&io::Error::from_raw_os_error(NO_DEVICE)))
 }
 
-/// Whether TARGET already shows what ENTRY asks for. A filesystem without a device is known by its type.
+/// Whether ENTRY is mounted on TARGET as TARGET is seen now. A mount below one that came later, further up the tree,
+/// doesn't count, while one below another on the same mount point does: something that fstab lists is seen there.
+/// A filesystem without a device is known by its type.
 fn is_mounted(entry: &FstabEntry, source: &str, target: &Path) -> io::Result<bool> {
-    if entry.has("bind") || entry.has("rbind") {
-        let (from, to) = (fs::metadata(source)?, fs::metadata(target)?);
-        return Ok((from.dev(), from.ino()) == (to.dev(), to.ino()));
-    }
     let target = fs::canonicalize(target)?;
-    let same_source = |mount: &MountEntry| {
-        if source.starts_with('/') {
-            real_path(&mount.source) == real_path(source)
-        } else {
-            mount.fstype == entry.vfstype
-        }
-    };
+    let table = fs::read_to_string("/proc/self/mountinfo")?;
+    let mounts = table.lines().filter_map(parse_mountinfo_line).collect::<Vec<_>>();
+    let stack = mounts_on(&mounts, &target)?;
+    if entry.is_bind() {
+        let source = fs::canonicalize(source)?;
+        let id = mount_id(&source)?;
+        let Some(holder) = mounts.iter().find(|mount| mount.id == id) else {
+            return Ok(false);
+        };
+        let inside = source.strip_prefix(&holder.target).unwrap_or(&source);
+        let root = holder.root.components().chain(inside.components()).collect::<PathBuf>();
+        return Ok(stack.iter().any(|mount| mount.device == holder.device && mount.root == root));
+    }
     Ok(entry.makes_filesystem()
-        && read_mounts("/proc/mounts")?
-            .iter()
-            .any(|mount| Path::new(&mount.target) == target && same_source(mount)))
+        && stack.iter().any(|mount| {
+            if source.starts_with('/') {
+                real_path(&mount.source) == real_path(source)
+            } else {
+                mount.fstype == entry.vfstype
+            }
+        }))
+}
+
+/// The mounts on TARGET itself, from the one that is seen down to the first.
+fn mounts_on<'a>(mounts: &'a [MountInfo], target: &Path) -> io::Result<Vec<&'a MountInfo>> {
+    let mut stack = Vec::new();
+    let mut id = mount_id(target)?;
+    while let Some(mount) = mounts.iter().find(|mount| mount.id == id && mount.target == target) {
+        stack.push(mount);
+        id = mount.parent;
+    }
+    Ok(stack)
+}
+
+/// The number of the mount that PATH is on, which mountinfo lists too.
+fn mount_id(path: &Path) -> io::Result<u64> {
+    let file = fs::File::options().read(true).custom_flags(libc::O_PATH).open(path)?;
+    fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))?
+        .lines()
+        .find_map(|line| line.strip_prefix("mnt_id:")?.trim().parse().ok())
+        .ok_or_else(|| io::Error::from_raw_os_error(libc::ENOSYS))
+}
+
+/// ID PARENT DEVICE ROOT TARGET OPTIONS [TAG...] - FSTYPE SOURCE OPTIONS
+fn parse_mountinfo_line(line: &str) -> Option<MountInfo> {
+    let (mount, filesystem) = line.split_once(" - ")?;
+    let mut mount = mount.split(' ');
+    let mut filesystem = filesystem.split(' ');
+    Some(MountInfo {
+        id: mount.next()?.parse().ok()?,
+        parent: mount.next()?.parse().ok()?,
+        device: mount.next()?.to_string(),
+        root: unescape_field(mount.next()?).into(),
+        target: unescape_field(mount.next()?).into(),
+        fstype: filesystem.next()?.to_string(),
+        source: unescape_field(filesystem.next()?),
+    })
 }
 
 fn real_path(path: &str) -> PathBuf {
