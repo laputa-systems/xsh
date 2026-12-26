@@ -6721,7 +6721,9 @@ impl Evaluator {
         let indexed = match linked {
             Some(linked) => linked,
             None => build(scope).map_err(|error| {
-                compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only)
+                let refused = (error.construct == "full_ir_verification")
+                    .then(|| Checker::untyped_loop_source(program, &declarations.bodies)).flatten();
+                refused.unwrap_or_else(|| compact_checker_only_build_diagnostic(error, entry_source_id, program, allow_checker_only))
             })?,
         };
         let root = program.arena.stmt_ids(scope.root_statements()).collect::<Vec<_>>();

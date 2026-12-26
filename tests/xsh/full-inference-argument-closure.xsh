@@ -295,8 +295,8 @@ test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
   }
 }
 
-# The report stands at the list, whatever the body does with its item.
-test test_a_loop_that_reads_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
+# The report stands at the list, wherever the body needs the type.
+test test_a_loop_that_needs_the_type_of_an_empty_list_literal_is_reported { |ctx|
   let put = "proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }\n"
   for {source, body} in [
     {source: "[]", body: "let _ = put([\"a\", key])?"},
@@ -306,6 +306,7 @@ test test_a_loop_that_reads_an_item_of_an_empty_list_literal_needs_a_type { |ctx
     {source: "[]", body: "for part in key { let _ = put([part])? }"},
     {source: "([] |> where { |_| true })", body: "let _ = put([key])?"},
     {source: "[] + []", body: "let _ = put([key])?"},
+    {source: "(if true { [] } else { [] })", body: "let _ = put([key])?"},
   ] {
     let loop_text = f"for key in {source} {{ {body} }}"
     for program in [f"{put}{loop_text}\n", f"{put}proc go() [process, error] {{\n{loop_text}\n}}\ngo()?\n"] {
@@ -323,6 +324,23 @@ test test_a_loop_that_reads_an_item_of_an_empty_list_literal_needs_a_type { |ctx
       assert refused.stderr.split("err[").len() == 2, refused.stderr
     }
   }
+}
+
+# The body never runs, so it is no error by itself.
+test test_a_loop_over_an_empty_list_literal_runs_where_nothing_needs_the_type { |ctx|
+  test.expect(ctx, r"""
+proc one(value: Str) -> Result[Int, Error] { Ok(1) }
+proc loops() [process, error] {
+  for key in [] { let _ = one(key)? }
+  for key in [] { print f"{key.name}" }
+}
+for key in [] { print $key }
+for key in [] { let _ = one(key)? }
+for key in [] { let texts: List[Str] = ["a", key]; let _ = texts }
+for key in [] { print ${key == "a"} }
+loops()?
+print "ok"
+""", status: 0, stdout: ["ok\n"])?
 }
 
 test test_a_loop_over_an_empty_list_with_a_type_reads_its_items { |ctx|
