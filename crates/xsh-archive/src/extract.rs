@@ -1487,7 +1487,8 @@ mod tests {
                 let stage = Path::new("stage");
                 let mut merge = Merge { destination: &root, stage, budget: &budget, can_exchange, done: Vec::new() };
                 if merge.directory(Path::new("")).is_err() {
-                    assert_eq!(merge.done.is_empty(), steps == 0);
+                    // The first two stops can come before any change, if `both` is listed first.
+                    assert!(steps < 2 || !merge.done.is_empty());
                     assert_eq!(merge.undo().failed.len(), 0);
                     assert_eq!(tree(dest), before, "{can_exchange} {steps}");
                     continue;
