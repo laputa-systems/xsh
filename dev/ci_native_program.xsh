@@ -12,7 +12,14 @@ const INVENTORY = "experiments/native-lex/inventory.xsh"
 const RATIO_SCALE = 1000000
 const TARGET = "x86_64-unknown-linux-musl"
 const DISPATCH = "xsh-native-dispatch\t"
-const ISOLATE = ["XSH_MODULE_PATH", "XSH_PREPARED_CACHE_RECEIPT", "XSH_COVERAGE_TRACE_DIR", "XSH_NATIVE_TEST_DISPATCH"]
+const ISOLATE = [
+  "XSH_MODULE_PATH",
+  "XSH_PREPARED_CACHE_RECEIPT",
+  "XSH_COVERAGE_TRACE_DIR",
+  "XSH_COVERAGE_COUNTED_V1_DIR",
+  "XSH_INTERNAL_TEST_FORCE_FRAMES",
+  "XSH_NATIVE_TEST_DISPATCH",
+]
 
 type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str}
 type Program = {xsh: Path, script: Path, artifact: Path?}
@@ -20,7 +27,7 @@ type Exit = {status: Int, stdout: Bytes, stderr: Bytes, dispatch: List[Str]}
 type Ratchet = {name: Str, value: Int}
 type Baseline = {schema: Int, metrics: List[Ratchet]}
 type Report = {schema: Int, metrics: List[Ratchet]}
-type Arm = {wall_ns: Int, cpu_ns: Int, build_wall_ns: Int, build_cpu_ns: Int, stdout: Str, report_sha256: Str}
+type Arm = {wall_ns: Int, cpu_ns: Int, build_wall_ns: Int, build_cpu_ns: Int, stdout: Str, report_sha256: Str, artifact_sha256: Str?, build_key: Str?}
 type Pair = {mode: Str, round: Int, interp: Arm, control: Arm, native: Arm}
 type Budget = {median_speed: Float, control_noise: Float, lower_speed: Float}
 type Work = {cold: Arm, warm: Arm}
@@ -109,14 +116,27 @@ proc build_program(ctx: Context, script: Path, name: Str, self_test: Bool) [fs, 
   return Ok(Program(xsh: ctx.interpreter, script:, artifact: null)) when self_test
   let binary = fp"{ctx.work}/{name}"
   let _ = build(ctx, script, binary, fp"{ctx.work}/cache-{name}", fp"{ctx.work}/{name}.build.log")?
+  verify_static(ctx, binary, fp"{ctx.work}/{name}.elf.txt")
+  Program(xsh: ctx.interpreter, script:, artifact: binary)
+}
+
+proc verify_static(ctx: Context, binary: Path, receipt: Path) [fs, process, env, time, error] {
   let elf = process.which("readelf")?
   let header = measure.launch([elf.display(), "-h", "-lW", "-dW", binary.display()], ctx.work, {LC_ALL: "C"}, [], 15s, ctx.work)?
   let details = header.stdout.utf8() ?? ""
   guard header.status == 0 and "X86-64" in details and "INTERP" not in details and "(NEEDED)" not in details else {
-    fail f"{name}: not a static Linux x86-64 ELF"
+    fail f"{binary}: not a static Linux x86-64 ELF"
   }
-  fp"{ctx.work}/{name}.elf.txt".write(details)
-  Program(xsh: ctx.interpreter, script:, artifact: binary)
+  receipt.write(details)
+}
+
+proc verify_checkout(ctx: Context, revision: Str) [fs, process, env, time, error] {
+  let head = measure.launch(["git", "rev-parse", "HEAD"], ctx.repo, {LC_ALL: "C"}, [], 10s, ctx.work)?
+  let status = measure.launch(["git", "status", "--porcelain", "--untracked-files=no"], ctx.repo, {LC_ALL: "C"}, [], 10s, ctx.work)?
+  let inputs = measure.launch(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--", "src", "crates/xsht/src", "dev/ratchets.xsh", "dev/source_metrics.xsh"], ctx.repo, {LC_ALL: "C"}, [], 10s, ctx.work)?
+  guard head.status == 0 and status.status == 0 and inputs.status == 0 and (head.stdout as Str).trim() == revision and status.stdout.is_empty() and inputs.stdout.is_empty() else {
+    fail "qualification requires the exact clean tracked checkout"
+  }
 }
 
 proc wait_for(path: Path, child: ProcessHandle) [fs, process, time, error] {
@@ -175,6 +195,8 @@ proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path) [fs,
   let handle = spawn plan?
   wait_for(fp"{slot}/ready", handle)
   spinning(handle, err, observing)
+  let owned_pid = fp"{slot}/child".read_text()? as Int
+  guard fp"/proc/{owned_pid}".exists() else { fail "owned sleeper was not live before signal delivery" }
   process.kill(handle.pid, signal:)
   if escalate {
     wait_for(fp"{slot}/hook-ready", handle)
@@ -296,7 +318,40 @@ proc fixture_results(ctx: Context, sources: Path, self_test: Bool) [fs, process,
       guard saw(observed.dispatch, function) else { fail f"missing native dispatch for {function}" }
       child_gone(right)
     }
+    stale_import(ctx, sources, plain, native, sleep)
   }
+}
+
+proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, sleeper: Str) [fs, process, env, time, error, io] {
+  guard let binary = native.artifact else { fail "stale control needs an actual native artifact" }
+  let old = builder_receipt(fp"{ctx.work}/interrupt-program.build.log".read_bytes()?)?
+  let old_sha = measure.sha256_file(binary)?
+  sources.mkdir()
+  fp"{ctx.repo}/{FIXTURES}/interrupt.xsh".copy(to: plain.script)
+  let imported = fp"{ctx.repo}/{FIXTURES}/spin.xsh".read_text()?
+  let changed = imported.replace("\n  value\n", with: "\n  value + 1\n")
+  guard changed != imported else { fail "failed to plant an imported-source change" }
+  fp"{sources}/spin.xsh".write(changed)
+  let rebuilt = build(ctx, plain.script, binary, fp"{ctx.work}/cache-interrupt-program", fp"{ctx.work}/stale-import.build.log")?
+  let receipt = builder_receipt(rebuilt.stdout)?
+  let new_sha = measure.sha256_file(binary)?
+  guard receipt.state == "compiled" and receipt.revision == old.revision and receipt.target == old.target and
+    receipt.key != old.key and new_sha != old_sha and fp"{binary}.native-receipt".read_text()? == f"{receipt.key}\t{new_sha}\n" else {
+    fail "modified imported source reused stale executable or key"
+  }
+  let left = fp"{ctx.work}/stale-interp"
+  let right = fp"{ctx.work}/stale-native"
+  left.mkdir()
+  right.mkdir()
+  let reference = checked_invocation(ctx, plain, [left.display(), sleeper, "short"], false)?
+  let observed = checked_invocation(ctx, native, [right.display(), sleeper, "short"], true)?
+  parity("stale imported source", reference, observed)
+  guard reference.status == 0 and reference.stdout == b"9\nouter\n" and saw(observed.dispatch, "spin") else {
+    fail "modified import did not affect the dispatched result"
+  }
+  child_gone(left)
+  child_gone(right)
+  print "changed import rebuild invalidates the previous key"
 }
 
 proc ratchet_trial(ctx: Context, plain: Program, native: Program, tree: Path, name: Str, expected: Int, diagnostic: Str, self_test: Bool) [fs, process, env, time, error, io] {
@@ -346,6 +401,7 @@ pipeline_stage_schema! { @context stage_builder stage_decoder stage_payload;
   guard seed.status == 1 and report.exists() else {
     fail f"compact tree did not reach expected missing baseline: {seed.status}/{seed.stderr.utf8() ?? "<bytes>"}"
   }
+  ratchet_trial(ctx, plain, native, compact, "ratchets-missing-baseline", 1, "No such file or directory (os error 2)", self_test)
   let measured = json.read(report)?.require(Report)?
   let structural = measured.metrics |> where .name not in ["source_lines_src", "source_lines_xsht"] |> collect
   measure.write_json(baseline, Baseline(1, structural))
@@ -368,6 +424,13 @@ pipeline_stage_schema! { @context stage_builder stage_decoder stage_payload;
   offending.write("fn live() { ( }\n")
   ratchet_trial(ctx, plain, native, compact, "ratchets-invalid-source", 1, "src/fixture.rs:", self_test)
   offending.remove()
+  measure.write_json(baseline, Baseline(1, [row for row in structural if row.name != structural[0].name]))
+  ratchet_trial(ctx, plain, native, compact, "ratchets-missing-metric", 1, "structural metrics differ from the ratchet baseline", self_test)
+  measure.write_json(baseline, Baseline(1, structural))
+  let stage_short = [f"Stage{index} unit " + "{};" for index in range(45)]
+  stage.write(schema_prefix + stage_short.join("\n") + "\n}\n")
+  ratchet_trial(ctx, plain, native, compact, "ratchets-source-contract", 1, "current source report requires 46 stage_variants", self_test)
+  stage.write(schema_prefix + stage_rows.join("\n") + "\n}\n")
   measure.write_json(baseline, Baseline(2, structural))
   ratchet_trial(ctx, plain, native, compact, "ratchets-contract", 1, "unsupported ratchet baseline schema", self_test)
 }
@@ -446,7 +509,25 @@ proc measure_arm(
         build_cpu_ns: build_time.cpu,
         stdout: launched.stdout as Str,
         report_sha256: measure.sha256_file(report)?,
+        artifact_sha256: if compiled { cold_image } else { null },
+        build_key: if compiled { cold_key } else { null },
       )
+    }
+  }
+  if compiled {
+    # Qualify the exact executable timed in both phases with an untimed
+    # actual dispatch on the same unmodified ratchets workload.
+    verify_static(ctx, binary, fp"{directory}/native.elf.txt")
+    let witness = fp"{directory}/witness.json"
+    let before = measure.sha256_file(binary)?
+    guard before == cold_image else { fail "measured binary changed before dispatch witness" }
+    let launched = invoke(ctx, program, ["check", "--root", ctx.repo.display(), "--report", witness.display()], "off", true)?
+    fp"{directory}/native-dispatch.stderr".write(launched.stderr)
+    let observed = result(program, launched.status, launched.stdout, launched.stderr, true)?
+    guard observed.status == 0 and observed.stderr.is_empty() and saw(observed.dispatch, "join_tokens") and
+      observed.stdout as Str == phases[0].stdout and measure.sha256_file(witness)? == phases[0].report_sha256 and
+      measure.sha256_file(binary)? == before and fp"{binary}.native-receipt".read_text()? == f"{cold_key}\t{before}\n" else {
+      fail "measured native artifact did not dispatch the ratchets lexer with exact output"
     }
   }
   Work(cold: phases[0], warm: phases[1])
@@ -489,6 +570,16 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   let sealed = seal_text.lines()
   guard revision.byte_len() == 40 and sealed.len() > 3 and sealed[0] == revision and sealed[1] == TARGET and
     sealed[2].byte_len() == 64 else { fail "timing requires the exact sealed runtime revision/target" }
+  verify_checkout(ctx, revision)
+  let matched_xsh = fp"{runtime}/xsh"
+  guard matched_xsh.resolve()? == ctx.interpreter else { fail "benchmark requires xsh from the same prebuilt runtime directory" }
+  verify_static(ctx, ctx.interpreter, fp"{ctx.work}/interpreter.elf.txt")
+  let version = measure.launch([ctx.interpreter.display(), "--version"], ctx.work, {LC_ALL: "C"}, ISOLATE, 10s, ctx.work)?
+  let version_text = version.stdout as Str
+  guard version.status == 0 and version.stderr.is_empty() and version_text.starts_with("xsh ") and version_text.trim().ends_with(f"({revision})") else {
+    fail "matched interpreter does not report the exact clean runtime revision"
+  }
+  let interpreter_sha = measure.sha256_file(ctx.interpreter)?
   let original_script = measure.sha256_file(script)?
   let original_metrics = measure.sha256_file(fp"{ctx.repo}/dev/source_metrics.xsh")?
   let cpu_affinity = process.affinity()?
@@ -512,7 +603,8 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
       }
     }
   }
-  guard original_script == measure.sha256_file(script)? and
+  verify_checkout(ctx, revision)
+  guard interpreter_sha == measure.sha256_file(ctx.interpreter)? and original_script == measure.sha256_file(script)? and
     original_metrics == measure.sha256_file(fp"{ctx.repo}/dev/source_metrics.xsh")? and seal_text == seal.read_text()? else {
     fail "ratchet source or runtime seal changed during measurement"
   }
@@ -523,7 +615,7 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
   let cold = budget(samples |> where .mode == "cold" |> collect)?
   let warm = budget(samples |> where .mode == "warm" |> collect)?
   measure.write_json(fp"{ctx.work}/ratchets-timing.json", {
-    interpreter_sha256: measure.sha256_file(ctx.interpreter)?,
+    interpreter_sha256: interpreter_sha,
     ratchets_sha256: original_script,
     source_metrics_sha256: original_metrics,
     runtime,
@@ -543,9 +635,9 @@ proc benchmark(ctx: Context, rounds: Int) [fs, process, env, time, error, io] {
 
 
 pure check_budget_control() -> Result[Unit, Error] {
-  let original = Arm(wall_ns: 100, cpu_ns: 70, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same")
-  let control = Arm(wall_ns: 110, cpu_ns: 75, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same")
-  let candidate = Arm(wall_ns: 40, cpu_ns: 30, build_wall_ns: 10, build_cpu_ns: 10, stdout: "ok", report_sha256: "same")
+  let original = Arm(wall_ns: 100, cpu_ns: 70, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same", artifact_sha256: null, build_key: null)
+  let control = Arm(wall_ns: 110, cpu_ns: 75, build_wall_ns: 0, build_cpu_ns: 0, stdout: "ok", report_sha256: "same", artifact_sha256: null, build_key: null)
+  let candidate = Arm(wall_ns: 40, cpu_ns: 30, build_wall_ns: 10, build_cpu_ns: 10, stdout: "ok", report_sha256: "same", artifact_sha256: null, build_key: null)
   let observed = budget([Pair(mode: "cold", round: 0, interp: original, control:, native: candidate)])?
   guard observed.median_speed == 2.0 and observed.control_noise == 1.1 and observed.lower_speed < 2.0 else {
     fail "benchmark oracle ignored build cost or A/A variation"
@@ -565,6 +657,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     interpreter: {form: "--interpreter PATH"},
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
+    scope: {form: "--scope all|inventory|interruptions|ratchets", default: "all"},
     rounds: {form: "--rounds N", default: 3},
   })?
   guard let work = options.work else { fail "--work is required" }
@@ -582,13 +675,19 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   if options.action == "measure" { benchmark(ctx, options.rounds); return }
   guard options.action in ["self-test", "correctness"] else { fail "unknown qualification mode" }
   let self_test = options.action == "self-test"
-  if self_test { check_budget_control() } else { inventory(ctx) }
-  let sources = fp"{ctx.work}/fixture-sources"
-  sources.mkdir()
-  for name in ["interrupt.xsh", "escalation.xsh", "spin.xsh"] {
-    fp"{ctx.repo}/{FIXTURES}/{name}".copy(to: fp"{sources}/{name}")
+  let scope = options.scope
+  guard scope in ["all", "inventory", "interruptions", "ratchets"] else { fail "unknown correctness scope" }
+  guard !self_test or scope == "all" else { fail "self-test exercises all interpreter controls" }
+  if self_test { check_budget_control() }
+  if !self_test and scope in ["all", "inventory"] { inventory(ctx) }
+  if scope in ["all", "interruptions"] {
+    let sources = fp"{ctx.work}/fixture-sources"
+    sources.mkdir()
+    for name in ["interrupt.xsh", "escalation.xsh", "spin.xsh"] {
+      fp"{ctx.repo}/{FIXTURES}/{name}".copy(to: fp"{sources}/{name}")
+    }
+    signals(ctx, sources, self_test)
+    fixture_results(ctx, sources, self_test)
   }
-  signals(ctx, sources, self_test)
-  fixture_results(ctx, sources, self_test)
-  ratchets(ctx, self_test)
+  if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }

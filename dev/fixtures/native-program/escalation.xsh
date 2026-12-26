@@ -4,7 +4,7 @@ use spin as loops
 
 let root = fp"{args[0]}"
 let sleep = args[1]
-let sleeper = spawn process.command_argv(sleep, [sleep, "20"], same_group: true)?
+let sleeper = spawn process.command_argv(sleep, [sleep, "60"], same_group: true)?
 fp"{root}/child".write_atomic(f"{sleeper.pid}")
 defer { fp"{root}/cleanup".write_atomic("outer\n"); print "outer" }
 
