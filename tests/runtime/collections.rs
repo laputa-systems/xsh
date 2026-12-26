@@ -1251,6 +1251,76 @@ fn enum_value_expressions_stay_on_the_immediate_driver() {
     );
 }
 
+fn lazy_boolean_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/lazy-boolean-scaling.xsh");
+    let report = temp_path(&format!("lazy-boolean-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_LAZY_BOOLEAN_SIZE", size.to_string())
+        .env("XSH_LAZY_BOOLEAN_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the lazy boolean fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Lazy `and`/`or` inside an `if` expression or a match arm in a helper stays
+/// on the in-place driver instead of falling to frames.
+#[test]
+fn lazy_boolean_expressions_stay_on_the_in_place_driver() {
+    let short = 200;
+    let long = 2000;
+    let iterations = (long - short) as u64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let control_short = lazy_boolean_traffic(4, short);
+    let control_long = lazy_boolean_traffic(4, long);
+    let control_bytes = control_long.0.saturating_sub(control_short.0);
+    let control_count = control_long.1.saturating_sub(control_short.1);
+    for mode in [0usize, 1, 2, 3] {
+        let short_run = lazy_boolean_traffic(mode, short);
+        let long_run = lazy_boolean_traffic(mode, long);
+        assert_eq!(total(&long_run.2), total(&control_long.2), "mode {mode} computed another total");
+        let bytes = long_run.0.saturating_sub(short_run.0);
+        let count = long_run.1.saturating_sub(short_run.1);
+        assert!(
+            bytes <= control_bytes + iterations * 256 && count <= control_count + iterations * 4,
+            "mode {mode} added {} bytes / {} allocations over {iterations} iterations (control {control_bytes}/{control_count})",
+            bytes.saturating_sub(control_bytes),
+            count.saturating_sub(control_count),
+        );
+    }
+    let arm_short = lazy_boolean_traffic(5, short);
+    let arm_long = lazy_boolean_traffic(5, long);
+    assert_eq!(total(&arm_long.2).as_deref(), Some("667"));
+    let arm_bytes = arm_long.0.saturating_sub(arm_short.0);
+    let arm_count = arm_long.1.saturating_sub(arm_short.1);
+    eprintln!(
+        "lazy-boolean-scaling iterations={iterations} control={control_bytes}/{control_count} arm-or={arm_bytes}/{arm_count}",
+    );
+    assert!(
+        arm_bytes <= iterations * 256 && arm_count <= iterations * 4,
+        "a match arm with `or` added {arm_bytes} bytes / {arm_count} allocations over {iterations} iterations",
+    );
+}
+
 #[test]
 fn for_and_comprehension_iteration_borrow_shared_lists() {
     let size = 500_000;

@@ -1826,6 +1826,41 @@ impl Evaluator {
                 else {
                     unreachable!("binary tag has a binary view")
                 };
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let left_span = execution.statement_span(left.raw());
+                    let right_span = execution.statement_span(right.raw());
+                    if let Some(coverage) = &self.coverage {
+                        for source_span in [left_span, right_span].into_iter().flatten() {
+                            for outcome in [crate::runtime::eval::CoverageOutcome::Bool(false), crate::runtime::eval::CoverageOutcome::Bool(true)] {
+                                crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                            }
+                        }
+                    }
+                    let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    let decided = lowered_condition_bool(left, span)?;
+                    if let Some(coverage) = &self.coverage {
+                        if let Some(source_span) = left_span {
+                            self.coverage_decision(execution.sources(), source_span, "bool", decided);
+                        }
+                    }
+                    if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
+                        return Ok(ControlFlow::Continue(LoweredValue::Bool(decided)));
+                    }
+                    let right = match self.eval_indexed_expr(execution, right.raw(), slots, span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    let value = lowered_condition_bool(right, span)?;
+                    if let Some(coverage) = &self.coverage {
+                        if let Some(source_span) = right_span {
+                            self.coverage_decision(execution.sources(), source_span, "bool", value);
+                        }
+                    }
+                    return Ok(ControlFlow::Continue(LoweredValue::Bool(value)));
+                }
                 let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),

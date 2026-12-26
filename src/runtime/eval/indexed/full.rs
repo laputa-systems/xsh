@@ -9829,7 +9829,7 @@ impl<'a> FullDecoder<'a> {
             };
             let scheduled_binary = tag == FullTag::ExprBinary && matches!(
                 self.expression_view(index)?,
-                schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback, .. }
+                schema::ExprView::Binary { op: BinaryOp::ResultFallback, .. }
             );
             let class = if tag == FullTag::ExprParam
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
@@ -9868,8 +9868,7 @@ impl<'a> FullDecoder<'a> {
                 }
             } else {
                 let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
-                let lazy = immediate && scheduled_binary && matches!(self.expression_view(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
-                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
+                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, false);
             }
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
@@ -41955,6 +41954,7 @@ pure leaf() -> Int { return 7 }
 pure sum(left: Int, right: Int) -> Int { return left + right }
 pure with_call(value: Int) -> Int { return leaf() - value * 2 }
 pure short_circuit(left: Bool, right: Bool) -> Bool { return left and right }
+pure short_circuit_call(left: Bool) -> Bool { return left and leaf() == 7 }
 pure selected(flag: Bool) -> Int { return if flag { 1 } else { 2 } }
 pure selected_call(flag: Bool) -> Int { return if flag { leaf() } else { 2 } }
 pure two_statements(flag: Bool) -> Int { return if flag { let one = 1; one } else { 2 } }
@@ -41993,7 +41993,10 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
         assert_eq!(call_marks, [true, false]);
         let short_circuit = function_instruction_indices(&program, "short_circuit", FullTag::ExprBinary);
         assert_eq!(short_circuit.len(), 1);
-        assert!(!marks[short_circuit[0]]);
+        assert!(marks[short_circuit[0]], "lazy booleans over in-place operands stay in place");
+        let short_circuit_call = function_instruction_indices(&program, "short_circuit_call", FullTag::ExprBinary);
+        assert!(!short_circuit_call.is_empty());
+        assert!(short_circuit_call.iter().all(|&instruction| !marks[instruction]));
         let matched = function_instruction_indices(&program, "matched", FullTag::ExprMatch);
         assert_eq!(matched.len(), 1);
         assert!(marks[matched[0]]);
@@ -42004,6 +42007,10 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
             ("sum", vec![Value::Int(4), Value::Int(5)], Value::Int(9)),
             ("with_call", vec![Value::Int(5)], Value::Int(-3)),
             ("short_circuit", vec![Value::Bool(true), Value::Bool(false)], Value::Bool(false)),
+            ("short_circuit", vec![Value::Bool(false), Value::Bool(true)], Value::Bool(false)),
+            ("short_circuit", vec![Value::Bool(true), Value::Bool(true)], Value::Bool(true)),
+            ("short_circuit_call", vec![Value::Bool(false)], Value::Bool(false)),
+            ("short_circuit_call", vec![Value::Bool(true)], Value::Bool(true)),
             ("selected", vec![Value::Bool(true)], Value::Int(1)),
             ("selected", vec![Value::Bool(false)], Value::Int(2)),
             ("matched", vec![Value::Int(1)], Value::Int(11)),
