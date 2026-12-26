@@ -483,3 +483,107 @@ accept(50)
   assert "50 is outside all ranges" in stderr, stderr
   assert "1 to 9" in stderr and "100 to 200" in stderr, stderr
 }
+
+test test_a_literal_in_range_loads_in_a_body_with_an_inferred_parameter { |ctx|
+  test.expect(
+    ctx,
+    r"""type Port = Int range 1..=65535
+type Offset = Int range -5..=5
+type Byte = UInt range 0..=255
+type Server = {port: Port}
+pure slot(x) -> Port {
+  var port: Port = 5
+  port = 65535
+  let _ = x
+  port
+}
+pure below_zero(x) -> Offset { let offset: Offset = -5; let _ = x; offset }
+pure unsigned(x) -> Byte { let byte: Byte = 255; let _ = x; byte }
+pure optional(x) -> Port? { let port: Port? = 1; let _ = x; port }
+pure member(x) -> Bool { let port: Union[Port, Str] = 7; let _ = x; port is Port }
+pure parts(x) -> Int {
+  let ports: List[Port] = [1, 65535]
+  let server: Server = {port: 80}
+  let named: Map[Str, Port] = {a: 5}
+  let _ = x
+  ports.len() + server.port + named.len()
+}
+pure branch(x, first: Bool) -> Port { let port: Port = if first { 1 } else { 2 }; let _ = x; port }
+pure defaulted(x, port: Port = 9) -> Port { let _ = x; port }
+assert slot("a") == 65535 and below_zero("a") == -5
+assert unsigned("a") == 255 and optional("a") == 1
+assert member("a") and parts("a") == 83
+assert branch("a", false) == 2 and defaulted("a") == 9
+""",
+    status: 0,
+  )?
+}
+
+test test_a_literal_in_range_loads_as_an_argument_beside_an_inferred_parameter { |ctx|
+  test.expect(
+    ctx,
+    r"""type Port = Int range 1..=65535
+type Offset = Int range -5..=5
+type Byte = UInt range 0..=255
+type Server = {port: Port}
+proc bound(port: Port, x) { let _ = x; port }
+pure whole(port: Port, x) -> Int { let _ = x; port }
+pure below_zero(offset: Offset, x) -> Int { let _ = x; offset }
+pure unsigned(byte: Byte, x) -> UInt { let _ = x; byte }
+pure optional(port: Port?, x) -> Int { let _ = x; port ?? 1 }
+pure member(port: Union[Port, Str], x) -> Bool { let _ = x; port is Port }
+pure listed(ports: List[Port?], x) -> Int { let _ = x; ports.len() }
+pure field(server: Server, x) -> Int { let _ = x; server.port }
+pure named(ports: Map[Str, Port], x) -> Int { let _ = x; ports.len() }
+pure chosen(first: Bool) -> Int { whole(if first { 1 } else { 2 }, 0) }
+pure matched(key: Int) -> Int { whole(match key { 1 => 3, else => 4 }, 0) }
+pure inner(x) -> Int { whole(65535, x) + field({port: 80}, x) }
+assert bound(3, 1)? == 3
+assert whole(3, 1) == 3 and below_zero(-3, 1) == -3
+assert unsigned(3, 1) == 3 and optional(3, 1) == 3 and member(3, 1)
+assert listed([3, null], 1) == 2 and field({port: 3}, 1) == 3 and named({a: 3}, 1) == 1
+assert chosen(false) == 2 and matched(1) == 3 and inner("a") == 65615
+""",
+    status: 0,
+  )?
+}
+
+test test_a_literal_in_range_bound_to_a_name_reaches_an_inferred_parameter { |ctx|
+  test.expect(
+    ctx,
+    r"""type Port = Int range 1..=65535
+type Server = {port: Port}
+pure same(x, y) { let _ = y; x }
+pure local() -> Port? { let port: Port? = 5; same(port, 1) }
+let port: Port = 5
+let named = port
+let maybe: Port? = 6
+let member: Union[Port, Str] = 7
+let ports: List[Port] = [8, 9]
+let server: Server = {port: 10}
+let table: Map[Str, Port] = {a: 11}
+let chosen: Port = if port == 5 { 12 } else { 13 }
+let relative: List[RelPath] = [p"a/b"]
+assert local() == 5 and same(port, 1) == 5 and same(named, 1) == 5
+assert same(maybe, 1) == 6 and same(member, 1) is Port
+assert same(ports, 1).len() == 2 and same(server, 1).port == 10 and same(table, 1).len() == 1
+assert same(chosen, 1) == 12 and same(relative, 1).len() == 1
+""",
+    status: 0,
+  )?
+}
+
+test test_a_literal_outside_the_range_is_rejected_beside_an_inferred_parameter { |ctx|
+  let stderr = check_errors(
+    ctx,
+    r"""type Port = Int range 1..=65535
+pure slot(x) -> Int { let port: Port = 0; let _ = x; port }
+pure whole(port: Port, x) -> Int { let _ = x; port }
+assert slot(1) == whole(65536, 1)
+""",
+  )?
+  assert count(stderr, "err[check.validated-literal]") == 2, stderr
+  assert count(stderr, "err[") == 2, stderr
+  assert "0 is outside the range of `Int range 1..=65535`" in stderr, stderr
+  assert "65536 is outside the range of `Int range 1..=65535`" in stderr, stderr
+}

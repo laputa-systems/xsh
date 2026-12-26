@@ -1456,3 +1456,92 @@ fn a_driver_type_test_proves_an_operand_only_where_it_holds_and_before_a_write()
         }
     }
 }
+
+// Each function holds the literal 5, which the bounds admit, the literal 0,
+// which they do not, and a text.
+const BOUNDED_LITERALS: &str = "type Port = Int range 1..=65535\n\
+type Byte = UInt range 1..=255\n\
+type Server = {port: Port}\n\
+pure slot(x) -> Int { let _ = x\n let _ = \"\"\n let port: Port = 5\n if port == 9 { 0 } else { 1 } }\n\
+pure optional(x) -> Int { let _ = x\n let _ = \"\"\n let port: Port? = 5\n if port == 9 { 0 } else { 1 } }\n\
+pure unsigned(x) -> Int { let _ = x\n let _ = \"\"\n let byte: Byte = 5\n if byte == 9 { 0 } else { 1 } }\n\
+pure whole(port: Port, x) -> Int { let _ = x\n port }\n\
+pure listed(ports: List[Port], x) -> Int { let _ = x\n ports.len() }\n\
+pure field(server: Server, x) -> Int { let _ = x\n server.port }\n\
+pure named(ports: Map[Str, Port], x) -> Int { let _ = x\n ports.len() }\n\
+pure passes() -> Int { whole(5, \"\") + 0 }\n\
+pure passes_item() -> Int { listed([5], \"\") + 0 }\n\
+pure passes_field() -> Int { field({port: 5}, \"\") + 0 }\n\
+pure passes_value() -> Int { named({a: 5}, \"\") + 0 }\n\
+pure passes_branch(first: Bool) -> Int { whole(if first { 5 } else { 6 }, \"\") + 0 }\n\
+pure passes_below(x) -> Int { let _ = x\n let _ = \"\"\n whole(5, x) + 0 }\n\
+pure same(x, y) { let _ = y\n x }\n\
+pure passes_bound() -> Bool { let port: Port? = 5\n same(port, \"\") == 0 }\n\
+assert slot(\"\") + optional(\"\") + unsigned(\"\") + passes() + passes_item() + passes_field() + passes_value() + passes_branch(true) + passes_below(\"\") == 25\n\
+assert !passes_bound()\n";
+
+#[test]
+fn a_bounded_literal_in_generic_code_is_proven_by_its_value_and_base() {
+    let program = checked_program("bounded-literals.xsh", BOUNDED_LITERALS);
+    FullVerifier::verify(&program).unwrap();
+    let body = "generic body expression disagrees with its checked type";
+    let argument = "generic call argument does not match its checked parameter slot";
+    let annotation = "local initializer disagrees with its declaration annotation";
+    for (function, outside_bounds, other_base) in [
+        ("slot", body, body),
+        ("optional", body, body),
+        ("unsigned", body, body),
+        ("passes_below", body, body),
+        ("passes", argument, argument),
+        ("passes_item", "ground producer value disagrees with its checked contract", argument),
+        ("passes_field", argument, argument),
+        ("passes_value", argument, argument),
+        ("passes_branch", argument, "generic call argument has no closed checked type"),
+        ("passes_bound", annotation, annotation),
+    ] {
+        let decoder = function_view_decoder(&program.store, function_index(&program, function));
+        let find = |matches: &dyn Fn(&schema::ExprView<'_>) -> bool| decoder.instruction_range.clone()
+            .find(|&instruction| decoder.expression_view(instruction).is_ok_and(|view| matches(&view)))
+            .unwrap_or_else(|| panic!("{function} holds the literal"));
+        let admitted = find(&|view| matches!(view, schema::ExprView::Int(5)));
+        let excluded = find(&|view| matches!(view, schema::ExprView::Int(0)));
+        let text = find(&|view| matches!(view, schema::ExprView::Str(_)));
+        for (other, message) in [(excluded, outside_bounds), (text, other_base)] {
+            let mut forged = program.clone();
+            forged.store.data.swap(admitted, other);
+            forged.store.tags.swap(admitted, other);
+            assert_eq!(refusal(&forged), message, "{function}");
+        }
+    }
+}
+
+#[test]
+fn a_bounded_literal_bound_at_the_top_level_is_proven_by_its_value() {
+    let source = |annotation: &str, literal: &str| format!("type Port = Int range 1..=65535\n\
+type Server = {{port: Port}}\n\
+pure same(x, y) {{ let _ = y\n x }}\n\
+pure zero() -> Int {{ 0 }}\n\
+let value: {annotation} = {literal}\n\
+let bound = same(value, 1)\n");
+    for (annotation, literal) in [
+        ("Port", "5"), ("Port?", "5"), ("Union[Port, Str]", "5"), ("List[Port]", "[5]"), ("Server", "{port: 5}"),
+        ("Map[Str, Port]", "{a: 5}"), ("Port", "if zero() == 0 { 5 } else { 5 }"),
+    ] {
+        let program = checked_program(&format!("bound-{}.xsh", annotation.len() + literal.len()), &source(annotation, literal));
+        FullVerifier::verify(&program).unwrap();
+        let zero = program.store.data[instruction_with_tag(&program, function_index(&program, "zero"), FullTag::ExprInt, 0)];
+        let mut forged = program.clone();
+        let mut literals = 0;
+        for step in 0..program.store.driver_steps.len() {
+            let decoder = verify_schemes::decoder_for_driver_step(&program.store, step).unwrap();
+            for instruction in decoder.instruction_range.clone() {
+                if matches!(decoder.expression_view(instruction), Ok(schema::ExprView::Int(5))) {
+                    forged.store.data[instruction] = zero;
+                    literals += 1;
+                }
+            }
+        }
+        assert!(literals > 0, "{annotation}");
+        assert_eq!(refusal(&forged), "local initializer disagrees with its declaration annotation", "{annotation}");
+    }
+}

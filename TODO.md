@@ -96,15 +96,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-693 · P3 · A bounded literal in a generic body or call is refused at load
-
-- **Area:** Checker, IR verifier
-- **Where:** "generic body expression disagrees with its checked type" and "generic call argument does not match its checked parameter slot" in `src/runtime/eval/indexed/full/verify_schemes/`
-- **Problem:** With `type Port = Int range 1..=65535`, `var w: Port = 5` in a body with an inferred parameter, and `f(3, 1)` for `proc f(v: Port, g)`, pass `xsht check` and are refused at load. Both run when every parameter has a type.
-- **Recommendation:** Accept an integer literal inside the bounds where the verifier compares the literal with its slot.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-694 · P3 · A few checked forms in generic code have no proof at load
 
 - **Area:** IR verifier, lowering
