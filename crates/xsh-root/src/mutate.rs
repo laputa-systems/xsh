@@ -31,6 +31,8 @@ pub enum NodeKind {
 pub enum RenameMode {
     NoReplace,
     Replace,
+    /// The two names swap what they stand for in one step. Not every file system can.
+    Exchange,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -160,6 +162,13 @@ impl Root {
                 destination.parent.fd(),
                 destination.leaf.as_os_str(),
                 RenameFlags::NOREPLACE,
+            ),
+            RenameMode::Exchange => renameat_with(
+                source.parent.fd(),
+                source.leaf.as_os_str(),
+                destination.parent.fd(),
+                destination.leaf.as_os_str(),
+                RenameFlags::EXCHANGE,
             ),
             RenameMode::Replace => renameat(
                 source.parent.fd(),

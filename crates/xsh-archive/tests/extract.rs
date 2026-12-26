@@ -315,6 +315,54 @@ fn a_replaced_link_cannot_turn_a_kept_link_into_an_escape() {
 }
 
 #[test]
+fn an_extraction_that_stops_while_it_publishes_leaves_no_part_of_it() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let first: Vec<_> = std::iter::once(dir(b"sub"))
+        .chain([symlink(b"x", b"sub"), symlink(b"t", b"x/.."), symlink(b"u", b"x/.."), file(b"data", b"1")])
+        .collect();
+    let second = [symlink(b"t", b"sub"), symlink(b"x", b"."), symlink(b"u", b"sub"), file(b"data", b"2"), file(b"new", b"2")];
+    let links = |dest: &Path| ["t", "x", "u"].map(|name| fs::read_link(dest.join(name)).unwrap());
+    let mut midway = 0;
+    for stop in 0.. {
+        let dest = sandbox.path(&format!("stops-{stop}"));
+        run(tar_of(&first), &dest, &replace).unwrap();
+        let before = links(&dest);
+        let (checks, partly) = (AtomicU64::new(0), Arc::new(AtomicU64::new(0)));
+        let (seen, watched) = (Arc::clone(&partly), dest.clone());
+        let budget = Budget::new(Limits::default(), move || {
+            let now = checks.fetch_add(1, Ordering::Relaxed) == stop;
+            if now && (links(&watched) != before || watched.join("new").exists()) {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            now
+        });
+        let result = run_with(tar_of(&second), &dest, &replace, &budget);
+        if result.is_ok() {
+            assert_eq!(links(&dest), ["sub", ".", "sub"].map(PathBuf::from));
+            break;
+        }
+        midway += partly.load(Ordering::Relaxed);
+        assert_eq!(links(&dest), ["x/..", "sub", "x/.."].map(PathBuf::from), "{stop}");
+        assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "1", "{stop}");
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 5, "{stop}");
+    }
+    assert!(midway > 0);
+
+    // A file where the destination has a directory is found before anything is published.
+    let dest = sandbox.path("conflict");
+    run(tar_of(&first), &dest, &replace).unwrap();
+    let inode = fs::symlink_metadata(dest.join("data")).unwrap().ino();
+    let blocked = [symlink(b"x", b"."), symlink(b"t", b"sub"), symlink(b"u", b"sub"), file(b"data", b"2"), file(b"sub", b"2")];
+    for policy in [&replace, &Policy { links: Links::Verbatim, ..replace.clone() }] {
+        let error = run(tar_of(&blocked), &dest, policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Collision, "{error}");
+        assert_eq!(links(&dest), ["x/..", "sub", "x/.."].map(PathBuf::from));
+        assert_eq!(fs::symlink_metadata(dest.join("data")).unwrap().ino(), inode);
+    }
+}
+
+#[test]
 fn a_link_is_replaced_when_the_kept_links_stay_inside() {
     let sandbox = Sandbox::new();
     let replace = Policy { collision: Collision::Replace, ..Policy::default() };
