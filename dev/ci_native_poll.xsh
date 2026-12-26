@@ -97,6 +97,46 @@ proc verify_static(binary: Path, work: Path) [fs, process, env, time, error] {
   fp"{work}/{binary.name()}-{measure.sha256_file(binary)?}.elf.txt".write(details)
 }
 
+proc diagnostic_code(binary: Path, name: Str, work: Path) [fs, process, env, time, error] {
+  let receipt = fp"{work}/{name}-disassembly.txt"
+  if let Ok(nm) = process.which("nm") {
+    if let Ok(objdump) = process.which("objdump") {
+      let symbols = measure.launch([nm.display(), "-P", binary.display()], work, ENVIRONMENT, UNSET, 30s, work)?
+      if symbols.status == 0 {
+        let names = [line.words()[0] for line in (symbols.stdout as Str).lines() if "polling_spin" in line and !line.words().is_empty()]
+        if !names.is_empty() and names.len() <= 8 {
+          var disassembly = ""
+          for symbol in names {
+            let result = measure.launch([objdump.display(), "-d", f"--disassemble={symbol}", binary.display()], work, ENVIRONMENT, UNSET, 30s, work)?
+            guard result.status == 0 else { fail "disassembler refused a real retained polling symbol" }
+            disassembly += result.stdout as Str + "\n"
+          }
+          receipt.write(disassembly)
+          return
+        }
+      }
+    }
+  }
+  receipt.write("No bounded retained polling_spin symbol/disassembler available; no disassembly claim.\n")
+}
+
+proc counted(binary: Path, name: Str, work: Path) [fs, process, env, time, error] {
+  let receipt = fp"{work}/{name}-instructions.txt"
+  if let Ok(perf) = process.which("perf") {
+    let counters = fp"{work}/{name}-instructions.csv"
+    let measured = measure.launch([perf.display(), "stat", "-x,", "-e", "instructions:u", "-o", counters.display(), "--",
+      binary.display(), "long"], work, ENVIRONMENT, UNSET, 180s, work)?
+    if measured.status == 0 {
+      guard measured.stdout == b"20000000\n" and measured.stderr.is_empty() else { fail "instruction probe output differs" }
+      receipt.write(counters.read_text()?)
+      return
+    }
+    receipt.write(f"Hardware instruction counter unavailable (status {measured.status}): {measured.stderr.utf8() ?? "<bytes>"}")
+    return
+  }
+  receipt.write("Hardware instruction counter unavailable; no perf executable.\n")
+}
+
 proc timed(binary: Path, product: Str, fixture: Path, mode: Str, compiled: Bool, work: Path) [fs, process, env, time, error] -> Result[Sample, Error] {
   let observed = checked(binary, fixture, mode, compiled, false, work)?
   Sample(product:, wall_ns: observed.wall_ns, user_ns: observed.user_ns, system_ns: observed.system_ns)
@@ -157,6 +197,10 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     }
     for binary in [base_xsh, candidate_xsh] { let _ = checked(binary, fixture, mode, false, false, work)? }
   }
+  diagnostic_code(base, "base", work)
+  diagnostic_code(candidate, "candidate", work)
+  counted(base, "base", work)
+  counted(candidate, "candidate", work)
   let native = paired(base, candidate, fixture, "native-20m", "long", true, work)?
   let interpreter = paired(base_xsh, candidate_xsh, fixture, "interpreter-200k", "control", false, work)?
   guard [measure.sha256_file(file)? for file in files] == hashes else { fail "measurement inputs changed" }

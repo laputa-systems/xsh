@@ -448,3 +448,22 @@ test test_native_program_cold_gate_requires_actual_forge_compile {
   assert gate.generated_route(gate.forge_units("")?, false)? == "no-wrapper-observed"
   assert gate.forge_units("unit\tbad") is Err(_)
 }
+
+test test_polling_suite_is_unprivileged_and_targets_exact_baseline {
+  let target = ci.native_target("x86_64-unknown-linux-musl")?
+  let suite = ci.NativePolling
+  assert ci.host_suite(["native-poll"])? == suite
+  assert ci.container_suite(["--native-poll-container"])? == suite
+  let argv = ci.host_argv(suite, inputs(), target)
+  assert "--privileged" not in argv
+  assert has_pair(argv, "--platform", "linux/amd64")
+  assert has_pair(argv, "-e", "XSH_SOURCE_REVISION")
+  assert has_pair(argv, "-e", "XSH_NATIVE_POLL_BASE")
+  assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+  assert has_pair(argv, "-e", f"GIT_CONFIG_VALUE_1={ci.CONTAINER_ROOT}/.work/native-poll/base-source")
+  assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--native-poll-container"]
+  assert ci.container_commands(suite, target) == [
+    ["cp", "-RP", "/opt/forge-install", "/opt/forge"],
+    ["/opt/xsh/xsh", "dev/ci_native_poll_container.xsh", "--", "x86_64-unknown-linux-musl"],
+  ]
+}

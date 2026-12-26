@@ -9,7 +9,8 @@ const BASE_ENV: Map[Str] = {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}
 const PINS = ["Cargo.lock", "rust-toolchain.toml", ".cargo/config.toml", ".github/tools.lock.json",
   ".github/forge.env", "Dockerfile.test", "dev/images.lock", "dev/bootstrap/xsh-runtime.lock"]
 
-type Product = {native: Path, interpreter: Path}
+type PackageHashes = {image: Str, sources: Str, generated: Str}
+type Product = {native: Path, interpreter: Path, package: PackageHashes}
 
 proc checked(argv: List[Str], cwd: Path, work: Path, receipt: Path, timeout: Duration) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
   let result = measure.launch(argv, cwd, BASE_ENV, [], timeout, work)?
@@ -31,10 +32,10 @@ proc verify_tree(root: Path, revision: Str, work: Path) [fs, process, env, time,
   }
 }
 
-proc package_hashes(root: Path, fixture: Path) [fs, error] -> Result[Record, Error] {
+proc package_hashes(root: Path, fixture: Path) [fs, error] -> Result[PackageHashes, Error] {
   let package = fp"{root}/.work/native/{fixture.with_ext("").name()}"
-  Ok({image: measure.sha256_file(fp"{package}/image")?, sources: measure.sha256_file(fp"{package}/sources")?,
-      generated: measure.sha256_file(fp"{package}/compiled.rs")?})
+  Ok(PackageHashes(image: measure.sha256_file(fp"{package}/image")?, sources: measure.sha256_file(fp"{package}/sources")?,
+      generated: measure.sha256_file(fp"{package}/compiled.rs")?))
 }
 
 proc build_arm(root: Path, revision: Str, fixture: Path, work: Path, candidate: Bool) [fs, process, env, time, error, io] -> Result[Product, Error] {
@@ -79,6 +80,12 @@ proc build_arm(root: Path, revision: Str, fixture: Path, work: Path, candidate: 
     let log = checked([cargo.display(), "dev", "native", fixture.display(), "--out", native.display()],
       root, work, fp"{work}/polling.build.log", 900s)?
     guard "compiled:" in log.stdout as Str else { fail "missing actual native builder coverage receipt" }
+    let code = fp"{root}/.work/native/{fixture.with_ext("").name()}/compiled.rs".read_text()?
+    guard "polling_spin" in code and ([line for line in code.lines() if "while" in line and "rt.poll_while(" in line] |> count()) == 1 else {
+      fail "generated native loop does not show the expected checkpoint on its backedge"
+    }
+    fp"{work}/polling.compiled.rs".write(code)
+    measure.write_json(fp"{work}/size.json", {native_bytes: native.metadata()?.size, interpreter_bytes: interpreter.metadata()?.size})
     measure.write_json(fp"{work}/runtime-identity.json", {revision: revision, target: TARGET, profile: "verification",
       rustc: output(["rustc", "-vV"], root, work)?, cargo_sha256: measure.sha256_file(cargo)?,
       package: package_hashes(root, fixture)?, fixture_sha256: measure.sha256_file(fixture)?,
@@ -87,7 +94,7 @@ proc build_arm(root: Path, revision: Str, fixture: Path, work: Path, candidate: 
       forge_backend_sha256: measure.sha256_file(fp"{env.get("FORGE_BACKEND")?}")?})
   }
   verify_tree(root, revision, work)
-  Product(native:, interpreter:)
+  Product(native:, interpreter:, package: package_hashes(root, fixture)?)
 }
 
 proc expose_measurements(directory: Path) [fs, error] {
@@ -102,36 +109,41 @@ proc expose_measurements(directory: Path) [fs, error] {
 }
 
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
-  guard args.len() == 2 else { fail "expected BASE_REVISION CANDIDATE_SYNTHETIC_REVISION" }
+  guard args == [TARGET] else { fail "expected pinned x86-64 musl target" }
+  let revisions = [env.get("XSH_NATIVE_POLL_BASE")?, env.get("XSH_SOURCE_REVISION")?]
   guard env.get("FORGE_NO_LLVM_FALLBACK")? == "1" and env.get("XSH_CODEGEN")? == "forge" and env.get("CARGO_BUILD_TARGET")? == TARGET and
     env.get("FORGE_BACKEND")? == "/opt/forge/lib/librustc_codegen_forge.so" else { fail "expected pinned strict Forge test container" }
   let current = fs.cwd()?
   let work = fp"{current}/.work/native-poll"
   work.mkdir()
-  verify_tree(current, args[1], work)
-  guard output(["git", "show", "-s", "--format=%P", "HEAD"], current, work)?.split(" ")[0] == args[0] else { fail "candidate is not the exact event merge with that base" }
-  let _ = checked(["git", "diff", "--exit-code", args[0], args[1], "--", @PINS], current, work, fp"{work}/pin-diff.txt", 30s)?
-  let product_diff = output(["git", "diff", "--name-only", args[0], args[1], "--",
-    "src", "crates", "experiments", "stdlib", "core", "Cargo.toml"], current, work)?
-  guard product_diff.lines() == ["src/runtime/eval.rs", "src/source.rs"] else {
-    fail "matched polling candidate contains a different product delta"
-  }
-  fp"{work}/product-diff.txt".write(product_diff)
+  verify_tree(current, revisions[1], work)
+  guard output(["git", "show", "-s", "--format=%P", "HEAD"], current, work)?.split(" ")[0] == revisions[0] else { fail "candidate is not the exact event merge with that base" }
+  let _ = checked(["git", "diff", "--exit-code", revisions[0], revisions[1], "--", @PINS], current, work, fp"{work}/pin-diff.txt", 30s)?
+  let change = output(["git", "diff", "--name-only", revisions[0], revisions[1]], current, work)?
+  let permitted = [".github/workflows/native-lex.yml", "dev/ci_container.xsh", "dev/ci_native_poll.xsh",
+    "dev/ci_native_poll_container.xsh", "dev/fixtures/native-program/polling.xsh", "dev/tests/test-ci-container.xsh",
+    "dev/tests/test-native-poll-measure.xsh", "src/runtime/eval.rs", "src/source.rs"] |> sort
+  guard (change.lines() |> sort) == permitted else { fail "matched candidate contains changes outside the exact polling patch and isolated qualification" }
+  fp"{work}/product-diff.txt".write(change)
 
   let base = fp"{work}/base-source"
   guard !base.exists(follow_symlinks: false) else { fail "baseline worktree must be fresh" }
-  let _ = checked(["git", "worktree", "add", "--detach", base.display(), args[0]], current, work, fp"{work}/base-checkout.log", 300s)?
+  let _ = checked(["git", "worktree", "add", "--detach", base.display(), revisions[0]], current, work, fp"{work}/base-checkout.log", 300s)?
   let fixture = fp"{current}/dev/fixtures/native-program/polling.xsh"
-  let before = build_arm(base, args[0], fixture, fp"{work}/baseline", false)?
-  let after = build_arm(current, args[1], fixture, fp"{work}/candidate", true)?
+  let before = build_arm(base, revisions[0], fixture, fp"{work}/baseline", false)?
+  let after = build_arm(current, revisions[1], fixture, fp"{work}/candidate", true)?
+  guard before.package == after.package else {
+    fail "matched polling programs did not carry identical image, source and generated code"
+  }
+  measure.write_json(fp"{work}/matched-packages.json", {baseline: before.package, candidate: after.package})
   let affinity = process.affinity()?
   guard !affinity.is_empty() else { fail "no CPU for the matched polling comparison" }
   let results = fp"{work}/measure"
   defer { expose_measurements(results) }
   let command = [process.which("taskset")?.display(), "-c", f"{affinity[0]}", XSH,
     fp"{current}/dev/ci_native_poll.xsh".display(), "--", before.native.display(), after.native.display(),
-    before.interpreter.display(), after.interpreter.display(), fixture.display(), results.display(), @args]
+    before.interpreter.display(), after.interpreter.display(), fixture.display(), results.display(), @revisions]
   let _ = checked(command, current, work, fp"{work}/measurement.log", 1800s)?
-  verify_tree(current, args[1], work)
-  verify_tree(base, args[0], work)
+  verify_tree(current, revisions[1], work)
+  verify_tree(base, revisions[0], work)
 }
