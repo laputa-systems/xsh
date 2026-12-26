@@ -96,15 +96,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-694 · P3 · A few checked forms in generic code have no proof at load
-
-- **Area:** IR verifier, lowering
-- **Where:** `src/runtime/eval/indexed/full/verify_schemes/` and `src/runtime/eval/lower.rs`
-- **Problem:** Each of these passes `xsht check` and is refused at load. (1) `let v: Any = [1]` and then `same(v)`, with `pure same(v) { v }`: "local initializer disagrees with its declaration annotation". (2) `pure f(k) { {[k]: 1} }`: "generic expression could not be lowered"; the map comprehension runs. (3) A `tempdir d { … }` in a `try` that also propagates an error of an inferred parameter (`let _ = x?`): "capture contributions disagree with its actual body". (4) `try { for n in [thru(w)?] { … } }` with an inferred `thru` that returns `Ok(x)` or a declared error: "generic call result has no checked instantiation fact"; it runs when the item is bound first.
-- **Recommendation:** Fix each on its own; they share no cause.
-- **Fix with:** none
-- **Effort:** M
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints

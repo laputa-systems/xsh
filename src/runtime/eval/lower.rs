@@ -6221,21 +6221,23 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     push_build_row!(self, expr, BuildExprRow::RecordUpdate { base, updates: LoweredRecordUpdates(updates), span })
                 } else if matches!(ty, SchemeType::Map(_, _)) {
                     let SchemeType::Map(ref key_type, _) = ty else { unreachable!() };
-                    let key_type = key_type.closed_ground_type()?;
+                    // A key type that depends on a parameter stays open here;
+                    // the application proves it a map key.
+                    let key_type = key_type.closed_ground_type();
                     let mut entries = Vec::new();
                     for field in fields {
                         let (key, value, entry_span) = match field.kind {
                             ArenaRecordFieldKind::Computed { key, value, span } => {
                                 let key_span = self.program.arena.expr_span(key);
                                 let mut key = self.lower_scheme_expression(key, slots, current_function, facts, visited, lowered_types, body)?;
-                                if key_type == Type::UInt { key = self.lower_scheme_registered_argument(key, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, key_span, slots, facts, lowered_types, body); }
+                                if key_type == Some(Type::UInt) { key = self.lower_scheme_registered_argument(key, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, key_span, slots, facts, lowered_types, body); }
                                 (Some(key), self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?, self.program.arena.span(span))
                             }
                             ArenaRecordFieldKind::Named { name, value, span } => {
-                                let key = if key_type == Type::Path {
+                                let key = if key_type == Some(Type::Path) {
                                     push_build_row!(self, expr, BuildExprRow::Path(PathValue::from_text(name.as_str().as_str()).ok()?))
                                 } else { push_build_row!(self, expr, BuildExprRow::Str(Arc::from(name.as_str().as_str()))) };
-                                lowered_types.insert(key, SchemeType::Ground(if key_type == Type::Path { Type::Path } else { Type::Str }));
+                                lowered_types.insert(key, SchemeType::Ground(if key_type == Some(Type::Path) { Type::Path } else { Type::Str }));
                                 (Some(key), self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?, self.program.arena.span(span))
                             }
                             ArenaRecordFieldKind::Shorthand { name, span } => {

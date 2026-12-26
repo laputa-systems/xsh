@@ -3599,3 +3599,115 @@ print ${shown.show("a") == f"a{tui.reset()}"} ${shown.words(1, "a b")?}
 """, status: 0, args: [f"{root}/shown.xsh"])?
   assert loaded.stdout == "true 2\n", loaded.stdout
 }
+
+test test_full_inference_argument_reads_a_collection_literal_through_a_wider_annotation { |ctx|
+  test.expect(
+    ctx,
+    r"""pure same(v) { v }
+let items: Any = [1]
+let none: Any = []
+let nested: Any = [[]]
+let maybe: List[Int]? = []
+let either: Union[List[Int], List[Str]] = [2]
+pure local() -> Any { let items: Any = [3]; same(items) }
+pure empty() -> Bool { let items: List[Int]? = []; same(items) == null }
+assert same(items) == [1] and same(none) == [] and same(nested) == [[]]
+assert same(maybe) == [] and same(either) == [2]
+assert local() == [3] and empty() == false
+""",
+    status: 0,
+  )?
+}
+
+test test_full_inference_body_builds_a_map_with_an_inferred_key { |ctx|
+  test.expect(
+    ctx,
+    r"""pure one(k) { {[k]: 1} }
+pure pair(k, v) { {[k]: v} }
+pure last(k) { {[k]: 1, [k]: 2} }
+pure field(row) { {[row.name]: row} }
+pure each(keys) { [{[k]: 1} for k in keys] }
+assert one("a")["a"] == 1 and one(3)[3] == 1 and one(p"/a")[p"/a"] == 1
+assert pair("a", 2)["a"] == 2 and pair(3, "x")[3] == "x"
+assert last("a")["a"] == 2 and field({name: "b"}).len() == 1 and each(["c"])[0]["c"] == 1
+""",
+    status: 0,
+  )?
+  test.expect(
+    ctx,
+    r"""pure one(k) { {[k]: 1} }
+let listed = one([1])
+""",
+    status: 2,
+    stderr: ["[check.type-mismatch]", "script.xsh"],
+  )?
+}
+
+test test_full_inference_capture_counts_the_steps_of_a_tempdir_scope { |ctx|
+  test.expect(
+    ctx,
+    r"""proc after(x) {
+  try {
+    tempdir d { assert d.exists()? }
+    let _ = x?
+    1
+  }
+}
+proc inside(x) { try { let value = tempdir d { let _ = d; x? }; value? } }
+proc named(x, at: Path) { try { tempdir d at at { let _ = d; let _ = x? }; 2 } }
+proc again(x) { retry [1ms] { tempdir d { let _ = d }; x? } }
+let failed: Result[Int, Str] = Err("no")
+assert after(Ok(1))? == 1 and inside(Ok(3))? == 3 and again(Ok(4))? == 4
+assert named(Ok(1), fs.temp_sibling(p"/tmp/xsh-694")?)? == 2
+assert (after(failed) is Err(_)) and (inside(failed) is Err(_))
+""",
+    status: 0,
+  )?
+}
+
+test test_a_tempdir_scope_adds_its_removal_failure_to_the_enclosing_try { |ctx|
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc bad() -> Result[Int, E1] { Ok(1) }
+proc joined() [fs, error] -> Result[Int] { try { let made = tempdir d { let _ = d; 1 }; let _ = made; bad()? } }
+assert joined()? == 1
+""",
+    status: 0,
+  )?
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc bad() -> Result[Int, E1] { Ok(1) }
+proc narrow() [fs, error] -> Result[Int, E1] { try { let made = tempdir d { 1 }; let _ = made; bad()? } }
+""",
+    status: 2,
+    stderr: ["[check.type-mismatch]", ":3:65\n", "expected E1, found Error"],
+  )?
+}
+
+test test_full_inference_capture_iterates_a_literal_that_propagates { |ctx|
+  test.expect(
+    ctx,
+    r"""error E1 = Bad(message: Str)
+proc thru(x) { if x == "bad" { return Err(E1.Bad(message: "b")) }; Ok(x) }
+proc many(x) { if x == "bad" { return Err(E1.Bad(message: "b")) }; Ok([x]) }
+proc item(w) { try { for n in [thru(w)?] { print f"{n}" } } }
+proc source(w) { try { for n in many(w) { print f"{n}" } } }
+proc unwrapped(w) { try { for n in many(w)? { print f"{n}" } } }
+proc comprehended(w) { try { [f"{n}" for n in [thru(w)?]] } }
+proc piped(w) { try { [thru(w)?] |> each { |n| print f"{n}" } } }
+proc again(w) { retry [1ms] { for n in [thru(w)?] { print f"{n}" } } }
+item("a")?
+source("b")?
+unwrapped("c")?
+piped("d")?
+again("e")?
+assert comprehended("f")? == ["f"]
+assert (item("bad") is Err(_)) and (source("bad") is Err(_)) and (unwrapped("bad") is Err(_))
+assert (comprehended("bad") is Err(_)) and (piped("bad") is Err(_)) and (again("bad") is Err(_))
+""",
+    status: 0,
+    stdout: ["a\nb\nc\nd\ne\n"],
+  )?
+}

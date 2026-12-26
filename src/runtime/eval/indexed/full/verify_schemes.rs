@@ -2945,8 +2945,7 @@ fn verify_body_expression(
         }
         schema::ExprView::MapLiteral(mut entries) => {
             let SchemeType::Map(key, item) = ty else { return Err(IrVerifyError::new("generic map producer has no key and value contract")); };
-            let domain = key.closed_ground_type().ok_or_else(|| IrVerifyError::new("generic map key domain is unresolved"))?;
-            if !domain.is_map_key() { return Err(IrVerifyError::new("generic map key domain is invalid")); }
+            if !scheme_map_key(key, scheme_scope) { return Err(IrVerifyError::new("generic map key domain is invalid")); }
             for entry in &mut entries {
                 let (entry_key, value, _) = entry?;
                 if let Some(entry_key) = entry_key {
@@ -6334,8 +6333,32 @@ fn initializer_matches_annotation(
     annotation: &Type,
     materialization: &mut SchemeInstantiationBudget,
 ) -> Result<bool, IrVerifyError> {
+    // A collection literal has no one type of its own: it is each list or map
+    // that takes its parts, and a value of any wider type that holds one.
+    if !matches!(actual, CheckedArgumentType::Known(_)) {
+        match annotation {
+            Type::Any => {
+                if let CheckedArgumentType::ListItems(items) = actual {
+                    for item in items { ensure_closed_type(item)?; }
+                }
+                return Ok(true);
+            }
+            Type::Optional(payload) => {
+                materialization.charge(1)?;
+                return initializer_matches_annotation(actual, payload, materialization);
+            }
+            Type::Union(members) => {
+                for member in members {
+                    materialization.charge(1)?;
+                    if initializer_matches_annotation(actual, member, materialization)? { return Ok(true); }
+                }
+                return Ok(false);
+            }
+            _ => {}
+        }
+    }
     Ok(match actual {
-        CheckedArgumentType::Known(actual) => {
+        CheckedArgumentType::Known(actual) | CheckedArgumentType::EmptyList(Some(actual)) => {
             ensure_closed_type(actual)?;
             initializer_type_matches_annotation(actual, annotation, materialization, 0)?
         }
@@ -6355,16 +6378,6 @@ fn initializer_matches_annotation(
                 }
             }
             matches
-        }
-        CheckedArgumentType::EmptyList(Some(actual)) => {
-            ensure_closed_type(actual)?;
-            matches!(actual, Type::List(_))
-                && initializer_type_matches_annotation(
-                    actual,
-                    annotation,
-                    materialization,
-                    0,
-                )?
         }
         CheckedArgumentType::EmptyList(None) => matches!(annotation, Type::List(_)),
         CheckedArgumentType::EmptyMap => matches!(annotation, Type::Map(_, _)),

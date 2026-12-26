@@ -1545,3 +1545,69 @@ let bound = same(value, 1)\n");
         assert_eq!(refusal(&forged), "local initializer disagrees with its declaration annotation", "{annotation}");
     }
 }
+
+#[test]
+fn a_list_literal_reaches_a_wider_annotation_only_with_items_it_takes() {
+    let program = checked_program("wider-annotations.xsh", "pure same(x) { x }\n\
+pure text() -> Str { \"a\" }\n\
+let either: Union[List[Int], List[Bool]] = [2]\n\
+pure maybe() -> Bool { let items: List[Int]? = [2]\n items == null }\n\
+let bound = same(either)\n\
+let empty = same(maybe())\n");
+    FullVerifier::verify(&program).unwrap();
+    let text = instruction_with_tag(&program, function_index(&program, "text"), FullTag::ExprStr, 0);
+    let item = (0..program.store.driver_steps.len()).find_map(|step| {
+        let decoder = verify_schemes::decoder_for_driver_step(&program.store, step).unwrap();
+        decoder.instruction_range.clone().find(|&instruction| program.store.tags[instruction] == FullTag::ExprInt)
+    }).expect("the list holds an item");
+    let mut wrong_item = program.clone();
+    wrong_item.store.tags[item] = program.store.tags[text];
+    wrong_item.store.data[item] = program.store.data[text];
+    assert_eq!(refusal(&wrong_item), "local initializer disagrees with its declaration annotation");
+
+    // The checked value tests the items when it runs, so what is proven here
+    // is that a list can have the type it tests for.
+    let maybe = function_index(&program, "maybe");
+    let checked = instruction_with_tag(&program, maybe, FullTag::ExprCheckedValue, 0);
+    let words = program.store.data[checked].range().bounds(program.store.extra.len()).unwrap();
+    let mut wrong_type = program.clone();
+    let mut pool = SemanticPoolBuilder::default();
+    let optional = |payload: Type| Type::Optional(Box::new(payload));
+    let listed = optional(Type::List(Box::new(Type::Int)));
+    let text = pool.intern_type(&mut wrong_type.store.semantic, &optional(Type::Str)).unwrap().raw();
+    let mut changed = 0;
+    for word in &mut wrong_type.store.extra[words] {
+        if TypeId::from_raw(*word).is_some_and(|ty| program.store.semantic.to_type(ty).is_ok_and(|ty| ty == listed)) { *word = text; changed += 1; }
+    }
+    assert_eq!(changed, 1, "the check names its type once");
+    assert_eq!(refusal(&wrong_type), "ground producer value disagrees with its checked contract");
+}
+
+#[test]
+fn a_map_literal_needs_the_key_requirement_of_its_inferred_key() {
+    let program = checked_program("inferred-map-key.xsh", "pure keyed(k) { {[k]: 1} }\nassert keyed(\"a\")[\"a\"] == 1\n");
+    FullVerifier::verify(&program).unwrap();
+    let mut forged = program.clone();
+    let keys = forged.store.scheme_type_parameters.iter_mut().filter(|parameter| parameter.map_key).map(|parameter| parameter.map_key = false).count();
+    assert_eq!(keys, 1);
+    assert_eq!(refusal(&forged), "generic Map key has no MapKey requirement");
+}
+
+#[test]
+fn a_generic_capture_names_every_error_of_a_tempdir_and_of_a_source() {
+    let program = checked_program("capture-errors.xsh", "error First = A\n\
+proc scoped(x) { try { let made = tempdir d { let _ = d\n 1 }\n let _ = made\n x? } }\n\
+proc thru(x) { if x == \"bad\" { return Err(First.A()) }\n Ok(x) }\n\
+proc looped(x, y) { try { let _ = y?\n for item in [thru(x)?] { let _ = item } } }\n\
+assert scoped(Ok(1))? == 1\n\
+let _ = looped(\"a\", Ok(1))?\n");
+    FullVerifier::verify(&program).unwrap();
+    let captures = program.store.wrapper_captures.iter().map(|capture| capture.contributions.bounds(program.store.wrapper_contributions.len()).unwrap()).collect::<Vec<_>>();
+    let [scoped, looped] = captures.as_slice() else { panic!("each body holds one capture") };
+    assert_eq!((scoped.len(), looped.len()), (3, 2), "a fresh scope has two steps");
+    for (first, second) in [(scoped.start, scoped.end - 1), (scoped.start + 1, scoped.end - 1), (looped.start, looped.end - 1)] {
+        let mut forged = program.clone();
+        forged.store.wrapper_contributions.swap(first, second);
+        assert_eq!(refusal(&forged), "capture contributions disagree with its actual body", "{first}");
+    }
+}

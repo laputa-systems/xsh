@@ -4215,11 +4215,16 @@ impl<'a> ProducerProof<'a> {
         Ok(true)
     }
 
-    /// Whether this part of an argument is an `expected`.
+    /// Whether this part of an argument is an `expected`. Nothing converts a
+    /// part, so an `Int` is no `UInt` here.
     fn part_is_narrowed(&mut self, decoder: &FullDecoder<'a>, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
         self.budget.charge(1)?;
         let Some(actual) = self.need_context(decoder, instruction)? else { return Ok(false) };
-        Ok(decoder.checked_type_fits(&actual, expected) || self.argument_is_narrowed(decoder, instruction, &actual, expected)?)
+        let fits = match expected {
+            Type::Callable(_) => decoder.checked_type_fits(&actual, expected),
+            _ => super::initializer_type_matches_annotation(&actual, expected, &mut self.budget, 0)?,
+        };
+        Ok(fits || self.argument_is_narrowed(decoder, instruction, &actual, expected)?)
     }
 
     pub(super) fn fresh_collection_argument(&mut self, owner: u32, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
@@ -8238,7 +8243,10 @@ impl<'a> ProducerProof<'a> {
                         let fresh_collection = matches!(checked.as_ref(), Type::Set(_) | Type::List(_) | Type::Map(_, _))
                             && self.checked_fresh_collection_method_receiver(&decoder, input, &checked)?.is_some();
                         let empty_collection = self.checked_empty_collection_module_call(&decoder, input, &checked)?;
-                        if fresh_collection || empty_collection || matches!((self.store.tags[input], checked.as_ref()),
+                        let wider_list = self.store.tags[input] == FullTag::ExprList
+                            && matches!(checked.as_ref(), Type::Optional(_) | Type::Union(_))
+                            && expected_list_item(&checked, true).is_some();
+                        if fresh_collection || empty_collection || wider_list || matches!((self.store.tags[input], checked.as_ref()),
                             (FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprListComp, Type::List(_))
                             | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprMapComp, Type::Map(_, _))
                             | (FullTag::ExprRecord, Type::ErasedRecord)
@@ -8524,7 +8532,7 @@ impl<'a> ProducerProof<'a> {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
             if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
-            let Some(source) = self.need_context(decoder, source_instruction)? else {
+            let Some(source) = self.iterated_source_type(decoder, source_instruction)? else {
                 let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
                 if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
                 // Generic lowering publishes even a bare input through a
@@ -8608,7 +8616,7 @@ impl<'a> ProducerProof<'a> {
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             self.budget.charge(1)?;
-            let context = match self.need_context(decoder, value)? {
+            let context = match self.iterated_source_type(decoder, value)? {
                 Some(ty) => {
                     self.budget.charge_clone(&ty)?;
                     Some(super::SchemeType::Ground(ty.as_ref().clone()))
@@ -8636,10 +8644,19 @@ impl<'a> ProducerProof<'a> {
     fn captured_zip_errors(&mut self, decoder: &FullDecoder<'a>, other: u32, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
         self.budget.charge(1)?;
         let instruction = other as usize;
-        if let Some(source) = self.need_context(decoder, instruction)? {
+        if let Some(source) = self.iterated_source_type(decoder, instruction)? {
             return self.captured_source_errors(decoder, instruction, source, true, errors);
         }
         self.captured_inferred_source_errors(decoder, other, true, errors)
+    }
+
+    /// The type of an iterated source, or `None` where it names a parameter of
+    /// its owner: such a source is judged by its checked iteration contract.
+    fn iterated_source_type(&mut self, decoder: &FullDecoder<'a>, source: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        if self.index.scheme_owners.contains_key(&decoder.owner)
+            && self.scoped_expression_type(decoder, source)?.is_some_and(|ty| ty.closed_ground_type().is_none())
+        { return Ok(None); }
+        self.need_context(decoder, source)
     }
 
     /// The errors of a source whose type names a parameter of its owner.
@@ -8654,7 +8671,7 @@ impl<'a> ProducerProof<'a> {
 
     fn captured_loop_source_errors(&mut self, decoder: &FullDecoder<'a>, iter: usize, events: &mut Vec<(usize, Type)>) -> Result<(), IrVerifyError> {
         let mut errors = Vec::new();
-        match self.need_context(decoder, iter)? {
+        match self.iterated_source_type(decoder, iter)? {
             Some(source) if source.as_ref() == &Type::Any => return Err(IrVerifyError::new("captured propagation source has no Result contract")),
             Some(source) => self.captured_source_errors(decoder, iter, source, true, &mut errors)?,
             None => self.captured_inferred_source_errors(decoder, iter as u32, true, &mut errors)?,
