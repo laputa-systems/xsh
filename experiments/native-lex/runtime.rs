@@ -318,19 +318,6 @@ impl Runtime<'_> {
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
     }
 
-    pub fn left_named(&self, exit: Exit, name: &str, at: At) -> Exit {
-        let index = self.index_of(name).expect("a named fixture function exists");
-        self.left(exit, index, at)
-    }
-
-    fn index_of(&self, name: &str) -> Option<usize> {
-        self.program.function_identities().ok()?.iter().position(|(key, _)| key.display_name() == name)
-    }
-
-    pub fn requirement_named(&self, name: &str, id: u32) -> Result<Requirement, String> {
-        self.requirement(self.index_of(name).ok_or_else(|| format!("unknown function {name}"))?, id)
-    }
-
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
 
     pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
