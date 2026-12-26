@@ -310,7 +310,7 @@ jobs:
           mkdir -p .work/native-poll
           {
             printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
-            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree}")"
+            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree})"
             sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
               .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
           } | tee .work/native-poll/identity.txt
