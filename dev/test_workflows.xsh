@@ -39,7 +39,7 @@ export type LibraryCrate = {package: Str, tests: List[Str]}
 ## The library crates whose tests need no XSH product, with the harnesses under
 ## each crate's `tests/`.
 export const library_crates: List[LibraryCrate] = [
-  {package: "xsh-archive", tests: ["create", "extract", "files", "interop", "interrupted", "publication", "reading", "rooted"]},
+  {package: "xsh-archive", tests: ["create", "extract", "files", "interop", "interrupted", "publication", "reading", "rooted", "staging"]},
   {package: "xsh-codec", tests: ["borrowed_decoder", "gzip_profile", "memory"]},
   {package: "xsh-fs", tests: ["discover", "indexed_scan", "newest", "planned", "remove", "stale"]},
   {package: "xsh-net", tests: ["explicit_dns"]},
