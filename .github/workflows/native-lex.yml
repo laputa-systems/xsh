@@ -271,15 +271,22 @@ jobs:
     # Qualification-only stacked PR; never a product release or merge approval.
     if: >-
       github.event.pull_request.head.repo.full_name == github.repository &&
-      contains(github.event.pull_request.body, '<!-- xsh-native-polling-qualification -->') &&
-      (github.event.action != 'edited' ||
-       (github.event.changes.body != null &&
-        !contains(github.event.changes.body.from, '<!-- xsh-native-polling-qualification -->')))
-    name: Qualify matched native polling (Linux x86-64 musl)
-    runs-on: ubuntu-26.04
+      ((contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') &&
+        (github.event.action != 'edited' ||
+         (github.event.changes.body != null &&
+          !contains(github.event.changes.body.from, '<!-- xsh-native-polling-arm64-qualification -->'))))
+       ||
+       (!contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') &&
+        contains(github.event.pull_request.body, '<!-- xsh-native-polling-qualification -->') &&
+        (github.event.action != 'edited' ||
+         (github.event.changes.body != null &&
+          !contains(github.event.changes.body.from, '<!-- xsh-native-polling-qualification -->')))))
+    # The ARM marker selects exactly one native ARM job, never a second x86 run.
+    name: Qualify matched native polling (Linux ${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'ARM64' || 'x86-64' }} musl)
+    runs-on: ${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     timeout-minutes: 90
     concurrency:
-      group: native-poll-${{ github.event.pull_request.number }}
+      group: native-poll-${{ github.event.pull_request.number }}-${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'arm64' || 'x86-64' }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -287,7 +294,9 @@ jobs:
       run:
         shell: bash -euo pipefail {0}
     env:
-      XSH_CI_TARGET: x86_64-unknown-linux-musl
+      XSH_CI_TARGET: ${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'aarch64-unknown-linux-musl' || 'x86_64-unknown-linux-musl' }}
+      XSH_CI_MACHINE: ${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'aarch64' || 'x86_64' }}
+      XSH_CI_PLATFORM: ${{ contains(github.event.pull_request.body, '<!-- xsh-native-polling-arm64-qualification -->') && 'linux/arm64' || 'linux/amd64' }}
       LC_ALL: C
     steps:
       - uses: actions/checkout@v7.0.1
@@ -300,7 +309,7 @@ jobs:
           BASE: ${{ github.event.pull_request.base.sha }}
           CANDIDATE: ${{ github.event.pull_request.head.sha }}
         run: |
-          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(uname -s):$(uname -m)" = "Linux:$XSH_CI_MACHINE"
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
           test -z "$(git status --porcelain --untracked-files=no)"
@@ -324,7 +333,7 @@ jobs:
 
       - uses: laputa-systems/buildlib/forge-restore@v0.16.1
         with:
-          target: x86_64-unknown-linux-musl
+          target: ${{ env.XSH_CI_TARGET }}
 
       - name: Build both exact products and qualify native polling
         env:
@@ -333,9 +342,32 @@ jobs:
         run: |
           test "$(git rev-parse HEAD)" = "$XSH_SOURCE_REVISION"
           image="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
-          timeout --kill-after=10s 180s docker pull --platform linux/amd64 "$image"
-          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
-          printf 'image=%s\nprofile=verification\n' "$image" | tee -a .work/native-poll/identity.txt
+          timeout --kill-after=10s 180s docker pull --platform "$XSH_CI_PLATFORM" "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = "$XSH_CI_PLATFORM"
+          printf 'image=%s\nprofile=verification\ntarget=%s\nplatform=%s\n' "$image" "$XSH_CI_TARGET" "$XSH_CI_PLATFORM" | tee -a .work/native-poll/identity.txt
+          docker image inspect --format 'config={{.Id}} repo_digests={{json .RepoDigests}}' "$image" | tee -a .work/native-poll/identity.txt
+          if test "$XSH_CI_PLATFORM" = linux/arm64; then
+            # Supplement the pinned index and native selected-image proof with
+            # the actual member digest when this Docker installation exposes it.
+            if timeout --kill-after=10s 60s docker buildx imagetools inspect --raw "$image" > .work/native-poll/image-index.json; then
+              cat > .work/native-poll/select-member.xsh <<'XSH'
+          type Platform = {os: Str, architecture: Str}
+          type Member = {digest: Str, platform: Platform}
+          type Index = {manifests: List[Member]}
+          let index = json.read(fp"{args[0]}")?.require(Index)?
+          let members = [member for member in index.manifests if member.platform.os == "linux" and member.platform.architecture == "arm64"]
+          if members.len() != 1 or !members[0].digest.starts_with("sha256:") or members[0].digest.byte_len() != 71 {
+            eprint "expected exactly one pinned ARM image member"
+            exit 1
+          }
+          print members[0].digest
+          XSH
+              member="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock .work/native-poll/select-member.xsh .work/native-poll/image-index.json)"
+              printf 'arm_manifest=%s\n' "$member" | tee -a .work/native-poll/identity.txt
+            else
+              printf 'arm_manifest=unavailable; pinned index and selected image verified\n' | tee -a .work/native-poll/identity.txt
+            fi
+          fi
           lscpu | tee -a .work/native-poll/identity.txt
           dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- native-poll \
             2>&1 | tee .work/native-poll/container.log
@@ -343,9 +375,10 @@ jobs:
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
-          name: native-polling-qualification-${{ github.sha }}
+          name: native-polling-qualification-${{ github.sha }}-${{ env.XSH_CI_MACHINE }}
           path: |
             .work/native-poll/identity.txt
+            .work/native-poll/image-index.json
             .work/native-poll/container.log
             .work/native-poll/*-diff.txt
             .work/native-poll/base-checkout.log
