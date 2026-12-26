@@ -183,11 +183,14 @@ impl Entry {
         runtime.call_span = Some(call_span);
         if runtime.witness { self.witness(); }
         let result = (self.run)(&mut runtime, Args(slots));
-        if runtime.caught.get() { return Ran::Handled; }
         let raised = match result {
+            // A checkpoint may already have delivered a signal or deadline.
+            // Replaying after a fault can swallow that interruption (and
+            // discard its original source attribution).
+            Err(Exit::Fault(error)) => return Ran::Failed(error),
+            _ if runtime.caught.get() => return Ran::Handled,
             Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
             Err(Exit::Raised(raised)) => raised,
-            Err(Exit::Fault(error)) => return Ran::Failed(error),
         };
         if let Some((span, path)) = raised.path {
             let mut frames = evaluator.call_stack.clone();
