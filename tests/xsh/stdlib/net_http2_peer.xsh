@@ -176,10 +176,11 @@ proc peer(conn: TcpConnection, gate: TcpListener, setup: Setup) [net, error] -> 
       conn.send(reset(1, if setup.scenario == "stop during" { 0 } else { 8 })?)
       seen = read_until(conn, "ping", seen)?
     }
-    "pings during" => {
-      # The other side reads both pings while it can't write an answer.
+    "pings during" | "settings during" => {
+      # The other side reads both questions while it can't write an answer.
       let signal = gate.accept(timeout: 10s)?
-      conn.send(bytes.concat([frame(6, 0, 0, b"question")?, frame(6, 0, 0, b"question")?, reset(1, 8)?]))
+      let question = if setup.scenario == "pings during" { frame(6, 0, 0, b"question")? } else { window(1073741823)? }
+      conn.send(bytes.concat([question, question, reset(1, 8)?]))
       assert signal.recv(1, timeout: 10s)? == b"."
       seen = read_until(conn, "ping", seen)?
     }
@@ -263,7 +264,7 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     assert conn.send(1, b"late", timeout: 10s) is Err(.Io {..})
   } else {
     if setup.part == "server" { conn.respond(1, 200) }
-    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during", "pings during", "abandoned during", "cut during"] {
+    if setup.scenario in ["lowered", "raised", "reset held back", "reset during", "stop during", "pings during", "settings during", "abandoned during", "cut during"] {
       let block = b"x".repeat(262144)?
       # One stall can be a slow machine. Several in a row mean that the socket is full.
       var stalls = 0
@@ -293,7 +294,7 @@ proc ours(conn: Http2Connection, gate: Int, setup: Setup) [net, error] -> Result
     let event = name(conn.next_event(timeout: 10s))
     events += [event]
     if event == "request 3" { conn.respond(3, 204, end: true) }
-    if setup.scenario == "pings during" and event == "reset 1 code 8" { opened.send(b".") }
+    if setup.scenario in ["pings during", "settings during"] and event == "reset 1 code 8" { opened.send(b".") }
     break when event.starts_with("closed") or event in ["lost", "another failure"]
   }
 
@@ -386,6 +387,10 @@ test test_http2_peer_pings_while_it_reads_nothing { |ctx|
   check("pings during", fixtures(ctx.file), ["reset 1 code 8", "closed 0"])
 }
 
+test test_http2_peer_changes_settings_while_it_reads_nothing { |ctx|
+  check("settings during", fixtures(ctx.file), ["reset 1 code 8", "closed 0"])
+}
+
 test test_http2_peer_stops_an_upload_with_code_zero { |ctx|
   let files = fixtures(ctx.file)
   check("stop during", files, ["reset 1 code 0", "closed 0"])
@@ -406,4 +411,47 @@ test test_http2_peer_says_goodbye_with_streams_on_both_sides_of_its_last { |ctx|
 
 test test_http2_finish_crosses_a_new_request { |ctx|
   check("finish", fixtures(ctx.file), ["request 3", "closed 0"], client: ["response 1", "closed 0"])
+}
+
+# `net.request_many` uses the same engine when a server chooses HTTP/2.
+test test_http2_server_pings_during_an_upload_it_does_not_read { |ctx|
+  let files = fixtures(ctx.file)
+  let listener = net.listen("127.0.0.1", 0)?
+  let port = listener.port
+  let size = 33554432
+  let sides = ["server", "client"] |> par-map(jobs: 2) { |side|
+    if side == "client" {
+      let body = b"x".repeat(size)?
+      let replies = net.request_many({
+        requests: [{method: "POST", url: f"https://localhost:{port}/", body: body, timeout: 20s}],
+        concurrency: 1,
+        ca_certificate: files.ca,
+      })?
+      replies[0]?.status
+    } else {
+      let conn = listener.accept(timeout: 10s)?
+      conn.tls_accept(cert_chain: files.cert_chain, key: files.key, timeout: 10s, alpn: ["h2"])
+      let _ = read_exactly(conn, 24)?
+      conn.send(bytes.concat([window(1073741824)?, frame(8, 0, 0, bytes.pack_be(1073676288, 4)?)?]))
+      while let Ok(next) = read_frame(conn) {
+        guard next != null else { fail "the client left" }
+        break when next.kind == 1
+      }
+
+      # The client fills the socket. The kernel can still take a little more
+      # each time, so two pings do not always find it full.
+      time.sleep(500ms)
+      for _ in range(12) {
+        conn.send(frame(6, 0, 0, b"question")?)
+        time.sleep(30ms)
+      }
+
+      let seen = read_until(conn, "end", Account([], 0, false))?
+      conn.send(frame(1, 5, 1, b"\x88")?)
+      let _ = read_until(conn, "ping", seen)?
+      conn.close()
+      seen.body
+    }
+  } |> collect()
+  assert sides == [size, 200], f"{sides[0]} bytes, status {sides[1]}"
 }
