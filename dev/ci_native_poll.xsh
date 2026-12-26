@@ -2,6 +2,8 @@
 use performance.measure
 
 const UNSET = ["XSH_NATIVE_TEST_DISPATCH", "XSH_INTERNAL_TEST_FORCE_FRAMES", "XSH_PREPARED_CACHE_RECEIPT", "XSH_COVERAGE_TRACE_DIR", "XSH_COVERAGE_COUNTED_V1_DIR", "XSH_MODULE_PATH"]
+const X86_TARGET = "x86_64-unknown-linux-musl"
+const ARM_TARGET = "aarch64-unknown-linux-musl"
 const ENVIRONMENT: Map[Str] = {LC_ALL: "C", XSH_PREPARED_CACHE: "off"}
 
 ## One measured process, with the selected product label.
@@ -87,12 +89,14 @@ proc checked(binary: Path, fixture: Path, mode: Str, compiled: Bool, witness: Bo
   observed
 }
 
-proc verify_static(binary: Path, work: Path) [fs, process, env, time, error] {
+proc verify_static(binary: Path, work: Path, target: Str) [fs, process, env, time, error] {
   let readelf = process.which("readelf")?
   let elf = measure.launch([readelf.display(), "-h", "-lW", "-dW", binary.display()], work, ENVIRONMENT, UNSET, 15s, work)?
   let details = elf.stdout as Str
-  guard elf.status == 0 and elf.stderr.is_empty() and "X86-64" in details and "INTERP" not in details and "(NEEDED)" not in details else {
-    fail f"{binary}: expected static x86-64 ELF"
+  let machine = if target == ARM_TARGET { "AArch64" } else { "Advanced Micro Devices X86-64" }
+  let machines = [line.trim() for line in details.lines() if line.trim().starts_with("Machine:")]
+  guard elf.status == 0 and elf.stderr.is_empty() and machines.len() == 1 and machines[0].split(":")[1].trim() == machine and "INTERP" not in details and "(NEEDED)" not in details else {
+    fail f"{binary}: expected static {machine} ELF"
   }
   fp"{work}/{binary.name()}-{measure.sha256_file(binary)?}.elf.txt".write(details)
 }
@@ -171,7 +175,12 @@ proc revision(binary: Path, expected: Str, work: Path) [fs, process, env, time, 
 }
 
 proc main(...args: List[Str]) [fs, process, env, time, error, io] {
-  guard args.len() == 8 else { fail "expected BASE_NATIVE CANDIDATE_NATIVE BASE_XSH CANDIDATE_XSH FIXTURE WORK BASE_REV CANDIDATE_REV" }
+  guard args.len() == 9 else { fail "expected BASE_NATIVE CANDIDATE_NATIVE BASE_XSH CANDIDATE_XSH FIXTURE WORK BASE_REV CANDIDATE_REV TARGET" }
+  let target = args[8]
+  guard target in [X86_TARGET, ARM_TARGET] else { fail "expected pinned Linux musl target" }
+  let host = system.uname()?
+  let machine = if target == ARM_TARGET { "aarch64" } else { "x86_64" }
+  guard host.sysname == "Linux" and host.machine == machine else { fail "native timing requires an actual native target host" }
   let base = fp"{args[0]}".resolve()?
   let candidate = fp"{args[1]}".resolve()?
   let base_xsh = fp"{args[2]}".resolve()?
@@ -188,8 +197,8 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   let files = [base, candidate, base_xsh, candidate_xsh, fixture]
   let hashes = [measure.sha256_file(file)? for file in files]
   guard hashes[0] != hashes[1] and hashes[2] != hashes[3] else { fail "expected different revision-bound products" }
-  measure.write_json(fp"{work}/identity.json", {base_revision: args[6], candidate_revision: args[7], files: [file.display() for file in files], hashes, affinity})
-  for file in [base, candidate, base_xsh, candidate_xsh] { verify_static(file, work) }
+  measure.write_json(fp"{work}/identity.json", {base_revision: args[6], candidate_revision: args[7], target, files: [file.display() for file in files], hashes, affinity})
+  for file in [base, candidate, base_xsh, candidate_xsh] { verify_static(file, work, target) }
   for mode in ["short", "long"] {
     for binary in [base, candidate] {
       let observed = checked(binary, fixture, mode, true, true, work)?

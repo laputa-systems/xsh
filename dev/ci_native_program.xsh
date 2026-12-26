@@ -1,5 +1,5 @@
 ##! Qualifies the generated whole-program executable rather than native-lex's in-process comparison.
-##! Run with an exact interpreter and, outside self-test, the pinned x86-64 Linux Forge build environment.
+##! Run with an exact interpreter and, outside self-test, pinned Linux Forge. ARM64 is admitted only for the interruption scope.
 ##! `self-test` never calls the native builder. `correctness` requires the verified inventory input.
 ##! `measure` requires the same qualified build tree and matched verification interpreter.
 ##! Example: xsh dev/ci_native_program.xsh -- correctness --work "$work" --interpreter "$xsh" --inventory "$input"
@@ -11,6 +11,7 @@ const RATCHETS = "dev/ratchets.xsh"
 const INVENTORY = "experiments/native-lex/inventory.xsh"
 const RATIO_SCALE = 1000000
 const TARGET = "x86_64-unknown-linux-musl"
+const ARM_TARGET = "aarch64-unknown-linux-musl"
 const XTS_REVISION = "7f12fb213ae291620fe7fce193a1c1f7b1031a40"
 const DISPATCH = "xsh-native-dispatch\t"
 const ISOLATE = [
@@ -22,7 +23,7 @@ const ISOLATE = [
   "XSH_NATIVE_TEST_DISPATCH",
 ]
 
-type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str, xts: Str}
+type Context = {repo: Path, work: Path, interpreter: Path, cargo: Str, inventory: Str, xts: Str, target: Str}
 type Program = {xsh: Path, script: Path, artifact: Path?}
 type Exit = {status: Int, stdout: Bytes, stderr: Bytes, dispatch: List[Str]}
 type Ratchet = {name: Str, value: Int}
@@ -150,8 +151,10 @@ proc verify_static(ctx: Context, binary: Path, receipt: Path) [fs, process, env,
   let elf = process.which("readelf")?
   let header = measure.launch([elf.display(), "-h", "-lW", "-dW", binary.display()], ctx.work, {LC_ALL: "C"}, [], 15s, ctx.work)?
   let details = header.stdout.utf8() ?? ""
-  guard header.status == 0 and "X86-64" in details and "INTERP" not in details and "(NEEDED)" not in details else {
-    fail f"{binary}: not a static Linux x86-64 ELF"
+  let machine = if ctx.target == ARM_TARGET { "AArch64" } else { "Advanced Micro Devices X86-64" }
+  let machines = [line.trim() for line in details.lines() if line.trim().starts_with("Machine:")]
+  guard header.status == 0 and header.stderr.is_empty() and machines.len() == 1 and machines[0].split(":")[1].trim() == machine and "INTERP" not in details and "(NEEDED)" not in details else {
+    fail f"{binary}: not a static Linux {machine} ELF"
   }
   receipt.write(details)
 }
@@ -1047,11 +1050,20 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: {form: "--cargo PATH", default: "cargo"},
     inventory: {form: "--inventory PATH", default: ""},
     xts: {form: "--xts PATH", default: ""},
+    target: {form: "--target TRIPLE", default: TARGET},
     scope: {form: "--scope all|inventory|interruptions|scanner|ratchets", default: "all"},
     rounds: {form: "--rounds N", default: 3},
   })?
   guard let work = options.work else { fail "--work is required" }
   guard let interpreter = options.interpreter else { fail "--interpreter is required" }
+  guard options.target in [TARGET, ARM_TARGET] else { fail "unknown native qualification target" }
+  if options.target == ARM_TARGET {
+    let host = system.uname()?
+    guard options.action == "correctness" and options.scope == "interruptions" and host.sysname == "Linux" and host.machine == "aarch64" and
+      env.get("CARGO_BUILD_TARGET")? == ARM_TARGET and env.get("XSH_CODEGEN")? == "forge" and env.get("FORGE_NO_LLVM_FALLBACK")? == "1" else {
+      fail "ARM64 qualification is supported only for actual native interruption correctness in pinned strict Forge/musl"
+    }
+  }
   let ctx = Context(
     repo: fp"{options.repo}".resolve()?,
     work: fp"{work}".resolve()?,
@@ -1059,6 +1071,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     cargo: options.cargo,
     inventory: options.inventory,
     xts: options.xts,
+    target: options.target,
   )
   guard (fs.children(ctx.work)? |> count()) == 0 and fs.stat(ctx.work)?.mode % 64 == 0 else {
     fail "qualification requires an empty, private work directory"
