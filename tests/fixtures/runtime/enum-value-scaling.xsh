@@ -26,7 +26,7 @@ proc main() [env, error, io] {
       if is_a(if i % 2 == 0 { A } else { B }) { total += 1 }
     }
   } else {
-    for i in range(size) {
+    for _ in range(size) {
       let e: E = A
       if is_a(e) { total += 1 }
     }

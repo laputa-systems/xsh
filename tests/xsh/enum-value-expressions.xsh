@@ -46,14 +46,15 @@ test test_enum_payload_values_survive_bindings_and_collections {
 }
 
 test test_enum_values_match_the_same_in_statements_and_expressions {
-  var seen: List[Str] = []
-  for i in range(4) {
-    let mode = if i < 2 { Fast } else { Slow }
-    let label = match mode { Fast => "f", Slow => "s" }
-    seen += [label]
-    match mode {
-      Fast => seen += ["F"],
-      Slow => seen += ["S"],
+  let seen = collect {
+    for i in range(4) {
+      let mode = if i < 2 { Fast } else { Slow }
+      let label = match mode { Fast => "f", Slow => "s" }
+      yield label
+      match mode {
+        Fast => yield "F"
+        Slow => yield "S"
+      }
     }
   }
   assert seen == ["f", "F", "f", "F", "s", "S", "s", "S"]
