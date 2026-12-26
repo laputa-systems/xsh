@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::modules::bytes::base64_encode;
 use crate::runtime::value::{DigestValue, RuntimeError, Value};
 use crate::source::Span;

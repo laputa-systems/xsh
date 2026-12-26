@@ -365,7 +365,6 @@ impl Evaluator {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn lowered_native_test_run(
         &mut self,
         kind: NativeTestRunKind,
@@ -1104,7 +1103,6 @@ fn lowered_record_vec_append_or_replace_unsorted(
     }
 }
 
-#[allow(clippy::large_enum_variant)]
 /// The delays a `retry` takes between its attempts.
 enum LoweredRetryDelays {
     /// The written delays, one after each failed attempt but the last.

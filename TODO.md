@@ -142,15 +142,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** durable-state
 - **Effort:** M
 
-### XSH-683 · P4 · `cargo dev check` stops at Clippy
-
-- **Area:** Developer tools · CI
-- **Where:** `src/sema/check` (`expr.rs`, `stmt.rs`, `types.rs`, `call.rs`, `command.rs`, `callable_contract.rs`, `infer_return.rs`, `scheme_values/rebase.rs`, `result_control_tests.rs`), `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; the `check-clippy` step in `dev/build.xsh`; `.github/workflows/lint.yml`
-- **Problem:** With the current toolchain, Clippy reports 14 findings in the checker and the scheme verifier, so `cargo dev check` fails before it reaches the steps after it. The findings elsewhere are fixed. None of the 14 is a defect: a nested `if`, `let ... else` that `?` replaces, items after a test module, one large enum variant. No hosted job runs Clippy, so new findings show only in `cargo dev check`.
-- **Recommendation:** Fix the 14 by hand once the open changes to these files have landed; `cargo clippy --fix` leaves wrong indentation and moves whole test modules. The owner decides whether the hosted Lint job then runs the same Clippy command: its image has no Clippy component by its Dockerfiles, so `rustup` would fetch it in each run unless the image gains it.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-692 · P4 · A constant record with an Any field is refused
 
 - **Area:** Checker, constants

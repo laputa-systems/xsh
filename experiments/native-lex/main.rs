@@ -1,10 +1,10 @@
 //! Runs XSH programs in the interpreter and as code translated from their verified IR.
 
-#[allow(clippy::all, clippy::pedantic, unused)]
+#[allow(unused)]
 mod generated;
-#[allow(clippy::all, clippy::pedantic, unused)]
+#[allow(unused)]
 mod generated_cases;
-#[allow(clippy::all, clippy::pedantic, unused)]
+#[allow(unused)]
 mod generated_inventory;
 mod translate;
 

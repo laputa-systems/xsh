@@ -2101,7 +2101,6 @@ fn resolve_user_module_observed(
 /// Search beside the importing file, then the environment and project roots.
 /// The importing path itself is not a candidate. Leave symlink aliases to the
 /// normal source identity and cycle checks. Fresh and warm loads use this list.
-#[allow(clippy::single_call_fn)]
 fn resolve_module_path_candidates(
     importer: &Path,
     path: &[Name],

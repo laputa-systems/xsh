@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 mod archive;
 mod budget {
     pub(crate) use xsh_codec::{Budget, Metered};

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     BTreeMap, BinaryOp, Checker, Diagnostic, Effect, Label, Name, RunKind, Span, Type, UnaryOp,
     api_spec, collection_item_ty,
@@ -3551,7 +3549,6 @@ impl Checker {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     fn check_binary_arena(
         &mut self,
         arena: &ArenaProgram,

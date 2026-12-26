@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub use crate::map_key::{MapKey, MapKeyRef};
 mod error_cause;
 mod resource_values;

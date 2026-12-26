@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::{RuntimeError, Value};
 use super::user::{AccountField, account_id, account_write_error};
 use crate::source::Span;

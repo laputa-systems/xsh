@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::cgroup::{CgroupError, CgroupScope};
 use crate::runtime::spawn::{WaitEvent, wait4};
 use crate::runtime::value::{ErrorContext, RunError, Value};

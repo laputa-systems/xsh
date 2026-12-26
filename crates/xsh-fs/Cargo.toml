@@ -4,9 +4,6 @@ version = "0.0.1"
 edition = "2024"
 publish = false
 
-[lints]
-workspace = true
-
 [dependencies]
 crossbeam-deque = "0.8"
 rustc-hash = "2.1.3"

@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{
     BTreeMap, Checker, Diagnostic, ErrorFamilyInfo, FxHashMap, FxHashSet, Name, PublishFacts, Span, TagVariantInfo, Type,
 };

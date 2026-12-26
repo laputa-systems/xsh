@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::xsht::cli::{
     CliOutput, ConfigCache, CoverageCollector, DiscoveryFor, FRONTEND_WORKER_STACK_BYTES,
     cancellation_output, collect_xsh_files, discover_scripts, load_config,

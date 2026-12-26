@@ -4,9 +4,6 @@ version.workspace = true
 edition = "2024"
 publish = false
 
-[lints]
-workspace = true
-
 [dependencies]
 xsh-root = { path = "../xsh-root" }
 async-executor = { package = "laputa-async-executor", version = "=0.4.0", registry = "mycrates" }

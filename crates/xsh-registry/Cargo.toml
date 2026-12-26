@@ -9,9 +9,6 @@ default = []
 native-tests = []
 tools = []
 
-[lints]
-workspace = true
-
 # The tests see the `test` module and its records, which only exist with
 # native-tests, so `cargo test -p xsh-registry` checks their contracts too.
 [dev-dependencies]

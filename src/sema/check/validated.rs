@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::{Checker, Diagnostic, Label, Span, Type};
 use crate::diagnostic::DiagnosticCode;
 use crate::sema::types::first_accepting_union_member;

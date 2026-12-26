@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) mod watch;
 
 use crate::runtime::process::path_bytes;
@@ -2756,7 +2754,6 @@ fn truncate_path_unnamed(path: PathBuf, size: i64, span: Span) -> Result<(), Run
     truncate_checked(&file, size as u64, "fs-truncate", span)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn install_file(
     source: PathBuf,
     dest: PathBuf,

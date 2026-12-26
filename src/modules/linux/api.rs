@@ -16,7 +16,6 @@ pub(crate) fn blkid(device: &Path, span: Span) -> Result<Value, RuntimeError> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn modinfo(name: &str, span: Span) -> Result<Value, RuntimeError> {
     match modinfo_impl(name, span) {
         Ok(record) => Ok(Value::ok(record)),
@@ -24,7 +23,6 @@ pub(crate) fn modinfo(name: &str, span: Span) -> Result<Value, RuntimeError> {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn modinfo_path(path: &Path, span: Span) -> Result<Value, RuntimeError> {
     match modinfo_path_impl(path, span) {
         Ok(record) => Ok(Value::ok(record)),
@@ -55,7 +53,6 @@ pub(crate) fn open_files(pid: Option<i64>, span: Span) -> Result<Value, RuntimeE
     }
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn block_devices(span: Span) -> Result<Value, RuntimeError> {
     match super::block::block_devices_impl(span) {
         Ok(stream) => Ok(Value::ok(Value::stream(stream))),

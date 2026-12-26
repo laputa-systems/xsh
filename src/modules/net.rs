@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::runtime::value::RecordMap;
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;

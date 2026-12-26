@@ -7,7 +7,7 @@ pure cargo_spec(stage: Str, argv: List[Str]) -> stage_contract.CommandSpec {
 
 test test_forge_compiles_cargo_builds_but_not_other_commands {
   assert codegen.compiles(cargo_spec("build", ["cargo", "build", "--release"]))
-  assert codegen.compiles(cargo_spec("lint-clippy", ["cargo", "clippy", "--all-targets"]))
+  assert codegen.compiles(cargo_spec("check-rust", ["cargo", "check", "--all-targets"]))
   assert codegen.compiles(cargo_spec("test", ["cargo", "test", "--lib"]))
   assert ! codegen.compiles(cargo_spec("lint-rustfmt", ["cargo", "fmt", "--all"]))
   assert ! codegen.compiles(cargo_spec("coverage-native", ["cargo", "test", "--lib"]))

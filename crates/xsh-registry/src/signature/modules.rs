@@ -1,4 +1,3 @@
-#![allow(clippy::single_call_fn)]
 use crate::records::{linux_sample_type, linux_module_plan_type, linux_blockdev_info_type, linux_privileges_type, linux_namespace_type};
 use crate::records::linux_system_v_semaphore_element_type;
 

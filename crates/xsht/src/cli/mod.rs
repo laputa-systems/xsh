@@ -71,12 +71,10 @@ pub fn cancellation_output() -> Option<CliOutput> {
     })
 }
 
-#[allow(clippy::single_call_fn)]
 fn cancellation_status(signal: i32) -> u8 {
     (128 + signal).clamp(1, 255) as u8
 }
 
-#[allow(clippy::single_call_fn)]
 fn cancellation_signal_name(signal: i32) -> String {
     match signal {
         libc::SIGINT => "SIGINT".to_string(),

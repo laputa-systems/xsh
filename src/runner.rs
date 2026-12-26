@@ -975,7 +975,6 @@ pub fn script_command_name(script: &str) -> String {
     stem.to_string()
 }
 
-#[allow(clippy::single_call_fn)]
 pub(crate) fn write_nested_coverage_trace(
     output: &crate::runtime::eval::EvalOutput,
     dir: Option<&PathBuf>,

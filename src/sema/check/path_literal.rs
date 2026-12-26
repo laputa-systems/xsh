@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 //! String literals in `Path` position: a `"..."` literal takes the `Path`
 //! type exactly where the expected type is `Path`, and nowhere else.
 //!

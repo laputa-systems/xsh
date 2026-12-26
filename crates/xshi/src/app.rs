@@ -164,7 +164,6 @@ impl ConfigChoice {
     }
 }
 
-#[allow(clippy::single_call_fn)]
 fn parse_interactive(args: Vec<String>) -> Result<Command, String> {
     // Strip `-- ARG0` prefix: docker passes `-- xshi [...]` when the image CMD
     // is `xshi [...]`; ARG0 is the script name / $0 and is not an xshi option.

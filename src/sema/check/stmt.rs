@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use crate::sema::types::Composite;
 use super::TagVariantInfo;
 use super::expr::{expr_or_run_span_arena, list_literal_is_empty};
@@ -4873,7 +4871,6 @@ impl Checker {
     /// A subject that is a stable binding or field path is narrowed for the
     /// following statements exactly as `guard subject != null` narrows it, so
     /// code that kept using the subject after a null test still checks.
-    #[allow(clippy::too_many_arguments)]
     fn check_optional_guard_arena(
         &mut self,
         arena: &ArenaProgram,

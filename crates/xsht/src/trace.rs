@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 use super::table::{
     TableAlign, TextTableColumn, render_text_table, table_width, terminal_table_width_for_stderr,
 };
@@ -229,7 +227,6 @@ impl SyscallSummary {
 
         // For each window, sum elapsed_ns of syscall records that fall inside it.
         // Records with start_time_us == 0 are unattributed (skip).
-        #[allow(clippy::type_complexity)]
         let mut op_rows: Map<(String, String), (u64, u64, Map<String, u64>)> = Map::new();
         for record in records {
             if record.start_time_us == 0 {

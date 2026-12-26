@@ -1,5 +1,3 @@
-#![allow(clippy::single_call_fn)]
-
 pub(crate) use crate::diagnostic::{Diagnostic, FixHint, Label};
 use crate::diagnostic::{DiagnosticCode, Severity};
 pub(crate) use crate::modules::{ApiArgCheck, MethodReceiver, MethodSig, ModuleFnSig, api_spec};
