@@ -148,7 +148,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
   let files = [base, candidate, base_xsh, candidate_xsh, fixture]
   let hashes = [measure.sha256_file(file)? for file in files]
   guard hashes[0] != hashes[1] and hashes[2] != hashes[3] else { fail "expected different revision-bound products" }
-  measure.write_json(fp"{work}/identity.json", {base_revision: args[6], candidate_revision: args[7], files, hashes, affinity})
+  measure.write_json(fp"{work}/identity.json", {base_revision: args[6], candidate_revision: args[7], files: [file.display() for file in files], hashes, affinity})
   for file in [base, candidate, base_xsh, candidate_xsh] { verify_static(file, work) }
   for mode in ["short", "long"] {
     for binary in [base, candidate] {
