@@ -8,6 +8,7 @@ pub struct Image {
     shape2: Shape<2>,
     shape3: Shape<3>,
     shape4: Shape<4>,
+    shape5: Shape<2>,
     constant0: V,
     constant1: V,
 }
@@ -20,6 +21,7 @@ impl Image {
             shape2: rt.shape(["left", "right"]),
             shape3: rt.shape(["left", "middle", "right"]),
             shape4: rt.shape(["flag", "left", "right", "word"]),
+            shape5: rt.shape(["first", "rows"]),
             constant0: V::str("low"),
             constant1: V::str("none"),
         })
@@ -66,6 +68,15 @@ pub struct Rec3 {
 }
 impl Rec3 {
     pub fn into_v(self, image: &Image) -> V { image.shape4.record([V::bool(self.f0), V::int(self.f1), V::int(self.f2), self.f3]) }
+}
+
+#[derive(Clone)]
+pub struct Rec4 {
+    pub f0: i64,
+    pub f1: V,
+}
+impl Rec4 {
+    pub fn into_v(self, image: &Image) -> V { image.shape5.record([V::int(self.f0), self.f1]) }
 }
 
 pub fn xsh_case_copies(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<Rec0, Exit> {
@@ -266,6 +277,28 @@ let mut s4 = V::list(vec![(s3.clone()).into_v(image)]);
 return Ok(rt.add(image.shape2.field(rt.list_at(s4.borrow(), (0_i64), At(7243, 7250))?, 0, At(7243, 7255), rt)?.int(), image.shape2.field(rt.list_at(s4.borrow(), (0_i64), At(7258, 7265))?, 1, At(7258, 7271), rt)?.int(), At(7243, 7271))?);
 }
 
+pub fn xsh_case_layout_direct_boxed(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+return Ok::<V, Exit>({ let mut items = Vec::new(); { let list = V::list(vec![V::int(s0), V::int((0_i64))]); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(7700, 7715))?; position += 1; let mut s3 = value.int(); let item = match { let a0 = s3; let a1 = s1; xsh_layout_list_item(rt, image, a0, a1).map_err(|exit| rt.left(exit, "layout_list_item", At(7673, 7698))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(7673, 7699))) }; items.push(item); } } V::list(items) });
+}
+
+pub fn xsh_layout_list_item(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+if (s0 < (0_i64)) { return Err::<V, Exit>(failure("negative item"));
+ }
+return Ok::<V, Exit>({ let f0 = V::str(s1); let f1 = V::bool((s0 == (0_i64))); let f2 = V::int(rt.add(s0, (1_i64), At(7563, 7568))?); let f3 = V::int(rt.add(s0, (2_i64), At(7576, 7581))?); image.shape4.record([f1, f3, f2, f0]) });
+}
+
+pub fn xsh_case_layout_mixed_consumer(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<Rec4, Exit> {
+let mut s3 = match { let a0 = s0; let a1 = s1; xsh_layout_mixed_item(rt, image, a0, a1).map_err(|exit| rt.left(exit, "layout_mixed_item", At(8042, 8068))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(8042, 8069))) };
+let mut s5 = { let mut items = Vec::new(); { let list = V::list(vec![V::int((0_i64)), V::int(s0)]); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(8112, 8127))?; position += 1; let mut s4 = value.int(); let item = match { let a0 = s4; let a1 = s1; xsh_layout_mixed_item(rt, image, a0, a1).map_err(|exit| rt.left(exit, "layout_mixed_item", At(8084, 8110))) }.map(|v| v.into_v(image)) { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(8084, 8111))) }; items.push(item); } } V::list(items) };
+return Ok::<Rec4, Exit>({ let f0 = s3.f1; let f1 = s5; Rec4 { f0: f0, f1: f1 } });
+}
+
+pub fn xsh_layout_mixed_item(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<Rec3, Exit> {
+if (s0 < (0_i64)) { return Err::<Rec3, Exit>(failure("negative item"));
+ }
+return Ok::<Rec3, Exit>({ let f0 = V::str(s1); let f1 = (s0 == (0_i64)); let f2 = rt.add(s0, (1_i64), At(7861, 7866))?; let f3 = rt.add(s0, (2_i64), At(7874, 7879))?; Rec3 { f0: f1, f1: f3, f2: f2, f3: f0 } });
+}
+
 pub const CASES: &[Case<Image>] = &[
     Case { name: "case_copies", fallible: true, run: |rt, image, number, text| xsh_case_copies(rt, image, number, text).map(|v| v.into_v(image)) },
     Case { name: "case_kept_result", fallible: true, run: |rt, image, number, text| xsh_case_kept_result(rt, image, number, text).map(V::int) },
@@ -292,4 +325,6 @@ pub const CASES: &[Case<Image>] = &[
     Case { name: "case_layout_field_order", fallible: false, run: |rt, image, number, text| xsh_case_layout_field_order(rt, image, number, text).map(|v| v.into_v(image)) },
     Case { name: "case_layout_mixed", fallible: false, run: |rt, image, number, text| xsh_case_layout_mixed(rt, image, number, text).map(|v| v.into_v(image)) },
     Case { name: "case_layout_boxed_field", fallible: false, run: |rt, image, number, text| xsh_case_layout_boxed_field(rt, image, number, text).map(V::int) },
+    Case { name: "case_layout_direct_boxed", fallible: true, run: |rt, image, number, text| xsh_case_layout_direct_boxed(rt, image, number, text) },
+    Case { name: "case_layout_mixed_consumer", fallible: true, run: |rt, image, number, text| xsh_case_layout_mixed_consumer(rt, image, number, text).map(|v| v.into_v(image)) },
 ];

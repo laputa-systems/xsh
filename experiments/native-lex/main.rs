@@ -62,7 +62,7 @@ const REFUSED: [(&str, &str); 12] = [
     ("type Narrow = {x: Int}\npure f(n: Int) -> Narrow { let wide = {x: n, y: n}; wide }", "non-identical native record"),
     ("pure f(n: Int) -> Int { let rows = [{x: n}]; let row = rows[0]; row.x }", "boxed value without exact native record provenance"),
     ("type Pair = {left: Int, right: Int}\npure arg(row: Pair, offset: Int) -> Int { row.left + offset }\npure f(n: Int) -> Int { var row = {left: n, right: 0}; arg(row, { row = {left: 0, right: 0}; 1 }) }", "a write inside an operand"),
-    ("type Narrow = {x: Int}\npure g(n: Int) -> Result[Narrow] { Ok({x: n, y: n}) }\npure f(n: Int) -> Result[List[Narrow]] { Ok([g(i)? for i in [n]]) }", "non-identical native record"),
+    ("type Narrow = {x: Int}\npure g(n: Int) -> Result[Narrow] { let wide = {x: n, y: n}; Ok(wide) }\npure f(n: Int) -> Result[List[Narrow]] { Ok([g(i)? for i in [n]]) }", "non-identical native record"),
 ];
 
 #[derive(Clone, Copy, Debug)]
