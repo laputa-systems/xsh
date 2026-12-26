@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 717
+Next: 718
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -47,6 +47,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add an `xsht module-graph` command beside `check` and `ast` sharing the loader's registry and candidate order, with explicit module roots (`--root DIR --entry MODULE ...`), deterministic resolution without ambient `XSH_MODULE_PATH` or project config, and one typed JSON object listing entries and each resolved module's imports (`file`, `standard`, `library` with root-relative path or library name). Fail nonzero on missing, unreadable, cyclic or conflicting imports, naming the importer and candidates. Buildlib then drops its regex and copied lists and packages the emitted graph. Fields and acceptance criteria are recorded in Buildlib's `docs/module-graph.md` and BLIB-28; coordinate the consumer change with Buildlib.
 - **Acceptance:** `xsht module-graph --root DIR --entry MODULE --format json` emits the graph for XMCP's `mcp.xsh`, `mcp/client.xsh`, `mcp/stdio.xsh` closure and for the `bar.xsh`/`foo/bar.xsh` self-shadow fixture, classifies standard and `stdlib.*` imports from the executable's own tables, and fails on a missing import, cycle and `stdlib` candidate conflict.
 - **Fix with:** none
+- **Effort:** M
+
+### XSH-717 · P2 · HTTP requests ignore the proxy the environment names
+
+- **Area:** Networking · HTTP client
+- **Where:** `ResolvedTcpDialer` and `h12_send` in `crates/xsh-net/src/lib.rs`; `NetAgentKey`; `net_call_options` in `src/runtime/eval/modules/net.rs`
+- **Problem:** `net.request`, `net.open`, downloads and uploads connect straight to the server and read none of `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, and no option names a proxy. A host whose only way out, or whose credentials, are behind a proxy cannot use them. In a cloud session where the proxy supplies the GitHub login, curl, git and gh sign in and Stuff's `fleet claim` gets HTTP 401. With a listener that logs what reaches it as `HTTPS_PROXY`, curl sends `CONNECT api.github.com:443` and XSH sends nothing.
+- **Recommendation:** Read the variables by curl's rules, open a CONNECT tunnel for `https` and forward `http`, keep TLS checks on the server, never fall back to a direct connection, and never proxy loopback.
+- **Acceptance:** Tests against a local proxy cover a request that uses it, a bypass, a refusal and a proxy that dies midway, and `fleet claim show` reads a claim in a proxied cloud session.
+- **Fix with:** os-boundaries
 - **Effort:** M
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
