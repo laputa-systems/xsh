@@ -4395,6 +4395,40 @@ fn lowered_splice_arg_items(
     }
 }
 
+// A `for` loop's or comprehension's live list items. A shared list is
+// borrowed by index, so iteration does not copy it; an owned list moves its
+// vector in. `index` lives with the loop, not here.
+pub(super) enum LoweredListItems {
+    Owned(Vec<LoweredValue>),
+    Shared(Arc<Vec<LoweredValue>>),
+}
+
+impl LoweredListItems {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(items) => items.len(),
+            Self::Shared(items) => items.len(),
+        }
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&LoweredValue> {
+        match self {
+            Self::Owned(items) => items.get(index),
+            Self::Shared(items) => items.get(index),
+        }
+    }
+
+    pub(super) fn visit_retained_values(
+        &self,
+        visitor: &mut dyn for<'retained> FnMut(crate::runtime::eval::RetainedValueRef<'retained>),
+    ) {
+        match self {
+            Self::Owned(items) => crate::runtime::eval::visit_retained_lowered_values(items, visitor),
+            Self::Shared(items) => crate::runtime::eval::visit_retained_lowered_values(items.iter(), visitor),
+        }
+    }
+}
+
 // Direct scalar iteration retains its evaluated source, including view bounds.
 // Advancing produces one scalar view or byte value without an intermediate List.
 enum LoweredScalarCursor {
@@ -5437,24 +5471,38 @@ impl Evaluator {
         Ok(cloned)
     }
 
+    fn lowered_list_iteration_items(
+        &mut self,
+        value: LoweredValue,
+        span: Span,
+        message: &'static str,
+    ) -> Result<LoweredListItems, RuntimeError> {
+        match value.materialize_list() {
+            LoweredValue::List(items) => Ok(LoweredListItems::Owned(items)),
+            LoweredValue::SharedList(items) => Ok(LoweredListItems::Shared(items)),
+            LoweredValue::Stream(stream) => self
+                .collect_lowered_stream_values(*stream, span)
+                .map(LoweredListItems::Owned),
+            // A set is iterated as its elements in key order.
+            LoweredValue::Set(elements) => Ok(LoweredListItems::Owned(super::set::lowered_set_items(&elements))),
+            LoweredValue::ResultOk(value) => self.lowered_list_iteration_items(*value, span, message),
+            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+        }
+    }
+
     fn lowered_list_items(
         &mut self,
         value: LoweredValue,
         span: Span,
         message: &'static str,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
-        match value.materialize_list() {
-            LoweredValue::List(items) => Ok(items),
-            LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
+        match self.lowered_list_iteration_items(value, span, message)? {
+            LoweredListItems::Owned(items) => Ok(items),
+            LoweredListItems::Shared(items) => match Arc::try_unwrap(items) {
                 Ok(items) => Ok(items),
                 Err(items) => self.clone_shared_items(&items, span),
             },
-            LoweredValue::Stream(stream) => self.collect_lowered_stream_values(*stream, span),
-            // A set is iterated as its elements in key order.
-            LoweredValue::Set(elements) => Ok(super::set::lowered_set_items(&elements)),
-            LoweredValue::ResultOk(value) => self.lowered_list_items(*value, span, message),
-            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
-            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
         }
     }
 
