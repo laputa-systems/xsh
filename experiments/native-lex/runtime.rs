@@ -26,6 +26,7 @@ use crate::trace::{TracebackFrame, TracebackRenderer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// An owned XSH value, in the evaluator's own representation.
@@ -102,11 +103,18 @@ impl<'a> Args<'a> {
 type Run = dyn Fn(&mut Runtime<'_>, Args<'_>) -> Result<V, Exit> + Send + Sync;
 
 /// A compiled function as the interpreter calls it.
-pub(super) struct Entry { depth: usize, fallible: bool, run: Box<Run> }
+pub(super) struct Entry {
+    depth: usize,
+    fallible: bool,
+    run: Box<Run>,
+    index: usize,
+    name: &'static str,
+    witnessed: AtomicBool,
+}
 
 /// The compiled functions of a program, each at the index of its function.
 #[derive(Default)]
-pub(super) struct Table(Vec<Option<Entry>>);
+pub(super) struct Table(Vec<Option<Entry>>, bool);
 
 impl std::fmt::Debug for Table {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -130,7 +138,8 @@ impl Table {
     ) -> Result<(), String> {
         let identities = runtime.program.function_identities().map_err(|error| error.message.to_string())?;
         let image = Arc::new(image(runtime)?);
-        let mut table = Self((0..identities.len()).map(|_| None).collect());
+        let witness = std::env::var_os("XSH_NATIVE_TEST_DISPATCH").is_some_and(|value| value == "1");
+        let mut table = Self((0..identities.len()).map(|_| None).collect(), witness);
         for native in natives {
             if identities.get(native.index).is_none_or(|(key, _)| key.display_name() != native.name) {
                 return Err(format!("function {} of the program is not {}", native.index, native.name));
@@ -139,6 +148,9 @@ impl Table {
             table.0[native.index] = Some(Entry {
                 depth: native.depth,
                 fallible: native.fallible,
+                index: native.index,
+                name: native.name,
+                witnessed: AtomicBool::new(false),
                 run: Box::new(move |runtime, args| run(runtime, &image, args)),
             });
         }
@@ -154,9 +166,22 @@ impl Entry {
     /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
     pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
 
+    // A signal hook can observe the ordinary stack. Until nested native frames
+    // are available to hooks, only a native leaf can enter with an armed hook.
+    pub(super) fn fits_hook(&self, hooks_armed: bool) -> bool { !hooks_armed || self.depth == 1 }
+
+    #[cold]
+    fn witness(&self) {
+        if !self.witnessed.swap(true, Ordering::Relaxed) {
+            eprintln!("xsh-native-dispatch\t{}\t{}", self.index, self.name);
+        }
+    }
+
     /// Runs the call whose frame is the innermost of the evaluator's call stack.
-    pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue]) -> Ran {
+    pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
         let mut runtime = Runtime::new(evaluator, program);
+        runtime.call_span = Some(call_span);
+        if runtime.witness { self.witness(); }
         let result = (self.run)(&mut runtime, Args(slots));
         if runtime.caught.get() { return Ran::Handled; }
         let raised = match result {
@@ -271,10 +296,31 @@ pub struct Runtime<'e> {
     program: &'e FullProgram,
     /// Whether the code handled an error that a `?` had propagated.
     caught: Cell<bool>,
+    /// Ordinary while checkpoints use the logical function call's span.
+    call_span: Option<Span>,
+    /// Test-only real entry witnesses, shared across all calls of a program.
+    witness: bool,
 }
 
 impl<'e> Runtime<'e> {
-    fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self { Self { evaluator, program, caught: Cell::new(false) } }
+    fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self {
+        let witness = program.native.get().is_some_and(|table| table.1);
+        Self { evaluator, program, caught: Cell::new(false), call_span: None, witness }
+    }
+
+    /// Change the checkpoint location only after the arguments have been evaluated.
+    #[inline]
+    pub fn enter_call(&mut self, function: usize, at: At) -> Option<Span> {
+        if self.witness && let Some(entry) = self.program.native.get().and_then(|table| table.get(function)) {
+            entry.witness();
+        }
+        let prior = self.call_span;
+        if prior.is_some() { self.call_span = Some(at.span()); }
+        prior
+    }
+
+    #[inline]
+    pub fn leave_call(&mut self, prior: Option<Span>) { self.call_span = prior; }
 
     /// Drops an error that the program handles. A fault still leaves the function.
     pub fn caught(&self, exit: Exit) -> Result<(), Exit> {
@@ -326,6 +372,15 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
         let span = at.span();
+        self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
+        self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+    }
+
+    /// A while loop in the ordinary frame machine uses its function's
+    /// logical call site, unlike a for/comprehension's explicit value span.
+    #[inline]
+    pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
+        let span = self.call_span.unwrap_or_else(|| at.span());
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
     }

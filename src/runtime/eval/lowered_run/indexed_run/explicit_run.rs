@@ -4487,6 +4487,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let evaluator = &*self.evaluator;
         (std::ptr::eq(self.calls[index].execution.program(), program)
             && entry.fits(evaluator.call_stack.len(), MAX_CALL_DEPTH)
+            && entry.fits_hook(!evaluator.signal_hooks.is_empty())
             && evaluator.coverage.is_none() && evaluator.profile.is_none() && !evaluator.trace_enabled
             && evaluator.scalar_fast_path_ready()
             && !evaluator.indexed_root_publication_pending())
@@ -4516,7 +4517,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let name = view.traceback_name().map_err(|error| indexed_error(error, span))?;
         self.observe_call_enter(resolved.function, name, CallEntry::Frame(resolved.kind), execution.sources(), definition_span, span);
         let entry = program.native.get().and_then(|table| table.get(resolved.index)).expect("the call has compiled code");
-        let ran = entry.run(self.evaluator, program, &slots);
+        let ran = entry.run(self.evaluator, program, &slots, span);
         self.observe_call_return(resolved.function, resolved.kind, span);
         match ran {
             native_lex::Ran::Handled => {
