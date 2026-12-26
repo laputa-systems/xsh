@@ -3678,6 +3678,20 @@ fn verify_body_expression(
         schema::ExprView::FsTempDir { .. } => {
             SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsTempDir, &[], budget)?)
         }
+        schema::ExprView::FsFiles { root, gitignore, stat, hidden, exts, result_wrapped, .. }
+        | schema::ExprView::FsWalk { root, gitignore, stat, hidden, exts, result_wrapped, .. } => {
+            if !result_wrapped { return Err(IrVerifyError::new("generic filesystem stream has no Result contract")); }
+            let (op, operands) = if store.tags[instruction] == FullTag::ExprFsFiles {
+                (crate::modules::RuntimeOp::FsFiles, vec![Some(root), gitignore, stat, exts, hidden])
+            } else {
+                if exts.is_some() { return Err(IrVerifyError::new("filesystem walk has an unregistered extension option")); }
+                (crate::modules::RuntimeOp::FsWalk, vec![Some(root), gitignore, stat, hidden])
+            };
+            let mut arguments = Vec::with_capacity(operands.len());
+            for operand in operands { arguments.push(operand.map(|value| child(value, budget)).transpose()?); }
+            while arguments.last() == Some(&None) { arguments.pop(); }
+            SchemeType::Ground(commands::native_call(decoder, op, &arguments, budget)?)
+        }
         schema::ExprView::FsMkdir { path, parents, .. } => {
             let arguments = [Some(child(path, budget)?), parents.map(|value| child(value, budget)).transpose()?];
             SchemeType::Ground(commands::native_call(decoder, crate::modules::RuntimeOp::FsMkdir, &arguments, budget)?)
@@ -5301,8 +5315,7 @@ fn verify_instantiated_call_arguments(
         }
         if let CheckedArgumentType::Known(stored) = &actual
             && !stored.matches_expected(&expected)
-            && (producer_proof.guarded_record_argument(decoder.owner, value.raw() as usize, stored, &expected)?
-                || producer_proof.validated_argument(decoder.owner, value.raw() as usize, stored, &expected)?)
+            && producer_proof.narrowed_argument(decoder.owner, value.raw() as usize, stored, &expected)?
         {
             materialization.charge_clone(&expected)?;
             producer_contract = Some(expected.clone());
@@ -6625,6 +6638,7 @@ fn runtime_complete_check_type(
         | Type::NetJob
         | Type::FsRoot
         | Type::FsFile
+        | Type::SharedMap
         | Type::FsLock
         | Type::SshSession
         | Type::SqliteDb

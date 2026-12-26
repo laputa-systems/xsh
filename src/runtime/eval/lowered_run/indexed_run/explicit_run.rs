@@ -898,7 +898,7 @@ impl ProcessInvocationBuilder {
             cpu_max: self.cpu_max,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: self.accepted_exit_codes,
             namespaces: None,
             confinement: None,
@@ -5578,7 +5578,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             .map_err(|error| indexed_error(error, call_span))?;
         let slots = self
             .evaluator
-            .bind_lowered_values_owned(&header, values, call_span)?;
+            .bind_lowered_values_owned(header, values, call_span)?;
         let execution = view
             .execution()
             .map_err(|error| indexed_error(error, call_span))?;
@@ -5607,7 +5607,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let header = view.header().map_err(|error| indexed_error(error, call_span))?;
         let slots = match arguments {
             CallArguments::Slots(slots) => slots,
-            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(&header, values, call_span)?,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
         };
         let execution = FullExecution::for_function(resolved.program.clone(), resolved.index)
             .map_err(|error| indexed_error(error, call_span))?;
@@ -7371,18 +7371,16 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     }
                     if let Some((condition, body, captures)) =
                         branches.next().transpose().map_err(|error| indexed_error(error, span))?
-                    {
-                        if let Some(handled) = self.try_inline_single_pattern_if(
+                        && let Some(handled) = self.try_inline_single_pattern_if(
                             index,
                             condition.raw(),
                             body.block_id(),
                             captures,
                             span,
-                        )? {
-                            if handled {
-                                return Ok(());
-                            }
-                        }
+                        )?
+                        && handled
+                    {
+                        return Ok(());
                     }
                     return self.start_pattern_branch(index, instruction, position, else_block, span);
                 }
@@ -13501,7 +13499,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             StmtFlow::Value(value) | StmtFlow::Return(value) | StmtFlow::Propagate(value) => {
                 super::super::checked_lowered_return_value(
-                    &header,
+                    header,
                     value,
                     return_span,
                     &mut self.evaluator.pending_traceback,

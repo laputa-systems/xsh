@@ -1,0 +1,108 @@
+{
+  "id": "pre5-firewall-sync",
+  "split": "pre5",
+  "track": "shared",
+  "families": [
+    "local-service-orchestration",
+    "reconciliation",
+    "ordered-effects",
+    "partial-failure"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Synchronize the firewall's `ingress` chain with a local rule file. The program is invoked with one argument, the path to the file, or with no arguments. Paths are relative to /work or absolute within /work, and the supplied file is readable UTF-8 text. If the path is omitted, print a diagnostic to standard error, print nothing to standard output, make no service calls, and exit 2.\n\nEach rule line has three fields: `SOURCE ACTION PRIORITY`. The supplied file uses LF or CRLF (the last line need not have a terminator), has no blank lines, and uses one ASCII space between fields with no surrounding whitespace. Where fields are present, their values are guaranteed valid: SOURCE matches `[a-z][a-z0-9-]*` and names a source group (`any` matches all sources); ACTION is `allow` or `deny`; PRIORITY is a decimal integer from 1 to 9999 with no leading zero. A line may be truncated to one or two fields; that makes the file malformed. A zero-byte file specifies no rules. A rule is identified by the pair (source, action); the same source can have both actions, but repeating the same pair makes the file malformed even if the priorities differ. File line order does not matter. Validate the entire file before making any service calls. If it is malformed, print a diagnostic to standard error, print nothing to standard output, and exit 4.\n\nCall `rules_list` (`svc.rulesList` in TypeScript) exactly once with `{chain: \"ingress\"}` after validation. It always succeeds and returns the current rules as `{source, action, priority}` objects, with unique pairs. Current rules can also refer to legacy source groups whose names include uppercase ASCII letters. Source names are case-sensitive. The firewall evaluates rules in increasing numeric priority, breaking ties by source and then action in ascending UTF-8 byte order. The first matching rule wins; if none matches, the firewall denies the packet.\n\nMake the minimum set of changes. For a pair only in the file, call `rules_create` (`svc.rulesCreate`) with `{chain, source, action, priority}` using the desired priority. For a pair present in both with different priorities, call `rules_update` (`svc.rulesUpdate`) with the same fields and the desired priority. For a pair only on the firewall, call `rules_delete` (`svc.rulesDelete`) with `{chain, source, action}`. Leave an identical rule alone. Use `chain: \"ingress\"` in every call. Each write acts on one rule, and the firewall evaluates the resulting order immediately.\n\nDo all restrictive changes first: creating a deny, deleting an allow, lowering the numeric priority of a deny, or raising the numeric priority of an allow. Do all other changes second. Within each phase, order changes by source and then action in ascending UTF-8 byte order, regardless of operation type or priority. This order prevents temporarily allowing traffic that both the old and desired policies deny. Make one call at a time. On the first write failure, stop: do not retry, undo anything, or make any more calls. A failed write may have taken effect, so count only writes that returned success as completed.\n\nAfter valid input, print one JSON document to standard output: `{\"completed\": [...], \"failure\": null}` on success, or the same object with a non-null `failure` on a write failure. Each completed entry is `{op, source, action}`, with `op` equal to `create`, `update`, or `delete`. List these entries in call order. A non-null failure is `{op, source, action, kind}` for the failed call, with `kind` the service's failure kind name. Exit 0 on success (including when no writes are needed) and 5 on a write failure. Print nothing to standard error after valid input. Print nothing else and change no files; the specified service calls are the only permitted firewall changes.",
+  "variants": [
+    "public",
+    "unchanged",
+    "create-fail",
+    "update-fail",
+    "empty-delete-fail",
+    "malformed",
+    "duplicate",
+    "usage-missing"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4,
+    5
+  ],
+  "timeout_s": 60,
+  "types": {
+    "Rule": {
+      "type": "{source: Str, action: Str, priority: Int}",
+      "doc": "An ingress rule, identified by source and action."
+    },
+    "RuleKey": {
+      "type": "{source: Str, action: Str}",
+      "doc": "The identity of one ingress rule."
+    }
+  },
+  "capabilities": [
+    {
+      "id": "rules.list",
+      "effect": "read",
+      "input": {
+        "chain": "Str"
+      },
+      "output": "List[Rule]",
+      "description": "Lists the rules of the chain in firewall evaluation order."
+    },
+    {
+      "id": "rules.create",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "chain": "Str",
+        "source": "Str",
+        "action": "Str",
+        "priority": "Int"
+      },
+      "output": "Rule",
+      "description": "Creates a rule with a previously absent identity and returns it."
+    },
+    {
+      "id": "rules.update",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "chain": "Str",
+        "source": "Str",
+        "action": "Str",
+        "priority": "Int"
+      },
+      "output": "Rule",
+      "description": "Sets the priority of an existing rule and returns it."
+    },
+    {
+      "id": "rules.delete",
+      "effect": "write",
+      "idempotent": false,
+      "input": {
+        "chain": "Str",
+        "source": "Str",
+        "action": "Str"
+      },
+      "output": "RuleKey",
+      "description": "Deletes an existing rule and returns its identity."
+    }
+  ],
+  "xsh_api": [
+    "api:json.encode",
+    "method:List.len",
+    "method:Map.get",
+    "method:Path.lines",
+    "method:Str.fields",
+    "language:core.exit",
+    "language:core.guarded-control",
+    "language:core.list-concatenation",
+    "language:core.path-literals",
+    "language:core.pattern-tests",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.try",
+    "language:stream.sort-by"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

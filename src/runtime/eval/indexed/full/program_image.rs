@@ -1,6 +1,27 @@
 #[cfg(test)]
 use crate::sema::types::Composite;
-use super::*;
+#[cfg(test)]
+use super::FullVerifier;
+use super::{
+    FullCodec, FullStore, stage_view_decoder, FullCursor, Name, LoweredFunctionKey, Span, Arc,
+    NameText, PathValue, PreparedConstantValue, RegexValue, Type, LoweredType, LoweredValue,
+    LoweredPipelineStage, BuildExprId, BuildStmtId, BuildIntId, BuildBoolId, BuildPatternId,
+    RuntimeOp, AssignOp, BinaryOp, RunKind, RedirectionKind, FloatValue, DurationValue,
+    LoweredStrPredicate, ReduceByOp, HashAlgorithm, CallableKind, QualifiedName, FunctionName,
+    FormatSpec, LoweredModuleExport, LoweredValueCheck, LoweredTypeCheck, SmallVec, BTreeMap,
+    FxHashMap, LoweredRecordUpdates, LoweredAssignPath, LoweredAssignStep, LoweredCompQualifiers,
+    LoweredCompQualifier, FullValueTag, FullBlock, BTreeSet, BLOCK_LIST, IrData, IR_NONE, SourceId,
+    FullTag, FullPatternTag, FullStageTag, FullDriverStep, FullDriverSlot, FullDriverWriter,
+    FullDriverSync, FullDriverRegion, FullDriverProgram, FullBindingIdentity, FullFunction,
+    FullCheckedExprType, FullCheckedCallTarget, CheckedPatternVariantKey, FullPatternVariantSchema,
+    FullFunctionMetadata, schemes, FullSchemeTypeNode, scheme_values, value_materialization,
+    SchemeTypeId, Effect, guard_schemes, FullParam, FullParamCold, FullCapture, FullValidation,
+    IrRange, TypeId, IrLocation, FullLink, FullProgram, static_calls, DecodedRows, ScriptDriver,
+    SourceMap, statement_matches, ExternalScopes, ProgramLinks, Symbol, size_of, SignatureId,
+    IrFunctionId, FullSchemeId, ScriptTail, FullDriverTag, CheckedPatternVariantKind, schema,
+    FullPatternFieldType, LoweredTagValue, FullCallableContract, FullCheckedExprPurpose,
+    ExecutableOwner, ImmediateRows, IrVerifyError,
+};
 use crate::runtime::eval::indexed::semantic::{RawSemanticTables, TypeTag};
 use crate::runtime::eval::PreparedConstantOrigin;
 use crate::symbol::SymbolOwner;
@@ -858,7 +879,7 @@ image_unit_enums! {
         Any, Null, Bool, Int, Float, Duration, Str, Bytes, Digest, FsTree, Regex, Path, List, Map, Stream, Record, Module, Result, Status,
         EnvPathList, Error, ErrorFamily, ErrorVariant, ErrorFacet, ProcessError, Function, Command, ProcessHandle, NetJob, FsRoot,
         FsFile, Unit, Tag, Optional, UInt, ErasedRecord, DynamicModule, ExactModule, Union, Callable, Validated, Nominal, Set, Bounded,
-        FsLock, SchemeCallable, SshSession, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection,
+        FsLock, SchemeCallable, SshSession, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection, SharedMap,
     }
     crate::runtime::eval::indexed::full::schema::FullSchemeTypeTag {
         Ground, SchemeCallable, Parameter, Callable, List, Map, Stream, Set, Result, Optional, Record, Union, Validated,
@@ -878,7 +899,7 @@ image_unit_enums! {
     crate::sema::wrapper_operation::WrapperSelection { Optional, Result, Capture, KeyValidation, ProcCompletion }
     crate::syntax::arena::UnknownFields { Preserve, Reject, Strip }
     xsh_registry::types::BuiltinTypeParameter { Receiver, Element, Key, Value, Error }
-    crate::modules::MethodReceiver { PathConstructor, Result, EnvPathList, Path, Int, Float, List, Map, Record, Stream, Str, Bytes, Status, Digest, FsTree, Regex, ProcessHandle, NetJob, FsRoot, FsFile, NonEmpty, RelPath, Set, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection }
+    crate::modules::MethodReceiver { PathConstructor, Result, EnvPathList, Path, Int, Float, List, Map, Record, Stream, Str, Bytes, Status, Digest, FsTree, Regex, ProcessHandle, NetJob, FsRoot, FsFile, SharedMap, NonEmpty, RelPath, Set, SqliteDb, TcpListener, TcpConnection, UdpSocket, HttpStream, Http2Connection }
     CheckedPatternVariantKind { Tag, Error }
     Effect { Fs, Net, Process, Env, Time, Error, Io }
     AssignOp { Set, Add, Sub, Mul, Div, Rem }
@@ -1803,7 +1824,7 @@ image_type! {
     SshSession = 38, Unit = 39, Tag(name) = 40, Optional(item) = 41, Union(members) = 42,
     Callable(callable) = 43, SchemeCallable(id) = 44, Validated(validated) = 45, SqliteDb = 46,
     TcpListener = 47, TcpConnection = 48,
-    UdpSocket = 49, FsTree = 50, HttpStream = 51, Http2Connection = 52, FsFile = 53,
+    UdpSocket = 49, FsTree = 50, HttpStream = 51, Http2Connection = 52, FsFile = 53, SharedMap = 54,
 }
 
 #[test]

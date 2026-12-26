@@ -227,7 +227,7 @@ test test_docker_argv_passes_the_dist_source_identity_into_the_container {
   let ctx = fixtures.linux_aarch64_context(p"/repo", "dist")?
   let revision = "0123456789abcdef0123456789abcdef01234567"
   let with_identity = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [],
-    source_identity: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
+    assignments: [f"XSH_SOURCE_REVISION={revision}", "XSH_SOURCE_DIRTY=1"])?
   assert f"XSH_SOURCE_REVISION={revision}" in with_identity
   assert "XSH_SOURCE_DIRTY=1" in with_identity
   let without = docker_workflows.internal_argv(ctx, "xsh-test", "linux/arm64", "dist", false, 501, 20, "", [])?

@@ -801,6 +801,45 @@ if count == 0 or listener_count == 0 or pid_listener_count == 0 {{
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
+fn a_test_helper_that_no_test_signals_ends_by_itself() {
+    for mode in ["group-leak", "fork-new-session-leak", "ready-sleep", "trap-and-wait"] {
+        let root = tempfile::tempdir().expect("private helper fixture");
+        let ready = root.path().join("ready");
+        let mut helper = ScriptChild(
+            Command::new(test_helper())
+                .arg(mode)
+                .args([&ready, &root.path().join("second")])
+                .arg("USR1")
+                .env("XSH_TEST_HELPER_SIGNAL_WAIT_MS", "100")
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .expect("start the helper"),
+        );
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let status = loop {
+            if let Some(status) = helper.child().try_wait().expect("poll the helper") {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "{mode} waits forever");
+            std::thread::sleep(Duration::from_millis(10));
+        };
+        assert_eq!(status.code(), Some(2), "{mode}");
+        if mode == "fork-new-session-leak" {
+            let pid = loop {
+                match std::fs::read_to_string(&ready) {
+                    Ok(pid) => break pid.trim().parse::<libc::pid_t>().expect("the leaked child's pid"),
+                    Err(_) => assert!(Instant::now() < deadline, "the leaked child did not start"),
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            let _group = ProcessGroupGuard(Some(pid));
+            assert!(wait_for_process_group_exit(pid, Duration::from_secs(10)), "the leaked child waits forever");
+        }
+    }
+}
+
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[test]
 fn sigterm_cancels_scoped_run_and_process_tree_without_losing_cwd_trace() {
     let root = temp_path("cancel-run-root");
     std::fs::create_dir_all(&root).unwrap();
@@ -922,6 +961,59 @@ assert release.exists()?
     std::fs::write(&release, "release").expect("release xsh");
     assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
     assert_eq!(std::fs::read_to_string(&cleaned).expect("read cleanup marker"), "cleaned");
+    assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
+}
+
+/// The open of the pipe holds the launch back, so the first stage always uses
+/// the terminal before the script hands it over.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_foreground_stage_that_uses_the_terminal_early_does_not_hang_the_script() {
+    use ptytest::{CommandSpec, ExitStatus, PtyTest, Scenario, TestEnv};
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let root = tempfile::tempdir().expect("private terminal fixture");
+    let pid = root.path().join("pid");
+    let pipe = root.path().join("pipe");
+    let script = root.path().join("early.xsh");
+    std::fs::write(&script, r#"let pipe = Path(args[1])
+fs.mkfifo(pipe, mode: 384)
+run sh -c "echo $$ > \"$1\"; stty -echo; stty echo; echo finished" sh (args[0]) | run cat > (pipe) ?
+"#).expect("write the script");
+    let command = CommandSpec::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+        .arg(&script)
+        .args([&pid, &pipe])
+        .current_dir(root.path())
+        .env("XSH_PREPARED_CACHE", "off");
+    let scenario = Scenario::new("early terminal use")
+        .expect("valid fixture name")
+        .environment(TestEnv::hermetic_ascii().expect("private process environment"))
+        .command(command);
+    let mut terminal = PtyTest::spawn(scenario).expect("run xsh on a controlling PTY");
+    let bound = Duration::from_secs(10);
+    let stopped = || {
+        let pid = std::fs::read_to_string(&pid).ok()?;
+        let stat = std::fs::read_to_string(format!("/proc/{}/stat", pid.trim())).ok()?;
+        Some(stat.rsplit_once(") ")?.1.starts_with('T'))
+    };
+    let deadline = Instant::now() + bound;
+    while stopped() != Some(true) {
+        assert!(
+            terminal.observe_exit().expect("poll xsh").is_none() && Instant::now() < deadline,
+            "the first stage did not reach the terminal: {:?}",
+            String::from_utf8_lossy(terminal.raw_output())
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut reader = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(&pipe)
+        .expect("open the pipe for reading");
+    assert_eq!(terminal.wait_for_exit(terminal.deadline(bound)).expect("wait for xsh"), ExitStatus::Code(0));
+    let mut written = String::new();
+    std::io::Read::read_to_string(&mut reader, &mut written).expect("read the pipe");
+    assert_eq!(written, "finished\n");
     assert_eq!(terminal.finish(terminal.deadline(bound)).expect("reap xsh"), ExitStatus::Code(0));
 }
 
@@ -1199,6 +1291,7 @@ fn pipeline_job_invocation(script: &Path) -> ProcessInvocation {
         cpu_max: None,
         child_umask: None,
         address_space: None,
+        cgroup: None,
         credentials: None,
         accepted_exit_codes: None,
         namespaces: None,
@@ -1669,6 +1762,7 @@ fn pipeline_job_simple_invocation(target: &[u8], argv: &[&[u8]]) -> ProcessInvoc
         cpu_max: None,
         child_umask: None,
         address_space: None,
+        cgroup: None,
         credentials: None,
         accepted_exit_codes: None,
         namespaces: None,

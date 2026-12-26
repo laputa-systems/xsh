@@ -119,6 +119,23 @@ test test_non_native_target_is_refused_before_tools_are_needed { |ctx|
   assert "unsupported native Linux target x86_64-unknown-linux-gnu" in fp"{root}/err".read_text()?
 }
 
+test test_native_lex_uses_the_pinned_unprivileged_container {
+  let target = ci.native_target("x86_64-unknown-linux-musl")?
+  assert ci.host_suite(["native-lex"])? == .NativeLex
+  assert ci.container_suite(["--native-lex-container"])? == .NativeLex
+  let argv = ci.host_argv(ci.NativeLex, inputs(), target)
+  assert "--privileged" not in argv
+  assert ! has_pair(argv, "-e", "HOST_UID=1000")
+  assert has_pair(argv, "--platform", "linux/amd64")
+  assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+  assert has_pair(argv, "-e", "CARGO_BUILD_TARGET=x86_64-unknown-linux-musl")
+  assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--native-lex-container"]
+  assert ci.container_commands(ci.NativeLex, target) == [
+    ["cp", "-RP", "/opt/forge-install", "/opt/forge"],
+    ["/opt/xsh/xsh", "dev/ci_native_lex.xsh", "--", "build", "x86_64-unknown-linux-musl"],
+  ]
+}
+
 test test_unknown_suites_are_refused {
   for arguments in [[], ["build"], ["lint", "test"], ["--lint"]] {
     match ci.host_suite(arguments) {

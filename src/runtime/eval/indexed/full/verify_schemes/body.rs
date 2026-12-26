@@ -8143,6 +8143,16 @@ pure label(name) -> Str {
     }
 
     #[test]
+    fn wrapper_capture_takes_the_errors_of_a_comprehension_in_the_order_it_runs() {
+        let program = prepare("error First = A\nerror Second = B\nproc first() -> Result[Int, First] { Ok(1) }\nproc second() -> Result[Int, Second] { Ok(1) }\nproc captured(value) { try { let _ = value?; [first()? for n in [second()?]].len() } }");
+        let capture = program.store.wrapper_captures.iter().find(|capture| capture.contributions.len == 3).unwrap();
+        let contributions = capture.contributions.bounds(program.store.wrapper_contributions.len()).unwrap();
+        let mut changed = program.clone();
+        changed.store.wrapper_contributions.swap(contributions.end - 2, contributions.end - 1);
+        assert_eq!(FullVerifier::verify(&changed).unwrap_err().message, "capture contributions disagree with its actual body");
+    }
+
+    #[test]
     fn wrapper_capture_authenticates_explicit_and_conditional_contribution_order() {
         let program = prepare("type TextRow = {name: Str}\npure captured(value) { try { let _ = Ok(0)?; value?.name } }\npure from_optional(value: TextRow?) -> Result[Str?] { captured(value) }\npure from_result(value: Result[TextRow, Str]) -> Result[Str] { captured(value) }");
         let capture = program.store.wrapper_captures.iter().find(|capture| capture.contributions.len == 2).unwrap();

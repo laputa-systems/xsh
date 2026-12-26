@@ -29,7 +29,7 @@ use performance.measure
 export const INTERRUPT_HELP = "Ctrl-C cancels the run and cleans temporary work. SIGINT exits 130; other handled signals exit 128 plus the signal number."
 
 ## The case families of the benchmark.
-export const FAMILIES = ["wc", "sort", "awk", "traversal", "json"]
+export const FAMILIES = ["wc", "sort", "awk", "traversal", "json", "scan"]
 
 ## The shapes of every family, smallest first.
 export const SHAPES = ["small", "medium", "large"]

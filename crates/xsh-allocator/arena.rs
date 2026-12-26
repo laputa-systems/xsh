@@ -670,10 +670,10 @@ impl Arena {
                 // A record page crossing an arena or map region boundary cannot
                 // be reclaimed as a whole. Return its bitmaps while we own the slices.
                 for address in (start..start + size).step_by(SLICE) {
-                    if let Some(record) = map::find(address) {
-                        if self.record_page(address).is_none() {
-                            _ = record.give_back_bitmap();
-                        }
+                    if let Some(record) = map::find(address)
+                        && self.record_page(address).is_none()
+                    {
+                        _ = record.give_back_bitmap();
                     }
                 }
             }

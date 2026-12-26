@@ -8,8 +8,8 @@ usage: dev/verify/aeneas/check.sh
 Fetches the pinned Lean dependencies, requires the Aeneas package to be the
 pinned laputa-systems fork commit with a clean working tree, builds XshImpl,
 audits the transitive axioms of every accepted theorem and control, and reruns
-the kernel on the whole import closure with leanchecker --fresh. Requires Lean
-4.35.0 (elan toolchain v4.35.0) on PATH. The manifest check uses xsh on
+the kernel on the whole import closure with leanchecker --fresh. Requires the
+Lean that lean/lean-toolchain names on PATH. The manifest check uses xsh on
 PATH, or the executable named by XSH.
 EOF
 }
@@ -31,7 +31,11 @@ printf '#!/bin/sh\nunset LD_LIBRARY_PATH\nexec %s "$@"\n' "$(command -v curl)" >
 chmod +x "$toolbin/curl"
 export PATH=$toolbin:$PATH
 
-[[ $(lean --version) == "Lean (version 4.35.0,"* ]]
+toolchain=$(<"$project/lean-toolchain")
+[[ $toolchain == leanprover/lean4:v* && $(lean --version) == "Lean (version ${toolchain#leanprover/lean4:v},"* ]] || {
+  printf 'put the Lean of %s on PATH\n' "$toolchain" >&2
+  exit 1
+}
 cd "$project"
 lake exe cache get
 aeneas=$packages/aeneas

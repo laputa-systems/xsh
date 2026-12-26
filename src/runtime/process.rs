@@ -428,10 +428,10 @@ fn signal_owned_children<M: Borrow<TimedChildIdentity>>(
     // before sending an ordinary signal directly to avoid duplicates for
     // stable membership and the observed move back into the group. Always
     // send SIGKILL directly as well; it is idempotent and closes the race.
-    let needs_direct = |pid| {
+    let needs_direct = |pid: rprocess::Pid| {
         !owns_group
             || signal == libc::SIGKILL
-            || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid.as_raw_pid() != group.pgid)
+            || process_group_of(pid.as_raw_pid()).is_ok_and(|pgid| pgid != group.pgid)
     };
     let authenticated = !verified.is_empty();
     verified.retain(|&(pid, running)| running && needs_direct(pid));
@@ -1229,6 +1229,8 @@ pub struct ProcessInvocation {
     /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
     pub address_space: Option<u64>,
     /// Optional identity the child takes before it executes the command.
+    /// The cgroup the child joins before it does anything else.
+    pub cgroup: Option<PathBuf>,
     pub credentials: Option<crate::runtime::credentials::Credentials>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
@@ -1537,7 +1539,7 @@ fn run_managed_with_policy(
     };
     let pid = Some(child.pid);
     let group = child.process_group();
-    let _foreground = ForegroundTerminal::take(group);
+    let _foreground = ForegroundTerminal::take_for_started(group);
     let (outcome, cancellation) = wait_managed(&mut child, WaitMode::Script, policy)?;
     let status = match outcome {
         ChildWaitOutcome::Exited(status) | ChildWaitOutcome::Signaled(status) => status,
@@ -1570,7 +1572,7 @@ pub fn run_pipeline_inherit_with_policy(
     policy.before_shared_stdio();
     let mut started = start_pipeline(invocations, false, None, StageFailure::Halt, policy)?;
     let cancellation = if let Some(group) = started.group {
-        let _foreground = ForegroundTerminal::take(group);
+        let _foreground = ForegroundTerminal::take_for_started(group);
         wait_children(
             &mut started.children,
             group,
@@ -1854,7 +1856,7 @@ pub fn run_pipeline_capture_with_policy(
     let mut capture_limit_hit = false;
     let mut buf = [0u8; 8192];
     if let Some(group) = started.group {
-        let _foreground = ForegroundTerminal::take(group);
+        let _foreground = ForegroundTerminal::take_for_started(group);
         let deadline = pipeline_deadline(invocations);
         loop {
             let remaining = match advance_pipeline(
@@ -2027,7 +2029,7 @@ fn run_capture_stdio(
     if let Err(error) = cgroup.assign_pid(i64::from(child.id())) {
         return Err(abandon(map_cgroup_error(error)));
     }
-    let _foreground = ForegroundTerminal::take(group);
+    let _foreground = ForegroundTerminal::take_for_started(group);
     let mut input = InputDelivery::start(&mut child, invocation).map_err(abandon)?;
     let stdout = child.stdout.take();
     let stderr = if capture_stderr {
@@ -3223,7 +3225,7 @@ impl ProcessStream {
                 &mut timeout_watch,
             ));
         }
-        let foreground = ForegroundTerminal::take(child.process_group());
+        let foreground = ForegroundTerminal::take_for_started(child.process_group());
         Ok(Self {
             child,
             identity,
@@ -3617,6 +3619,11 @@ pub fn wait_managed(
         match outcome {
             ChildWaitOutcome::StillRunning => {}
             ChildWaitOutcome::Stopped { .. } if mode == WaitMode::Script => {}
+            ChildWaitOutcome::Stopped { signal }
+                if ForegroundTerminal::stopped_before_handover(child.process_group(), signal) =>
+            {
+                child.process_group().signal(libc::SIGCONT);
+            }
             outcome => {
                 if matches!(
                     outcome,
@@ -3919,12 +3926,33 @@ pub(crate) fn macos_list_pids(kind: u32, argument: u32) -> io::Result<Vec<libc::
     Ok(pids)
 }
 
+/// The process group of `pid`, where 0 names the caller. The group is 0 for a
+/// kernel thread and for a group led from outside the caller's PID namespace;
+/// `rustix::process::getpgid` cannot return that and asserts against it.
+pub(crate) fn process_group_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getpgid only takes and returns integers.
+    process_id_result(unsafe { libc::getpgid(pid) })
+}
+
+/// The session of `pid`, with the same zeros as [`process_group_of`].
+pub(crate) fn session_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getsid only takes and returns integers.
+    process_id_result(unsafe { libc::getsid(pid) })
+}
+
+fn process_id_result(id: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    if id < 0 {
+        return Err(rio::Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(rio::Errno::INVAL));
+    }
+    Ok(id)
+}
+
 /// Lists the live processes in `session`, its leader included.
 #[cfg(target_os = "macos")]
 pub fn session_members(session: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     const PROC_ALL_PIDS: u32 = 1;
     let mut pids = macos_list_pids(PROC_ALL_PIDS, 0)?;
-    pids.retain(|pid| rprocess::getsid(rprocess::Pid::from_raw(*pid)).is_ok_and(|id| id.as_raw_nonzero().get() == session));
+    pids.retain(|pid| session_of(*pid).is_ok_and(|id| id == session));
     Ok(pids)
 }
 
@@ -4187,6 +4215,24 @@ pub struct ForegroundTerminal {
 }
 
 impl ForegroundTerminal {
+    /// Hands the terminal to a group this process just started and whose
+    /// stops its wait does not report. The kernel stops a member that used
+    /// the terminal before this call, so the group is continued.
+    fn take_for_started(group: ProcessGroup) -> Option<Self> {
+        let terminal = Self::take(group)?;
+        group.signal(libc::SIGCONT);
+        Some(terminal)
+    }
+
+    /// Whether `signal` stopped a member of `group` for using the terminal
+    /// before the group had it. The kernel never sends these signals to the
+    /// group that holds the terminal.
+    fn stopped_before_handover(group: ProcessGroup, signal: i32) -> bool {
+        matches!(signal, libc::SIGTTIN | libc::SIGTTOU)
+            && !group.pid_only
+            && termios::tcgetpgrp(stdio::stdin()).is_ok_and(|holder| holder.as_raw_pid() == group.pgid)
+    }
+
     pub fn take(group: ProcessGroup) -> Option<Self> {
         let fd = libc::STDIN_FILENO;
         if !termios::isatty(stdio::stdin()) {
@@ -4350,6 +4396,10 @@ impl PipelineJob {
         let mut observed_stop = false;
         loop {
             observed_stop |= self.collect_ready_events()?;
+            if observed_stop && !stopping && self.stopped_before_handover() {
+                self.resume();
+                observed_stop = false;
+            }
             if observed_stop && !stopping {
                 signal_process_group_checked(self.group, libc::SIGSTOP)?;
                 stopping = true;
@@ -4367,6 +4417,19 @@ impl PipelineJob {
             }
             observed_stop |= self.wait_group_event()?;
         }
+    }
+
+    fn stopped_before_handover(&self) -> bool {
+        let mut stops = self
+            .stages
+            .iter()
+            .filter_map(|stage| match stage.outcome {
+                ChildWaitOutcome::Stopped { signal } => Some(signal),
+                _ => None,
+            })
+            .peekable();
+        stops.peek().is_some()
+            && stops.all(|signal| ForegroundTerminal::stopped_before_handover(self.group, signal))
     }
 
     /// Collects the stages that ended while the job was suspended, without
@@ -5104,10 +5167,14 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
     Ok(command)
 }
 
-/// The work of the forked child in the order it needs: namespaces while it has
+/// The work of the forked child in the order it needs: the cgroup by the path
+/// the caller sees, namespaces while it has
 /// the caller's privileges, the requested identity, the Landlock domain, then a
 /// held executable.
 fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
+    if let Some(cgroup) = &invocation.cgroup {
+        command.cgroup(cgroup).map_err(map_spawn_error)?;
+    }
     if let Some(entry) = &invocation.namespaces {
         crate::runtime::namespace::prepare(entry, command)?;
     }
@@ -5800,6 +5867,12 @@ fn map_spawn_error(error: io::Error) -> RunError {
     {
         return failure;
     }
+    if let Some(cause) = crate::runtime::cgroup::join_failure(&error) {
+        return RunError {
+            errno: cause.raw_os_error(),
+            ..RunError::new("cgroup", format!("cannot join the child's cgroup: {cause}"))
+        };
+    }
     if let Some(cause) = crate::runtime::credentials::change_failure(&error) {
         return RunError {
             errno: cause.raw_os_error(),
@@ -5912,12 +5985,12 @@ mod tests {
 
     #[test]
     fn preparation_ends_on_every_path_out_of_it() {
-        let failed: Result<(), &str> = (|| {
+        fn failing_preparation() -> Result<(), &'static str> {
             let _preparing = Preparation::begin();
             assert!(PREPARING.load(Ordering::SeqCst));
             Err("check failed")
-        })();
-        assert!(failed.is_err());
+        }
+        assert!(failing_preparation().is_err());
         assert!(!PREPARING.load(Ordering::SeqCst), "a failed preparation left the process preparing");
         let unwound = std::panic::catch_unwind(|| {
             let _preparing = Preparation::begin();
@@ -5940,7 +6013,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6761,7 +6834,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6835,7 +6908,7 @@ mod tests {
                 cpu_max: None,
                 child_umask: None,
                 address_space: None,
-                credentials: None,
+                cgroup: None, credentials: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -6974,7 +7047,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

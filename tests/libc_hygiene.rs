@@ -92,6 +92,16 @@ const ALLOW: &[(&str, &str)] = &[
         "ioctl",
         "raw ioctl request codes — rustix's typed ioctl is not a drop-in",
     ),
+    // The kernel reports 0 for a process outside the caller's PID namespace;
+    // rustix's `getpgid` and `getsid` return a nonzero `Pid` and assert.
+    (
+        "getpgid",
+        "group of a process outside the PID namespace is 0 — rustix asserts",
+    ),
+    (
+        "getsid",
+        "session of a process outside the PID namespace is 0 — rustix asserts",
+    ),
     // `fcntl(F_GETFD)` on a raw number checks that a caller-supplied
     // descriptor is open before `BorrowedFd::borrow_raw`, whose contract
     // requires an open descriptor; rustix's `fcntl_getfd` already takes one.

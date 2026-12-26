@@ -13,8 +13,11 @@ use rustix::fs::{
     self as rfs, AtFlags, CWD, FlockOperation, Gid, StatVfs, StatVfsMountFlags, Timespec,
     Timestamps, UTIME_NOW,
 };
+use std::collections::BTreeMap;
+use std::ffi::c_void;
 use std::os::fd::AsRawFd;
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicU32, Ordering as AtomicOrdering};
+use std::sync::{Arc, LazyLock, Mutex};
 use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
@@ -697,15 +700,14 @@ pub(crate) fn rooted_write(
     data: &[u8],
     span: Span,
 ) -> Result<(), RuntimeError> {
-    let mut file = rooted_open_file(
+    let file = rooted_open_file(
         root,
         path,
         RootedOpenMode::WriteTruncate,
         "fs-root-write",
         span,
     )?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-root-write", &error).with_span(span))
+    write_whole_file(&file, data, "fs-root-write", span)
 }
 
 /// Names the path an I/O failure happened at; `std::io::Error` messages do not.
@@ -732,15 +734,45 @@ pub(crate) fn create_path(path: PathBuf, data: &[u8], span: Span) -> Result<(), 
     })())
 }
 
+fn write_whole_file(
+    file: &std::fs::File,
+    data: &[u8],
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        refuse_truncation_below_map(file, data.len() as u64, kind, span)?;
+    }
+    let mut handle = file;
+    handle.write_all(data).map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, data.len() as u64, kind, span)?;
+    }
+    Ok(())
+}
+
+fn truncate_regular_to(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    if metadata.is_file() {
+        truncate_checked(file, size, kind, span)
+    } else {
+        Ok(())
+    }
+}
+
 fn write_path_unnamed(path: PathBuf, data: &[u8], span: Span) -> Result<(), RuntimeError> {
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
-        .truncate(true)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))
+    write_whole_file(&file, data, "fs-write", span)
 }
 
 /// Writes `data` to a file whose permission bits are exactly `mode` before
@@ -768,7 +800,7 @@ fn write_path_with_mode_unnamed(
     // never wider than asked. The open does not truncate: an existing file
     // keeps its contents until its bits are set, so a failure to set them
     // changes nothing.
-    let mut file = std::fs::OpenOptions::new()
+    let file = std::fs::OpenOptions::new()
         .write(true)
         .create(true)
         .mode(mode)
@@ -779,10 +811,7 @@ fn write_path_with_mode_unnamed(
     // replaces an existing file's bits.
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .map_err(|error| RuntimeError::host("fs-chmod", &error).with_span(span))?;
-    file.set_len(0)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
-    file.write_all(data)
-        .map_err(|error| RuntimeError::host("fs-write", &error).with_span(span))?;
+    write_whole_file(&file, data, "fs-write", span)?;
     // Truncating or writing a file as an unprivileged process clears its
     // set-user-ID and set-group-ID bits, so a mode that has either is set a
     // second time once the data is in. The first set stays: it is what keeps
@@ -1423,7 +1452,7 @@ fn rooted_open_file(
             options.read(true).non_blocking(true);
         }
         RootedOpenMode::WriteTruncate => {
-            options.write(true).create(true).truncate(true);
+            options.write(true).create(true);
         }
     }
     root.open_with(path, &options)
@@ -1498,8 +1527,13 @@ fn rooted_create_dir_all(
         let leaf = prefix
             .file_name()
             .expect("normal component has a file name");
-        rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE))
-            .map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+        match rooted_mkdir_at(&parent, leaf, mode.unwrap_or(DEFAULT_DIRECTORY_MODE)) {
+            Ok(()) => {}
+            // Another process created the name first. A directory is accepted
+            // as one that was there from the start; anything else is refused.
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && root.open_dir(&prefix).is_ok() => continue,
+            Err(error) => return Err(RuntimeError::host(kind, &error).with_span(span)),
+        }
         let Some(mode) = mode else {
             continue;
         };
@@ -2249,10 +2283,10 @@ fn copy_file_unnamed(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .mode(source_metadata.mode() & 0o777)
         .open(&dest)
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))?;
+    truncate_regular_to(&output, 0, "fs-copy", span)?;
     std::io::copy(&mut input, &mut output)
         .map(|_| ())
         .map_err(|error| RuntimeError::host("fs-copy", &error).with_span(span))
@@ -2719,8 +2753,7 @@ fn truncate_path_unnamed(path: PathBuf, size: i64, span: Span) -> Result<(), Run
         .custom_flags(libc::O_NONBLOCK)
         .open(path)
         .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))?;
-    file.set_len(size as u64)
-        .map_err(|error| RuntimeError::host("fs-truncate", &error).with_span(span))
+    truncate_checked(&file, size as u64, "fs-truncate", span)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2970,8 +3003,9 @@ pub(crate) fn rewrite_locked_file(
         )
         .with_span(span));
     }
+    refuse_truncation_below_map(file, data.len() as u64, "fs-lock", span)?;
     file.write_all_at(data, 0).map_err(host_error)?;
-    file.set_len(data.len() as u64).map_err(host_error)?;
+    truncate_checked(file, data.len() as u64, "fs-lock", span)?;
     file.sync_all().map_err(host_error)
 }
 
@@ -3139,13 +3173,7 @@ pub(crate) fn fs_file_identity(file: &std::fs::File, span: Span) -> Result<Value
 
 pub(crate) fn resize(file: &std::fs::File, size: u64, span: Span) -> Result<(), RuntimeError> {
     let size = byte_count(size, "size", span)?;
-    loop {
-        match rustix::fs::ftruncate(file, size as u64) {
-            Ok(()) => return Ok(()),
-            Err(rustix::io::Errno::INTR) => continue,
-            Err(error) => return Err(file_error(&std::io::Error::from(error), span)),
-        }
-    }
+    truncate_checked(file, size as u64, "fs-file", span)
 }
 
 pub(crate) fn sync_file(
@@ -3190,6 +3218,324 @@ pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeE
         Ok(()) => Ok(()),
         Err(error) => Err(file_error(&std::io::Error::from(error), span)),
     }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum MemoryOrder {
+    Relaxed,
+    Acquire,
+    Release,
+    AcqRel,
+    SeqCst,
+}
+
+impl MemoryOrder {
+    pub(crate) fn from_variant(name: &str) -> Option<Self> {
+        match name {
+            "Relaxed" => Some(Self::Relaxed),
+            "Acquire" => Some(Self::Acquire),
+            "Release" => Some(Self::Release),
+            "AcqRel" => Some(Self::AcqRel),
+            "SeqCst" => Some(Self::SeqCst),
+            _ => None,
+        }
+    }
+
+    fn load_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Release | Self::AcqRel => None,
+        }
+    }
+
+    fn store_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => Some(AtomicOrdering::Relaxed),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+            Self::Acquire | Self::AcqRel => None,
+        }
+    }
+
+    fn fence_ordering(self) -> Option<AtomicOrdering> {
+        match self {
+            Self::Relaxed => None,
+            Self::Acquire => Some(AtomicOrdering::Acquire),
+            Self::Release => Some(AtomicOrdering::Release),
+            Self::AcqRel => Some(AtomicOrdering::AcqRel),
+            Self::SeqCst => Some(AtomicOrdering::SeqCst),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+struct LiveMapKey {
+    dev: u64,
+    ino: u64,
+}
+
+static LIVE_MAPS: LazyLock<Mutex<BTreeMap<LiveMapKey, Vec<u64>>>> =
+    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+
+fn map_error(message: &'static str, span: Span) -> RuntimeError {
+    RuntimeError::new("fs-map", message).with_span(span)
+}
+
+fn unregister_live_map(key: LiveMapKey, length: u64) {
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(lengths) = live.get_mut(&key) {
+        if let Some(position) = lengths.iter().position(|&candidate| candidate == length) {
+            lengths.swap_remove(position);
+        }
+        if lengths.is_empty() {
+            live.remove(&key);
+        }
+    }
+}
+
+fn truncation_blocked_by(live: &BTreeMap<LiveMapKey, Vec<u64>>, key: LiveMapKey, size: u64) -> bool {
+    live.get(&key)
+        .is_some_and(|lengths| lengths.iter().any(|&length| length > size))
+}
+
+fn refuse_truncation_below_map(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn truncate_checked(
+    file: &std::fs::File,
+    size: u64,
+    kind: &'static str,
+    span: Span,
+) -> Result<(), RuntimeError> {
+    let metadata = file.metadata().map_err(|error| RuntimeError::host(kind, &error).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    let live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if truncation_blocked_by(&live, key, size) {
+        return Err(map_error(
+            "cannot truncate a file below a live shared mapping of it",
+            span,
+        ));
+    }
+    loop {
+        match rustix::fs::ftruncate(file, size) {
+            Ok(()) => return Ok(()),
+            Err(rustix::io::Errno::INTR) => continue,
+            Err(error) => {
+                return Err(RuntimeError::host(kind, &std::io::Error::from(error)).with_span(span));
+            }
+        }
+    }
+}
+
+pub(crate) struct SharedMapping {
+    address: usize,
+    length: usize,
+    key: LiveMapKey,
+    live: bool,
+}
+
+impl SharedMapping {
+    fn bytes(&self) -> *mut u8 {
+        self.address as *mut u8
+    }
+
+    fn range(&self, offset: u64, length: u64, span: Span) -> Result<(usize, usize), RuntimeError> {
+        let Some(end) = offset.checked_add(length) else {
+            return Err(map_error("offset and length overflow the map range", span));
+        };
+        if end > self.length as u64 {
+            return Err(map_error("range exceeds the mapped length", span));
+        }
+        let start = usize::try_from(offset).map_err(|_| map_error("offset exceeds the map range", span))?;
+        let count = usize::try_from(length).map_err(|_| map_error("length exceeds the map range", span))?;
+        Ok((start, count))
+    }
+
+    pub(crate) fn len(&self) -> u64 {
+        self.length as u64
+    }
+
+    pub(crate) fn read_bytes(&self, offset: u64, length: u64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+        let (start, count) = self.range(offset, length, span)?;
+        let mut output = vec![0u8; count];
+        if count > 0 {
+            // SAFETY: the mapping is live, the range was checked against its
+            // length, and copying into a fresh Vec reads only the mapped bytes.
+            unsafe {
+                std::ptr::copy_nonoverlapping(self.bytes().add(start), output.as_mut_ptr(), count);
+            }
+        }
+        Ok(output)
+    }
+
+    pub(crate) fn write_bytes(&self, offset: u64, data: &[u8], span: Span) -> Result<(), RuntimeError> {
+        let (start, count) = self.range(offset, data.len() as u64, span)?;
+        if count > 0 {
+            // SAFETY: the mapping is live and the checked range lies within it;
+            // `copy` permits overlap, so `data` may be any valid byte slice.
+            unsafe {
+                std::ptr::copy(data.as_ptr(), self.bytes().add(start), count);
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn load_u32(&self, offset: u64, order: MemoryOrder, span: Span) -> Result<u32, RuntimeError> {
+        let ordering = order.load_ordering().ok_or_else(|| {
+            map_error("load_u32 requires Relaxed, Acquire or SeqCst memory order", span)
+        })?;
+        if offset % 4 != 0 {
+            return Err(map_error("load_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let word = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        Ok(word.load(ordering))
+    }
+
+    pub(crate) fn store_u32(
+        &self,
+        offset: u64,
+        value: u64,
+        order: MemoryOrder,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        let ordering = order.store_ordering().ok_or_else(|| {
+            map_error("store_u32 requires Relaxed, Release or SeqCst memory order", span)
+        })?;
+        let word = u32::try_from(value)
+            .map_err(|_| map_error("store_u32 value must fit in 32 bits", span))?;
+        if offset % 4 != 0 {
+            return Err(map_error("store_u32 offset must be aligned to 4 bytes", span));
+        }
+        let (start, _) = self.range(offset, 4, span)?;
+        // SAFETY: the mapping is live and 4-byte aligned at `start`; the checked
+        // range guarantees the word lies within the mapping.
+        let target = unsafe { AtomicU32::from_ptr(self.bytes().add(start).cast::<u32>()) };
+        target.store(word, ordering);
+        Ok(())
+    }
+
+    fn release(&mut self, span: Span) -> Result<(), RuntimeError> {
+        if !self.live {
+            return Ok(());
+        }
+        // SAFETY: address and length are the ones returned by mmap and are
+        // unmapped once, after which `live` is cleared.
+        match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
+            Ok(()) => {
+                self.live = false;
+                unregister_live_map(self.key, self.length as u64);
+                Ok(())
+            }
+            Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
+        }
+    }
+}
+
+impl Drop for SharedMapping {
+    fn drop(&mut self) {
+        if self.live {
+            let _ = self.release(Span::new(crate::source::SourceId::new(0), 0, 0));
+        }
+    }
+}
+
+pub(crate) fn fence_map(order: MemoryOrder, span: Span) -> Result<(), RuntimeError> {
+    let ordering = order
+        .fence_ordering()
+        .ok_or_else(|| map_error("fence requires Acquire, Release, AcqRel or SeqCst memory order", span))?;
+    std::sync::atomic::fence(ordering);
+    Ok(())
+}
+
+pub(crate) fn map_shared(
+    file: &std::fs::File,
+    length: u64,
+    span: Span,
+) -> Result<SharedMapping, RuntimeError> {
+    if length == 0 {
+        return Err(map_error("mapping length must be greater than zero", span));
+    }
+    let flags = rustix::fs::fcntl_getfl(file)
+        .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    if !flags.intersects(rustix::fs::OFlags::WRONLY | rustix::fs::OFlags::RDWR) {
+        return Err(map_error("mapping requires a writable file handle", span));
+    }
+    let len = usize::try_from(length).map_err(|_| map_error("mapping length exceeds the address space", span))?;
+    let mut live = LIVE_MAPS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let metadata = file
+        .metadata()
+        .map_err(|error| RuntimeError::host("fs-map", &error).with_span(span))?;
+    if !metadata.is_file() {
+        return Err(map_error("mapping requires a regular file", span));
+    }
+    if length > metadata.len() {
+        return Err(map_error("mapping length exceeds the current file size", span));
+    }
+    // SAFETY: a null address lets the kernel choose the address; `len` is a
+    // non-zero length within the address space; `file` is an open regular-file
+    // descriptor valid for the call; READ|WRITE with MAP_SHARED at offset 0 is
+    // valid for that open handle.
+    let address = unsafe {
+        rustix::mm::mmap(
+            std::ptr::null_mut(),
+            len,
+            rustix::mm::ProtFlags::READ | rustix::mm::ProtFlags::WRITE,
+            rustix::mm::MapFlags::SHARED,
+            file,
+            0,
+        )
+    }
+    .map_err(|error| RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span))?;
+    let key = LiveMapKey {
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+    };
+    live.entry(key).or_default().push(length);
+    Ok(SharedMapping {
+        address: address as usize,
+        length: len,
+        key,
+        live: true,
+    })
+}
+
+pub(crate) fn close_map(mapping: SharedMapping, span: Span) -> Result<(), RuntimeError> {
+    let mut mapping = mapping;
+    mapping.release(span)
 }
 
 fn range_extents(offset: i64, length: i64, span: Span) -> Result<(i64, i64), RuntimeError> {
@@ -3491,9 +3837,9 @@ fn copy_regular_file(
         .write(true)
         .create(true)
         .create_new(!overwrite)
-        .truncate(overwrite)
         .open(dest)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
+    truncate_regular_to(&output, 0, "fs-copy-tree", span)?;
     std::io::copy(&mut input, &mut output)
         .map_err(|error| RuntimeError::host("fs-copy-tree", &error).with_span(span))?;
     output
@@ -3879,6 +4225,45 @@ mod tests {
     }
 
     #[test]
+    fn rooted_mkdir_with_parents_accepts_directories_a_racing_caller_creates() {
+        let directory = tempfile::tempdir().unwrap();
+        let barrier = std::sync::Barrier::new(4);
+        let failures = std::sync::Mutex::new(Vec::new());
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    let root = Root::open(directory.path()).unwrap();
+                    for round in 0..500 {
+                        barrier.wait();
+                        if let Err(error) = super::rooted_mkdir(&root, Path::new(&format!("{round}/a/b/c")), None, true, test_span()) {
+                            failures.lock().unwrap().push(error);
+                        }
+                    }
+                });
+            }
+        });
+        let failures = failures.into_inner().unwrap();
+        assert!(failures.is_empty(), "{failures:?}");
+    }
+
+    #[test]
+    fn rooted_mkdir_with_parents_refuses_entries_that_are_no_directory_in_the_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(directory.path().join("file"), b"").unwrap();
+        std::os::unix::fs::symlink("missing", directory.path().join("dangling")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), directory.path().join("escape")).unwrap();
+        let root = Root::open(directory.path()).unwrap();
+        for name in ["file", "dangling", "escape"] {
+            for path in [name.to_owned(), format!("{name}/below")] {
+                assert!(super::rooted_mkdir(&root, Path::new(&path), None, true, test_span()).is_err(), "{path}");
+            }
+        }
+        assert_eq!(std::fs::read_dir(outside.path()).unwrap().count(), 0);
+        assert!(!directory.path().join("missing").exists());
+    }
+
+    #[test]
     fn create_path_has_exactly_one_concurrent_writer() {
         let directory = tempfile::tempdir().unwrap();
         let target = directory.path().join("target");
@@ -4259,8 +4644,7 @@ mod tests {
         std::fs::remove_dir(&gone).expect("remove directory");
         for ordered in [false, true] {
             let error = list_filesystem(gone.clone(), true, ordered, test_span())
-                .err()
-                .expect("a missing directory fails");
+                .expect_err("a missing directory fails");
             assert_eq!(error.errno(), Some(i64::from(libc::ENOENT)));
             assert!(error.message.contains(&gone.display().to_string()));
         }

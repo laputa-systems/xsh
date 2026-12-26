@@ -247,6 +247,75 @@ pub(crate) struct SignatureCommand {
     pub parser: PreparedSignatureCli,
 }
 
+impl SignatureCommand {
+    fn interface(&self) -> Value {
+        let parser = &self.parser;
+        let parameters = parser.parameters.iter()
+            .map(|parameter| parameter.interface(&parser.specs[parameter.name.as_str()]))
+            .collect();
+        let mut fields = RecordMap::from([
+            (Arc::from("path"), word_list(self.path.iter().cloned())),
+            (Arc::from("description"), Value::Str(parser.description.as_str().into())),
+            (Arc::from("parameters"), Value::List(parameters)),
+        ]);
+        if let Some(name) = &parser.name {
+            fields.insert(Arc::from("name"), Value::Str(name.as_str().into()));
+        }
+        if let Some(help) = &parser.help {
+            fields.insert(Arc::from("help"), Value::Str(help.as_str().into()));
+        }
+        Value::Record(fields)
+    }
+}
+
+impl SignatureParameter {
+    fn interface(&self, spec: &OptionSpec) -> Value {
+        let kind = match (self.rest, spec.positional) {
+            (true, _) => "rest",
+            (false, true) => "operand",
+            (false, false) => "option",
+        };
+        let mut fields = RecordMap::from([
+            (Arc::from("name"), Value::Str(self.name.as_str().into())),
+            (Arc::from("type"), Value::Str(self.type_name.as_str().into())),
+            (Arc::from("kind"), Value::Str(kind.into())),
+            (Arc::from("required"), Value::Bool(spec.required)),
+        ]);
+        if !spec.positional {
+            let value = match (spec.flag, spec.optional_value) {
+                (true, _) => "none",
+                (false, true) => "optional",
+                (false, false) => "required",
+            };
+            fields.insert(Arc::from("value"), Value::Str(value.into()));
+            fields.insert(Arc::from("names"), word_list(option_names(&self.name, spec).into_iter()));
+        }
+        if let Some(form) = &self.metadata.form {
+            fields.insert(Arc::from("form"), Value::Str(form.as_str().into()));
+        }
+        if let Some(min) = spec.min {
+            fields.insert(Arc::from("min"), Value::Int(min));
+        }
+        match &self.default {
+            Some(SignatureDefault::Value(value)) => {
+                let value = value_choice_text(value)
+                    .filter(|_| !matches!(value, Value::Int(_) | Value::Bool(_)))
+                    .map_or_else(|| value.clone(), |text| Value::Str(text.into()));
+                fields.insert(Arc::from("default"), value);
+            }
+            Some(SignatureDefault::Computed(source)) => {
+                fields.insert(Arc::from("default_source"), Value::Str(source.as_str().into()));
+            }
+            None => {}
+        }
+        Value::Record(fields)
+    }
+}
+
+fn word_list(words: impl Iterator<Item = String>) -> Value {
+    Value::List(words.map(|word| Value::Str(word.into())).collect())
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedSignatureCommands {
     pub commands: Vec<SignatureCommand>,
@@ -265,9 +334,17 @@ const GROUP_USAGE_PADDING_CAP: usize = 24;
 enum Rejection {
     Error(RuntimeError),
     GroupHelp { taken: usize },
+    Interface,
     MissingSubcommand { taken: usize },
     UnknownSubcommand { taken: usize, word: String },
 }
+
+/// The only argument of a request for the whole interface as data.
+const INTERFACE_REQUEST: &str = "--help=json";
+
+/// The value of `format` in that answer. A change that breaks a reader
+/// takes a new one.
+const INTERFACE_FORMAT: &str = "xsh-cli-1";
 
 pub(crate) fn is_help_word(word: &str) -> bool {
     matches!(word, "help" | "-h" | "--help")
@@ -312,6 +389,10 @@ impl PreparedSignatureCommands {
             Rejection::GroupHelp { taken } => {
                 cli_help_error(self.group_usage(&argv[..taken], command), self.span)
             }
+            Rejection::Interface => match self.interface(command) {
+                Ok(interface) => cli_help_error(interface, self.span),
+                Err(error) => error,
+            },
             Rejection::MissingSubcommand { taken } => cli_usage_error(
                 cli_error("missing subcommand", self.span),
                 self.group_usage(&argv[..taken], command),
@@ -328,6 +409,9 @@ impl PreparedSignatureCommands {
         argv: &[String],
         command: &str,
     ) -> Result<(usize, Vec<Option<Value>>), Rejection> {
+        if let [word] = argv && word == INTERFACE_REQUEST {
+            return Err(Rejection::Interface);
+        }
         let argv = self.command_words(argv);
         let mut taken = 0;
         let mut fallback = None;
@@ -370,6 +454,18 @@ impl PreparedSignatureCommands {
             }
             return Err(Rejection::UnknownSubcommand { taken, word: word.clone() });
         }
+    }
+
+    /// Every command and its parameters as JSON.
+    fn interface(&self, command: &str) -> Result<String, RuntimeError> {
+        let commands = self.commands.iter().map(SignatureCommand::interface).collect();
+        let interface = Value::Record(RecordMap::from([
+            (Arc::from("format"), Value::Str(INTERFACE_FORMAT.into())),
+            (Arc::from("name"), Value::Str(command.into())),
+            (Arc::from("description"), Value::Str(self.description.as_str().into())),
+            (Arc::from("commands"), Value::List(commands)),
+        ]));
+        crate::modules::json::encode_json(&interface, true, self.span)
     }
 
     /// The listing of the entries under `prefix`, each by the words that
@@ -2528,16 +2624,16 @@ fn split_command_options(
                 continue;
             }
         } else if token.starts_with('-') && token.len() > 1 && !looks_negative_number(token) {
-            let mut known = false;
-            for ch in token.trim_start_matches('-').chars() {
-                if short_specs.contains_key(&ch.to_string()) {
-                    known = true;
-                    break;
-                }
-            }
-            if known {
+            let shorts = token.trim_start_matches('-');
+            if shorts.chars().any(|ch| short_specs.contains_key(&ch.to_string())) {
                 option_argv.push(token.clone());
                 index += 1;
+                if short_cluster_takes_next(shorts, &short_specs, specs)
+                    && let Some(next) = values.get(index)
+                {
+                    option_argv.push(next.clone());
+                    index += 1;
+                }
                 continue;
             }
         }
@@ -2545,6 +2641,25 @@ fn split_command_options(
         index += 1;
     }
     Ok(())
+}
+
+/// Whether the value of a short option cluster is the next argument: its first
+/// option that takes a value has nothing attached to it.
+fn short_cluster_takes_next(
+    shorts: &str,
+    short_specs: &BTreeMap<String, String>,
+    specs: &BTreeMap<String, OptionSpec>,
+) -> bool {
+    let mut rest = shorts.chars();
+    while let Some(ch) = rest.next() {
+        let Some(spec) = short_specs.get(&ch.to_string()).and_then(|name| specs.get(name)) else {
+            return false;
+        };
+        if !spec.flag {
+            return rest.as_str().is_empty();
+        }
+    }
+    false
 }
 
 fn command_key(command: &str) -> String {
@@ -2729,7 +2844,8 @@ fn usage_text_with_policy(
     output
 }
 
-fn usage_option_names(name: &str, spec: &OptionSpec) -> String {
+/// Every spelling of an option, short ones first.
+fn option_names(name: &str, spec: &OptionSpec) -> Vec<String> {
     let mut names = Vec::new();
     for short in &spec.short {
         names.push(format!("-{short}"));
@@ -2743,7 +2859,11 @@ fn usage_option_names(name: &str, spec: &OptionSpec) -> String {
             names.push(format!("--{}", long.replace('_', "-")));
         }
     }
-    let mut text = names.join(", ");
+    names
+}
+
+fn usage_option_names(name: &str, spec: &OptionSpec) -> String {
+    let mut text = option_names(name, spec).join(", ");
     if !spec.flag {
         let metavar = usage_metavar(name, spec);
         if spec.optional_value {

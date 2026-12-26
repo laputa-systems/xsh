@@ -68,6 +68,7 @@ builtin_type_names!(
     (FsTree, "FsTree"),
     (HttpStream, "HttpStream"),
     (Http2Connection, "Http2Connection"),
+    (SharedMap, "SharedMap"),
 );
 
 /// Fixed relationships used only by builtin signature templates.
@@ -138,6 +139,7 @@ pub enum Type {
     UdpSocket,
     HttpStream,
     Http2Connection,
+    SharedMap,
     Unit,
     Optional(Box<Type>),
     /// A closed union of member types, in the order a dynamic value is
@@ -169,7 +171,7 @@ impl Type {
             | Self::EnvPathList | Self::Error | Self::ProcessError | Self::ErrorFamily(_)
             | Self::Enum(_) | Self::ProcessHandle | Self::NetJob | Self::FsRoot | Self::FsLock | Self::FsFile
             | Self::SshSession | Self::SqliteDb | Self::TcpListener | Self::TcpConnection | Self::UdpSocket | Self::HttpStream| Self::Http2Connection
-            | Self::Unit | Self::RelPath => false,
+            | Self::SharedMap | Self::Unit | Self::RelPath => false,
         }
     }
 }

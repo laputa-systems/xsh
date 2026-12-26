@@ -868,7 +868,7 @@ mod tests {
         let _entered = symbols.enter();
         let owner = Arc::new(());
         let batch = |fields: &[(&str, Value)]| options(fields);
-        let targets = |list: Vec<Value>| Value::List(list.into());
+        let targets = Value::List;
         for (case, record) in [
             ("no targets", batch(&[])),
             ("targets not a list", batch(&[("targets", text("host"))])),
@@ -958,9 +958,9 @@ mod tests {
             let connection = session(handle, span()).unwrap();
             let _held = connection.lock().unwrap();
             for error in [
-                exec(handle, "true", &options(&[]), &owner, span()).err().expect("busy exec"),
-                info(handle, span()).err().expect("busy info"),
-                close(handle, &owner, false, span()).err().expect("busy close"),
+                exec(handle, "true", &options(&[]), &owner, span()).expect_err("busy exec"),
+                info(handle, span()).expect_err("busy info"),
+                close(handle, &owner, false, span()).expect_err("busy close"),
             ] {
                 assert_eq!(variant_and_certainty(&error), ("Busy", "NotSubmitted"));
             }
@@ -970,9 +970,9 @@ mod tests {
         assert_eq!(exit_code(&result), 0);
         assert_eq!(received.recv_timeout(TIMEOUT).unwrap(), "command", "no earlier request reached the server");
         assert_eq!(close(handle, &owner, false, span()).unwrap(), Some(1));
-        let error = close(handle, &owner, false, span()).err().expect("closed twice");
+        let error = close(handle, &owner, false, span()).expect_err("closed twice");
         assert_eq!(variant_and_certainty(&error), ("Session", "NotSubmitted"));
-        let error = exec(handle, "true", &options(&[]), &owner, span()).err().expect("closed session");
+        let error = exec(handle, "true", &options(&[]), &owner, span()).expect_err("closed session");
         assert_eq!(variant_and_certainty(&error), ("Session", "NotSubmitted"));
         assert_eq!(close(handle, &owner, true, span()).unwrap(), None);
         peer.finish();
@@ -984,10 +984,10 @@ mod tests {
             script(link);
         });
         let (handle, owner) = connected(&peer);
-        let error = exec(handle, "command", &exec_options, &owner, span()).err().expect("the command fails");
+        let error = exec(handle, "command", &exec_options, &owner, span()).expect_err("the command fails");
         assert_eq!(variant_and_certainty(&error), expected, "{}", error.message);
         assert!(!usable(handle), "{expected:?} left the session usable");
-        let later = exec(handle, "true", &options(&[]), &owner, span()).err().expect("an unusable session refuses");
+        let later = exec(handle, "true", &options(&[]), &owner, span()).expect_err("an unusable session refuses");
         assert_eq!(variant_and_certainty(&later), ("Unusable", "NotSubmitted"));
         close(handle, &owner, false, span()).unwrap();
         peer.finish();

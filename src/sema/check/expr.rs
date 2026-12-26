@@ -1056,7 +1056,8 @@ impl Checker {
                     } else {
                         expr.span
                     };
-                    self.lookup_expr_ident_for_expr(arena, id, name_span)
+                    let ty = self.lookup_expr_ident_for_expr(arena, id, name_span);
+                    self.check_item_read(ty)
                 }
             }
             ArenaExprKind::ValuePipelineCall { input, call, hole } => {
@@ -1074,7 +1075,10 @@ impl Checker {
                 }
                 ty
             }
-            ArenaExprKind::Item => self.check_item_arena(arena, id, expr.span),
+            ArenaExprKind::Item => {
+                let ty = self.check_item_arena(arena, id, expr.span);
+                self.check_item_read(ty)
+            }
             ArenaExprKind::List(items) => {
                 self.check_list_arena(arena, source, id, *items, expected, expr.span)
             }
@@ -2305,7 +2309,7 @@ impl Checker {
         }
         if matches!(
             expected,
-            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb
+            Some(Type::Status | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb
                 | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection)
         ) {
             for field in fields {
@@ -2350,6 +2354,10 @@ impl Checker {
             }
             if matches!(expected, Some(Type::FsFile)) {
                 self.error(span, "`FsFile` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from `fs.open_file`", DiagnosticCode::CheckTypeMismatch);
+                return Type::Unknown;
+            }
+            if matches!(expected, Some(Type::SharedMap)) {
+                self.error(span, "`SharedMap` is an opaque runtime capability and cannot be constructed with a record literal; obtain it from `fs.map_shared`", DiagnosticCode::CheckTypeMismatch);
                 return Type::Unknown;
             }
             if matches!(expected, Some(Type::NetJob)) {
@@ -2780,6 +2788,7 @@ impl Checker {
                     }
                     self.push_scope();
                     scopes += 1;
+                    self.enter_untyped_items(arena, iter, &iter_ty);
                     let origin = self.stream_iteration_origin(arena, iter, &iter_ty);
                     self.define_binding_target_arena(arena, target, &item_ty, false, span, &origin);
                 }
@@ -2814,11 +2823,13 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
+        let enclosing_items = self.untyped_items;
         let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[body], false);
         let expected_item = match expected.map(Type::unvalidated) {
             Some(Type::List(item)) => Some(item.as_ref()),
             _ => None,
         };
+        if matches!(arena.arena.expr_kind(body), ArenaExprKind::Ident(_)) { self.untyped_items = enclosing_items; }
         let elem_ty = self.check_expr_arena(arena, source, body, expected_item);
         if let Some(expected_item) = expected_item {
             self.expect_type(expected_item, &elem_ty, arena.arena.expr_span(body));
@@ -2826,6 +2837,7 @@ impl Checker {
         for _ in 0..scopes {
             self.pop_scope();
         }
+        self.untyped_items = enclosing_items;
         let list = Type::List(Box::new(expected_item.cloned().unwrap_or(elem_ty)));
         // One `for` clause and no filter yields one element per source
         // element, so the result is as non-empty as the source.
@@ -2856,6 +2868,7 @@ impl Checker {
         expected: Option<&Type>,
         _span: Span,
     ) -> Type {
+        let enclosing_items = self.untyped_items;
         let scopes = self.check_comp_qualifiers_arena(arena, source, qualifiers, &[key, value], true);
         let (expected_key, expected_value) = match expected {
             Some(Type::Map(key, value)) => (Some(key.as_ref()), Some(value.as_ref())),
@@ -2883,6 +2896,7 @@ impl Checker {
         for _ in 0..scopes {
             self.pop_scope();
         }
+        self.untyped_items = enclosing_items;
         Type::Map(
             Box::new(expected_key.cloned().unwrap_or(key_ty)),
             Box::new(expected_value.cloned().unwrap_or(value_ty)),

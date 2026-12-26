@@ -1363,7 +1363,7 @@ pub(in crate::runtime::eval) fn link_plain_types<'t>(mut types: impl Iterator<It
 fn link_plain_type(ty: &Type) -> bool {
     if matches!(ty, Type::Callable(_) | Type::SchemeCallable(_) | Type::Function(_) | Type::Module(_) | Type::DynamicModule | Type::Stream(_) | Type::EnvPathList
         | Type::BuiltinParameter(_) | Type::Inference(_) | Type::Unknown | Type::Invalid | Type::Command | Type::ProcessHandle | Type::NetJob
-        | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb
+        | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb
         | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection) || ty.contains_inference() || ty.contains_recovery() {
         return false;
     }
@@ -7771,6 +7771,7 @@ pub(in crate::runtime::eval) fn lowered_type_to_type(ty: LoweredType) -> Option<
         LoweredType::NetJob => Type::NetJob,
         LoweredType::FsRoot => Type::FsRoot,
         LoweredType::FsFile => Type::FsFile,
+        LoweredType::SharedMap => Type::SharedMap,
         LoweredType::FsLock => Type::FsLock,
         LoweredType::SshSession => Type::SshSession,
         LoweredType::SqliteDb => Type::SqliteDb,
@@ -7913,6 +7914,7 @@ pub(in crate::runtime::eval) fn lowered_type_for_type(ty: &Type) -> Option<Lower
         Type::NetJob => LoweredType::NetJob,
         Type::FsRoot => LoweredType::FsRoot,
         Type::FsFile => LoweredType::FsFile,
+        Type::SharedMap => LoweredType::SharedMap,
         Type::FsLock => LoweredType::FsLock,
         Type::SshSession => LoweredType::SshSession,
         Type::SqliteDb => LoweredType::SqliteDb,
@@ -10003,7 +10005,7 @@ impl<'a> FullDecoder<'a> {
     fn holds_scoped_value(ty: &Type) -> bool {
         match ty {
             Type::Stream(_) | Type::Module(_) | Type::DynamicModule | Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)
-            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
+            | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
             | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Http2Connection => true,
             Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_scoped_value(item),
             Type::Map(key, value) | Type::Result(key, value) => Self::holds_scoped_value(key) || Self::holds_scoped_value(value),
@@ -12297,12 +12299,11 @@ impl<'a> FullDecoder<'a> {
                     continue;
                 }
                 [] if matches!(expected, Type::Module(_)) && writes.is_some_and(|writes| writes.other == 1) => {
-                    if let Some(writer) = writes.and_then(|writes| writes.for_writer) {
-                        if let Some(inputs) = self.driver_module_for_scope(owner, writer)?
-                            && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, &inputs)?
-                        {
-                            continue;
-                        }
+                    if let Some(writer) = writes.and_then(|writes| writes.for_writer)
+                        && let Some(inputs) = self.driver_module_for_scope(owner, writer)?
+                        && self.verify_driver_module_for_writer(owner, writer, slot.slot as usize, &expected, &inputs)?
+                    {
+                        continue;
                     }
                     self.local_immutable_let_initializer(slot.slot as usize)?.1.ok_or_else(|| {
                         IrVerifyError::new("temporary module slot has no unique local initializer")
@@ -15369,7 +15370,11 @@ impl<'a> FullDecoder<'a> {
                         _ => None,
                     };
                     let ty = match projected { Some(ty) => Some(ty), None => self.derive_checked_expression_type(value.raw() as usize)? };
-                    let Some(ty) = ty else { return Ok(None) };
+                    let Some(ty) = ty else {
+                        if indexed_expr_can_complete(self, value.raw() as usize, 0)? { return Ok(None); }
+                        subject = self.subject_after_arm(pattern.raw(), guard.is_some(), subject)?;
+                        continue;
+                    };
                     match &result {
                         Some(previous) if !ty.matches_expected(previous) => {
                             if !previous.matches_expected(&ty) { return Ok(None); }
@@ -17919,7 +17924,9 @@ impl<'a> FullDecoder<'a> {
                 let payload = FullPayload { store: self.store, cursor: FullCursor::new(self.store.payload(self.store.data[condition].range())?) };
                 match schema::BoolView::decode_from_decoder(self, tag, payload)? {
                     schema::BoolView::Slot(slot) => {
-                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                        let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                            return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                        };
                         (condition, is_boolean) = initializer;
                         continue;
                     }
@@ -17939,7 +17946,9 @@ impl<'a> FullDecoder<'a> {
             }
             match self.expression_view(condition)? {
                 schema::ExprView::Param(slot) => {
-                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else { return Ok(Vec::new()) };
+                    let Some(initializer) = prefix.snapshot_condition_initializer(self, condition, slot, use_site, target, charge)? else {
+                        return prefix.driver_condition_type_tests(self, condition, slot, when_true, use_site, target, charge);
+                    };
                     (condition, is_boolean) = initializer;
                 }
                 schema::ExprView::ValueBlock { .. } => {
@@ -25228,6 +25237,7 @@ lowered_value_schema! {
         | Self::NetJob(_)
         | Self::FsRoot(_)
         | Self::FsFile(_)
+        | Self::SharedMap(_)
         | Self::FsLock(_)
         | Self::SshSession(_)
         | Self::SqliteDb(_)
@@ -40647,7 +40657,17 @@ if true {
   print ${opaque.len()}
 }
 ";
+            let widened_literal = "type Row = {id: Int, extra: Map[Any]}
+if true {
+  let number = 5
+  let word = \"a\"
+  let _ = word.byte_len()
+  let rows: List[Row] = []
+  print ${rows.push({id: number, extra: {a: 1}}).len()}
+}
+";
             for (label, source, tag, nth, from, to, expected) in [
+                ("widened literal field", widened_literal, FullTag::ExprParam, 0, 0, 1, "ground producer value disagrees with its checked contract"),
                 ("module loop source", module_loop, FullTag::ExprParam, 0, 1, 0, "temporary module slot has no unique local initializer"),
                 ("stream argument", stream, FullTag::ExprParam, 0, 0, 1, "generic call argument does not match its checked parameter slot"),
                 ("tested binding", null_test, FullTag::ExprParam, 0, 1, 0, "checked optional field receiver has no non-null branch proof"),
@@ -42086,10 +42106,10 @@ assert pairs([RECORDS]) == 1952\n".replace("RECORDS", &(0..64).map(|a| format!("
                 evaluator.force_frames = force_frames;
                 evaluator.indexed_program = Some(Arc::clone(&program));
                 ready[route] = evaluator.scalar_fast_path_ready();
-                for step in 0..steps {
+                for (step, opened) in opened[route].iter_mut().enumerate() {
                     let before = evaluator.next_runtime_scope_id;
                     evaluator.eval_indexed_driver_step(step, Span::at(program.store.source_id, 0)).unwrap().unwrap();
-                    opened[route][step] = evaluator.next_runtime_scope_id - before;
+                    *opened = evaluator.next_runtime_scope_id - before;
                 }
             }
             let asserted = (0..steps).filter(|&step| opened[1][step] >= 64).collect::<Vec<_>>();
@@ -42441,7 +42461,7 @@ var total = straight(1, \"a\")\nif total > 2 { total += 2 }\nassert total == 7\n
             let outcomes = |program: &Arc<FullProgram>, args: &[Value]| [false, true].map(|force_frames| {
                 let mut evaluator = Evaluator::new_with_sources(Vec::new(), (*program.sources).clone());
                 evaluator.force_frames = force_frames;
-                evaluator.indexed_program = Some(Arc::clone(&program));
+                evaluator.indexed_program = Some(Arc::clone(program));
                 let result = evaluator.call_indexed_direct(
                     LoweredFunctionKey::Name(program_name(program, "g")), CallableKind::Proc,
                     args, Span::at(program.store.source_id, 0),
@@ -60175,8 +60195,8 @@ if args.len() == 2 {{
                         assert_eq!(program.store.extra[payload] as usize, slot);
                         words.push((payload, slot, held));
                     }
-                    Ok(schema::StmtView::Match { mut arms, .. }) => {
-                        while let Some(arm) = arms.next() {
+                    Ok(schema::StmtView::Match { arms, .. }) => {
+                        for arm in arms {
                             let (pattern, _, _) = arm.unwrap();
                             if let Ok(schema::PatternView::Bind { slot }) = decoder.checked_pattern_view(pattern.raw()) {
                                 let payload = program.store.pattern_data[pattern.raw() as usize].range().start as usize;
@@ -64156,6 +64176,7 @@ proc local() [env, error] -> Int {
             (LoweredType::NetJob, Type::NetJob),
             (LoweredType::FsRoot, Type::FsRoot),
             (LoweredType::FsFile, Type::FsFile),
+            (LoweredType::SharedMap, Type::SharedMap),
             (LoweredType::FsLock, Type::FsLock),
             (
                 LoweredType::Stream,

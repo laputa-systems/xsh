@@ -37,6 +37,7 @@ inductive PrimitiveType where
   | filesystemRoot
   | filesystemLock
   | filesystemFile
+  | filesystemSharedMap
   | sshSession
   | unit
   deriving DecidableEq

@@ -124,7 +124,7 @@ pub(crate) fn discover_filesystem(search: &Search, span: Span) -> Result<Value, 
     rows.into_iter()
         .map(|(path, kind, error)| found_record(&search.root, &path, kind, error))
         .collect::<Result<Vec<_>, _>>()
-        .map(|rows| Value::List(rows.into()))
+        .map(Value::List)
         .map_err(|error| error.with_span(span))
 }
 

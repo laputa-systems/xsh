@@ -1,0 +1,179 @@
+##! Measures one program and everything it starts: exit code, time, CPU time,
+##! time spent waiting for a CPU, and peak memory.
+##!
+##! Where the caller may divide its own cgroup, the program gets a cgroup below
+##! it and the kernel's own counts are complete: they include descendants that
+##! left the session or were never waited for. Elsewhere the figures come from
+##! `wait4` and say so. A figure is never guessed; its status is `complete`,
+##! `partial` or `unavailable`, with a note for the last two.
+
+## The `format` of a report. A change of meaning changes it.
+export const FORMAT = "xsh-workload-1"
+
+const CGROUPS = p"/sys/fs/cgroup"
+const SAMPLE = 100ms
+
+## One measured value and how much of the workload it covers.
+export type Figure = {value: Int?, status: Str, note: Str?}
+
+## What one run used. Times are in microseconds and memory in bytes. A complete
+## `peak_memory_bytes` is what the cgroup was charged, file cache included.
+export type Workload = {
+  format: Str,
+  argv: List[Str],
+  exit_code: Int,
+  signal: Int?,
+  wall_us: Int,
+  cpu_user_us: Figure,
+  cpu_system_us: Figure,
+  cpu_pressure_us: Figure,
+  cpu_wait_us: Figure,
+  peak_memory_bytes: Figure,
+  left_running: Figure,
+}
+
+# The program's cgroup. `own` is where this process moved to, so that `home`
+# may count memory for each of its children.
+type Scope = {home: Path, work: Path, own: Path?, note: Str?}
+
+type Waits = {last: Map[Int, Int], total: Int}
+
+type Ended = {status: Status, waited_ns: Int}
+
+pure complete(value: Int) -> Figure {
+  Figure(value:, status: "complete", note: null)
+}
+
+pure partial(value: Int, note: Str) -> Figure {
+  Figure(value:, status: "partial", note:)
+}
+
+pure unavailable(note: Str) -> Figure {
+  Figure(value: null, status: "unavailable", note:)
+}
+
+proc open_scope() [fs, process, env, error] -> Result[Scope] {
+  guard system.uname()?.sysname == "Linux" else { fail "this system has no cgroups" }
+  let lines = p"/proc/self/cgroup".read_lines()?
+  let mine = [line[3..] for line in lines if line.starts_with("0::")]
+  guard mine.len() == 1 else { fail "cgroup v2 is not mounted" }
+  let home = fp"{CGROUPS}{mine[0]}"
+  let pid = process.current_pid()?
+  let work = fp"{home}/workload-{pid}"
+  if fs.access(fp"{home}/cgroup.procs", write: true) is Err(_) or work.mkdir() is Err(_) {
+    fail "this process may not divide its cgroup"
+  }
+
+  let own = fp"{home}/workload-{pid}-report"
+  match count_memory(home, own, pid) {
+    Ok(_) => Scope(home:, work:, own:, note: null)
+    Err(problem) => {
+      let _ = fp"{home}/cgroup.procs".write(f"{pid}")
+      let _ = own.remove_dir()
+      Scope(home:, work:, own: null, note: f"the cgroup cannot count memory for its children: {problem.message}")
+    }
+  }
+}
+
+# A cgroup counts memory for its children only while no process is in it.
+proc count_memory(home: Path, own: Path, pid: Int) [fs, error] {
+  own.mkdir()
+  fp"{own}/cgroup.procs".write(f"{pid}")
+  fp"{home}/cgroup.subtree_control".write("+memory")
+}
+
+proc close_scope(scope: Scope) [fs, process, env, error] {
+  # The kernel refuses while a descendant still runs, and the report names it.
+  return when scope.work.remove_dir() is Err(_)
+  if let own = scope.own {
+    fp"{scope.home}/cgroup.subtree_control".write("-memory")
+    fp"{scope.home}/cgroup.procs".write(f"{process.current_pid()?}")
+    own.remove_dir()
+  }
+}
+
+proc read_waits(work: Path, waits: Waits) [fs, error] -> Waits {
+  var last: Map[Int, Int] = {}
+  var total = waits.total
+  for line in fp"{work}/cgroup.threads".read_lines() ?? [] {
+    # A thread that ended since the listing keeps the wait already counted.
+    let fields = (fp"/proc/{line}/schedstat".read_text() ?? "").fields()
+    continue when fields.len() < 2
+    let thread = line.parse_int() ?? 0
+    let waited = fields[1].parse_int() ?? 0
+    let before = waits.last.get(thread) ?? 0
+    total += if waited >= before { waited - before } else { waited }
+    last[thread] = waited
+  }
+  Waits(last:, total:)
+}
+
+pure counter(lines: List[Str], name: Str) -> Result[Int] {
+  for line in lines {
+    let fields = line.fields()
+    return fields[1] as Int when fields.len() == 2 and fields[0] == name
+  }
+  fail f"no counter {name}"
+}
+
+proc pressure(work: Path) [fs, error] -> Result[Int] {
+  for line in fp"{work}/cpu.pressure".read_lines()? {
+    return line.split("total=")[1] as Int when line.starts_with("some ")
+  }
+  fail "cpu.pressure has no total"
+}
+
+# Waits for `child`, and meanwhile adds up what the threads of `work` waited.
+proc finish(child: ProcessHandle, work: Path?) [fs, process, error] -> Result[Ended] {
+  var waits = Waits({}, 0)
+  while true {
+    if let ended = process.wait_timeout([child], SAMPLE)? { return {status: ended.status, waited_ns: waits.total} }
+    if work != null { waits = read_waits(work, waits) }
+  }
+}
+
+## Runs `command` to its end and reports what it and its descendants used.
+## `argv` is what the report names. The command's own streams are untouched. A
+## command that cannot start fails, and there is no report.
+export proc measure(command: Command, argv: List[Str]) [fs, process, env, time, error] -> Result[Workload, Error] {
+  let opened = open_scope()
+  let plan = if let Ok(scope) = opened { process.with_cgroup(command, scope.work) } else { command }
+  defer { if let Ok(scope) = opened { close_scope(scope) } }
+  let sampled: Path? = if let Ok(scope) = opened { if pressure(scope.work) is Err(_) { scope.work } else { null } } else { null }
+
+  let started = time.monotonic()?
+  let child = spawn plan?
+  let {status, waited_ns} = finish(child, sampled)?
+  let wall_us = (time.monotonic()? - started) / 1000
+  let usage = status.usage()?
+  let signal: Int? = if let Ok(number) = status.signal_number() { number } else { null }
+  let common = {format: FORMAT, argv, exit_code: status.shell_code()?, signal, wall_us}
+
+  match opened {
+    Ok(scope) => {
+      let stat = fp"{scope.work}/cpu.stat".read_lines()?
+      let left = fp"{scope.work}/cgroup.procs".read_lines()?.len()
+      Ok({
+        ...common,
+        cpu_user_us: complete(counter(stat, "user_usec")?),
+        cpu_system_us: complete(counter(stat, "system_usec")?),
+        cpu_pressure_us: if let Ok(total) = pressure(scope.work) { complete(total) } else { unavailable("this kernel does not report pressure") },
+        cpu_wait_us: if sampled != null { partial(waited_ns / 1000, "threads that ended between samples of 100 ms are missing") } else { unavailable("not sampled where the kernel reports pressure") },
+        peak_memory_bytes: if let note = scope.note { partial(usage.max_rss_bytes, f"the largest single process; {note}") } else { complete(fp"{scope.work}/memory.peak".read_text()?.trim() as Int) },
+        left_running: if left == 0 { complete(0) } else { partial(left, f"still running in {scope.work}, so the figures stop at the program's end") },
+      })
+    }
+    Err(problem) => {
+      let why = f"counts only descendants that were waited for: {problem.message}"
+      Ok({
+        ...common,
+        cpu_user_us: partial(usage.user_ns / 1000, why),
+        cpu_system_us: partial(usage.system_ns / 1000, why),
+        cpu_pressure_us: unavailable(problem.message),
+        cpu_wait_us: unavailable(problem.message),
+        peak_memory_bytes: partial(usage.max_rss_bytes, f"the largest single process; {problem.message}"),
+        left_running: unavailable(problem.message),
+      })
+    }
+  }
+}

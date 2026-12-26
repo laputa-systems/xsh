@@ -2156,6 +2156,8 @@ pub struct Checker {
     callable_extents: BTreeMap<Span, Vec<Span>>,
     condition_operand_types: BTreeMap<Span, Type>,
     pipeline_hole_types: BTreeMap<Span, Type>,
+    /// The empty list literal that gives the items in scope no type.
+    untyped_items: Option<Span>,
     /// Collected on first use; a checker checks one program.
     return_inference_index: Option<Arc<infer_return::ReturnInferenceIndex>>,
     inferred_returns: Option<Vec<infer_return::InferredReturn>>,
@@ -2613,6 +2615,7 @@ impl Checker {
             callable_extents: BTreeMap::new(),
             condition_operand_types: BTreeMap::new(),
             pipeline_hole_types: BTreeMap::new(),
+            untyped_items: None,
             return_inference_index: None,
             inferred_returns: None,
             inferred_propagations: Vec::new(),

@@ -1482,6 +1482,17 @@ struct PreparedDynamicModule {
     harvest: Arc<super::LoweredSharedState>,
 }
 
+impl PreparedDynamicModule {
+    fn unchanged(&self, search: &ModuleSearchContext, entry_bytes: &[u8], reads: &crate::loader::ModuleSourceReads) -> bool {
+        search.working_directory.is_some() && search.importer_directory.is_some() && &self.search == search
+            && self.entry_source.text().as_bytes() == entry_bytes
+            && self
+                .import_resolutions
+                .iter()
+                .all(|resolution| resolution.unchanged(&search.roots, reads))
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct CachedModule {
     prepared: Arc<PreparedDynamicModule>,
@@ -1534,13 +1545,7 @@ fn lookup_prepared_dynamic_module(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .get(key)
         .cloned()?;
-    let unchanged = search.working_directory.is_some() && search.importer_directory.is_some() && &prepared.search == search
-        && prepared.entry_source.text().as_bytes() == entry_bytes
-        && prepared
-            .import_resolutions
-            .iter()
-            .all(|resolution| resolution.unchanged(&search.roots, reads));
-    unchanged.then_some(prepared)
+    prepared.unchanged(search, entry_bytes, reads).then_some(prepared)
 }
 
 fn store_prepared_dynamic_module(key: &OsStr, prepared: &Arc<PreparedDynamicModule>) {
@@ -2056,8 +2061,8 @@ fn derived_module_interface(
         }
         interface.checked_contracts.push(((namespace, name, kind), contract));
     }
-    interface.checked_contracts.sort_by(|left, right| left.0.cmp(&right.0));
-    interface.qualified_schemes.sort_by(|left, right| left.0.cmp(&right.0));
+    interface.checked_contracts.sort_by_key(|entry| entry.0);
+    interface.qualified_schemes.sort_by_key(|entry| entry.0);
     if interface.checked_contracts.windows(2).any(|pair| pair[0].0 == pair[1].0) {
         return None;
     }
@@ -2395,6 +2400,24 @@ fn lowered_range_mode_arg(
     };
     mode.ok_or_else(|| {
         RuntimeError::new("type-error", format!("{operation} expected fs.RangeMode")).with_span(span)
+    })
+}
+
+fn lowered_memory_order_arg(
+    value: Option<&LoweredValue>,
+    operation: &str,
+    span: Span,
+) -> Result<fs_module::MemoryOrder, RuntimeError> {
+    let order = match value {
+        Some(LoweredValue::Tag(tag))
+            if tag.type_name == crate::symbol::Name::intern(xsh_registry::enums::FS_MEMORY_ORDER) =>
+        {
+            fs_module::MemoryOrder::from_variant(&tag.name)
+        }
+        _ => None,
+    };
+    order.ok_or_else(|| {
+        RuntimeError::new("type-error", format!("{operation} expected fs.MemoryOrder")).with_span(span)
     })
 }
 
@@ -3151,7 +3174,7 @@ fn empty_command_plan() -> CommandPlan {
         ignore_hup: false,
         same_group: false,
         rooted_executable: None,
-        credentials: None,
+        cgroup: None, credentials: None, confinement: None,
     }
 }
 
@@ -3341,6 +3364,7 @@ fn unix_require_arg(
 
 fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
     let kind = match event.kind {
+        unix_module::Pid1EventKind::Ready => "ready",
         unix_module::Pid1EventKind::Signal => "signal",
         unix_module::Pid1EventKind::Children => "children",
         unix_module::Pid1EventKind::Poll => "poll",
@@ -3364,6 +3388,7 @@ fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
                     .collect(),
             ),
         ),
+        (Arc::from("ready"), Value::List(event.ready.into_iter().map(Value::Int).collect())),
     ]))
 }
 
@@ -4171,7 +4196,7 @@ fn lowered_fs_root_dir<'a>(
     };
     match &slot.value {
         super::HostCapability::Root(root) => Ok(root.root()),
-        super::HostCapability::File(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
+        super::HostCapability::File(_) | super::HostCapability::Map(_) | super::HostCapability::Lock(_) | super::HostCapability::Sqlite(_) | super::HostCapability::Socket(_) => {
             Err(RuntimeError::new("fs-root", "root handle is not active").with_span(span))
         }
     }
@@ -6744,6 +6769,12 @@ impl Evaluator {
             callable; RuntimeOp::FsRewriteLocked if values.len() == 2 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_file_values(op, values, span),
+            callable; RuntimeOp::FsMapShared if values.len() == 2 => return self.eval_lowered_fs_map_shared_values(values, span),
+            callable; RuntimeOp::FsMapClose | RuntimeOp::FsMapCloseIfOpen | RuntimeOp::FsMapLen if values.len() == 1 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapFence if values.len() == 2 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapLoadU32 if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapReadAt | RuntimeOp::FsMapWriteAt if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),
+            callable; RuntimeOp::FsMapStoreU32 if values.len() == 4 => return self.eval_lowered_fs_map_values(op, values, span),
             callable; RuntimeOp::FsFileClose | RuntimeOp::FsFileCloseIfOpen if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::FsFileReadAt | RuntimeOp::FsFileWriteAt if values.len() == 3 => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::FsFileSize | RuntimeOp::FsFileIdentity | RuntimeOp::FsFileSyncData if values.len() == 1 => return self.eval_lowered_fs_file_values(op, values, span),
@@ -6807,7 +6838,7 @@ impl Evaluator {
                 let iterations = lowered_int_arg(values.get(2).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
                 let length = lowered_int_arg(values.get(3).cloned(), "crypto.pbkdf2_hmac_sha256", span)?;
                 lowered_runtime_result(
-                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(|key| Value::Bytes(key.into())),
+                    crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(Value::Bytes),
                     span,
                 )?
             }
@@ -7588,6 +7619,8 @@ impl Evaluator {
                 invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
+            callable; RuntimeOp::ProcessWithCgroup if values.len() == 2 => module_process::with_cgroup(values, span)?,
+            callable; RuntimeOp::ProcessWithConfinement if values.len() == 4 => module_process::with_confinement(values, span)?,
             callable; RuntimeOp::ProcessWithCredentials if values.len() == 4 => module_process::with_credentials(values, span)?,
             callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined
@@ -7736,6 +7769,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));
@@ -8822,11 +8857,12 @@ impl Evaluator {
         let display_path = operand.path.to_string_lossy();
         let reads = crate::loader::ModuleSourceReads::default();
         let search = ModuleSearchContext::new(operand, Arc::clone(&self.module_roots), self.script_arguments.byte_entry);
-        let current = lookup_prepared_dynamic_module(key, &search, &bytes, &reads);
         // Loading an unchanged module again returns the same exports without
         // rerunning its initializers; a module whose files changed reloads.
-        if let (Some(cached), Some(current)) = (self.module_value_cache.get(key), &current)
-            && Arc::ptr_eq(&cached.prepared, current)
+        // Another evaluator of this process may have prepared the module too,
+        // so the shared table need not hold the preparation this one ran.
+        if let Some(cached) = self.module_value_cache.get(key)
+            && cached.prepared.unchanged(&search, &bytes, &reads)
         {
             let record = cached.record.clone();
             let sources = cached.prepared.module_program.shared_sources();
@@ -8838,7 +8874,7 @@ impl Evaluator {
             return Err(RuntimeError::new("module-cycle", "cyclic module import").with_span(span));
         }
 
-        let prepared = match current {
+        let prepared = match lookup_prepared_dynamic_module(key, &search, &bytes, &reads) {
             Some(prepared) => prepared,
             None => {
                 if let Some(profile) = &mut self.profile { profile.enter(SiteKey { kind: SiteKind::ModulePrepare, definition: None, call_site: Some(span), module: module.clone(), function_name: None }); }
@@ -10785,7 +10821,7 @@ export let tuned = tune
         let reversed = left.iter().rev().cloned().collect::<Vec<_>>();
         assert!(same_export_signatures(&left, &reversed));
         let mut changed = reversed.clone();
-        changed[0].1.sig.return_ty = Box::new(crate::sema::types::Type::Int);
+        *changed[0].1.sig.return_ty = crate::sema::types::Type::Int;
         assert!(!same_export_signatures(&left, &changed));
         assert!(!same_export_signatures(&left, &left[..1]));
         let repeated = vec![left[0].clone(), left[0].clone()];
@@ -10831,6 +10867,29 @@ export let tuned = tune
             .eval(&parsed.arena, entry_id);
         forget_prepared(directory, roots);
         output
+    }
+
+    #[test]
+    fn a_module_another_evaluator_prepared_again_is_not_initialized_twice() {
+        on_large_stack(|| {
+            let root = tempfile::tempdir().unwrap();
+            let directory = root.path().join("modules");
+            let loads = root.path().join("loads");
+            std::fs::write(&loads, "").unwrap();
+            let source = format!("##! Plugin.\nlet loads = p{loads:?}\nlet loaded = loads.write(loads.read_text()? + \"x\")?\n\n## Value.\nexport pure value() -> Int {{ 1 }}\n");
+            let (plugin, roots) = module_fixture(&directory, &source);
+            let evaluator = || Evaluator::new_with_sources(Vec::new(), crate::source::SourceMap::default()).with_module_roots(roots.to_vec());
+            let path = || super::PathValue::from_text(plugin.to_str().unwrap()).unwrap();
+            let count = || std::fs::read(&loads).unwrap().len();
+            let (mut first, mut second) = (evaluator(), evaluator());
+            first.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            forget_prepared(&directory, &roots);
+            second.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            assert_eq!(count(), 2, "each evaluator initializes the module once");
+            first.load_dynamic_module(path(), Span::at(crate::source::SourceId::new(0), 0)).unwrap();
+            assert_eq!(count(), 2, "a repeated load reran the initializer");
+            forget_prepared(&directory, &roots);
+        });
     }
 
     fn reseal_module_program(

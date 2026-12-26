@@ -1,11 +1,11 @@
-##! Runs the CI lint or test suite inside the pinned Linux test image.
+##! Runs a CI lint, test, or native-lex suite inside the pinned Linux test image.
 ##!
 ##! The host half starts the container with the Forge store, the Forge and
 ##! CPython installs and this XSH runtime mounted; the container half builds
 ##! every Cargo step with Forge and checks with that runtime. CI starts the host half through the pinned
 ##! bootstrap, so no host interpreter is needed:
 ##!
-##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test
+##!     dev/bootstrap/xsh-run aarch64-unknown-linux-musl dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- lint|test|native-lex
 ##!
 ##! A native x86-64 pilot can opt in with XSH_CI_TARGET=x86_64-unknown-linux-musl.
 ##! The target must match the host, the bootstrap binary, and mounted tools.
@@ -13,7 +13,7 @@
 use ci_image
 
 ## The CI suites.
-export enum Suite { Lint, Test }
+export enum Suite { Lint, Test, NativeLex }
 
 ## The pinned test image supports these native Linux hosts.
 export enum NativeTarget { Arm64, X86_64 }
@@ -85,23 +85,26 @@ pure suite_name(suite: Suite) -> Str {
   match suite {
     Lint => "lint"
     Test => "test"
+    NativeLex => "native-lex"
   }
 }
 
-## The suite a host command line names: `lint` or `test`.
+## The suite a host command line names: `lint`, `test`, or `native-lex`.
 export pure host_suite(arguments: List[Str]) -> Result[Suite, Error] {
   match arguments {
     ["lint"] => Lint
     ["test"] => Test
+    ["native-lex"] => NativeLex
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
 
-## The suite a container command line names: `--lint-container` or `--test-container`.
+## The suite a container command line names the corresponding container suite.
 export pure container_suite(arguments: List[Str]) -> Result[Suite, Error] {
   match arguments {
     ["--lint-container"] => Lint
     ["--test-container"] => Test
+    ["--native-lex-container"] => NativeLex
     else => Err(CiContainerError.Usage(arguments:))
   }
 }
@@ -191,6 +194,9 @@ export pure container_commands(suite: Suite, target: NativeTarget) -> List[List[
     Test => [
       [CONTAINER_XSH, "dev/main.xsh", "--", "internal", "test-linux-ci"],
     ],
+    NativeLex => [
+      [CONTAINER_XSH, "dev/ci_native_lex.xsh", "--", "build", triple],
+    ],
   }
   [["cp", "-RP", FORGE_MOUNT, FORGE_ROOT], @checks]
 }
@@ -263,7 +269,7 @@ proc main(...arguments: List[Str]) [fs, process, env, time, error, io] {
       exit code
     }
     Err(CiContainerError.Usage {..}) => {
-      eprint "ci_container: expected lint, test, --lint-container or --test-container"
+      eprint "ci_container: expected lint, test, native-lex, or a matching --*-container suite"
       exit 2
     }
     Err(CiContainerError.UnsupportedTarget {target, ..}) => {

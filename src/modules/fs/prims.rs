@@ -978,7 +978,7 @@ fn copy_file_unnamed(
     let mut attempts = CopyAttemptErrors::default();
     let new_destination = !existed;
     let outcome = if destination_kind.is_file() {
-        output.set_len(0).map_err(host)?;
+        super::truncate_checked(&output, 0, "fs-copy", span)?;
         transfer(&input, &output, &dest, &metadata, len, &options, &mut attempts, canceled, span, new_destination)
     } else if options.reflink == Policy::Always {
         // The kernel names why a non-regular destination cannot be a clone
@@ -1230,7 +1230,7 @@ fn transfer(
         if previous < bytes { holes.push((previous, bytes - previous)); }
     }
     // Trailing holes exist only once the length is set.
-    output.set_len(bytes).map_err(host)?;
+    super::truncate_checked(output, bytes, "fs-copy", span)?;
     #[cfg(target_os = "macos")]
     for (start, length) in holes { punch_hole(output, start, length).map_err(host)?; }
     Ok((method, bytes, bytes - copied))

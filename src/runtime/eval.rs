@@ -18,7 +18,7 @@ use crate::runtime::signal::{
 };
 use xsh_registry::managed_resource::ResourceKind;
 use crate::runtime::value::{
-    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsFileValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
+    AbortSignal, CommandPlan, DigestValue, DurationValue, ErrorContext, FloatValue, FsFileValue, SharedMapValue, FsLockValue, FsRootValue, SshSessionValue, SqliteDbValue, NetSocketValue,
     CallableValue, EnvPathListSnapshot, FunctionName, NetJobValue, PathValue, ProcessHandleValue, RecordMap, RegexValue, ResultValue,
     RuntimeError, StreamOwner, StreamSource, StreamValue, Value,
 };
@@ -1101,6 +1101,9 @@ struct BuildScratch {
     non_int_binary_expressions: FxHashSet<usize>,
     int_record_slot_field_reads: FxHashSet<usize>,
     int_list_slot_index_reads: FxHashSet<usize>,
+    /// Slot reads whose checked type differs from the type of the storage.
+    /// Integer, Boolean and container slot rows require the storage type.
+    narrowed_slot_reads: FxHashSet<usize>,
     statements: Vec<BuildStmtRow>,
     statement_spans: Vec<Option<Span>>,
     resource_transfers: Vec<bool>,
@@ -2113,6 +2116,7 @@ enum LoweredType {
     NetJob,
     FsRoot,
     FsFile,
+    SharedMap,
     FsLock,
     SshSession,
     SqliteDb,
@@ -2659,6 +2663,7 @@ enum LoweredValue {
     NetJob(Box<NetJobValue>),
     FsRoot(FsRootValue),
     FsFile(FsFileValue),
+    SharedMap(SharedMapValue),
     FsLock(Box<FsLockValue>),
     SshSession(SshSessionValue),
     SqliteDb(SqliteDbValue),
@@ -3029,6 +3034,7 @@ impl PartialEq for LoweredValue {
             (Self::NetJob(left), Self::NetJob(right)) => left == right,
             (Self::FsRoot(left), Self::FsRoot(right)) => left == right,
             (Self::FsFile(left), Self::FsFile(right)) => left == right,
+            (Self::SharedMap(left), Self::SharedMap(right)) => left == right,
             (Self::SqliteDb(left), Self::SqliteDb(right)) => left == right,
             (Self::NetSocket(left), Self::NetSocket(right)) => left == right,
             (Self::FsLock(left), Self::FsLock(right)) => left == right,
@@ -3576,6 +3582,7 @@ impl LoweredValue {
             Self::NetJob(value) => Value::NetJob(value),
             Self::FsRoot(value) => Value::FsRoot(value),
             Self::FsFile(value) => Value::FsFile(value),
+            Self::SharedMap(value) => Value::SharedMap(value),
             Self::FsLock(value) => Value::FsLock(value),
             Self::SshSession(value) => Value::SshSession(value),
             Self::SqliteDb(value) => Value::SqliteDb(value),
@@ -4274,7 +4281,7 @@ impl LocalCoverageSpan {
 
 impl CoverageLocal {
     fn span(&mut self, span: Span) -> &mut LocalCoverageSpan {
-        let slot = (span.start() ^ span.end().rotate_left(2)) as usize & 3;
+        let slot = (span.start() ^ span.end().rotate_left(2)) & 3;
         let index = match self.recent[slot] {
             Some((recent, index)) if recent == span => index,
             _ => {
@@ -4638,7 +4645,7 @@ impl OwnedHostCounts {
 /// belongs to the live slot, so aliases cannot disagree about their lifetime.
 struct OwnedHostCapability { owner_scope: u64, value: HostCapability }
 
-enum HostCapability { Root(Box<FsRootHandle>), File(std::fs::File), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
+enum HostCapability { Root(Box<FsRootHandle>), File(std::fs::File), Map(crate::modules::fs::SharedMapping), Lock(std::fs::File), Sqlite(crate::modules::sqlite::Database), Socket(crate::modules::net_socket::NetSocket) }
 
 #[derive(Clone)]
 enum OwnedHostResource { Process(u64), Net(u64), Capability(usize), Ssh(u64) }
@@ -8861,6 +8868,7 @@ impl Evaluator {
         for index in owned {
             match self.take_host_capability(index) {
                 Some(HostCapability::File(file)) => { let _ = crate::modules::fs::close_file(file, zero_span()); }
+                Some(HostCapability::Map(mapping)) => { let _ = crate::modules::fs::close_map(mapping, zero_span()); }
                 Some(HostCapability::Lock(file)) => { let _ = crate::modules::fs::unlock_file(&file, zero_span()); }
                 _ => {}
             }
@@ -9053,6 +9061,9 @@ impl Evaluator {
             LoweredValue::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
+            LoweredValue::SharedMap(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                self.collect_capability(handle.id, worklist);
+            }
             LoweredValue::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                 self.collect_capability(handle.id, worklist);
             }
@@ -9111,6 +9122,9 @@ impl Evaluator {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::FsFile(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
+                    self.collect_capability(handle.id, worklist);
+                }
+                Value::SharedMap(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {
                     self.collect_capability(handle.id, worklist);
                 }
                 Value::SqliteDb(handle) if Arc::ptr_eq(&handle.owner, &self.resource_owner) => {

@@ -28,6 +28,7 @@ pub fn associated_module_functions(
             ("fs", "user_root"),
         ],
         MethodReceiver::FsFile => &[("fs", "open_file")],
+        MethodReceiver::SharedMap => &[("fs", "map_shared")],
         _ => &[],
     }
 }
@@ -54,6 +55,7 @@ pub fn receiver_name(receiver: MethodReceiver) -> &'static str {
         MethodReceiver::NetJob => "NetJob",
         MethodReceiver::FsRoot => "FsRoot",
         MethodReceiver::FsFile => "FsFile",
+        MethodReceiver::SharedMap => "SharedMap",
         MethodReceiver::SqliteDb => "SqliteDb",
         MethodReceiver::TcpListener => "TcpListener",
         MethodReceiver::TcpConnection => "TcpConnection",
@@ -122,7 +124,7 @@ fn module_docs(module: &str) -> ApiDocs {
             "Script command-line parsing into typed option records.",
             "Descriptors define the stable script-facing command-line contract.",
         ),
-        "compression" => ("Bounded compression of files or standard streams.", "Null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
+        "compression" => ("Compression of files, standard streams and bytes in memory.", "transform works on files and streams; compress and decompress work on Bytes. In transform, null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
             "Ed25519 signature verification and HMAC-SHA256.",
             "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures. HMAC tags cover raw message bytes.",
@@ -423,6 +425,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Opens an existing regular file, or creates one, and returns an opaque FsFile.",
             "The descriptor backs positioned I/O, size, identity, resize, sync and advisory byte-range locks without reopening the path. writable defaults to true and opens read-write; false opens read-only. create creates a missing file with mode 0666 under the process umask; existing files keep their mode. exclusive requires create and fails if the path exists. A final symlink fails with ELOOP and a non-regular file fails with fs-file. No flock is taken on the descriptor. Methods read_at, write_at, size, identity, resize, sync, sync_data and close operate on the handle; fs.set_range and fs.range_blocked take FsFile. The owning scope closes the handle after its defers; close releases it early and every close releases all ranges. Renaming or unlinking the path after open does not change the open file. Range locks belong to the open file description and conflict with POSIX fcntl record locks held by other processes; do not combine range locks with fs.lock on the same file, because on macOS flock and fcntl locks conflict with each other.",
             &["filesystem", "locking", "ownership"],
+        )),
+        ("fs", "map_shared") => Some((
+            "Maps length bytes of an open regular file shared for reading and writing, returning an opaque SharedMap.",
+            "The handle must come from fs.open_file and be open for writing; length is a positive byte count no larger than the file's current size, and the mapping starts at offset zero with MAP_SHARED so stores reach the file and other mappings of it. A read-only handle, zero length, a length past the file end or a host refusal fails with errno and facets under fs-map. The owning scope unmaps the mapping after its defers; close unmaps it early. Atomic and byte operations check their ranges against the mapped length and fail with fs-map instead of touching memory outside it. Another process that truncates the file below the mapped length can make a mapped page fault with SIGBUS; the caller must hold a lock that keeps every process from truncating the file while a mapping is live. Within this process, every truncating operation (FsFile.resize, Path.truncate, Path.write, FsRoot.write, fs.copy_file, fs.copy_tree and fs.rewrite_locked) refuses to truncate below a live mapping of that file under the same live-map lock.",
+            &["filesystem", "memory", "mapping"],
         )),
         ("fs", "set_range") => Some((
             "Sets, changes or clears one byte range's mode on a handle from fs.open_file.",
@@ -1650,6 +1657,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "max_output bounds stdout and stderr separately, in bytes, and defaults to 16 MiB. A stream over it kills the child's process group, reaps the child and fails with ProcessError.CaptureLimit; a descendant that left the process group is not killed. A nonzero child status is status data unless the plan has an explicit accept policy. A stream that the plan redirects to a file is empty. On Linux, address_space sets both RLIMIT_AS bounds of the new child, in bytes and never above the inherited hard bound; its descendants inherit the limit, each for its own address space. An invalid bound, or an address_space on another host, fails before launch.",
             &["process", "status-data", "execution"],
         )),
+        ("process", "with_cgroup") => Some((
+            "Returns a command plan whose child starts inside an existing cgroup.",
+            "path is a cgroup v2 directory, such as /sys/fs/cgroup/services/web. The child writes itself into its cgroup.procs before any other step and before the program starts, so everything the program starts is in the cgroup too, whatever session or process group it moves to. Nothing creates or removes the cgroup: make it with mkdir, set its limits and read cgroup.events as files, stop everything in it by writing 1 to cgroup.kill, and remove the empty directory with remove_dir. Every launch of the plan joins it: run, capture, spawn, spawn_duplex, unix.daemon_start, the unix.spawn_* calls and linux.run_in_namespaces, whose child joins by the caller's path. unix.exec and unix.exec_env move the calling process itself. The caller's identity needs write access to cgroup.procs here and in the common ancestor, also when the plan changes credentials. A join that fails, for example because the cgroup is gone, fails the launch and never starts the program outside; process launches report ProcessError.Spawn and unix launches a cgroup error, both with the errno. Only Linux launches such a plan; on another host every launch fails with ENOTSUP. With --cpumax the child leaves this cgroup for the one that option makes.",
+            &["process", "command", "cgroup", "linux"],
+        )),
+        ("process", "with_confinement") => Some((
+            "Returns a command plan whose child the kernel confines to declared paths.",
+            "The child enters the domain that linux.run_confined describes, with the same requirements and the same limits, and read, write and tcp mean what they mean there. Only paths are accepted, and each is opened at launch, so a missing one fails that launch. Every launch of the plan applies it: run, capture, spawn, spawn_duplex, unix.daemon_start, the unix.spawn_* calls and linux.run_in_namespaces. It comes last: the child joins the cgroup and takes the identity of the same plan first, and its working directory, redirections and controlling terminal are opened outside the domain. A notification descriptor that unix.spawn_process_group or unix.spawn_process_group_log passes stays open, and every other descriptor above standard error is closed. unix.exec and unix.exec_env confine the calling process itself, so a failure after that leaves it confined. A domain the kernel can't enforce fails the launch and never starts the program unconfined; process launches report ProcessError.Spawn and unix launches a confinement error. A plan has one domain, the last one given. Only Linux launches such a plan.",
+            &["process", "command", "linux", "sandbox"],
+        )),
         ("process", "with_credentials") => Some((
             "Returns a command plan whose child runs under another numeric identity.",
             "The child sets its real, effective and saved IDs to uid and gid and replaces its supplementary groups with exactly groups; an empty list drops them all, and nothing is looked up or inherited. Resolve an account name with user.lookup and its groups with user.groups. The caller keeps its own identity, and a plan without credentials keeps the caller's. Every launch of the plan applies them: run, capture, spawn, spawn_duplex, unix.daemon_start, the unix.spawn_* calls and linux.run_in_namespaces, which then refuses its own uid, gid and drop_groups. unix.exec and unix.exec_env change the calling process itself, so a failure after the change leaves it changed, as unix.set_credentials does. The change is the last step before the program starts: the caller's identity finds the program, opens redirections and the controlling terminal and enters cwd, and the new identity needs permission to execute the program. The environment is unchanged; set HOME, USER, LOGNAME and SHELL in the plan. A refused change, such as EPERM for an unprivileged caller, fails the launch and never starts the program as the caller; process launches report ProcessError.Spawn and unix launches PermissionDenied or HostIo with the errno. IDs outside 0..=4294967294 are rejected here. Only Linux launches such a plan; on another host every launch fails with ENOTSUP.",
@@ -1681,6 +1698,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["regex", "bytes", "search"],
         )),
         ("compression", "transform") => Some(("Compresses or decompresses a byte stream.", "Null source/destination select standard input/output. Explicit zlib (RFC 1950) and deflate-raw (RFC 1951) each take one complete stream with no trailing input, levels 0..9 and no pass_through. Raw DEFLATE has no checksum. Neither format participates in detection. For gzip, bzip2, xz, lzma and zstd, decoding also accepts \"auto\" or a comma-separated list such as \"xz,lzma\": the codec is then chosen from the first bytes of the input, which are replayed so a pipe is read once. Input that matches no listed format fails as unrecognized. Level defaults to 6, metadata to true; test requires decode and no destination. pass_through requires decoding, test false and null destination, and copies input that is not in the named (or any listed) format; a raw lzma stream is recognized by its header, strictly when the format was detected and leniently when lzma was named. gzip/xz/lzma levels are 0..9; bzip2 levels are 1..9; zstd levels are -131072..22, with 0 selecting the codec default. Named destinations publish through a temporary file; failures preserve the existing destination. Standard output may contain a partial stream. File mode and times are preserved; gzip header timestamps are used only with metadata true.", &["compression", "io", "filesystem"])),
+        ("compression", "compress") => Some(("Compresses bytes in memory.", "format is .Gzip, .Zlib or .Deflate (raw). level is 0..9 and defaults to 6; another level fails with ArchiveError.Options. A gzip header carries no name and no time, so equal input gives equal output.", &["compression", "bytes"])),
+        ("compression", "decompress") => Some(("Decompresses bytes in memory, up to a limit.", "format is named, never detected. max_bytes has no default: longer output fails with ArchiveError.Limit, and the output buffer never grows past the limit. A decode that would exceed it stops there instead of running to the end of the input. Damaged input and trailing bytes fail with ArchiveError.Corrupt, a stream that ends early with ArchiveError.Truncated. .Gzip accepts concatenated members; .Zlib and .Deflate take one stream. .Deflate has no checksum.", &["compression", "bytes", "limit"])),
         ("compression", "gzip_name") => Some(("Reads a gzip header filename.", "Returns only a safe filename component, or null when the header has no usable filename.", &["compression", "filesystem"])),
         ("linux", "sample") => Some(("Samples Linux CPU, memory, process and disk counters.", "Cross-file snapshots are not atomic. Times use milliseconds; disk sectors are 512 bytes, paging counters use KiB and swap counters use host pages. PID and start_ticks identify a process. proc_root selects a fixture root; missing or malformed required counters fail.", &["linux", "sampling"])),
         ("linux", name) if super::linux_storage::function_doc(name).is_some() => {
@@ -1744,7 +1763,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "run_confined") => Some((
             "Runs a command in a child the kernel confines to declared paths.",
-            "Requires Landlock ABI 6 or newer; an older kernel, or one with Landlock disabled, fails with ProcessError.Spawn before anything is spawned, as does a declared path that cannot be opened. Each read or write entry may be a Path, opened when the policy is built, or an FsRoot whose retained directory descriptor supplies the authority without reopening its host path. Replacing that root path or its ancestors cannot retarget the policy; symlinks to undeclared trees cannot grant access. The child sets no_new_privs and enters a Landlock domain before exec: beneath each read path it may read files, list directories and execute; beneath each write path it may also create, write, truncate, rename and remove; every other filesystem access is denied, including executing the command itself unless a read or write path covers it and its loader and libraries. TCP bind and connect are denied unless tcp is true. The child cannot signal, or connect to abstract unix sockets of, processes outside its domain, and every descriptor above standard error is closed at exec, so an inherited descriptor cannot reach an undeclared file. Descriptors the command redirects onto standard input, output and error stay usable. Not confined: UDP and other non-TCP sockets, connecting to existing pathname unix sockets, reading file metadata (stat) and resolving paths outside the declared trees, System V IPC, resource use, and what the kernel grants through the declared trees (such as /proc or device nodes beneath them). Linux only. Stored List[Path] and List[FsRoot] values are accepted; give a mixed list the explicit type List[Union[Path, FsRoot]]. The ruleset holds an FsRoot's directory even after the handle closes. Static effects stay separate: without proves nothing about the child, and confinement adds nothing to what without proves. The linux fake does not implement it.",
+            "Requires Landlock ABI 6 or newer; an older kernel, or one with Landlock disabled, fails with ProcessError.Spawn before anything is spawned, as does a declared path that cannot be opened. Each read or write entry may be a Path, opened when the policy is built, or an FsRoot whose retained directory descriptor supplies the authority without reopening its host path. Replacing that root path or its ancestors cannot retarget the policy; symlinks to undeclared trees cannot grant access. The child sets no_new_privs and enters a Landlock domain before exec: beneath each read path it may read files, list directories and execute; beneath each write path it may also create, write, truncate, rename and remove; every other filesystem access is denied, including executing the command itself unless a read or write path covers it and its loader and libraries. Unless tcp is true, TCP bind and connect are denied and the child and every process it starts can create Unix sockets only: any other family fails with EAFNOSUPPORT, and io_uring and 32-bit system calls fail with ENOSYS. A kernel without seccomp filters fails with ProcessError.Spawn. With tcp true the child can open every kind of socket. The child cannot signal, or connect to abstract unix sockets of, processes outside its domain, and every descriptor above standard error is closed at exec, so an inherited descriptor cannot reach an undeclared file. Descriptors the command redirects onto standard input, output and error stay usable. Not confined: connecting to existing pathname unix sockets, a socket already open as standard input, output or error, reading file metadata (stat) and resolving paths outside the declared trees, System V IPC, resource use, and what the kernel grants through the declared trees (such as /proc or device nodes beneath them). Linux only. Stored List[Path] and List[FsRoot] values are accepted; give a mixed list the explicit type List[Union[Path, FsRoot]]. The ruleset holds an FsRoot's directory even after the handle closes. Static effects stay separate: without proves nothing about the child, and confinement adds nothing to what without proves. The linux fake does not implement it.",
             &["linux", "process", "sandbox"],
         )),
         ("linux", "umount" | "blockdev_info" | "blockdev_set_read_only" | "blockdev_flush" | "blockdev_reread_partition_table" | "fstrim" | "fsfreeze") => Some(("Controls mounts, filesystems and block devices.", "Host errors retain errno. Mutations require the relevant kernel permissions. fstrim reports discarded bytes; freeze holds filesystem writes until explicitly thawed.", &["linux", "filesystem", "privileged"])),
@@ -1951,7 +1970,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("test", "unix_fake") => Some((
             "Replaces the host-touching `unix` entries with fixed results for the rest of a native XSH test.",
-            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`, and like `test.linux_fake` only the test harness installs it. The faked entries are tty, tty_attrs, set_tty_attrs, id, set_hostname, exec, exec_env, pid1_setup, wait_pid1_event, reap_child_events, notify_ready, notify_close, spawn_process_group, spawn_process_group_log, spawn_logged_process_group, spawn_with_tty, kill_process_group and shutdown_process_groups. Every other entry still reaches the host, including kill_all, uptime_seconds, daemon_start, connect_stream, poll_fds, signal_setup, take_signals, the credential setters, the descriptor operations, the other tty helpers, read_utmp and load_average. Settings are `log`, `replay`, `tty`, `event_kind`, `signal`, `pid`, `child_pid`, `status_kind`, `status_code` and `ready`; the value settings choose what faked entries report. Values are Str, Int or Path; an unknown setting or another value type fails with test-unix-fake. Each faked call appends a JSON line to `log`, and a log that cannot be written raises unix-fake-log. \
+            "The fake covers the rest of the test and the scripts it runs through `test.run_script` and `test.run_xsh`, and like `test.linux_fake` only the test harness installs it. The faked entries are tty, tty_attrs, set_tty_attrs, id, set_hostname, exec, exec_env, pid1_setup, wait_pid1_event, reap_child_events, notify_ready, notify_close, spawn_process_group, spawn_process_group_log, spawn_logged_process_group, spawn_with_tty, kill_process_group and shutdown_process_groups. Every other entry still reaches the host, including kill_all, uptime_seconds, daemon_start, connect_stream, poll_fds, signal_setup, take_signals, the credential setters, the descriptor operations, the other tty helpers, read_utmp and load_average. Settings are `log`, `replay`, `tty`, `event_kind`, `signal`, `pid`, `child_pid`, `status_kind`, `status_code` and `ready`; the value settings choose what faked entries report, and `ready` also decides whether wait_pid1_event lists its ready_fds. Values are Str, Int or Path; an unknown setting or another value type fails with test-unix-fake. Each faked call appends a JSON line to `log`, and a log that cannot be written raises unix-fake-log. \
 `replay` names a text file that replaces the fixed values with an ordered, complete, redacted script, one line per expected faked call: `OP [KEY=VALUE]... [?KEY=VALUE]...`. Plain pairs are the results the call reports (any setting except `log` and `replay`); `?` pairs must equal the call's logged field, and a check of a field the call does not log fails. The operation name, keys and values use [A-Za-z0-9_.,-] and at most 32 bytes, so paths, hostnames and free text are refused. A duplicate key and a file with no observations are refused. Blank lines and lines starting with # are skipped. A missing file, and replay combined with another value setting in either order, fail with test-unix-fake. Calls must arrive in line order: a call that is not the next line, a mismatched check, a missing result, or a call past the last line fails with unix-fake-replay. tty needs `tty`, notify_ready needs `ready`, reap_child_events needs `child_pid` (and `status_kind` and `status_code` when it is not 0), and wait_pid1_event needs `event_kind` (and `pid`, `status_kind` and `status_code` for child or children events, `signal` for signal events); other results fall back to the fixed defaults. Under replay, kill_all, daemon_start, connect_stream, poll_fds, signal_setup, take_signals and uptime_seconds fail with unix-fake-replay instead of reaching the host. A script run under the fake that ends with lines unconsumed exits non-zero; the test body itself is not checked for unconsumed lines.",
             &["test", "native-tests", "unix"],
         )),
@@ -2096,8 +2115,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["unix", "process", "reaping"],
         )),
         ("unix", "wait_pid1_event") => Some((
-            "Waits for Unix supervisor lifecycle events or a readable wake descriptor.",
-            "With wake_fd, readability returns kind poll without consuming data. The caller retains and closes the descriptor; closed, hung-up or errored descriptors fail, except that macOS never reports hangup for a FIFO, which there reads as idle. Pending children and signals are checked with the existing 100 ms lifecycle bound. Without wake_fd, existing timeout and one-poll behavior is preserved.",
+            "Waits for Unix supervisor lifecycle events or for readable descriptors.",
+            "With ready_fds, such as the notify_fd of spawned services, an event lists in ready every one of them that has data or whose writer closed; its kind is ready, or poll when wake_fd is readable too. No data is consumed and a closed writer stays ready, so read it with notify_ready, which says whether a byte arrived, and leave it out of the next wait when none did. A child exit or a signal is returned first, with ready empty; the next wait returns the descriptors. An entry that is not an open descriptor fails. With wake_fd, readability returns kind poll without consuming data. The caller retains and closes the descriptor; closed, hung-up or errored descriptors fail, except that macOS never reports hangup for a FIFO, which there reads as idle. Pending children and signals are checked with the existing 100 ms lifecycle bound. Without wake_fd, existing timeout and one-poll behavior is preserved.",
             &["unix", "process", "lifecycle", "privileged"],
         )),
         ("unix", "shutdown_process_groups") => Some((
@@ -2112,11 +2131,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         (
             "unix",
-            "spawn_process_group" | "spawn_process_group_log" | "spawn_with_tty",
+            "spawn_process_group" | "spawn_with_tty",
         ) => Some((
             "Starts a Unix process group with explicit lifecycle and terminal options.",
             "A CPU-limited command requires retained child status: ignored SIGCHLD or SA_NOCLDWAIT is rejected before launch. Setup retains the exact child identity until success transfers PID ownership to the caller. A setup failure attempts to terminate and reap owned children. Cleanup failures accompany the primary error.",
             &["unix", "process", "ownership", "tty"],
+        )),
+        ("unix", "spawn_process_group_log") => Some((
+            "Starts a Unix process group whose output is appended to files.",
+            "Both paths are opened for appending before launch, with missing parent directories, and mode 0600 for a file it creates. Without stderr, or with null, both streams share the open log. With stderr, stdout goes to log and stderr to that path, so two FIFOs keep the streams apart. Opening a FIFO blocks until it has a reader. A path that cannot be opened is an Err with kind unix-spawn-log, and nothing starts. A CPU-limited command requires retained child status: ignored SIGCHLD or SA_NOCLDWAIT is rejected before launch. A setup failure attempts to terminate and reap owned children.",
+            &["unix", "process", "ownership", "logging"],
         )),
         ("unix", "spawn_logged_process_group") => Some((
             "Starts a Unix process group and a logger.",
@@ -2361,6 +2385,47 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
                 "Syncs the open file's data without requiring metadata durability.",
                 "Calls fdatasync on the open descriptor and retries EINTR. Host failures keep errno and facets under fs-file, and the path may be renamed or unlinked while open.",
                 &["filesystem", "durability"],
+            ),
+            _ => return None,
+        };
+        return Some(DocRow { summary, contract, tags });
+    }
+    if receiver == "SharedMap" {
+        let (summary, contract, tags): (&'static str, &'static str, &'static [&'static str]) = match method {
+            "close" => (
+                "Unmaps the shared mapping and releases its live-map registration.",
+                "Close consumes the handle's live slot and removes the mapping from the process's live-map registry. A second close, a released handle or a handle from another evaluator fails with fs-map; a with scope's release tolerates an already closed handle. Host failures keep errno and the host facet under fs-map.",
+                &["filesystem", "memory", "mapping"],
+            ),
+            "length" => (
+                "Returns the mapped byte length.",
+                "The length is the one bound at fs.map_shared and does not change; a closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping"],
+            ),
+            "read_at" => (
+                "Copies bytes from the mapping into Bytes.",
+                "offset and length are byte counts from the start of the mapping; offset plus length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Reads copy the mapped bytes; use load_u32 or fence for cross-process ordering. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "read"],
+            ),
+            "write_at" => (
+                "Copies all bytes into the mapping.",
+                "offset is a byte offset from the start of the mapping; offset plus the data length must not exceed length(), and overflow or a range past it fails with fs-map without touching memory. Writes store directly into the shared mapping, so other mappings of the file observe them; use store_u32 or fence for ordering. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "write"],
+            ),
+            "load_u32" => (
+                "Atomically loads a 32-bit word at an aligned offset with the given memory order.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed length(); otherwise the call fails with fs-map without touching memory. order is fs.MemoryOrder: Relaxed, Acquire or SeqCst; Release and AcqRel fail with fs-map. The word is read with a 32-bit atomic load and returned as UInt in 0..4294967295. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
+            ),
+            "store_u32" => (
+                "Atomically stores a 32-bit word at an aligned offset with the given memory order.",
+                "offset must be a multiple of 4 and offset plus 4 must not exceed length(); otherwise the call fails with fs-map without touching memory. value must be at most 4294967295. order is fs.MemoryOrder: Relaxed, Release or SeqCst; Acquire and AcqRel fail with fs-map. The word is written with a 32-bit atomic store. A closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
+            ),
+            "fence" => (
+                "Issues a memory fence with the given memory order.",
+                "order is fs.MemoryOrder: Acquire, Release, AcqRel or SeqCst; Relaxed is rejected because a relaxed fence is no barrier. The fence orders this process's loads and stores as the chosen order specifies; a closed, released or foreign handle fails with fs-map.",
+                &["filesystem", "memory", "mapping", "atomics"],
             ),
             _ => return None,
         };

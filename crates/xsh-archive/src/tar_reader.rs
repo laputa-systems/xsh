@@ -375,7 +375,7 @@ impl SparseMap {
         let read = |error: io::Error| Error::corrupt(error.to_string());
         for part in parts.iter().filter(|part| !part.is_empty()) {
             let length = part.length().map_err(read)?;
-            if length != 0 && self.data % BLOCK as u64 != 0 {
+            if length != 0 && !self.data.is_multiple_of(BLOCK as u64) {
                 return Err(Error::corrupt("old GNU sparse tar extent is not block-aligned"));
             }
             self.add(part.offset().map_err(read)?, length)?;

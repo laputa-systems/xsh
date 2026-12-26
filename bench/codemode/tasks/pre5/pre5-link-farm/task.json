@@ -1,0 +1,47 @@
+{
+  "id": "pre5-link-farm",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "filesystem",
+    "symbolic-links",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Install a selection of packages into a shared symbolic-link farm. The program takes no arguments. Any argument is a usage error.\n\n`/work/packages` contains one real directory per available package. Package trees contain only real directories and regular files. `/work/target` is an existing real directory containing zero or more directories, regular files or symbolic links (which may be dangling). All filesystem names are ASCII. The input file `/work/selection.txt` is UTF-8 text. There are no concurrent changes or unexpected filesystem errors.\n\nRead the selection as package names, one per LF-separated line. The last line may omit its LF. An empty file selects nothing, and a final LF terminates a line without starting another one. Each line must exactly equal the name of an available package directory: do not trim whitespace or ignore blank lines. Repeated names select the same package only once. A line that is not an available package name makes the whole selection malformed. For a usage error or a malformed selection, print nothing to standard output, print a diagnostic to standard error, change nothing, and exit with status 2.\n\nEvery regular file in each selected package proposes one link. The proposed destination is the file's slash-separated path relative to the package root, interpreted under `/work/target`. The proposed link text is the absolute source path `/work/packages/PACKAGE/RELATIVE-PATH`. Package directories do not themselves propose links; in particular, empty directories are not copied.\n\nCheck all proposals before changing anything. A proposed destination is a conflict if any of the following holds:\n- Two or more selected packages propose that destination.\n- That destination is a strict ancestor of another proposed destination. Report the shorter path for this rule; the longer one is reported only if it independently meets a conflict rule.\n- In the original target tree, a proper ancestor below `/work/target` exists and is not a real directory, or the destination itself exists and is not a symbolic link whose stored link text exactly equals the proposed source path. Do not follow target symlinks, even ones that point to directories. A symlink with different text is not a match even if it resolves to the same file.\n\nIf there are conflicts, change nothing and print one JSON object to standard output with the sole field `conflicts`, an array of all conflicting destination paths, without duplicates. Print nothing to standard error and exit with status 4.\n\nOtherwise, keep matching links as they are and create links at all absent destinations. Create only the missing parent directories needed for those links. Print one JSON object to standard output with two fields: `created`, an array of destination paths where links were created, and `unchanged`, an array of destination paths where matching links already existed. With no proposals both arrays are empty. Print nothing to standard error and exit with status 0.\n\nAll reported paths are relative to `/work/target` without a leading slash. Sort each output array in ascending UTF-8 byte order. Print nothing else and make no other changes under `/work`.",
+  "variants": [
+    "public",
+    "duplicate-destinations",
+    "source-prefix",
+    "blocked-target",
+    "blank-line",
+    "unknown-package",
+    "empty",
+    "usage"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 60,
+  "xsh_api": [
+    "api:fs.children",
+    "api:fs.symlink",
+    "api:fs.walk",
+    "api:json.encode",
+    "method:Bytes.hex",
+    "method:Path.bytes",
+    "method:Path.exists",
+    "method:Path.is_dir",
+    "method:Path.is_symlink",
+    "method:Path.mkdir",
+    "method:Path.read_text",
+    "method:Path.readlink",
+    "method:Path.relative_to",
+    "language:stream.sort"
+  ],
+  "ts_modules": [
+    "node:fs"
+  ]
+}

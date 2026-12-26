@@ -196,6 +196,7 @@ fn status_names(flags: rustix::fs::OFlags, span: Span) -> Vec<Value> {
     names
 }
 
+#[allow(clippy::useless_conversion, reason = "st_mode is narrower than u32 on macOS")]
 fn fd_info(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let fd = borrow(fd_arg(args, 0, 0)?);
     let flags = rustix::fs::fcntl_getfl(fd).map_err(|e| host_error("unix-fd-info", e, args.span()))?;

@@ -3,12 +3,29 @@ use super::{
     ProcessStatus, RecordMap, RuntimeError, RuntimeOp, Span, StreamValue, Value, display_spawn_argv,
     lowered_bool_arg_or, lowered_command_arg, lowered_duration_arg, lowered_int_arg,
     lowered_int_arg_or, lowered_int_list_arg, lowered_optional_int_arg, lowered_path_arg, lowered_record_arg,
-    lowered_str_arg_owned, lowered_str_list_arg, lowered_value_from_runtime_any, module_error,
+    lowered_str_arg_owned, lowered_str_list_arg, lowered_value_from_runtime_any, module_error, PathValue,
     pid1_event_record, pid1_shutdown_record, process_module, spawned_child_record,
     unix_fake_tty_attrs, unix_module, unix_require_arg,
 };
 use crate::runtime::value::ResultValue;
 use std::os::unix::fs::OpenOptionsExt;
+
+/// Opens a file a supervised child appends its output to, creating it and its
+/// parent directories.
+fn open_child_log(path: &std::path::Path, span: Span) -> Result<std::fs::File, RuntimeError> {
+    let host_error = |error: std::io::Error| RuntimeError::host("unix-spawn-log", &error).with_span(span);
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent).map_err(host_error)?;
+    }
+    std::fs::OpenOptions::new().create(true).append(true).mode(0o600).open(path).map_err(host_error)
+}
+
+fn optional_log_path(value: Option<LoweredValue>, span: Span) -> Result<Option<PathValue>, RuntimeError> {
+    match value {
+        None | Some(LoweredValue::Null) => Ok(None),
+        Some(value) => lowered_path_arg(value, "unix.spawn_process_group_log", span).map(Some),
+    }
+}
 
 macro_rules! define_unix_call_authority {
     (
@@ -249,7 +266,11 @@ macro_rules! with_unix_call_rows {
                     None => None,
                 };
                 let wake_fd = lowered_optional_int_arg($values.get(1), "unix.wait_pid1_event", $span)?;
-                match unix_module::wait_pid1_event_native(deadline, wake_fd, $span) {
+                let ready_fds = match $values.get(2).cloned() {
+                    Some(value) => lowered_int_list_arg(Some(value), "unix.wait_pid1_event", $span)?,
+                    None => Vec::new(),
+                };
+                match unix_module::wait_pid1_event_native(deadline, wake_fd, &ready_fds, $span) {
                     Ok(event) => Ok(Value::ok(pid1_event_record(event))),
                     Err(error) => Ok(Value::err(Value::Error(Box::new(error)))),
                 }
@@ -330,25 +351,20 @@ macro_rules! with_unix_call_rows {
                     "unix.spawn_process_group_log",
                     $span,
                 )?;
-                let host_log = $this.host_path(&log);
-                if let Some(parent) = host_log.parent()
-                    && !parent.as_os_str().is_empty()
-                {
-                    std::fs::create_dir_all(parent).map_err(|error| {
-                        RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                    })?;
-                }
-                let stdout = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .open(&host_log)
-                    .map_err(|error| {
-                        RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                    })?;
-                let stderr = stdout.try_clone().map_err(|error| {
-                    RuntimeError::host("unix-spawn-log", &error).with_span($span)
-                })?;
+                let stderr_log = optional_log_path($values.get(3).cloned(), $span)?;
+                let opened = open_child_log(&$this.host_path(&log), $span).and_then(|stdout| {
+                    let stderr = match &stderr_log {
+                        Some(path) => open_child_log(&$this.host_path(path), $span)?,
+                        None => stdout.try_clone().map_err(|error| {
+                            RuntimeError::host("unix-spawn-log", &error).with_span($span)
+                        })?,
+                    };
+                    Ok((stdout, stderr))
+                });
+                let (stdout, stderr) = match opened {
+                    Ok(files) => files,
+                    Err(error) => return Ok(Value::err(Value::Error(Box::new(error)))),
+                };
                 let notify = lowered_bool_arg_or(
                     $values.get(2).cloned(),
                     false,
@@ -513,11 +529,26 @@ macro_rules! with_unix_call_rows {
 }
 pub(crate) use with_unix_call_rows;
 
-/// The log fields that show a faked launch the identity its plan names.
-fn fake_credentials(plan: &CommandPlan) -> Vec<(&'static str, String)> {
-    let Some(credentials) = &plan.credentials else { return Vec::new() };
-    let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
-    vec![("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]
+/// The log fields that show a faked launch the cgroup, the identity and the domain its plan names.
+fn fake_placement(plan: &CommandPlan) -> Vec<(&'static str, String)> {
+    let mut fields = Vec::new();
+    if let Some(cgroup) = &plan.cgroup {
+        fields.push(("cgroup", cgroup.display().to_string()));
+    }
+    if let Some(credentials) = &plan.credentials {
+        let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
+        fields.extend([("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]);
+    }
+    if let Some(confinement) = &plan.confinement {
+        let paths = |paths: &[PathValue]| paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(",");
+        let tcp = confinement.tcp == crate::runtime::confinement::TcpAccess::Allowed;
+        fields.extend([
+            ("confined_read", paths(&confinement.read)),
+            ("confined_write", paths(&confinement.write)),
+            ("confined_tcp", tcp.to_string()),
+        ]);
+    }
+    fields
 }
 
 impl Evaluator {
@@ -761,15 +792,24 @@ impl Evaluator {
                     "children"
                 } else if kind == "poll" {
                     "poll"
+                } else if kind == "ready" {
+                    "ready"
                 } else if kind == "timeout" {
                     "timeout"
                 } else {
                     "signal"
                 };
+                let ready = match values.get(2).cloned() {
+                    Some(fds) if matches!(kind, "poll" | "ready") && self.unix_fake_notified() => {
+                        lowered_int_list_arg(Some(fds), "unix.wait_pid1_event", span)?
+                    }
+                    _ => Vec::new(),
+                };
                 Ok(Value::ok(Value::Record(RecordMap::from([
                     (Arc::from("kind"), Value::Str(kind.into())),
                     (Arc::from("signal"), Value::Str(signal.into())),
                     (Arc::from("children"), Value::List(children)),
+                    (Arc::from("ready"), Value::List(ready.into_iter().map(Value::Int).collect())),
                 ]))))
             }
             RuntimeOp::UnixShutdownProcessGroups => {
@@ -854,7 +894,8 @@ impl Evaluator {
                     "unix.spawn_process_group_log",
                     span,
                 )?;
-                self.unix_fake_spawn_log(plan, log.display(), notify, span)
+                let stderr = optional_log_path(values.get(3).cloned(), span)?.map(|path| path.display());
+                self.unix_fake_spawn_log(plan, log.display(), stderr, notify, span)
             }
             RuntimeOp::UnixSpawnLoggedProcessGroup => {
                 let plan = lowered_command_arg(
@@ -889,12 +930,7 @@ impl Evaluator {
             }
             RuntimeOp::UnixNotifyReady => {
                 let fd = lowered_int_arg(values.first().cloned(), "unix.notify_ready", span)?;
-                let ready = if fd < 0 {
-                    false
-                } else {
-                    let value = self.unix_fake_value("ready", "1");
-                    value == "1" || value == "true" || value == "yes"
-                };
+                let ready = fd >= 0 && self.unix_fake_notified();
                 self.unix_fake_log("notify_ready", &[("ready", ready.to_string())], span)?;
                 Ok(Value::ok(Value::Bool(ready)))
             }
@@ -983,6 +1019,11 @@ impl Evaluator {
         self.unix_fake_wait_children(pid)
     }
 
+    /// Whether the faked services have notified.
+    fn unix_fake_notified(&self) -> bool {
+        matches!(self.unix_fake_value("ready", "1").as_str(), "1" | "true" | "yes")
+    }
+
     fn unix_fake_wait_pid(&self) -> i64 {
         let child_pid = self
             .unix_fake_value("child_pid", "0")
@@ -1039,7 +1080,7 @@ impl Evaluator {
         if let Some(tty) = tty {
             fields.push(("tty", tty));
         }
-        fields.extend(fake_credentials(&plan));
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log(op, &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
@@ -1056,6 +1097,7 @@ impl Evaluator {
         &mut self,
         plan: CommandPlan,
         log_path: String,
+        stderr_path: Option<String>,
         notify: bool,
         span: Span,
     ) -> Result<Value, RuntimeError> {
@@ -1078,7 +1120,10 @@ impl Evaluator {
             ("ignore_hup", "true".to_string()),
             ("notify_fd", notify_fd.to_string()),
         ];
-        fields.extend(fake_credentials(&plan));
+        if let Some(path) = stderr_path {
+            fields.push(("stderr_path", path));
+        }
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log("spawn_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),
@@ -1118,7 +1163,7 @@ impl Evaluator {
             ("new_session", "false".to_string()),
             ("ignore_hup", "true".to_string()),
         ];
-        fields.extend(fake_credentials(&plan));
+        fields.extend(fake_placement(&plan));
         self.unix_fake_log("spawn_logged_process_group", &fields, span)?;
         Ok(Value::ok(Value::Record(RecordMap::from([
             (Arc::from("pid"), Value::Int(pid)),

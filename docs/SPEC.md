@@ -69,8 +69,9 @@ Builtin type and constructor names:
 ```text
 Any Bool Bytes Command Digest Duration EnvPathList Err Error Float FsFile FsLock
 FsRoot FsTree HttpStream Int List Map Module NetJob NonEmpty Null Ok Path
-ProcessError ProcessHandle Proc Pure Record Regex RelPath Result Set SqliteDb
-SshSession Status Str Stream TcpConnection TcpListener UInt UdpSocket Union Unit
+ProcessError ProcessHandle Proc Pure Record Regex RelPath Result Set SharedMap
+SqliteDb SshSession Status Str Stream TcpConnection TcpListener UInt UdpSocket
+Union Unit
 ```
 
 ### 2.4 Identifiers and reserved names
@@ -375,6 +376,15 @@ cli main(src: Path, dest: Path, jobs: UInt = 4, verbose = false) {
   and exit `0`. Unknown or duplicate options and malformed values print usage
   and exit `2`. Both happen before any top-level statement or module
   initializer runs.
+- `--help=json`, as the only argument, prints the same interface as JSON and
+  exits `0`: `{format: "xsh-cli-1", name, description, commands}`, with every
+  subcommand in `commands`. A command has its `path` (a list of words, empty
+  for the script's own entry), `description`, `parameters`, and its declared
+  `name` and `help`. A parameter has its `name`, `type`, `kind` (`operand`,
+  `option` or `rest`), `required`, a constant `default` or the `default_source`
+  of a computed one, and its declared `form` and `min`. An option also has its
+  `names` as typed and whether it takes a `value` (`none`, `optional` or
+  `required`).
 - `cli main` is not callable or exportable, appears only at the entry script's
   top level, and cannot coexist with `proc main`. A `cli` entry in an imported
   module is a check error (`check.cli-entry`). `cli NAME(...)` with any other
@@ -1628,7 +1638,8 @@ a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
 request head that `net.parse_request_head` refuses, and `Other` the rest, such
 as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
 
-`ArchiveError` is the family of failures the `archive` module returns. Every
+`ArchiveError` is the family of failures the `archive` module returns, along
+with `compression.compress` and `compression.decompress`. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
 member name) and `offset: UInt?`. `Open` and `Io` are host failures and
 implement the facet their OS error maps to; `Corrupt` is a malformed header,
@@ -1687,6 +1698,25 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   on macOS `flock` and `fcntl` locks conflict with each other. `close` releases
   every range; range operations on a closed or foreign handle fail with
   `fs-file`.
+- `SharedMap` is an opaque shared memory mapping returned by
+  `fs.map_shared(file, length)` (see 10.4 and 11.8). `file` is a writable
+  `FsFile` and `length` a positive byte count no larger than the file's
+  current size; the mapping starts at offset zero and is shared, so stores
+  reach the file and other mappings of it. `length`, `read_at`, `write_at`,
+  `load_u32`, `store_u32`, `fence` and `close` operate on the mapping; byte
+  and word operations check their ranges against the mapped length, words
+  require a 4-byte aligned offset, and failures never touch memory outside
+  the mapping. Atomic operations take a `fs.MemoryOrder` (`Relaxed`,
+  `Acquire`, `Release`, `AcqRel` or `SeqCst`); a load accepts `Relaxed`,
+  `Acquire` or `SeqCst`, a store accepts `Relaxed`, `Release` or `SeqCst`,
+  and a fence accepts `Acquire`, `Release`, `AcqRel` or `SeqCst`. A
+  failure of the mapping calls is an `fs-map` error. Another process that
+  truncates the file below
+  the mapped length can make the process fault with `SIGBUS`; the caller
+  must serialize truncation against live mappings. Within this process,
+  `FsFile.resize` and every in-process truncating write or copy (`Path.truncate`,
+  `Path.write`, `FsRoot.write`, `fs.copy_file`, `fs.copy_tree`,
+  `fs.rewrite_locked`) refuse to truncate below a live mapping of the same file.
 - `SshSession` is an opaque SSH connection handle returned by `ssh.connect` and
   `ssh.connect_all` (see 11.8).
 - `Regex`, `Digest` and `FsTree` are immutable values with methods. An `FsTree`
@@ -2046,7 +2076,10 @@ type. These expressions and their record wrappers still evaluate in source order
 list literals keep their declared or inferred domains. Parameter defaults and
 signal hook bodies use the same local inference rules. An unannotated mutable
 local initialized to `set.empty()` follows the same rule for its element type. Resolve these
-types before a concrete operation uses them; otherwise add an annotation. A
+types before a concrete operation uses them; otherwise add an annotation. An
+empty list literal that is the source of a pipeline or a comprehension has no
+later use to resolve it, so a stage or a clause that computes with its items is
+a check error. A
 `var` initialized to `null` becomes `T?` once a non-null assignment determines
 `T`; `let x = null` stays `Null`. If all non-null contributions to that `var`
 have one validated type, it keeps that validation in `T?`. If another
@@ -3748,7 +3781,7 @@ not itself start error cleanup.
 A `tempdir` scope (10.4) removes its directory with a deferred action of this
 kind, registered before the body runs. A `with` resource scope (10.4)
 releases each bound resource after the body's defers and returns a release
-failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsFile`, `FsLock` and
+failure as its `Err`. Ordinary blocks also release owned `FsRoot`, `FsFile`, `SharedMap`, `FsLock` and
 `SshSession` capabilities after their defers (11.8); use `with` when code must observe a
 release failure. The `with` form groups a resource binding and its body.
 
@@ -4845,7 +4878,8 @@ effects inferred for, or declared by, the enclosing proc.
 This is a claim the checker proves about XSH code. It does not sandbox a
 spawned process or say what an external program does: `without net` still
 allows `run curl ...` where `process` is permitted. The kernel-enforced
-boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`). `without` is a word only
+boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`), or
+`process.with_confinement` for a child that something else starts. `without` is a word only
 at the start of such a statement, written on one line up to `{`; elsewhere it
 is an ordinary name.
 
@@ -5189,6 +5223,7 @@ let size = with root = fs.open_root(site)? { root.read_text(p"index.html")?.byte
 |---|---|---|
 | `FsRoot` | `fs.open_root`, `fs.tempdir`, `FsRoot.open_root` | `root.close()` |
 | `FsFile` | `fs.open_file` | `file.close()` |
+| `SharedMap` | `fs.map_shared` | `map.close()` |
 | `FsLock` | `fs.lock` | `fs.unlock(lock)` |
 | `SshSession` | `ssh.connect`, `ssh.connect_all` | `ssh.close(session)` |
 
@@ -5200,7 +5235,12 @@ advisory byte-range locks; closing it releases every range and closing another
 descriptor of the same file does not. Those ranges belong to the open file
 description and conflict with POSIX `fcntl` record locks held by other
 processes; do not combine them with `fs.lock` on the same file, because on
-macOS `flock` and `fcntl` locks conflict with each other.
+macOS `flock` and `fcntl` locks conflict with each other. `SharedMap` is
+opaque in the same way with no fields: it owns one shared mapping of an open
+file until `close` or scope release unmaps it; an unmapped or foreign handle
+fails with `fs-map`. Truncating the file below a live mapping through another
+process can raise `SIGBUS`; the caller must serialize truncation, while this
+process's own truncating operations refuse truncation below a live mapping.
 `SshSession` is opaque in the same way and has no
 fields: it cannot be built from a record, shown in a format string, serialised
 or traced, and `ssh.info` is the way to read facts about a live session. An
@@ -5221,7 +5261,7 @@ with text = p"notes.txt".read_text()? { # error: check.with-resource
 There is no protocol a program can implement; the checker knows the resource
 types and how each is released. A `ProcessHandle`, a `NetJob`, and an open
 stream are released by the block that owns them (11.8). An ordinary block also
-releases its owned `FsRoot`, `FsFile`, `FsLock` and `SshSession` after the block's defers. Use `with`
+releases its owned `FsRoot`, `FsFile`, `SharedMap`, `FsLock` and `SshSession` after the block's defers. Use `with`
 when a capability release must be reported as the scope's `Err`. The HTTP
 pools of `net.pool` are closed by name, not through a value; the staged socket
 functions of the `linux` and `unix` modules are sequences, not one value with
@@ -5638,7 +5678,7 @@ server.cancel(signal: "TERM", kill_after: 2s)
 ### 11.8 Ownership of live resources
 
 The lexical scope that creates a live resource owns it. This applies to
-`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsFile`, `FsLock`, and `SshSession`. When a value
+`ProcessHandle`, `NetJob`, open streams, `FsRoot`, `FsFile`, `SharedMap`, `FsLock`, and `SshSession`. When a value
 containing a resource becomes part of a value in an enclosing scope, ownership
 moves to that receiving scope: this happens for a returned or block value, a
 `break` value, an assignment to an outer binding, or a yielded value. A
@@ -5661,7 +5701,7 @@ the directory was moved, or its path now names another entry, the directory is
 left in place and an explicit `root.close()` returns an `fs-root` error. A defer can use these capabilities and can release them early. An
 explicit `root.close()`, `file.close()` or `fs.unlock(lock)` returns an error for an already
 released capability, while scope cleanup skips a capability released earlier.
-For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsFile`, `FsLock`, or `SshSession`, a direct
+For an exact local `ProcessHandle`, `NetJob`, `FsRoot`, `FsFile`, `SharedMap`, `FsLock`, or `SshSession`, a direct
 unconditional consuming operation makes later uses of that binding a
 `check.use-after-release` error:
 

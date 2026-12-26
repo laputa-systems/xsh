@@ -1,7 +1,13 @@
 //! HTTP/2 connections. Streams are numbers and everything the peer does is an
 //! event, so one call can wait on any number of streams.
 
-use super::*;
+use super::{
+    Connection, TcpStream, io, ErrorKind, Shutdown, Step, Readiness, Duration, net_socket, AsFd,
+    LoweredValue, Arc, Name, Span, RuntimeError, failed, SocketFailure, lowered_result_err_value,
+    net, Evaluator, NativeArgumentValues, closed, NetEndpoint, NetSocket, RuntimeOp,
+    lowered_int_arg, lowered_bool_arg_or, deadline, lowered_result_ok, Instant, Waited,
+    lowered_str_arg_owned,
+};
 use crate::runtime::eval::LoweredTagValue;
 use crate::runtime::value::Value;
 use xsh_net::{Http2Event, Http2Refusal, Http2Session, Http2Step, Http2Transport, NetHeader};

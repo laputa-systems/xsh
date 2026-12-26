@@ -8,7 +8,7 @@ use super::{
     ApiArgCheck, ApiDocs, ApiSpec, CodecSchemaIntrinsic, ImplBinding, ParamSig, LabelRule, BTreeMap, ModuleEntry, ModuleFnSig, ModuleSig, RuntimeOp, Type,
     archive_entry_type, btree_map, default_param, diff_result_type, dns_host_type, dns_lookup_type,
     elf_info_type, env_entry_type, env_path_entry_type, env_raw_entry_type, fs_copy_tree_result_type,
-    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_mount_type, fs_remove_manifest_result_type,
+    fs_file_type, fs_filesystem_stats_type, fs_lock_type, fs_shared_map_type, fs_mount_type, fs_remove_manifest_result_type,
     fs_root_type, group_record_type, hash_check_line_type, linux_blkid_type,
     linux_block_device_type, linux_disk_usage_type, linux_file_attrs_type, linux_fsck_type,
     linux_loop_device_type, linux_meminfo_type, linux_modinfo_type,
@@ -1123,6 +1123,8 @@ fn compression_module() -> ModuleSig {
     module_sig(vec![
         ("transform", sig(vec![default_param("source", Type::Optional(Box::new(Type::Path))), default_param("destination", Type::Optional(Box::new(Type::Path))), default_param("format", Type::Str), default_param("decode", Type::Bool), default_param("level", Type::Int), default_param("test", Type::Bool), default_param("metadata", Type::Bool), default_param("overwrite", Type::Bool), default_param("pass_through", Type::Bool)], result(Type::Unit), false, RuntimeOp::CompressionTransform)),
         ("gzip_name", sig(vec![param("source", Type::Path)], result(Type::Optional(Box::new(Type::Path))), false, RuntimeOp::CompressionGzipName)),
+        ("compress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), default_param("level", Type::Int)], archive_result(Type::Bytes), true, RuntimeOp::CompressionCompress)),
+        ("decompress", sig(vec![param("data", Type::Bytes), param("format", Type::Enum(crate::enums::COMPRESSION_FORMAT)), param("max_bytes", Type::UInt)], archive_result(Type::Bytes), true, RuntimeOp::CompressionDecompress)),
     ])
 }
 
@@ -2318,6 +2320,15 @@ fn fs_module() -> ModuleSig {
                 result(fs_file_type()),
                 false,
                 RuntimeOp::FsOpenFile,
+            ),
+        ),
+        (
+            "map_shared",
+            sig(
+                vec![param("file", fs_file_type()), param("length", Type::UInt)],
+                result(fs_shared_map_type()),
+                false,
+                RuntimeOp::FsMapShared,
             ),
         ),
         (
@@ -3521,6 +3532,7 @@ fn unix_module() -> ModuleSig {
                 vec![
                     default_param("timeout", Type::Duration),
                     default_param("wake_fd", Type::Optional(Box::new(Type::Int))),
+                    default_param("ready_fds", Type::List(Box::new(Type::Int))),
                 ],
                 result(unix_pid1_event_type()),
                 false,
@@ -3560,6 +3572,7 @@ fn unix_module() -> ModuleSig {
                     param("command", Type::Command),
                     param("log", Type::Path),
                     default_param("notify", Type::Bool),
+                    default_param("stderr", Type::Optional(Box::new(Type::Path))),
                 ],
                 result(unix_spawned_child_type()),
                 false,
@@ -4290,6 +4303,29 @@ fn process_module() -> ModuleSig {
                 Type::Result(Box::new(process_capture_type()), Box::new(Type::ProcessError)),
                 false,
                 RuntimeOp::ProcessCapture,
+            ),
+        ),
+        (
+            "with_cgroup",
+            sig(
+                vec![param("command", Type::Command), param("path", Type::Path)],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithCgroup,
+            ),
+        ),
+        (
+            "with_confinement",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("read", Type::List(Box::new(Type::Path))),
+                    labeled_param("write", Type::List(Box::new(Type::Path))),
+                    labeled_param("tcp", Type::Bool),
+                ],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithConfinement,
             ),
         ),
         (

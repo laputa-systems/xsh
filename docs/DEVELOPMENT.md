@@ -142,17 +142,21 @@ that stay on LLVM would pick them up.
 
 ### Forge status and open work
 
-Measured on 2026-12-12 with the fork's release `release-aaf861b4` (Forge
-0.2.0.nightly20261109) against plain Cargo, same toolchain, profile
-`verification`, target `x86_64-unknown-linux-musl`, on a shared 4-core cloud VM:
+Measured on 2026-12-25 with `release-a6481734` (Forge 0.2.4.nightly20261109, the pinned
+one) against plain Cargo: the same nightly, `-p xsh -p xsht` in the `dev` profile, target
+`x86_64-unknown-linux-musl`, on a Ryzen 9 9950X with other work running. Medians of seven
+interleaved rounds, except the cold build, which ran once:
 
-| | LLVM | Forge, no fallback |
-| --- | --- | --- |
-| Cold build wall time | 6:32 | 3:11 |
-| Cold build CPU time | 1,187 s | 501 s |
-| Cold build peak memory | 5.18 GB | 6.69 GB |
-| `xsh` size | 56.67 MB | 42.79 MB |
-| `xsht` size | 67.39 MB | 49.75 MB |
+| | LLVM wall | Forge wall | LLVM CPU | Forge CPU |
+| --- | --- | --- | --- | --- |
+| Cold build | 79.2 s | 55.8 s | 338 s | 417 s |
+| Edit `src/runtime/process.rs` | 15.4 s | 16.1 s | 28.4 s | 69.7 s |
+| Edit `src/runtime/eval/lower.rs` | 12.9 s | 15.3 s | 20.4 s | 52.8 s |
+| Edit `crates/xsht/src/lint.rs` | 2.6 s | 2.7 s | 5.0 s | 8.5 s |
+
+Forge wins a cold build. After an edit it takes as long as LLVM and uses 1.7 to 2.6 times
+the CPU, and 0.2.4 is no faster than 0.2.3. CI builds cold or from the store, which is
+where it helps.
 
 - Rebuilds with Forge give byte-identical binaries.
 - `dev/performance/core_bench.xsh` (15 workloads, 7 interleaved runs): geometric
@@ -282,9 +286,9 @@ ARM64 package. These pilot measurements are neither matched GitHub comparisons n
 
 ## Optional tools
 
-Lean 4.35.0 is required for `formal/` only. Install Lean using the
-[Lean installation guide](https://lean-lang.org/install/) and use the pinned
-version in `formal/lean-toolchain`. See [formal/README.md](../formal/README.md)
+Lean is required for `formal/` only. Install the version in
+`formal/lean-toolchain` using the
+[Lean installation guide](https://lean-lang.org/install/). See [formal/README.md](../formal/README.md)
 for the project commands. The pinned test image provides
 rust-lld. For optional x86-64 container acceleration, install a musl-compatible
 [mold release](https://github.com/joshuarli/mold/releases) at `/usr/local/bin/mold`

@@ -209,7 +209,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
 
     match command {
         "--help" | "-h" => Ok(Command::Help(root_help())),
-        "--version" | "-V" => Ok(Command::Text(format!("{}\n", xsh::version::version_line("xsht", env!("CARGO_PKG_VERSION"))))),
+        "--version" | "-V" => Ok(Command::Text(xsh::version::version_output("xsht", env!("CARGO_PKG_VERSION"), &std::io::stdout()))),
         "--startup" => Ok(Command::Text(String::new())),
         "help" => parse_help(&args[1..]),
         "guide" => parse_guide(&args[1..]),

@@ -247,7 +247,7 @@ fn command_invocation(command: &CommandSpec) -> HostResult<ProcessInvocation> {
         cpu_max: None,
         child_umask: None,
         address_space: None,
-        credentials: None,
+        cgroup: None, credentials: None,
         accepted_exit_codes: None,
         namespaces: None,
         confinement: None,

@@ -66,7 +66,7 @@ test test_json_input_keeps_python_key_order_and_compact_separators { |ctx|
 
 test test_each_family_scales_useful_work_and_keeps_exact_oracles { |ctx|
   let parent = fixtures(ctx, "core-scales")?
-  for family in ["wc", "sort", "awk", "traversal", "pipeline", "spawn"] {
+  for family in ["wc", "sort", "awk", "traversal", "pipeline", "spawn", "scan"] {
     var previous: Map[Int] = {}
     for shape in SHAPES {
       let case = prepare(ctx, parent, f"core-{family}-{shape}")?
@@ -124,6 +124,34 @@ test test_traversal_oracle_requires_hidden_entries_metadata_and_unfollowed_links
   let counts = core_cases.work_counts(case)?
   assert text_lines(case.expected_stdout).len() == (counts.get("completed_entries") ?? 0)
   assert (counts.get("regular_files") ?? 0) == 33
+}
+
+# The stdout of the scan script over the fixture root of `case`.
+proc scanned(ctx: TestContext, case: core_cases.Workload) [fs, process, error] -> Result[Str, Error] {
+  let arguments = case.arguments
+  run.text $ctx.xsh_bin $case.script -- @arguments
+}
+
+test test_scan_reports_each_defect_it_reads { |ctx|
+  let parent = fixtures(ctx, "core-scan")?
+  let small = prepare(ctx, parent, "core-scan-small")?
+  assert small.expected_stdout == b"5 files, 13281 bytes, 0 problems\n"
+  let medium = prepare(ctx, parent, "core-scan-medium")?
+  assert scanned(ctx, medium)? == medium.expected_stdout as Str
+  assert "core/part-000/item-00012.txt: private key\n" in medium.expected_stdout as Str
+  assert "core/part-128/item-08205.json: malformed\n" in medium.expected_stdout as Str
+}
+
+test test_scan_finds_a_case_conflict_for_few_and_many_files { |ctx|
+  let parent = fixtures(ctx, "core-scan-conflict")?
+  for shape in ["small", "large"] {
+    let case = prepare(ctx, parent, f"core-scan-{shape}")?
+    let names = fp"{parent}/{case.name}/names"
+    names.write(bytes.concat([names.read_bytes()?, b"core/part-000/ITEM-00000.rs\0"]))
+    let lines = scanned(ctx, case)?.split("\n")
+    assert "core/part-000/item-00000.rs: case conflict" in lines, shape
+    assert "core/part-000/ITEM-00000.rs: case conflict" in lines, shape
+  }
 }
 
 test test_pipeline_counts_total_starts_and_completed_output { |ctx|

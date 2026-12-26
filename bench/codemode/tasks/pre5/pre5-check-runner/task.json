@@ -1,0 +1,48 @@
+{
+  "id": "pre5-check-runner",
+  "split": "pre5",
+  "track": "native",
+  "families": [
+    "process-execution",
+    "concurrency",
+    "input-failures"
+  ],
+  "origin": "new (pre5 split)",
+  "description": "Run a plan of shell checks. The program takes exactly one argument: the absolute path of a readable UTF-8 plan file under `/work`.\n\nThe file is a JSON object of the form `{\"parallel\": N, \"checks\": [...]}`. Each check is an object of the form `{\"id\": ID, \"command\": COMMAND, \"timeout_ms\": MS, \"needs\": [...]}`. When the file is syntactically valid JSON, the shape and field types are guaranteed: `parallel` is a positive integer, `timeout_ms` is an integer from 1 through 60000, IDs are unique nonempty strings, commands are shell script strings, and `needs` is a list of check IDs. The list may be empty. A dependency may appear before or after the check that needs it. The graph formed by dependencies that name checks in the file is acyclic.\n\nA wrong number of arguments is a usage error. Invalid JSON syntax or a dependency ID that does not name a check in the file is a plan error. Check the entire plan before launching anything. For either kind of error, run no checks, change nothing, print nothing to standard output, print a nonempty diagnostic to standard error, and exit with status 2.\n\nA check is ready only after every check in its `needs` list has passed. If any dependency has a result other than `passed`, mark the dependent `skipped` without launching it; this also applies when the dependency itself was skipped. There are `parallel` slots. Fill free slots with the earliest ready checks in file order, ignoring checks that are not ready. When several checks are selected to fill free slots at the same time, their relative launch order does not matter. Refill slots as checks finish, including with newly ready dependents; do not wait for the rest of a group of running checks to finish.\n\nRun each selected check once as `/bin/sh -c COMMAND`, with `/work` as its working directory. The scripts need no input and launch no subprocesses. Discard their standard output and standard error. Each check gets its own `timeout_ms` from launch, not from when it first became ready or when the plan was read. If the check is still running at its deadline, send a signal that terminates it and record `timed_out`. Its slot may be reused once that signal is sent; waiting for the shell to exit first is also fine. Otherwise free the slot on exit and record `passed` if the check exited with status 0, or `failed` if it did not. Do not stop the plan when a check fails or times out.\n\nWhen all checks have results, print one JSON array to standard output. Include exactly one object `{\"id\": ID, \"status\": STATUS}` per check, in the original file order, not launch or completion order. An empty plan prints `[]`. Print nothing to standard error on a valid plan. Exit with status 0 if all checks passed (including an empty plan), or 4 if any check failed, timed out, or was skipped. Print nothing else and make no changes under `/work` other than the effects of the checks that actually ran.",
+  "variants": [
+    "public",
+    "parallel",
+    "dependent-refill",
+    "timeout",
+    "bad-json",
+    "unknown-need",
+    "empty",
+    "extra-args"
+  ],
+  "exit_codes": [
+    0,
+    2,
+    4
+  ],
+  "timeout_s": 25,
+  "xsh_api": [
+    "api:json.decode",
+    "api:json.encode",
+    "api:time.sleep",
+    "method:List.len",
+    "method:List.is_empty",
+    "method:Map.get",
+    "method:Path.exists",
+    "method:Path.read_text",
+    "language:core.exit",
+    "language:core.postfix-question",
+    "language:core.print",
+    "language:core.run",
+    "language:core.schema-validation",
+    "language:stream.range"
+  ],
+  "ts_modules": [
+    "node:fs",
+    "node:child_process"
+  ]
+}

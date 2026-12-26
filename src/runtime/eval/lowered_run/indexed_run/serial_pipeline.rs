@@ -281,709 +281,6 @@ fn indexed_repeat_items(
     Ok(())
 }
 
-#[cfg(test)]
-mod deadline_tests {
-    use super::*;
-
-    fn materialized_projected_group(
-        input: LoweredValue,
-        name: Name,
-        span: Span,
-        field_span: Span,
-    ) -> IndexedMaterializedStage {
-        IndexedMaterializedStage {
-            tag: FullStageTag::GroupBy,
-            input: Some(input),
-            static_columns: None,
-            input_count: None,
-            arguments: SmallVec::new(),
-            argument_position: 0,
-            argument_values: SmallVec::new(),
-            awaiting_argument: false,
-            callback_result: None,
-            keyed: Some(IndexedKeyedStage::Group {
-                slot: 0,
-                key: 0,
-                groups: Vec::new(),
-                index: ScalarKeyIndex::default(),
-            }),
-            key_projection: Some((name, field_span)),
-            fold: None,
-            reduce: None,
-            par_map: None,
-            items: None,
-            awaiting_key: false,
-            keyed_preflight_done: true,
-            span,
-            finished: false,
-        }
-    }
-
-    #[test]
-    fn materialized_projected_group_checks_deadline_before_the_next_field() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let field_span = Span::at(crate::source::SourceId::new(0), 4);
-        let symbols = crate::symbol::SymbolOwner::new();
-        symbols.clone().with_current(|| {
-            let name = Name::intern("key");
-            let input = || {
-                let mut rows = vec![LoweredValue::Record(Arc::new(BTreeMap::from([
-                    (Arc::from("key"), LoweredValue::Int(17)),
-                ]))); 1024];
-                rows.push(LoweredValue::Record(Arc::new(BTreeMap::new())));
-                LoweredValue::List(rows)
-            };
-
-            let mut evaluator = Evaluator::new(Vec::new());
-            let mut slots = [LoweredValue::Int(88)];
-            for stop_at in [1, 2] {
-                let mut stage = materialized_projected_group(input(), name, span, field_span);
-                let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
-                let mut polls = 0;
-                let mut deadline = None;
-                let error = stage.next_keyed_with_poll(&mut evaluator, &mut slots, |evaluator, span| {
-                    polls += 1;
-                    if polls == stop_at {
-                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                    }
-                    evaluator.check_within_deadline(span)
-                }).err().expect("deadline must stop before the next projected field");
-                assert_eq!(polls, stop_at);
-                assert_eq!(error.within, deadline);
-                assert_eq!(error.span, Some(span));
-                let completed = (stop_at - 1) * 1024;
-                let Some(IndexedPipelineItems::Materialized(items)) = &stage.items else {
-                    panic!("projected group has a materialized source");
-                };
-                assert_eq!(items.len(), 1025 - completed);
-                let Some(IndexedKeyedStage::Group { groups, .. }) = &stage.keyed else {
-                    panic!("projected group has a group accumulator");
-                };
-                assert_eq!(groups.iter().map(|(_, rows)| rows.len()).sum::<usize>(), completed);
-                assert!(matches!(slots[0], LoweredValue::Int(88)));
-                stage.finish(&mut evaluator, Some(&error)).unwrap();
-                assert!(stage.items.is_none());
-                evaluator.close_within_deadline(deadline.expect("poll opened deadline"));
-                evaluator.close_within_deadline(outer);
-            }
-
-            let mut ordinary = materialized_projected_group(input(), name, span, field_span);
-            let error = ordinary.next_keyed(&mut evaluator, &mut slots)
-                .err().expect("the last row has no key");
-            assert_eq!(error.kind, "missing-field");
-            assert_eq!(error.span, Some(field_span));
-
-            let mut failed_input = materialized_projected_group(
-                lowered_result_err_value(RuntimeError::new("group-input", "earlier input failure")),
-                name,
-                span,
-                field_span,
-            );
-            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-            let error = failed_input.next_keyed_with_poll(&mut evaluator, &mut slots, |_, _| {
-                panic!("input failure precedes any group poll");
-            }).err().expect("upstream input error");
-            assert_eq!(error.kind, "group-input");
-            evaluator.close_within_deadline(deadline);
-        });
-    }
-
-    #[test]
-    fn materialized_table_collection_polls_before_first_and_between_chunks() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for stop_at in [1_usize, 2, 3] {
-            let mut input = (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
-            let mut polls = 0;
-            let mut deadline = None;
-            let error = indexed_collect_materialized_table_rows(&mut input, || {
-                polls += 1;
-                if polls == stop_at {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            }).err().expect("deadline must stop table collection");
-            assert_eq!(polls, stop_at);
-            assert_eq!(input.len(), 2049 - (stop_at - 1) * 1024);
-            assert_eq!(error.within, deadline);
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline.expect("poll opened the deadline"));
-        }
-        for count in [0_usize, 1, 1024, 1025, 2049] {
-            let mut input = (0..count as i64).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
-            let mut polls = 0;
-            let records = indexed_collect_materialized_table_rows(&mut input, || {
-                polls += 1;
-                Ok(())
-            }).unwrap();
-            assert_eq!(polls, count.div_ceil(1024));
-            assert_eq!(records.len(), count);
-            assert!(records.iter().enumerate().all(|(index, value)| {
-                matches!(value, LoweredValue::Int(number) if *number == index as i64)
-            }));
-        }
-    }
-
-    #[test]
-    fn materialized_table_deadline_leaves_stdout_unchanged() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let input = || LoweredValue::List(vec![LoweredValue::Record(Arc::new(btree_map(vec![
-            (Arc::from("value"), LoweredValue::Int(17)),
-        ])))]);
-        for columns in [None, Some(vec!["value".to_string()])] {
-            let mut evaluator = Evaluator::new(Vec::new());
-            evaluator.stdout.extend_from_slice(b"before\n");
-            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-            let result = indexed_table_print(&mut evaluator, input(), columns.clone(), span);
-            let error = result.err().expect("expired table deadline must fail before output");
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            assert_eq!(evaluator.stdout.as_slice(), b"before\n");
-            evaluator.close_within_deadline(deadline);
-
-            let deadline = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
-            indexed_table_print(&mut evaluator, input(), columns.clone(), span).unwrap();
-            evaluator.close_within_deadline(deadline);
-            let mut ordinary = Evaluator::new(Vec::new());
-            ordinary.stdout.extend_from_slice(b"before\n");
-            indexed_table_print(&mut ordinary, input(), columns, span).unwrap();
-            assert_eq!(evaluator.stdout, ordinary.stdout);
-        }
-    }
-
-    #[test]
-    fn materialized_bytes_chunks_polls_before_first_and_between_chunks() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let input: Vec<u8> = (0..2051).map(|i| i as u8).collect();
-        for stop_at in [1, 2] {
-            let mut polls = 0;
-            let mut deadline = None;
-            let result = indexed_bytes_chunks_with_poll(&input, 2, || {
-                polls += 1;
-                if polls == stop_at {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            });
-            let error = result.err().expect("deadline must stop chunk collection");
-            let deadline = deadline.expect("poll established a deadline");
-            assert_eq!(polls, stop_at);
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline);
-        }
-        let mut polls = 0;
-        let actual = indexed_bytes_chunks_with_poll(&input, 2, || { polls += 1; Ok(()) }).unwrap();
-        assert_eq!(polls, 2);
-        assert_eq!(actual.len(), input.len().div_ceil(2));
-        for (actual, expected) in actual.iter().zip(input.chunks(2)) {
-            assert_eq!(lowered_bytes_value(actual), Some(expected));
-        }
-        assert!(indexed_bytes_chunks_with_poll(&[], 2, || panic!("no empty-input poll")).unwrap().is_empty());
-    }
-
-    #[test]
-    fn materialized_json_lines_polls_before_first_row_and_across_blank_rows() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let input = format!("{}not JSON\n", " \r\n".repeat(1024));
-        for stop_at in [1, 2] {
-            let mut polls = 0;
-            let mut deadline = None;
-            let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(&input, span, || {
-                polls += 1;
-                if polls == stop_at {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            });
-            let error = result.err().expect("deadline must precede the malformed row");
-            let deadline = deadline.expect("poll established a deadline");
-            assert_eq!(polls, stop_at);
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline);
-        }
-        let mut polls = 0;
-        let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(
-            "not JSON\n",
-            span,
-            || { polls += 1; Ok(()) },
-        );
-        assert_eq!(polls, 1);
-        assert!(result.err().expect("an active poll must not swallow a malformed row").within.is_none());
-    }
-
-    #[test]
-    fn materialized_shuffle_checks_deadline_between_swaps() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let original: Vec<_> = (0..2050).collect();
-        let mut items = original.clone();
-        let mut polls = 0;
-        let mut deadline = None;
-        let error = indexed_shuffle_items(&mut items, 7, || {
-            polls += 1;
-            if polls == 2 {
-                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-            }
-            evaluator.check_within_deadline(span)
-        })
-        .unwrap_err();
-        assert_eq!(polls, 2);
-        assert_eq!(error.within, deadline);
-        assert_eq!(error.span, Some(span));
-        assert_ne!(items, original, "the deadline interrupts an in-progress shuffle");
-        evaluator.close_within_deadline(deadline.expect("deadline opened at the second poll"));
-
-        let mut complete = original.clone();
-        let mut polls = 0;
-        indexed_shuffle_items(&mut complete, 7, || {
-            polls += 1;
-            evaluator.check_within_deadline(span)
-        })
-        .unwrap();
-        assert_eq!(polls, 3);
-        assert_ne!(items, complete, "the interrupted shuffle did not finish");
-        complete.sort_unstable();
-        assert_eq!(complete, original);
-    }
-
-    #[test]
-    fn materialized_shuffle_preserves_seeded_order() {
-        let mut items = [1, 2, 3, 4];
-        indexed_shuffle_items(&mut items, 7, || Ok(())).unwrap();
-        assert_eq!(items, [2, 4, 3, 1]);
-
-        for size in [0usize, 1, 4, 1023, 1024, 1025, 1026, 2050] {
-            for seed in [0, 7, u64::MAX] {
-                let mut untimed: Vec<_> = (0..size).collect();
-                let mut timed = untimed.clone();
-                let mut state = seed ^ (size as u64).wrapping_mul(0x9e3779b97f4a7c15);
-                for index in (1..size).rev() {
-                    untimed.swap(index, indexed_shuffle_index(&mut state, index));
-                }
-                let mut polls = 0;
-                indexed_shuffle_items(&mut timed, seed, || {
-                    polls += 1;
-                    Ok(())
-                })
-                .unwrap();
-                assert_eq!(timed, untimed, "size {size}, seed {seed}");
-                assert_eq!(polls, size.saturating_sub(1).div_ceil(1024));
-            }
-        }
-    }
-
-    #[test]
-    fn polled_sort_matches_a_stable_sort_and_bounds_the_work_between_polls() {
-        let mut state = 7u64;
-        let size = SORT_RUN * 5 + 3;
-        let shuffled: Vec<(usize, usize)> = (0..size).map(|index| (indexed_shuffle_index(&mut state, 499), index)).collect();
-        let ascending: Vec<_> = (0..size).map(|index| (index / 3, index)).collect();
-        let descending: Vec<_> = (0..size).map(|index| ((size - index) / 3, index)).collect();
-        for input in [shuffled, ascending, descending, Vec::new(), vec![(2, 0), (1, 1), (2, 2)]] {
-            let mut expected = input.clone();
-            expected.sort_by_key(|(key, _)| *key);
-            let compared = std::cell::Cell::new(0usize);
-            let mut most = 0;
-            let sorted = sort_with_poll(input, SORT_RUN, |left, right| {
-                compared.set(compared.get() + 1);
-                left.0.cmp(&right.0)
-            }, || {
-                most = most.max(compared.replace(0));
-                Ok(())
-            }).unwrap();
-            assert_eq!(sorted, expected);
-            assert!(most <= SORT_RUN * 16, "{most} comparisons between polls");
-        }
-
-        let input = (0..size).map(|_| indexed_shuffle_index(&mut state, size)).collect();
-        let mut polls = 0;
-        let error = sort_with_poll(input, SORT_RUN, usize::cmp, || {
-            polls += 1;
-            if polls == 14 { Err(RuntimeError::new("stop", "stop")) } else { Ok(()) }
-        }).unwrap_err();
-        assert_eq!((error.kind.as_str(), polls), ("stop", 14), "a poll after the runs are sorted stops the merge");
-    }
-
-    #[test]
-    fn materialized_repeat_checks_deadline_inside_one_copy() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let items: Vec<_> = (0..2049).map(LoweredValue::Int).collect();
-        let mut repeated = Vec::new();
-        let mut batches = 0;
-        let mut deadline = None;
-        let error = indexed_repeat_items(&items, 1, &mut repeated, || {
-            batches += 1;
-            if batches == 2 {
-                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-            }
-            evaluator.check_within_deadline(span)
-        })
-        .unwrap_err();
-        assert_eq!(error.within, deadline);
-        assert_eq!(error.span, Some(span));
-        assert_eq!(repeated.len(), 1024);
-        evaluator.close_within_deadline(deadline.unwrap());
-
-        repeated.clear();
-        indexed_repeat_items(&items, 1, &mut repeated, || {
-            evaluator.check_within_deadline(span)
-        })
-        .unwrap();
-        assert!(repeated.iter().zip(&items).all(|(actual, expected)| {
-            matches!((actual, expected), (LoweredValue::Int(a), LoweredValue::Int(b)) if a == b)
-        }));
-        assert_eq!(repeated.len(), items.len());
-
-        repeated.clear();
-        indexed_repeat_items(&items[..2], 2, &mut repeated, || Ok(())).unwrap();
-        assert!(matches!(
-            repeated.as_slice(),
-            [
-                LoweredValue::Int(0),
-                LoweredValue::Int(1),
-                LoweredValue::Int(0),
-                LoweredValue::Int(1),
-            ]
-        ));
-    }
-
-    #[test]
-    fn materialized_repeat_bounds_poll_count_across_small_copies() {
-        let item = [LoweredValue::Int(5)];
-        let mut repeated = Vec::new();
-        let mut polls = 0;
-        indexed_repeat_items(&item, 2049, &mut repeated, || {
-            polls += 1;
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(polls, 3);
-        assert_eq!(repeated.len(), 2049);
-
-        repeated.clear();
-        indexed_repeat_items(&item, 0, &mut repeated, || panic!("zero count polled")).unwrap();
-        indexed_repeat_items(&[], 2049, &mut repeated, || panic!("empty input polled")).unwrap();
-        assert!(repeated.is_empty());
-    }
-
-    #[test]
-    fn materialized_selectors_honor_deadlines_without_consuming_input() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let poll = |evaluator: &mut Evaluator, span| evaluator.check_within_deadline(span);
-        for (tag, expected) in [
-            (FullStageTag::Last, 4),
-            (FullStageTag::Min, 2),
-            (FullStageTag::Max, 7),
-        ] {
-            let mut items = IndexedPipelineItems::Materialized(vec![
-                LoweredValue::Int(2),
-                LoweredValue::Int(7),
-                LoweredValue::Int(4),
-            ].into_iter());
-            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-            let Err(error) = indexed_select_items(&mut evaluator, &mut items, tag, span, poll) else {
-                panic!("selector completed after its deadline");
-            };
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline);
-            assert!(matches!(
-                &items,
-                IndexedPipelineItems::Materialized(input) if input.len() == 3
-            ));
-            assert!(matches!(
-                indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap(),
-                Some(LoweredValue::Int(value)) if value == expected
-            ));
-            assert!(indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap().is_none());
-        }
-    }
-
-    #[test]
-    fn materialized_selectors_poll_inside_long_inputs() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for tag in [FullStageTag::Last, FullStageTag::Min, FullStageTag::Max] {
-            let mut items = IndexedPipelineItems::Materialized(
-                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
-            );
-            let mut polls = 0;
-            let mut deadline = None;
-            let result = indexed_select_items(&mut evaluator, &mut items, tag, span, |evaluator, span| {
-                polls += 1;
-                if polls == 2 {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            });
-            let Err(error) = result else {
-                panic!("selector did not poll after its first batch");
-            };
-            assert_eq!(polls, 2);
-            let deadline = deadline.expect("second poll established a deadline");
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            assert!(matches!(
-                &items,
-                IndexedPipelineItems::Materialized(input) if input.len() == 1025
-            ));
-            evaluator.close_within_deadline(deadline);
-        }
-    }
-
-    #[test]
-    fn materialized_text_lines_polls_cumulative_scanned_bytes() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for text in ["a".repeat(2050), "\n".repeat(2050)] {
-            let text: Arc<str> = Arc::from(text);
-            for stop_at in [1, 2, 3] {
-                let mut remaining = 0;
-                let mut polls = 0;
-                let mut deadline = None;
-                let result = indexed_text_lines(text.clone(), 0, text.len(), |bytes, cursor, end| {
-                    indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
-                        polls += 1;
-                        if polls == stop_at {
-                            deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                        }
-                        evaluator.check_within_deadline(span)
-                    })
-                });
-                let Err(error) = result else { panic!("text.lines completed after its deadline") };
-                assert_eq!(polls, stop_at);
-                assert_eq!(error.within, deadline);
-                assert_eq!(error.span, Some(span));
-                evaluator.close_within_deadline(deadline.unwrap());
-            }
-        }
-    }
-
-    #[test]
-    fn materialized_text_lines_keeps_utf8_views_and_line_breaks() {
-        let text: Arc<str> = Arc::from(format!("§{}é\r\nα\n\nω\rTAIL", "a".repeat(1023)));
-        let end = text.len() - 4;
-        let mut remaining = 0;
-        let mut polls = 0;
-        let rows = indexed_text_lines(text.clone(), 2, end, |bytes, cursor, end| {
-            indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
-                polls += 1;
-                Ok(())
-            })
-        }).unwrap();
-        let first = format!("{}é", "a".repeat(1023));
-        assert_eq!(rows.iter().map(lowered_str_value).collect::<Vec<_>>(),
-            [Some(first.as_str()), Some("α"), Some(""), Some("ω")]);
-        assert_eq!(polls, 2);
-    }
-
-
-    #[test]
-    fn materialized_range_polls_before_first_item_and_during_fill() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for (start, end) in [(0, 2049), (2049, 0)] {
-            for (stop_at, count) in [(1, 0), (2, 1024)] {
-                let mut polls = 0;
-                let mut filled = 0;
-                let mut deadline = None;
-                let result = indexed_range_values(start, end, span, |value| {
-                    filled += 1;
-                    value
-                }, || {
-                    polls += 1;
-                    if polls == stop_at {
-                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                    }
-                    evaluator.check_within_deadline(span)
-                });
-                let Err(error) = result else { panic!("range completed after a deadline") };
-                assert_eq!(polls, stop_at);
-                assert_eq!(filled, count);
-                assert_eq!(error.within, deadline);
-                assert_eq!(error.span, Some(span));
-                evaluator.close_within_deadline(deadline.unwrap());
-            }
-        }
-    }
-
-    #[test]
-    fn materialized_range_preserves_order_and_reservation_error() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        for (start, end) in [(0, 0), (0, 4), (4, 0), (0, 2049), (2049, 0), (i64::MIN, i64::MIN + 3), (i64::MAX, i64::MAX - 3)] {
-            let mut polls = 0;
-            let plain: Vec<i64> = if start <= end { (start..end).collect() } else { (end + 1..=start).rev().collect() };
-            let timed = indexed_range_values(start, end, span, |value| value, || {
-                polls += 1;
-                Ok(())
-            }).unwrap();
-            assert_eq!(timed, plain);
-            assert_eq!(polls, plain.len().div_ceil(1024));
-        }
-
-        let result = indexed_range_values(i64::MIN, i64::MAX, span, |value| value, || {
-            panic!("capacity overflow must precede the first deadline poll")
-        });
-        let Err(error) = result else { panic!("an oversized range was allocated") };
-        assert_eq!(error.span, Some(span));
-        assert!(error.propagated);
-        assert!(error.within.is_none());
-    }
-
-    #[test]
-    fn materialized_zip_polls_before_first_pair_and_between_pairs() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for stop_at in [1, 2] {
-            let mut left = IndexedPipelineItems::Materialized(
-                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
-            );
-            let right = (0..2049).map(LoweredValue::Int).collect();
-            let mut polls = 0;
-            let mut deadline = None;
-            let result = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
-                polls += 1;
-                if polls == stop_at {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            });
-            let Err(error) = result else { panic!("zip completed after a deadline") };
-            let deadline = deadline.expect("poll established a deadline");
-            assert_eq!(polls, stop_at);
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline);
-            let remaining = if stop_at == 1 { 2049 } else { 1025 };
-            assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
-        }
-    }
-
-    #[test]
-    fn materialized_zip_exhaustion_does_not_poll() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for (left_count, right_count) in [(0, 1), (1, 0)] {
-            let mut left = IndexedPipelineItems::Materialized(
-                (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
-            );
-            let right = (0..right_count).map(LoweredValue::Int).collect();
-            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-            let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
-                evaluator.check_within_deadline(span)
-            }).unwrap();
-            assert!(rows.is_empty());
-            evaluator.close_within_deadline(deadline);
-        }
-    }
-
-    #[test]
-    fn materialized_zip_preserves_shortest_order_with_polling() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for (left_count, right_count) in [(0, 2), (2, 0), (2, 3), (3, 2), (1025, 1026), (1026, 1025)] {
-            for poll in [false, true] {
-                let mut left = IndexedPipelineItems::Materialized(
-                    (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
-                );
-                let right = (100..100 + right_count).map(LoweredValue::Int).collect();
-                let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
-                    if poll { evaluator.check_within_deadline(span) } else { Ok(()) }
-                }).unwrap();
-                assert_eq!(rows.len(), left_count.min(right_count) as usize);
-                let remaining = (left_count - right_count).max(0) as usize;
-                assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
-                for (index, row) in rows.iter().enumerate() {
-                    let LoweredValue::Record(fields) = row else { panic!("zip pair must be a record") };
-                    assert!(matches!(fields.get("left"), Some(LoweredValue::Int(value)) if *value == index as i64));
-                    assert!(matches!(fields.get("right"), Some(LoweredValue::Int(value)) if *value == 100 + index as i64));
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn materialized_batch_polls_before_first_item_and_between_batches() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        for stop_at in [1, 2] {
-            let mut items = IndexedPipelineItems::Materialized(
-                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
-            );
-            let mut polls = 0;
-            let mut deadline = None;
-            let mut poll = |evaluator: &mut Evaluator, span: Span| {
-                polls += 1;
-                if polls == stop_at {
-                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-                }
-                evaluator.check_within_deadline(span)
-            };
-            let result = indexed_batch_items(&mut evaluator, &mut items, Some(7), None, None, span, &mut poll);
-            let Err(error) = result else { panic!("batch completed after a deadline") };
-            let deadline = deadline.expect("poll established a deadline");
-            assert_eq!(polls, stop_at);
-            assert_eq!(error.within, Some(deadline));
-            assert_eq!(error.span, Some(span));
-            evaluator.close_within_deadline(deadline);
-            let remaining = if stop_at == 1 { 2049 } else { 1025 };
-            assert!(matches!(&items, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
-        }
-    }
-
-    #[test]
-    fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let mut items = IndexedPipelineItems::Materialized(vec![
-            LoweredValue::Int(17),
-            LoweredValue::Int(25),
-        ].into_iter());
-        let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
-        let error = indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap_err();
-        assert_eq!(error.within, Some(deadline));
-        assert_eq!(error.span, Some(span));
-        evaluator.close_within_deadline(deadline);
-        assert_eq!(indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap(), 42);
-    }
-
-    #[test]
-    fn materialized_shared_sum_polls_before_cloning_or_reaching_next_chunk() {
-        let span = Span::at(crate::source::SourceId::new(0), 0);
-        let mut evaluator = Evaluator::new(Vec::new());
-        let mut values = vec![LoweredValue::Int(0); 1024];
-        values[1023] = LoweredValue::Int(i64::MAX);
-        values.extend([LoweredValue::Int(1), LoweredValue::Int(-1)]);
-        let retained = Arc::new(values);
-        let shared = || LoweredValue::ResultOk(Box::new(LoweredValue::SharedList(Arc::clone(&retained))));
-        let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
-        let mut polls = 0;
-        let mut expired = None;
-        let error = indexed_sum_value(&mut evaluator, shared(), span, |evaluator, span| {
-            polls += 1;
-            assert_eq!(Arc::strong_count(&retained), 2, "the reduction still borrows the original list");
-            if polls == 2 {
-                expired = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
-            }
-            evaluator.check_within_deadline(span)
-        }).unwrap_err();
-        assert_eq!(polls, 2);
-        assert_eq!(error.within, expired);
-        assert_eq!(error.span, Some(span));
-        evaluator.close_within_deadline(expired.expect("second poll expired"));
-        evaluator.close_within_deadline(outer);
-
-        let overflow = indexed_sum_value(&mut evaluator, shared(), span, Evaluator::check_within_deadline).unwrap_err();
-        assert_eq!(overflow.kind, "integer-overflow");
-    }
-}
-
 // Serial stages run on each live source item before the next pull. Bounded
 // terminals close a producer when they have enough input.
 pub(super) enum IndexedPipelineItems {
@@ -3982,4 +3279,707 @@ fn decode_serial_stages(
         }
     }
     Ok(prefix)
+}
+
+#[cfg(test)]
+mod deadline_tests {
+    use super::*;
+
+    fn materialized_projected_group(
+        input: LoweredValue,
+        name: Name,
+        span: Span,
+        field_span: Span,
+    ) -> IndexedMaterializedStage {
+        IndexedMaterializedStage {
+            tag: FullStageTag::GroupBy,
+            input: Some(input),
+            static_columns: None,
+            input_count: None,
+            arguments: SmallVec::new(),
+            argument_position: 0,
+            argument_values: SmallVec::new(),
+            awaiting_argument: false,
+            callback_result: None,
+            keyed: Some(IndexedKeyedStage::Group {
+                slot: 0,
+                key: 0,
+                groups: Vec::new(),
+                index: ScalarKeyIndex::default(),
+            }),
+            key_projection: Some((name, field_span)),
+            fold: None,
+            reduce: None,
+            par_map: None,
+            items: None,
+            awaiting_key: false,
+            keyed_preflight_done: true,
+            span,
+            finished: false,
+        }
+    }
+
+    #[test]
+    fn materialized_projected_group_checks_deadline_before_the_next_field() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let field_span = Span::at(crate::source::SourceId::new(0), 4);
+        let symbols = crate::symbol::SymbolOwner::new();
+        symbols.clone().with_current(|| {
+            let name = Name::intern("key");
+            let input = || {
+                let mut rows = vec![LoweredValue::Record(Arc::new(BTreeMap::from([
+                    (Arc::from("key"), LoweredValue::Int(17)),
+                ]))); 1024];
+                rows.push(LoweredValue::Record(Arc::new(BTreeMap::new())));
+                LoweredValue::List(rows)
+            };
+
+            let mut evaluator = Evaluator::new(Vec::new());
+            let mut slots = [LoweredValue::Int(88)];
+            for stop_at in [1, 2] {
+                let mut stage = materialized_projected_group(input(), name, span, field_span);
+                let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+                let mut polls = 0;
+                let mut deadline = None;
+                let error = stage.next_keyed_with_poll(&mut evaluator, &mut slots, |evaluator, span| {
+                    polls += 1;
+                    if polls == stop_at {
+                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                    }
+                    evaluator.check_within_deadline(span)
+                }).err().expect("deadline must stop before the next projected field");
+                assert_eq!(polls, stop_at);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                let completed = (stop_at - 1) * 1024;
+                let Some(IndexedPipelineItems::Materialized(items)) = &stage.items else {
+                    panic!("projected group has a materialized source");
+                };
+                assert_eq!(items.len(), 1025 - completed);
+                let Some(IndexedKeyedStage::Group { groups, .. }) = &stage.keyed else {
+                    panic!("projected group has a group accumulator");
+                };
+                assert_eq!(groups.iter().map(|(_, rows)| rows.len()).sum::<usize>(), completed);
+                assert!(matches!(slots[0], LoweredValue::Int(88)));
+                stage.finish(&mut evaluator, Some(&error)).unwrap();
+                assert!(stage.items.is_none());
+                evaluator.close_within_deadline(deadline.expect("poll opened deadline"));
+                evaluator.close_within_deadline(outer);
+            }
+
+            let mut ordinary = materialized_projected_group(input(), name, span, field_span);
+            let error = ordinary.next_keyed(&mut evaluator, &mut slots)
+                .err().expect("the last row has no key");
+            assert_eq!(error.kind, "missing-field");
+            assert_eq!(error.span, Some(field_span));
+
+            let mut failed_input = materialized_projected_group(
+                lowered_result_err_value(RuntimeError::new("group-input", "earlier input failure")),
+                name,
+                span,
+                field_span,
+            );
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let error = failed_input.next_keyed_with_poll(&mut evaluator, &mut slots, |_, _| {
+                panic!("input failure precedes any group poll");
+            }).err().expect("upstream input error");
+            assert_eq!(error.kind, "group-input");
+            evaluator.close_within_deadline(deadline);
+        });
+    }
+
+    #[test]
+    fn materialized_table_collection_polls_before_first_and_between_chunks() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1_usize, 2, 3] {
+            let mut input = (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
+            let mut polls = 0;
+            let mut deadline = None;
+            let error = indexed_collect_materialized_table_rows(&mut input, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            }).expect_err("deadline must stop table collection");
+            assert_eq!(polls, stop_at);
+            assert_eq!(input.len(), 2049 - (stop_at - 1) * 1024);
+            assert_eq!(error.within, deadline);
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline.expect("poll opened the deadline"));
+        }
+        for count in [0_usize, 1, 1024, 1025, 2049] {
+            let mut input = (0..count as i64).map(LoweredValue::Int).collect::<Vec<_>>().into_iter();
+            let mut polls = 0;
+            let records = indexed_collect_materialized_table_rows(&mut input, || {
+                polls += 1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(polls, count.div_ceil(1024));
+            assert_eq!(records.len(), count);
+            assert!(records.iter().enumerate().all(|(index, value)| {
+                matches!(value, LoweredValue::Int(number) if *number == index as i64)
+            }));
+        }
+    }
+
+    #[test]
+    fn materialized_table_deadline_leaves_stdout_unchanged() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let input = || LoweredValue::List(vec![LoweredValue::Record(Arc::new(btree_map(vec![
+            (Arc::from("value"), LoweredValue::Int(17)),
+        ])))]);
+        for columns in [None, Some(vec!["value".to_string()])] {
+            let mut evaluator = Evaluator::new(Vec::new());
+            evaluator.stdout.extend_from_slice(b"before\n");
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let result = indexed_table_print(&mut evaluator, input(), columns.clone(), span);
+            let error = result.expect_err("expired table deadline must fail before output");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert_eq!(evaluator.stdout.as_slice(), b"before\n");
+            evaluator.close_within_deadline(deadline);
+
+            let deadline = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+            indexed_table_print(&mut evaluator, input(), columns.clone(), span).unwrap();
+            evaluator.close_within_deadline(deadline);
+            let mut ordinary = Evaluator::new(Vec::new());
+            ordinary.stdout.extend_from_slice(b"before\n");
+            indexed_table_print(&mut ordinary, input(), columns, span).unwrap();
+            assert_eq!(evaluator.stdout, ordinary.stdout);
+        }
+    }
+
+    #[test]
+    fn materialized_bytes_chunks_polls_before_first_and_between_chunks() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let input: Vec<u8> = (0..2051).map(|i| i as u8).collect();
+        for stop_at in [1, 2] {
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_bytes_chunks_with_poll(&input, 2, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let error = result.expect_err("deadline must stop chunk collection");
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+        }
+        let mut polls = 0;
+        let actual = indexed_bytes_chunks_with_poll(&input, 2, || { polls += 1; Ok(()) }).unwrap();
+        assert_eq!(polls, 2);
+        assert_eq!(actual.len(), input.len().div_ceil(2));
+        for (actual, expected) in actual.iter().zip(input.chunks(2)) {
+            assert_eq!(lowered_bytes_value(actual), Some(expected));
+        }
+        assert!(indexed_bytes_chunks_with_poll(&[], 2, || panic!("no empty-input poll")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn materialized_json_lines_polls_before_first_row_and_across_blank_rows() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let input = format!("{}not JSON\n", " \r\n".repeat(1024));
+        for stop_at in [1, 2] {
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(&input, span, || {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let error = result.expect_err("deadline must precede the malformed row");
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+        }
+        let mut polls = 0;
+        let result = crate::modules::json::parse_json_lines_with_poll::<LoweredValue>(
+            "not JSON\n",
+            span,
+            || { polls += 1; Ok(()) },
+        );
+        assert_eq!(polls, 1);
+        assert!(result.expect_err("an active poll must not swallow a malformed row").within.is_none());
+    }
+
+    #[test]
+    fn materialized_shuffle_checks_deadline_between_swaps() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let original: Vec<_> = (0..2050).collect();
+        let mut items = original.clone();
+        let mut polls = 0;
+        let mut deadline = None;
+        let error = indexed_shuffle_items(&mut items, 7, || {
+            polls += 1;
+            if polls == 2 {
+                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap_err();
+        assert_eq!(polls, 2);
+        assert_eq!(error.within, deadline);
+        assert_eq!(error.span, Some(span));
+        assert_ne!(items, original, "the deadline interrupts an in-progress shuffle");
+        evaluator.close_within_deadline(deadline.expect("deadline opened at the second poll"));
+
+        let mut complete = original.clone();
+        let mut polls = 0;
+        indexed_shuffle_items(&mut complete, 7, || {
+            polls += 1;
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap();
+        assert_eq!(polls, 3);
+        assert_ne!(items, complete, "the interrupted shuffle did not finish");
+        complete.sort_unstable();
+        assert_eq!(complete, original);
+    }
+
+    #[test]
+    fn materialized_shuffle_preserves_seeded_order() {
+        let mut items = [1, 2, 3, 4];
+        indexed_shuffle_items(&mut items, 7, || Ok(())).unwrap();
+        assert_eq!(items, [2, 4, 3, 1]);
+
+        for size in [0usize, 1, 4, 1023, 1024, 1025, 1026, 2050] {
+            for seed in [0, 7, u64::MAX] {
+                let mut untimed: Vec<_> = (0..size).collect();
+                let mut timed = untimed.clone();
+                let mut state = seed ^ (size as u64).wrapping_mul(0x9e3779b97f4a7c15);
+                for index in (1..size).rev() {
+                    untimed.swap(index, indexed_shuffle_index(&mut state, index));
+                }
+                let mut polls = 0;
+                indexed_shuffle_items(&mut timed, seed, || {
+                    polls += 1;
+                    Ok(())
+                })
+                .unwrap();
+                assert_eq!(timed, untimed, "size {size}, seed {seed}");
+                assert_eq!(polls, size.saturating_sub(1).div_ceil(1024));
+            }
+        }
+    }
+
+    #[test]
+    fn polled_sort_matches_a_stable_sort_and_bounds_the_work_between_polls() {
+        let mut state = 7u64;
+        let size = SORT_RUN * 5 + 3;
+        let shuffled: Vec<(usize, usize)> = (0..size).map(|index| (indexed_shuffle_index(&mut state, 499), index)).collect();
+        let ascending: Vec<_> = (0..size).map(|index| (index / 3, index)).collect();
+        let descending: Vec<_> = (0..size).map(|index| ((size - index) / 3, index)).collect();
+        for input in [shuffled, ascending, descending, Vec::new(), vec![(2, 0), (1, 1), (2, 2)]] {
+            let mut expected = input.clone();
+            expected.sort_by_key(|(key, _)| *key);
+            let compared = std::cell::Cell::new(0usize);
+            let mut most = 0;
+            let sorted = sort_with_poll(input, SORT_RUN, |left, right| {
+                compared.set(compared.get() + 1);
+                left.0.cmp(&right.0)
+            }, || {
+                most = most.max(compared.replace(0));
+                Ok(())
+            }).unwrap();
+            assert_eq!(sorted, expected);
+            assert!(most <= SORT_RUN * 16, "{most} comparisons between polls");
+        }
+
+        let input = (0..size).map(|_| indexed_shuffle_index(&mut state, size)).collect();
+        let mut polls = 0;
+        let error = sort_with_poll(input, SORT_RUN, usize::cmp, || {
+            polls += 1;
+            if polls == 14 { Err(RuntimeError::new("stop", "stop")) } else { Ok(()) }
+        }).unwrap_err();
+        assert_eq!((error.kind.as_str(), polls), ("stop", 14), "a poll after the runs are sorted stops the merge");
+    }
+
+    #[test]
+    fn materialized_repeat_checks_deadline_inside_one_copy() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let items: Vec<_> = (0..2049).map(LoweredValue::Int).collect();
+        let mut repeated = Vec::new();
+        let mut batches = 0;
+        let mut deadline = None;
+        let error = indexed_repeat_items(&items, 1, &mut repeated, || {
+            batches += 1;
+            if batches == 2 {
+                deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap_err();
+        assert_eq!(error.within, deadline);
+        assert_eq!(error.span, Some(span));
+        assert_eq!(repeated.len(), 1024);
+        evaluator.close_within_deadline(deadline.unwrap());
+
+        repeated.clear();
+        indexed_repeat_items(&items, 1, &mut repeated, || {
+            evaluator.check_within_deadline(span)
+        })
+        .unwrap();
+        assert!(repeated.iter().zip(&items).all(|(actual, expected)| {
+            matches!((actual, expected), (LoweredValue::Int(a), LoweredValue::Int(b)) if a == b)
+        }));
+        assert_eq!(repeated.len(), items.len());
+
+        repeated.clear();
+        indexed_repeat_items(&items[..2], 2, &mut repeated, || Ok(())).unwrap();
+        assert!(matches!(
+            repeated.as_slice(),
+            [
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+                LoweredValue::Int(0),
+                LoweredValue::Int(1),
+            ]
+        ));
+    }
+
+    #[test]
+    fn materialized_repeat_bounds_poll_count_across_small_copies() {
+        let item = [LoweredValue::Int(5)];
+        let mut repeated = Vec::new();
+        let mut polls = 0;
+        indexed_repeat_items(&item, 2049, &mut repeated, || {
+            polls += 1;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(polls, 3);
+        assert_eq!(repeated.len(), 2049);
+
+        repeated.clear();
+        indexed_repeat_items(&item, 0, &mut repeated, || panic!("zero count polled")).unwrap();
+        indexed_repeat_items(&[], 2049, &mut repeated, || panic!("empty input polled")).unwrap();
+        assert!(repeated.is_empty());
+    }
+
+    #[test]
+    fn materialized_selectors_honor_deadlines_without_consuming_input() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let poll = |evaluator: &mut Evaluator, span| evaluator.check_within_deadline(span);
+        for (tag, expected) in [
+            (FullStageTag::Last, 4),
+            (FullStageTag::Min, 2),
+            (FullStageTag::Max, 7),
+        ] {
+            let mut items = IndexedPipelineItems::Materialized(vec![
+                LoweredValue::Int(2),
+                LoweredValue::Int(7),
+                LoweredValue::Int(4),
+            ].into_iter());
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let Err(error) = indexed_select_items(&mut evaluator, &mut items, tag, span, poll) else {
+                panic!("selector completed after its deadline");
+            };
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+            assert!(matches!(
+                &items,
+                IndexedPipelineItems::Materialized(input) if input.len() == 3
+            ));
+            assert!(matches!(
+                indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap(),
+                Some(LoweredValue::Int(value)) if value == expected
+            ));
+            assert!(indexed_select_items(&mut evaluator, &mut items, tag, span, poll).unwrap().is_none());
+        }
+    }
+
+    #[test]
+    fn materialized_selectors_poll_inside_long_inputs() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for tag in [FullStageTag::Last, FullStageTag::Min, FullStageTag::Max] {
+            let mut items = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_select_items(&mut evaluator, &mut items, tag, span, |evaluator, span| {
+                polls += 1;
+                if polls == 2 {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let Err(error) = result else {
+                panic!("selector did not poll after its first batch");
+            };
+            assert_eq!(polls, 2);
+            let deadline = deadline.expect("second poll established a deadline");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert!(matches!(
+                &items,
+                IndexedPipelineItems::Materialized(input) if input.len() == 1025
+            ));
+            evaluator.close_within_deadline(deadline);
+        }
+    }
+
+    #[test]
+    fn materialized_text_lines_polls_cumulative_scanned_bytes() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for text in ["a".repeat(2050), "\n".repeat(2050)] {
+            let text: Arc<str> = Arc::from(text);
+            for stop_at in [1, 2, 3] {
+                let mut remaining = 0;
+                let mut polls = 0;
+                let mut deadline = None;
+                let result = indexed_text_lines(text.clone(), 0, text.len(), |bytes, cursor, end| {
+                    indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
+                        polls += 1;
+                        if polls == stop_at {
+                            deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                        }
+                        evaluator.check_within_deadline(span)
+                    })
+                });
+                let Err(error) = result else { panic!("text.lines completed after its deadline") };
+                assert_eq!(polls, stop_at);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                evaluator.close_within_deadline(deadline.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn materialized_text_lines_keeps_utf8_views_and_line_breaks() {
+        let text: Arc<str> = Arc::from(format!("§{}é\r\nα\n\nω\rTAIL", "a".repeat(1023)));
+        let end = text.len() - 4;
+        let mut remaining = 0;
+        let mut polls = 0;
+        let rows = indexed_text_lines(text.clone(), 2, end, |bytes, cursor, end| {
+            indexed_text_newline_with_poll(bytes, cursor, end, &mut remaining, || {
+                polls += 1;
+                Ok(())
+            })
+        }).unwrap();
+        let first = format!("{}é", "a".repeat(1023));
+        assert_eq!(rows.iter().map(lowered_str_value).collect::<Vec<_>>(),
+            [Some(first.as_str()), Some("α"), Some(""), Some("ω")]);
+        assert_eq!(polls, 2);
+    }
+
+
+    #[test]
+    fn materialized_range_polls_before_first_item_and_during_fill() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (start, end) in [(0, 2049), (2049, 0)] {
+            for (stop_at, count) in [(1, 0), (2, 1024)] {
+                let mut polls = 0;
+                let mut filled = 0;
+                let mut deadline = None;
+                let result = indexed_range_values(start, end, span, |value| {
+                    filled += 1;
+                    value
+                }, || {
+                    polls += 1;
+                    if polls == stop_at {
+                        deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                    }
+                    evaluator.check_within_deadline(span)
+                });
+                let Err(error) = result else { panic!("range completed after a deadline") };
+                assert_eq!(polls, stop_at);
+                assert_eq!(filled, count);
+                assert_eq!(error.within, deadline);
+                assert_eq!(error.span, Some(span));
+                evaluator.close_within_deadline(deadline.unwrap());
+            }
+        }
+    }
+
+    #[test]
+    fn materialized_range_preserves_order_and_reservation_error() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        for (start, end) in [(0, 0), (0, 4), (4, 0), (0, 2049), (2049, 0), (i64::MIN, i64::MIN + 3), (i64::MAX, i64::MAX - 3)] {
+            let mut polls = 0;
+            let plain: Vec<i64> = if start <= end { (start..end).collect() } else { (end + 1..=start).rev().collect() };
+            let timed = indexed_range_values(start, end, span, |value| value, || {
+                polls += 1;
+                Ok(())
+            }).unwrap();
+            assert_eq!(timed, plain);
+            assert_eq!(polls, plain.len().div_ceil(1024));
+        }
+
+        let result = indexed_range_values(i64::MIN, i64::MAX, span, |value| value, || {
+            panic!("capacity overflow must precede the first deadline poll")
+        });
+        let Err(error) = result else { panic!("an oversized range was allocated") };
+        assert_eq!(error.span, Some(span));
+        assert!(error.propagated);
+        assert!(error.within.is_none());
+    }
+
+    #[test]
+    fn materialized_zip_polls_before_first_pair_and_between_pairs() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1, 2] {
+            let mut left = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let right = (0..2049).map(LoweredValue::Int).collect();
+            let mut polls = 0;
+            let mut deadline = None;
+            let result = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            });
+            let Err(error) = result else { panic!("zip completed after a deadline") };
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+            let remaining = if stop_at == 1 { 2049 } else { 1025 };
+            assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+        }
+    }
+
+    #[test]
+    fn materialized_zip_exhaustion_does_not_poll() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (left_count, right_count) in [(0, 1), (1, 0)] {
+            let mut left = IndexedPipelineItems::Materialized(
+                (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let right = (0..right_count).map(LoweredValue::Int).collect();
+            let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+            let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                evaluator.check_within_deadline(span)
+            }).unwrap();
+            assert!(rows.is_empty());
+            evaluator.close_within_deadline(deadline);
+        }
+    }
+
+    #[test]
+    fn materialized_zip_preserves_shortest_order_with_polling() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for (left_count, right_count) in [(0, 2), (2, 0), (2, 3), (3, 2), (1025, 1026), (1026, 1025)] {
+            for poll in [false, true] {
+                let mut left = IndexedPipelineItems::Materialized(
+                    (0..left_count).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+                );
+                let right = (100..100 + right_count).map(LoweredValue::Int).collect();
+                let rows = indexed_zip_items(&mut evaluator, &mut left, right, span, |evaluator, span| {
+                    if poll { evaluator.check_within_deadline(span) } else { Ok(()) }
+                }).unwrap();
+                assert_eq!(rows.len(), left_count.min(right_count) as usize);
+                let remaining = (left_count - right_count).max(0) as usize;
+                assert!(matches!(&left, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+                for (index, row) in rows.iter().enumerate() {
+                    let LoweredValue::Record(fields) = row else { panic!("zip pair must be a record") };
+                    assert!(matches!(fields.get("left"), Some(LoweredValue::Int(value)) if *value == index as i64));
+                    assert!(matches!(fields.get("right"), Some(LoweredValue::Int(value)) if *value == 100 + index as i64));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn materialized_batch_polls_before_first_item_and_between_batches() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        for stop_at in [1, 2] {
+            let mut items = IndexedPipelineItems::Materialized(
+                (0..2049).map(LoweredValue::Int).collect::<Vec<_>>().into_iter(),
+            );
+            let mut polls = 0;
+            let mut deadline = None;
+            let mut poll = |evaluator: &mut Evaluator, span: Span| {
+                polls += 1;
+                if polls == stop_at {
+                    deadline = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+                }
+                evaluator.check_within_deadline(span)
+            };
+            let result = indexed_batch_items(&mut evaluator, &mut items, Some(7), None, None, span, &mut poll);
+            let Err(error) = result else { panic!("batch completed after a deadline") };
+            let deadline = deadline.expect("poll established a deadline");
+            assert_eq!(polls, stop_at);
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            evaluator.close_within_deadline(deadline);
+            let remaining = if stop_at == 1 { 2049 } else { 1025 };
+            assert!(matches!(&items, IndexedPipelineItems::Materialized(input) if input.len() == remaining));
+        }
+    }
+
+    #[test]
+    fn materialized_sum_honors_the_enclosing_deadline_without_draining_input() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let mut items = IndexedPipelineItems::Materialized(vec![
+            LoweredValue::Int(17),
+            LoweredValue::Int(25),
+        ].into_iter());
+        let deadline = evaluator.open_within_deadline(std::time::Duration::ZERO, span);
+        let error = indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap_err();
+        assert_eq!(error.within, Some(deadline));
+        assert_eq!(error.span, Some(span));
+        evaluator.close_within_deadline(deadline);
+        assert_eq!(indexed_sum_rows(&mut evaluator, span, |evaluator, span| items.next(evaluator, span), Evaluator::check_within_deadline).unwrap(), 42);
+    }
+
+    #[test]
+    fn materialized_shared_sum_polls_before_cloning_or_reaching_next_chunk() {
+        let span = Span::at(crate::source::SourceId::new(0), 0);
+        let mut evaluator = Evaluator::new(Vec::new());
+        let mut values = vec![LoweredValue::Int(0); 1024];
+        values[1023] = LoweredValue::Int(i64::MAX);
+        values.extend([LoweredValue::Int(1), LoweredValue::Int(-1)]);
+        let retained = Arc::new(values);
+        let shared = || LoweredValue::ResultOk(Box::new(LoweredValue::SharedList(Arc::clone(&retained))));
+        let outer = evaluator.open_within_deadline(std::time::Duration::from_secs(60), span);
+        let mut polls = 0;
+        let mut expired = None;
+        let error = indexed_sum_value(&mut evaluator, shared(), span, |evaluator, span| {
+            polls += 1;
+            assert_eq!(Arc::strong_count(&retained), 2, "the reduction still borrows the original list");
+            if polls == 2 {
+                expired = Some(evaluator.open_within_deadline(std::time::Duration::ZERO, span));
+            }
+            evaluator.check_within_deadline(span)
+        }).unwrap_err();
+        assert_eq!(polls, 2);
+        assert_eq!(error.within, expired);
+        assert_eq!(error.span, Some(span));
+        evaluator.close_within_deadline(expired.expect("second poll expired"));
+        evaluator.close_within_deadline(outer);
+
+        let overflow = indexed_sum_value(&mut evaluator, shared(), span, Evaluator::check_within_deadline).unwrap_err();
+        assert_eq!(overflow.kind, "integer-overflow");
+    }
 }
