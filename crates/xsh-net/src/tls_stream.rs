@@ -93,6 +93,7 @@ pub fn tls_connect(socket: TcpStream, server_name: &str, trust: TlsClientTrust, 
         tls_verify: true,
         ca_certificate: trust.ca_certificate,
         system_ca_file: trust.system_ca_file,
+        proxy: crate::ProxyEnvironment::default(),
         max_idle_per_host: 0,
         idle_timeout: Duration::ZERO,
     };

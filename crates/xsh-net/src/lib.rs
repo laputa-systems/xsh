@@ -9,7 +9,7 @@ use hickory_proto::op::{Header, Message, MessageType, OpCode, Query, ResponseCod
 use hickory_proto::rr::{DNSClass, Name, RData, Record, RecordType};
 use hickory_proto::serialize::binary::{BinDecodable, BinDecoder};
 use http::{Request, Response};
-use http::header::{HeaderValue, USER_AGENT};
+use http::header::{HeaderValue, PROXY_AUTHORIZATION, USER_AGENT};
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use rustc_hash::FxHashSet;
@@ -35,6 +35,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 mod http2;
+mod proxy;
 mod request_head;
 mod response_stream;
 mod rooted_download;
@@ -43,6 +44,7 @@ mod tls_stream;
 mod trust;
 
 pub use http2::{Http2Event, Http2Refusal, Http2Session, Http2Step, Http2Transport, http2_not_agreed};
+pub use proxy::ProxyEnvironment;
 pub use request_head::{RequestHead, parse_request_head};
 pub use response_stream::{BodyRead, ResponseStream};
 pub use runtime::{
@@ -626,6 +628,8 @@ pub struct NetAgentKey {
     /// the system trust store lives. HTTPS requests snapshot the file and reject
     /// later changes until the client is recreated. Plain HTTP does not read it.
     pub system_ca_file: Option<PathBuf>,
+    /// The proxy settings of the caller's environment.
+    pub proxy: ProxyEnvironment,
     pub max_idle_per_host: usize,
     pub idle_timeout: Duration,
 }
@@ -734,6 +738,7 @@ pub struct NetCallOptions {
     pub tls_verify: bool,
     pub ca_certificate: Option<PathBuf>,
     pub system_ca_file: Option<PathBuf>,
+    pub proxy: ProxyEnvironment,
 }
 
 #[derive(Clone, Debug)]
@@ -786,10 +791,12 @@ pub fn validate_upload(upload: &NetUpload) -> NetResult<()> {
 pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetResult<NetAgent> {
     let trust = Arc::new(trust::TrustGuard::new(key)?);
     let tls_config = tls_config_for_key(key, Arc::clone(&trust))?;
+    let proxy = Arc::new(key.proxy.clone());
     let h1_client = h12_client(
         Arc::clone(&executor),
         tls_config.clone(),
         Arc::clone(&trust),
+        Arc::clone(&proxy),
         key.max_idle_per_host,
         key.idle_timeout,
         true,
@@ -798,6 +805,7 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
         Arc::clone(&executor),
         tls_config.clone(),
         Arc::clone(&trust),
+        Arc::clone(&proxy),
         key.max_idle_per_host,
         key.idle_timeout,
         false,
@@ -812,12 +820,15 @@ pub fn make_agent(key: &NetAgentKey, executor: Arc<Executor<'static>>) -> NetRes
 struct GuardedClient {
     inner: H12Client<Full<Bytes>>,
     trust: Arc<trust::TrustGuard>,
+    proxy: Arc<ProxyEnvironment>,
+    executor: Arc<Executor<'static>>,
 }
 
 fn h12_client(
     executor: Arc<Executor<'static>>,
     mut tls_config: ClientConfig,
     trust: Arc<trust::TrustGuard>,
+    proxy: Arc<ProxyEnvironment>,
     max_idle_per_host: usize,
     idle_timeout: Duration,
     http1_only: bool,
@@ -826,10 +837,10 @@ fn h12_client(
         tls_config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     }
     let connector = H12Connector::builder()
-        .tcp_dialer(ResolvedTcpDialer)
+        .tcp_dialer(ResolvedTcpDialer { proxy: Arc::clone(&proxy) })
         .tls_config(tls_config)
         .build();
-    let mut builder = H12Client::builder(h12_executor(executor));
+    let mut builder = H12Client::builder(h12_executor(Arc::clone(&executor)));
     builder.connector(connector);
     if let Some(limit) = NonZeroUsize::new(max_idle_per_host) {
         builder.pool_max_idle_per_host(limit);
@@ -840,7 +851,7 @@ fn h12_client(
     if http1_only {
         builder.protocol(H12Protocol::Http1Only);
     }
-    GuardedClient { inner: builder.build(), trust }
+    GuardedClient { inner: builder.build(), trust, proxy, executor }
 }
 
 type H12Task = Pin<Box<dyn Future<Output = ()> + Send + 'static>>;
@@ -858,10 +869,13 @@ fn h12_executor(executor: Arc<Executor<'static>>) -> H12Executor {
     H12Executor(executor)
 }
 
-struct ResolvedTcpDialer;
+struct ResolvedTcpDialer {
+    proxy: Arc<ProxyEnvironment>,
+}
 
 impl TcpDialer for ResolvedTcpDialer {
     fn connect(&self, origin: http::Uri, options: H12RequestOptions) -> TcpDialFuture {
+        let environment = Arc::clone(&self.proxy);
         Box::pin(async move {
             let host = origin
                 .host()
@@ -887,25 +901,18 @@ impl TcpDialer for ResolvedTcpDialer {
                     );
                 }
             };
-            let addresses = async_with_timeout_kind(
-                options.dns_timeout(),
-                "net-dns-timeout",
-                "DNS resolution timed out",
-                async_resolve_socket_addrs(host, port, AddressFamily::Any),
-            )
-            .await
-            .map_err(|error| -> h12tiny_client::DialError { Box::new(error) })?;
-            let stream = async_with_timeout_kind(
-                options.connect_timeout(),
-                "net-connect-timeout",
-                "TCP connection establishment timed out",
-                async move {
-                    async_connect_resolved_tcp(addresses)
-                        .await
-                        .map_err(net_transport_error)
-                },
-            )
-            .await
+            // An `http` request through a proxy never gets here: `h12_send`
+            // forwards it.
+            let proxy = if origin.scheme_str() == Some("https") {
+                environment.proxy_for("https", &host)
+            } else {
+                Ok(None)
+            };
+            let stream = match proxy {
+                Ok(Some(proxy)) => proxy.tunnel(&host, port, options).await,
+                Ok(None) => proxy::dial(host, port, options.dns_timeout(), options.connect_timeout()).await,
+                Err(error) => Err(error),
+            }
             .map_err(|error| -> h12tiny_client::DialError { Box::new(error) })?;
             let local_addr = stream.get_ref().local_addr().ok();
             let peer_addr = stream.get_ref().peer_addr().ok();
@@ -1070,11 +1077,21 @@ async fn h12_send(
     request: &HttpRequest,
     config: &RequestConfig,
 ) -> NetResult<Response<Incoming>> {
-    if request.url.scheme == "https" {
+    let https = request.url.scheme == "https";
+    if https {
         client.trust.check()?;
     }
+    let mut outgoing = h12_request(request)?;
+    if !https && let Some(proxy) = client.proxy.proxy_for("http", &request.url.host)? {
+        return proxy.forward(&request.url, outgoing, config, &client.executor).await;
+    }
+    // From here on the server reads the headers itself, through a tunnel or not,
+    // so what the caller meant for the proxy stays here.
+    if client.proxy.serves(&request.url.scheme) {
+        outgoing.headers_mut().remove(PROXY_AUTHORIZATION);
+    }
     client.inner
-        .request_with_options(h12_request(request)?, h12_request_options(config))
+        .request_with_options(outgoing, h12_request_options(config))
         .await
         .map_err(|error| {
             if request.url.scheme == "https"
@@ -2280,7 +2297,7 @@ mod download_publication_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "download-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 
@@ -2640,7 +2657,7 @@ mod body_limit_tests {
 
     fn agent(owner: &NetRuntimeOwner) -> NetAgent {
         make_agent(&NetAgentKey { pool: "body-limit-test".into(), tls_verify: false,
-            ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+            ca_certificate: None, system_ca_file: None, proxy: ProxyEnvironment::default(), max_idle_per_host: 1,
             idle_timeout: Duration::from_secs(1) }, owner.executor()).unwrap()
     }
 
