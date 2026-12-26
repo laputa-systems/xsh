@@ -2858,6 +2858,20 @@ fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) ->
                 bytes_module::unpack_int_be(data("bytes.unpack_be")?, offset, int(1, "bytes.unpack_be")?, span).map(LoweredValue::Int),
             )
         }
+        (RuntimeOp::BytesReadLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_le")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_le(data("bytes.read_le")?, offset, int(1, "bytes.read_le")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
+        (RuntimeOp::BytesReadBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_be")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_be(data("bytes.read_be")?, offset, int(1, "bytes.read_be")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
                 int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
@@ -2868,6 +2882,15 @@ fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) ->
                 data("bytes.unpack_signed")?, int(1, "bytes.unpack_signed")?, int(2, "bytes.unpack_signed")?,
                 text(3, "bytes.unpack_signed")?, span,
             ).map(LoweredValue::Int),
+        ),
+        (RuntimeOp::BytesReadSigned, 4) => Converted::Value(
+            match bytes_module::read_signed(
+                data("bytes.read_signed")?, int(1, "bytes.read_signed")?, int(2, "bytes.read_signed")?,
+                text(3, "bytes.read_signed")?,
+            ) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            },
         ),
         (RuntimeOp::BytesPackFloat, 3) => {
             let Some(LoweredValue::Float(value)) = &values[0] else {
@@ -7216,6 +7239,7 @@ impl Evaluator {
             callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
                 | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
                 | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
+                | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
                 | RuntimeOp::ErrorFailure => convert_values(op, &values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;

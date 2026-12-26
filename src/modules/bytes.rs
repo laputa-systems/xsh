@@ -250,6 +250,18 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
+pub(crate) fn read_int_le(bytes: &[u8], offset: i64, width: i64) -> Option<i64> {
+    read_int_bits(bytes, offset, width, true).ok()
+}
+
+pub(crate) fn read_int_be(bytes: &[u8], offset: i64, width: i64) -> Option<i64> {
+    read_int_bits(bytes, offset, width, false).ok()
+}
+
+pub(crate) fn read_signed(bytes: &[u8], offset: i64, width: i64, endian: &str) -> Option<i64> {
+    read_int_signed_bits(bytes, offset, width, endian).ok()
+}
+
 #[derive(Clone, Copy)]
 enum FloatFormat {
     Binary16,
@@ -290,12 +302,16 @@ fn float_layout(
     Ok((format, is_little_endian(endian, kind, span)?))
 }
 
-fn is_little_endian(endian: &str, kind: &'static str, span: Span) -> Result<bool, RuntimeError> {
+fn parse_endian(endian: &str) -> Option<bool> {
     match endian {
-        "little" => Ok(true),
-        "big" => Ok(false),
-        _ => Err(RuntimeError::new(kind, "endian must be little or big").with_span(span)),
+        "little" => Some(true),
+        "big" => Some(false),
+        _ => None,
     }
+}
+
+fn is_little_endian(endian: &str, kind: &'static str, span: Span) -> Result<bool, RuntimeError> {
+    parse_endian(endian).ok_or_else(|| RuntimeError::new(kind, INVALID_ENDIAN).with_span(span))
 }
 
 pub(crate) fn pack_signed(
@@ -321,10 +337,8 @@ pub(crate) fn unpack_signed(
     endian: &str,
     span: Span,
 ) -> Result<i64, RuntimeError> {
-    let little = is_little_endian(endian, "bytes-unpack", span)?;
-    let bits = unpack_int(bytes, offset, width, little, span)?;
-    let shift = (8 - width) * 8;
-    Ok((bits << shift) >> shift)
+    read_int_signed_bits(bytes, offset, width, endian)
+        .map_err(|failure| failure.error("bytes-unpack", span))
 }
 
 // Round directly from binary64. Going through binary32 rounds some values
@@ -620,18 +634,47 @@ fn unpack_int(
     little_endian: bool,
     span: Span,
 ) -> Result<i64, RuntimeError> {
-    if offset < 0 {
-        return Err(RuntimeError::new("bytes-unpack", "offset cannot be negative").with_span(span));
+    read_int_bits(bytes, offset, width, little_endian)
+        .map_err(|failure| failure.error("bytes-unpack", span))
+}
+
+#[derive(Clone, Copy)]
+enum UnpackFailure {
+    NegativeOffset,
+    InvalidWidth,
+    OutOfBounds,
+    InvalidEndian,
+}
+
+impl UnpackFailure {
+    fn error(self, kind: &'static str, span: Span) -> RuntimeError {
+        let message = match self {
+            Self::NegativeOffset => "offset cannot be negative",
+            Self::InvalidWidth => INVALID_INT_WIDTH,
+            Self::OutOfBounds => "requested integer extends past end of byte data",
+            Self::InvalidEndian => INVALID_ENDIAN,
+        };
+        RuntimeError::new(kind, message).with_span(span)
     }
-    let width = checked_int_width(width, "bytes-unpack", span)?;
+}
+
+const INVALID_INT_WIDTH: &str = "width must be 1, 2, 4, or 8";
+const INVALID_ENDIAN: &str = "endian must be little or big";
+
+fn read_int_bits(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    little_endian: bool,
+) -> Result<i64, UnpackFailure> {
+    if offset < 0 {
+        return Err(UnpackFailure::NegativeOffset);
+    }
+    let width = int_width(width).ok_or(UnpackFailure::InvalidWidth)?;
     let offset = offset as usize;
     let end = offset.saturating_add(width);
     if end > bytes.len() {
-        return Err(RuntimeError::new(
-            "bytes-unpack",
-            "requested integer extends past end of byte data",
-        )
-        .with_span(span));
+        return Err(UnpackFailure::OutOfBounds);
     }
     let mut raw = [0_u8; 8];
     if little_endian {
@@ -643,11 +686,28 @@ fn unpack_int(
     }
 }
 
-fn checked_int_width(width: i64, kind: &str, span: Span) -> Result<usize, RuntimeError> {
+fn read_int_signed_bits(
+    bytes: &[u8],
+    offset: i64,
+    width: i64,
+    endian: &str,
+) -> Result<i64, UnpackFailure> {
+    let little = parse_endian(endian).ok_or(UnpackFailure::InvalidEndian)?;
+    let bits = read_int_bits(bytes, offset, width, little)?;
+    let shift = (8 - width) * 8;
+    Ok((bits << shift) >> shift)
+}
+
+fn int_width(width: i64) -> Option<usize> {
     match width {
-        1 | 2 | 4 | 8 => Ok(width as usize),
-        _ => Err(RuntimeError::new(kind, "width must be 1, 2, 4, or 8").with_span(span)),
+        1 | 2 | 4 | 8 => Some(width as usize),
+        _ => None,
     }
+}
+
+fn checked_int_width(width: i64, kind: &str, span: Span) -> Result<usize, RuntimeError> {
+    int_width(width)
+        .ok_or_else(|| RuntimeError::new(kind, INVALID_INT_WIDTH).with_span(span))
 }
 
 pub(crate) fn copy_blocks(
@@ -980,6 +1040,39 @@ mod tests {
                 check(midpoint.next_down(), lower);
                 check(midpoint, lower + (lower & 1));
                 check(midpoint.next_up(), upper);
+            }
+        }
+    }
+
+    #[test]
+    fn optional_integer_reads_match_unpack_and_return_none_on_failure() {
+        assert_eq!(read_int_le(b"\xff", 0, 1), Some(255));
+        assert_eq!(read_int_le(b"\xff\xff\xff\xff\xff\xff\xff\xff", 0, 8), Some(-1));
+        assert_eq!(read_int_be(b"\x80\0", 0, 2), Some(0x8000));
+        assert_eq!(read_signed(b"\x80\0", 0, 2, "big"), Some(-32768));
+        assert_eq!(read_int_le(b"\x80", 0, 1), Some(128));
+        assert_eq!(read_int_le(b"\x80", 0, 2), None);
+        assert_eq!(read_int_le(b"\x80", -1, 1), None);
+        assert_eq!(read_int_le(b"\x80", 0, 3), None);
+        assert_eq!(read_signed(b"\x80", 0, 1, "native"), None);
+
+        let data = b"\x80\xff\x7f\0\x01\x02\x03\x04\xfe\xdc\xba\x98\x76\x54\x32\x10";
+        for offset in -2..=20 {
+            for width in [0, 1, 2, 3, 4, 8, 16] {
+                assert_eq!(
+                    read_int_le(data, offset, width),
+                    unpack_int_le(data, offset, width, test_span()).ok()
+                );
+                assert_eq!(
+                    read_int_be(data, offset, width),
+                    unpack_int_be(data, offset, width, test_span()).ok()
+                );
+                for endian in ["little", "big", "native"] {
+                    assert_eq!(
+                        read_signed(data, offset, width, endian),
+                        unpack_signed(data, offset, width, endian, test_span()).ok()
+                    );
+                }
             }
         }
     }

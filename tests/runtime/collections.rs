@@ -627,6 +627,71 @@ fn scoped_record_field_appends_scale_in_allocation_traffic() {
     );
 }
 
+fn byte_read_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-read-scaling.xsh");
+    let report = temp_path(&format!("byte-read-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_READ_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte read fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let count = json_u64(json_field(execution, "alloc_count"));
+    (
+        bytes,
+        count,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Optional integer reads must not box a Result on every field read.
+#[test]
+fn optional_byte_reads_allocate_within_a_constant_of_an_empty_loop() {
+    let size = 2000;
+    let empty = byte_read_allocations("2", size);
+    let unpacked = byte_read_allocations("0", size);
+    let read = byte_read_allocations("1", size);
+    assert_eq!(read.2, unpacked.2);
+    assert_eq!(read.2, format!("{size} {}\n", 84_215_043_u64 * (size as u64 / 8)));
+    eprintln!(
+        "byte-read-scaling size={size} empty={}/{} unpack_le={}/{} read_le={}/{}",
+        empty.0, empty.1, unpacked.0, unpacked.1, read.0, read.1
+    );
+    assert!(
+        read.0 <= empty.0 + 8192 && read.1 <= empty.1 + 64,
+        "optional byte reads allocated {} bytes / {} allocations over the {} / {} empty-loop baseline",
+        read.0.saturating_sub(empty.0),
+        read.1.saturating_sub(empty.1),
+        empty.0,
+        empty.1
+    );
+    assert!(
+        unpacked.0 > read.0 + 8 * size as u64 && unpacked.1 > read.1 + size as u64,
+        "unpack_le traffic {}/{} did not exceed read_le {}/{}",
+        unpacked.0,
+        unpacked.1,
+        read.0,
+        read.1
+    );
+}
+
 #[test]
 fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
