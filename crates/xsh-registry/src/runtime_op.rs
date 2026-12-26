@@ -140,6 +140,8 @@ pub enum RuntimeOp {
     CompressionTransform,
 
     CompressionGzipName,
+    CompressionCompress,
+    CompressionDecompress,
     CryptoEd25519Verify,
     LinuxModulePlan,
     LinuxBlockSignatures,

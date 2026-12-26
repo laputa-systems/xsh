@@ -7765,6 +7765,8 @@ impl Evaluator {
                     Err(error) => lowered_result_err_value(error),
                 }
             }
+            callable; RuntimeOp::CompressionCompress if (2..=3).contains(&values.len()) => self.eval_lowered_compression_compress(values, span)?,
+            callable; RuntimeOp::CompressionDecompress if values.len() == 3 => self.eval_lowered_compression_decompress(values, span)?,
             callable; RuntimeOp::LinuxSample => {
                 let root = match values.first().cloned() { None | Some(LoweredValue::Null) => None, Some(value) => Some(lowered_path_arg(value, "linux.sample", span)?) };
                 let root = root.as_ref().map(|path| self.host_path(path));

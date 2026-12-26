@@ -1331,7 +1331,8 @@ a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
 request head that `net.parse_request_head` refuses, and `Other` the rest, such
 as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
 
-`ArchiveError` is the family of failures the `archive` module returns. Every
+`ArchiveError` is the family of failures the `archive` module returns, along
+with `compression.compress` and `compression.decompress`. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
 member name) and `offset: UInt?`. `Open` and `Io` are host failures and
 implement the facet their OS error maps to; `Corrupt` is a malformed header,

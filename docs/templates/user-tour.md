@@ -783,7 +783,9 @@ publishes only after the archive and its compression read to their ends. A TAR
 or CPIO source may be a path, `Bytes`, or a `Stream[Bytes]` such as process
 output; a ZIP source must be a path or `Bytes`, because ZIP needs random access.
 `archive.compress`, `archive.decompress`, and `archive.decompress_bytes` handle
-single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`).
+single files (`.Gzip`, `.Bzip2`, `.Xz`, `.Lzma`, `.Zstd`). For data already in
+memory, `compression.compress` and `compression.decompress` convert `Bytes` with
+the `.Gzip`, `.Zlib`, or `.Deflate` framing; decompressing requires `max_bytes:`.
 
 ## Rendering Config from a Template
 
