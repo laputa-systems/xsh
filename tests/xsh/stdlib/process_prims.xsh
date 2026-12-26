@@ -239,20 +239,21 @@ assert process.rlimit("core")?.soft == process.rlimit("core")?.hard
 }
 
 test test_a_failed_exec_leaves_the_script_able_to_write_to_a_closed_pipe { |ctx|
-  let garbled = fp"{test.temp_dir(ctx, name: "garbled")?}/program"
-  garbled.write(b"\x7fELF", mode: 0o755)
+  # macOS runs a file of an unknown format with sh, so the program is one whose interpreter is missing.
+  let unusable = fp"{test.temp_dir(ctx, name: "unusable")?}/program"
+  unusable.write("#!/no/such/interpreter\n", mode: 0o755)
   let output = test.run_xsh(
     ctx,
     """
-let garbled = process.command_argv(env.get("GARBLED")?, ["program"])
+let unusable = process.command_argv(env.get("UNUSABLE")?, ["program"])
 let environment: Map[Str, Str] = {PATH: "/bin"}
-assert unix.exec(garbled) is Err(_)
-assert unix.exec_env(garbled, environment) is Err(_)
+assert unix.exec(unusable) is Err(_)
+assert unix.exec_env(unusable, environment) is Err(_)
 let unread = bytes.concat([b"0123456789abcdef" for _ in range(0, 65536)])
 let _ = process.capture(process.command_argv("true", ["true"], stdin: unread))
 print "survived"
 """,
-    env: {GARBLED: garbled},
+    env: {UNUSABLE: unusable},
   )?
   assert output.stdout == "survived\n", output.stderr
 }
