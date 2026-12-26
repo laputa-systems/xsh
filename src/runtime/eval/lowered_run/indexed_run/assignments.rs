@@ -65,8 +65,12 @@ pub(super) fn indexed_assignment_takes_target(
     singleton: bool,
 ) -> bool {
     op == AssignOp::Add
-        && matches!(current, LoweredValue::List(_) | LoweredValue::SharedList(_))
-        && (singleton || matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)))
+        && matches!(current, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
+        && (singleton
+            || matches!(
+                value,
+                LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
+            ))
 }
 
 pub(super) fn resolve_assign_index(
@@ -142,6 +146,11 @@ pub(super) fn append_checked_local_record_list(
         value.into_list_items().expect("checked list append operand")
     };
     let target = super::super::super::lowered_ops::lowered_record_field_mut(root, *field, span)?;
+    if matches!(target, LoweredValue::DenseList(_)) {
+        let dense = std::mem::replace(target, LoweredValue::Unit);
+        let LoweredValue::DenseList(dense) = dense else { unreachable!("dense append target") };
+        *target = LoweredValue::List(dense.to_values());
+    }
     if let LoweredValue::List(items) = target {
         *target = LoweredValue::SharedList(Arc::new(std::mem::take(items)));
     }
@@ -190,6 +199,47 @@ pub(super) fn apply_indexed_path_assignment(
     check: Option<&LoweredTypeCheck>,
     span: Span,
 ) -> Result<(), RuntimeError> {
+    if op != AssignOp::Set {
+        let mut node = &mut *root;
+        for step in path {
+            node = match step {
+                ResolvedAssignStep::Field(name) => match super::super::super::lowered_ops::lowered_record_field_mut(node, *name, span) {
+                    Ok(value) => value,
+                    Err(_) => break,
+                },
+                ResolvedAssignStep::Map(key) => match node {
+                    LoweredValue::Map(map) => match Arc::make_mut(map).get_mut(key) {
+                        Some(value) => value,
+                        None => break,
+                    },
+                    _ => break,
+                },
+                ResolvedAssignStep::List(index) => match node {
+                    LoweredValue::List(list) => match list.get_mut(*index as usize) {
+                        Some(value) => value,
+                        None => break,
+                    },
+                    LoweredValue::SharedList(list) => {
+                        match Arc::make_mut(list).get_mut(*index as usize) {
+                            Some(value) => value,
+                            None => break,
+                        }
+                    }
+                    LoweredValue::DenseList(_) => {
+                        let dense = std::mem::replace(node, LoweredValue::Unit);
+                        let LoweredValue::DenseList(dense) = dense else { unreachable!("dense list node") };
+                        *node = LoweredValue::List(dense.to_values());
+                        let LoweredValue::List(list) = node else { unreachable!("converted list node") };
+                        match list.get_mut(*index as usize) {
+                            Some(value) => value,
+                            None => break,
+                        }
+                    }
+                    _ => break,
+                },
+            };
+        }
+    }
     let mut selected = &*root;
     let mut inline_field = None;
     for (position, step) in path.iter().enumerate() {
@@ -257,6 +307,19 @@ pub(super) fn apply_indexed_path_assignment(
                     RuntimeError::new("index-out-of-range", "list index").with_span(span)
                 })?
             }
+            (ResolvedAssignStep::List(index), LoweredValue::DenseList(list)) => {
+                if list.get(*index as usize).is_none() {
+                    return Err(RuntimeError::new("index-out-of-range", "list index").with_span(span));
+                }
+                if position + 1 == path.len() && op == AssignOp::Set {
+                    break;
+                }
+                return Err(RuntimeError::new(
+                    "type-error",
+                    "compound assignment to a dense list element is not supported",
+                )
+                .with_span(span));
+            }
             _ => {
                 return Err(RuntimeError::new(
                     "type-error",
@@ -273,9 +336,13 @@ pub(super) fn apply_indexed_path_assignment(
         && op == AssignOp::Add
         && matches!(
             selected,
-            LoweredValue::List(_) | LoweredValue::SharedList(_)
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
         )
-        && (singleton || matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)));
+        && (singleton
+            || matches!(
+                value,
+                LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
+            ));
     let mut operand = Some(value);
     let replacement = if consume_list {
         None
@@ -332,6 +399,27 @@ pub(super) fn apply_indexed_path_assignment(
                     }
                     &mut Arc::make_mut(list)[*index as usize]
                 }
+                LoweredValue::DenseList(dense) => {
+                    if last && let Some(value) = replacement.take() {
+                        match dense.assign(*index as usize, &value) {
+                            Ok(()) => return Ok(()),
+                            Err(()) => replacement = Some(value),
+                        }
+                    } else if !last {
+                        return Err(RuntimeError::new(
+                            "type-error",
+                            "nested assignment through a dense list element is not supported",
+                        )
+                        .with_span(span));
+                    }
+                    let dense = std::mem::replace(selected, LoweredValue::Unit);
+                    let LoweredValue::DenseList(dense) = dense else { unreachable!("dense list path") };
+                    *selected = LoweredValue::List(dense.to_values());
+                    match selected {
+                        LoweredValue::List(list) => &mut list[*index as usize],
+                        _ => unreachable!("converted list path"),
+                    }
+                }
                 _ => unreachable!("validated list path"),
             },
         };
@@ -365,6 +453,7 @@ pub(in crate::runtime::eval::lowered_run) fn lowered_shares_backing(left: &Lower
         (LoweredValue::SharedList(left), LoweredValue::SharedList(right)) => {
             Arc::ptr_eq(left, right)
         }
+        (LoweredValue::DenseList(left), LoweredValue::DenseList(right)) => left.shares_backing(right),
         _ => false,
     }
 }

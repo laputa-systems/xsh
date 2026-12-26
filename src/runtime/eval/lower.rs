@@ -11051,6 +11051,42 @@ pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue, span: Spa
             acc.extend(value.iter().cloned());
             LoweredValue::List(acc)
         }
+        (LoweredValue::DenseList(mut acc), value) => {
+            let items: Vec<LoweredValue> = match value {
+                LoweredValue::List(value) => value,
+                LoweredValue::SharedList(value) => value.iter().cloned().collect(),
+                LoweredValue::DenseList(value) => value.to_values(),
+                _ => return Ok(LoweredValue::DenseList(acc)),
+            };
+            let mut source = items.into_iter();
+            let mut failed = None;
+            for item in source.by_ref() {
+                if let Err(item) = acc.push_scalar(item) {
+                    failed = Some(item);
+                    break;
+                }
+            }
+            match failed {
+                None => LoweredValue::DenseList(acc),
+                Some(item) => {
+                    let mut list = acc.to_values();
+                    list.push(item);
+                    list.extend(source);
+                    LoweredValue::List(list)
+                }
+            }
+        }
+        (acc @ LoweredValue::List(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::List(mut acc) = acc else { unreachable!() };
+            acc.extend(value.to_values());
+            LoweredValue::List(acc)
+        }
+        (acc @ LoweredValue::SharedList(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::SharedList(acc) = acc else { unreachable!() };
+            let mut acc = (*acc).clone();
+            acc.extend(value.to_values());
+            LoweredValue::List(acc)
+        }
         (LoweredValue::Record(acc_map), LoweredValue::Record(val_map)) => {
             let mut acc_map = take_shared(acc_map);
             for (key, value) in take_shared(val_map) {
