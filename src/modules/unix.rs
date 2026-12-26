@@ -524,7 +524,7 @@ pub(crate) fn exec(
     if let Err(error) = join_and_take_credentials(&mut command, invocation) {
         return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", error, span)))));
     }
-    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", command.exec(), span)))))
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", replace_process(&mut command), span)))))
 }
 
 pub(crate) fn exec_env(
@@ -556,7 +556,22 @@ pub(crate) fn exec_env(
     if let Err(error) = join_and_take_credentials(&mut command, invocation) {
         return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", error, span)))));
     }
-    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", command.exec(), span)))))
+    Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", replace_process(&mut command), span)))))
+}
+
+// std gives SIGPIPE its default action and empties the signal mask before it
+// starts the program, and leaves both so when that fails. The script goes on
+// from here, and its next write to a closed pipe would then end it.
+fn replace_process(command: &mut Command) -> io::Error {
+    // SAFETY: the calls only read and set this process's signal state, through valid pointers.
+    unsafe {
+        let mut mask: libc::sigset_t = std::mem::zeroed();
+        libc::pthread_sigmask(libc::SIG_SETMASK, std::ptr::null(), &mut mask);
+        let error = command.exec();
+        libc::signal(libc::SIGPIPE, libc::SIG_IGN);
+        libc::pthread_sigmask(libc::SIG_SETMASK, &mask, std::ptr::null_mut());
+        error
+    }
 }
 
 fn join_and_take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io::Result<()> {
