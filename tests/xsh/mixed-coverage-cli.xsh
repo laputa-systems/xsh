@@ -227,6 +227,7 @@ test test_coverage_decisions_and_pipeline_files_on_forced_frames { |ctx|
   let expected = [
     "tests/xsh/coverage-decisions.xsh::test_coverage_calibrates_lines_decisions_and_child_gaps",
     "tests/xsh/coverage-decisions.xsh::test_coverage_counts_repeated_native_parallel_and_child_calls",
+    "tests/xsh/coverage-decisions.xsh::test_coverage_keeps_lazy_boolean_reports_equal_on_both_routes",
     "tests/xsh/coverage-decisions.xsh::test_coverage_keeps_regex_pattern_reports_equal_on_both_routes",
     "tests/xsh/coverage-decisions.xsh::test_coverage_keeps_stream_pattern_reports_equal_across_batches",
     "tests/xsh/coverage-decisions.xsh::test_coverage_keeps_value_method_reports_equal_on_both_routes",
