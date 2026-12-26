@@ -468,6 +468,77 @@ fn report_list_append_scaling(scope: &str, form: &str, small: &(u64, u64, String
     );
 }
 
+fn method_args_allocations(mode: &str, count: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/method-args-scaling.xsh");
+    let report = temp_path(&format!("method-args-{mode}-{count}")).with_extension("json");
+    let count = count.to_string();
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+            count.as_str(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .output()
+        .expect("run method argument allocation fixture");
+    assert!(
+        output.status.success(),
+        "{mode} count={count} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocations = json_u64(json_field(execution, "alloc_count"));
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocations,
+        bytes,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+#[test]
+fn method_call_arguments_allocate_within_a_constant_of_an_empty_loop() {
+    let idle_small = method_args_allocations("idle", 500);
+    let idle_large = method_args_allocations("idle", 2000);
+    assert_eq!(idle_small.2, "0\n");
+    assert_eq!(idle_large.2, "0\n");
+    let idle_allocs = (idle_large.0 - idle_small.0) as f64;
+    let idle_bytes = (idle_large.1 - idle_small.1) as f64;
+    for (mode, small_output, large_output) in [
+        ("slice-two", "2000\n", "8000\n"),
+        ("slice-one", "7500\n", "30000\n"),
+        ("len", "8000\n", "32000\n"),
+        ("unpack-propagated", "33652992500\n", "134611970000\n"),
+    ] {
+        let small = method_args_allocations(mode, 500);
+        let large = method_args_allocations(mode, 2000);
+        assert_eq!(small.2, small_output, "{mode}");
+        assert_eq!(large.2, large_output, "{mode}");
+        let allocs_per_call = ((large.0 - small.0) as f64 - idle_allocs) / 1500.0;
+        let bytes_per_call = ((large.1 - small.1) as f64 - idle_bytes) / 1500.0;
+        assert!(
+            allocs_per_call < 0.5,
+            "{mode} allocated {allocs_per_call:.2} times per call over an empty loop"
+        );
+        assert!(
+            bytes_per_call < 16.0,
+            "{mode} allocated {bytes_per_call:.2} bytes per call over an empty loop"
+        );
+    }
+    let unpack_small = method_args_allocations("unpack", 500);
+    let unpack_large = method_args_allocations("unpack", 2000);
+    assert_eq!(unpack_small.2, "33652992500\n");
+    assert_eq!(unpack_large.2, "134611970000\n");
+}
+
 /// Every way of growing a list variable by one element must stay linear in
 /// both allocation traffic and execution time. Sixteen times as many appends
 /// may cost about sixteen times as much; copying or scanning the whole list

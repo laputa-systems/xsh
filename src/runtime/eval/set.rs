@@ -7,7 +7,7 @@
 //! the defended fallback for a set that reached it through `Any`.
 
 use super::lowered_ops::{lowered_map_key_ref, lowered_map_key_value};
-use super::{LoweredValue, RuntimeError};
+use super::{LoweredValue, MethodArgs, RuntimeError};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::source::Span;
 use crate::syntax::node::BinaryOp;
@@ -77,7 +77,7 @@ pub(super) fn lowered_set_contains(
 pub(super) fn lowered_set_method_value(
     set: Arc<BTreeSet<MapKey>>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {

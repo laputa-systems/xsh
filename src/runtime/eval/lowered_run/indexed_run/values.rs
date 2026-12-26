@@ -1,7 +1,7 @@
 use crate::runtime::eval::CoverageOutcome;
 use super::{
     Arc, AssertionFailure, BTreeMap, BinaryOp, ControlFlow, Evaluator,
-    FullExecution, FullTag, LoweredValue, Name, RuntimeError, Span, StmtFlow,
+    FullExecution, FullTag, LoweredValue, MethodArgs, Name, RuntimeError, Span, StmtFlow,
     TraceKind, TracePayload, Value, bytes_contains, checked_int_binary, indexed_error,
     indexed_value,
     lowered_contains_value,
@@ -290,7 +290,7 @@ impl Evaluator {
         &mut self,
         plan: &crate::sema::schemes::RegisteredCallPlan,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         if super::work_list::is_queue_method(&receiver, &plan.name, values.len()) {
@@ -318,7 +318,7 @@ impl Evaluator {
         &mut self,
         plan: &crate::sema::schemes::RegisteredCallPlan,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if plan.receiver == Some(crate::modules::MethodReceiver::ProcessHandle) {
@@ -357,7 +357,7 @@ impl Evaluator {
         &mut self,
         method: xsh_registry::signature::RegisteredMethodId,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let (domain, name, signature) = crate::modules::api_spec().registered_method(method)
@@ -384,7 +384,7 @@ impl Evaluator {
                 None,
             );
         }
-        let evaluate = |evaluator: &mut Self, receiver, values: Vec<LoweredValue>| match receiver {
+        let evaluate = |evaluator: &mut Self, receiver, values: MethodArgs| match receiver {
             LoweredValue::Stream(stream)
                 if domain == crate::modules::MethodReceiver::Stream
                     && name == "collect" && values.is_empty() =>
@@ -437,7 +437,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if self.profile.is_some() && !self.trace_enabled {
@@ -587,7 +587,7 @@ impl Evaluator {
                 "detached" => Ok(LoweredValue::Bool(handle.detached)),
                 _ => Err(RuntimeError::new("missing-field", name).with_span(span)),
             },
-            LoweredValue::Path(path) => lowered_path_method_value(path, name, Vec::new(), span),
+            LoweredValue::Path(path) => lowered_path_method_value(path, name, MethodArgs::new(), span),
             _ => Err(RuntimeError::new("missing-field", name).with_span(span)),
         }
     }

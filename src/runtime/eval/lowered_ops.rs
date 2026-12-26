@@ -8,7 +8,7 @@ use crate::runtime::value::NetEndpoint;
 use super::lower::take_shared;
 use super::{
     LoweredReturnKind, LoweredStatsValue, LoweredStrPredicate, LoweredTagValue, LoweredType,
-    LoweredValue, add_error_context, bytes_contains, bytes_find,
+    LoweredValue, MethodArgs, add_error_context, bytes_contains, bytes_find,
     lowered_bytes_view_value, lowered_inline_stats_field_value, lowered_record_vec_get,
     lowered_stats_field_value, lowered_str_view_value, lowered_values_semantically_equal,
     normalize_path_value, path_basename_bytes, path_extension_bytes, path_name_bytes,
@@ -245,7 +245,7 @@ pub(super) fn lowered_binary_value(
         return super::set::lowered_set_binary_value(op, elements, &right, span);
     }
     if op == BinaryOp::Add && matches!(left, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::EnvPathList(_)) {
-        return lowered_method_value(left, "extend", vec![right], span);
+        return lowered_method_value(left, "extend", smallvec::smallvec![right], span);
     }
     if let (Some(left_text), Some(right_text)) =
         (lowered_str_value(&left), lowered_str_value(&right))
@@ -1856,7 +1856,7 @@ pub(super) fn push_lowered_display(
 pub(super) fn lowered_registered_method_value(
     plan: &crate::sema::schemes::RegisteredCallPlan,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     lowered_canonical_registered_method_value(plan.receiver.expect("verified registered method has a receiver"), &plan.name, receiver, args, span)
@@ -1865,7 +1865,7 @@ pub(super) fn lowered_registered_method_value(
 pub(super) fn lowered_registered_method_identity_value(
     method: xsh_registry::signature::RegisteredMethodId,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let (domain, name, _) = crate::modules::api_spec().registered_method(method)
@@ -1889,7 +1889,7 @@ fn lowered_canonical_registered_method_value(
     domain: crate::modules::MethodReceiver,
     name: &str,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     use crate::modules::MethodReceiver as Domain;
@@ -1924,7 +1924,7 @@ fn lowered_canonical_registered_method_value(
             let items = match receiver.materialize_list() {
                 LoweredValue::List(items) => items,
                 LoweredValue::SharedList(items) => {
-                    if let Some(value) = lowered_list_method_ref(&items, name, args.clone(), span)? { return Ok(value); }
+                    if let Some(value) = lowered_list_method_ref(&items, name, &args, span)? { return Ok(value); }
                     take_shared(items)
                 }
                 _ => unreachable!("verified list method receiver"),
@@ -1955,7 +1955,7 @@ fn lowered_canonical_registered_method_value(
 pub(super) fn lowered_method_value(
     receiver: LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let receiver = receiver.materialize_list();
@@ -2014,7 +2014,7 @@ pub(super) fn lowered_method_value(
         LoweredValue::List(items) => lowered_list_method_value(items, name, args, span),
         LoweredValue::SharedList(mut items) => {
             if let Some(value) =
-                lowered_list_method_ref(items.as_slice(), name, args.clone(), span)?
+                lowered_list_method_ref(items.as_slice(), name, &args, span)?
             {
                 Ok(value)
             } else if std::sync::Arc::weak_count(&items) != 0
@@ -2167,7 +2167,7 @@ impl BitOp {
 fn lowered_int_method_value(
     value: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -2215,7 +2215,7 @@ fn lowered_float_to_int_result(value: f64, span: Span) -> LoweredValue {
 fn lowered_float_method_value(
     value: crate::runtime::value::FloatValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -2335,7 +2335,7 @@ fn lowered_non_ascii_str(
 
 fn lowered_close_matches(
     word: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let type_error = |expected: &str| RuntimeError::new("type-error", expected).with_span(span);
@@ -2398,7 +2398,7 @@ fn lowered_repeat_value(
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let text_value = lowered_str_arg(text, name, span)?;
@@ -2751,7 +2751,7 @@ fn lowered_bytes_split(
 pub(super) fn lowered_bytes_method_value(
     receiver: &LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let bytes = lowered_bytes_arg(receiver, name, span)?;
@@ -2908,7 +2908,7 @@ pub(super) fn lowered_bytes_method_value(
 pub(super) fn lowered_digest_method_value(
     digest: Box<crate::runtime::value::DigestValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3065,7 +3065,7 @@ fn status_kind_err(status: &ProcessStatus, otherwise: &str) -> LoweredValue {
 pub(super) fn lowered_status_method_value(
     status: ProcessStatus,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3161,7 +3161,7 @@ fn path_component_predicate(
 pub(super) fn lowered_path_method_value(
     path: PathValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3304,7 +3304,7 @@ pub(super) fn lowered_path_method_value(
 pub(super) fn lowered_record_method_value(
     record: &BTreeMap<Arc<str>, LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3332,10 +3332,10 @@ pub(super) fn lowered_record_method_value(
 fn lowered_record_vec_method_value(
     record: &[(Name, LoweredValue)],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_record_vec_method_ref(record, name, args, span).and_then(|value| {
+    lowered_record_vec_method_ref(record, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3346,10 +3346,10 @@ fn lowered_record_vec_method_value(
 fn lowered_stats_method_value(
     stats: &LoweredStatsValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_stats_method_ref(stats, name, args, span).and_then(|value| {
+    lowered_stats_method_ref(stats, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3362,10 +3362,10 @@ fn lowered_inline_stats_method_value(
     code: i64,
     comments: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_inline_stats_method_ref(blanks, code, comments, name, args, span).and_then(|value| {
+    lowered_inline_stats_method_ref(blanks, code, comments, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3687,7 +3687,7 @@ pub(super) fn lowered_slice_value(
 pub(super) fn lowered_list_method_value(
     items: Vec<LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3777,7 +3777,7 @@ fn lowered_list_end(
 pub(super) fn lowered_list_method_ref(
     items: &[LoweredValue],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -3871,7 +3871,7 @@ fn lowered_map_method_ref(
 pub(super) fn lowered_map_method_value(
     map: BTreeMap<MapKey, LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3940,7 +3940,7 @@ pub(super) fn lowered_map_method_value(
 pub(super) fn lowered_result_method_value(
     result: LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3974,7 +3974,7 @@ pub(super) fn lowered_result_method_value(
 fn lowered_record_vec_method_ref(
     record: &[(Name, LoweredValue)],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -4000,7 +4000,7 @@ fn lowered_record_vec_method_ref(
 fn lowered_stats_method_ref(
     stats: &LoweredStatsValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -4026,7 +4026,7 @@ fn lowered_inline_stats_method_ref(
     code: i64,
     comments: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {

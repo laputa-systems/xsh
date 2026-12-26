@@ -28,7 +28,7 @@ use super::{
     IndexedFmt, LoweredFunctionKey, CallableKind,
     LoweredReturnKind,
     LoweredStrPredicate, LoweredType,
-    LoweredTypeCheck, LoweredValue, Name, RegisteredDefer, ResolvedAssignStep, RuntimeError, Span,
+    LoweredTypeCheck, LoweredValue, MethodArgs, Name, RegisteredDefer, ResolvedAssignStep, RuntimeError, Span,
     RedirectionKind, RunKind, StmtFlow, StreamValue, TraceArg, TraceKind, TracePayload,
     TracebackFrame, TracebackFrameKind,
     append_call_argument, append_lowered_list_element, append_lowered_map_literal,
@@ -1206,7 +1206,6 @@ struct MethodArgState {
         instruction: u32,
         position: MethodArgumentPosition,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
         span: Span,
         tail: Box<MethodArgTail>,
     }
@@ -1214,6 +1213,7 @@ struct MethodArgState {
 struct MethodArgTail {
         name: Arc<str>,
         consume: Option<usize>,
+        values: MethodArgs,
         next: FrameContinuation,
     }
 
@@ -1845,9 +1845,9 @@ impl FrameContinuation {
                 visit_retained_runtime(error, visitor);
                 next.visit_retained_values(visitor);
             } }
-            C::MethodArg(state) => { let MethodArgState { receiver, values, tail, .. } = state; {
+            C::MethodArg(state) => { let MethodArgState { receiver, tail, .. } = state; {
                 visit_retained_lowered_value(receiver, visitor);
-                visit_retained_lowered_values(values, visitor);
+                visit_retained_lowered_values(&tail.values, visitor);
                 tail.next.visit_retained_values(visitor);
             } }
             C::ListItems { state, next } => {
@@ -4763,7 +4763,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         name: Arc<str>,
         receiver: LoweredValue,
         consume: Option<usize>,
-        mut values: Vec<LoweredValue>,
+        mut values: MethodArgs,
         span: Span,
         mut next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
@@ -4792,9 +4792,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     instruction,
                     position: next_position,
                     receiver,
-                    values,
                     span,
-                    tail: Box::new(MethodArgTail { name, consume, next }),
+                    tail: Box::new(MethodArgTail { name, consume, values, next }),
                 }),
             );
             return Ok(());
@@ -4989,7 +4988,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline receiver"),
                 };
-                let mut values = Vec::with_capacity(args.len());
+                let mut values = MethodArgs::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, value_span))?;
                     match self.eval_inline_child(index, arg.raw(), value_span)? {
@@ -9392,7 +9391,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             InlineOperand::Escaped => return Ok(()),
                             InlineOperand::Pending => unreachable!("checked inline receiver"),
                         };
-                        let mut values = Vec::with_capacity(args.len());
+                        let mut values = MethodArgs::with_capacity(args.len());
                         for arg in args {
                             let arg = arg.map_err(|error| indexed_error(error, value_span))?;
                             match self.eval_inline_child(index, arg.raw(), value_span)? {
@@ -11588,7 +11587,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         name,
                         receiver,
                         consume,
-                        Vec::new(),
+                        MethodArgs::new(),
                         span,
                         *next,
                     )?;
@@ -11601,10 +11600,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 instruction,
                 position,
                 receiver,
-                mut values,
                 span,
                 tail,
-            } = state; let MethodArgTail { name, consume, next } = *tail; match value {
+            } = state; let MethodArgTail { name, consume, mut values, next } = *tail; match value {
                 FrameValue::Value(value) => {
                     values.push(value);
                     self.push_method_arguments(
@@ -12738,7 +12736,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
