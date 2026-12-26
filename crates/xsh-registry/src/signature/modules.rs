@@ -838,6 +838,47 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "with_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithLe,
+            ),
+        ),
+        (
+            "with_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBe,
+            ),
+        ),
+        (
+            "with_bytes",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::UInt),
+                    param("patch", Type::Bytes),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBytes,
+            ),
+        ),
+        (
             "pack_signed",
             sig(
                 vec![

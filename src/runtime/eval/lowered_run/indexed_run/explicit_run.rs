@@ -7972,6 +7972,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             execution.instruction_id(instruction),
             span,
         )?;
+        if tag == FullTag::ExprParam
+            && let Some((_, value)) = self.take_handed_over_bytes(index, instruction, span)
+        {
+            let value = super::materialize_indexed_callable(self.evaluator, &execution, &self.calls[index].applications, instruction, value, span)?;
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
+        }
         let appends_to_receiver = in_place && tag == FullTag::ExprBinary && matches!(&next,
             FrameContinuation::Assign(state) if state.op == AssignOp::Set && state.check.is_none()
                 && self.list_sum_overwrites_left(index, &execution, instruction, state.slot, span)?.is_some());
@@ -8379,6 +8386,46 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.eval_inline_try(index, value.raw(), span, propagation)
     }
 
+    fn handed_bytes_slot(&self, index: usize, instruction: u32, span: Span) -> Option<usize> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span).ok()?;
+        let ExprView::ModuleCall { mut args, .. } =
+            ExprView::decode(execution, tag, payload).ok()?
+        else {
+            return None;
+        };
+        let receiver = args.next()?.ok()??;
+        if !execution.hands_over(receiver.raw()) {
+            return None;
+        }
+        indexed_slot_read(execution, receiver.raw(), span).ok()?
+    }
+
+    fn take_handed_over_bytes(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+    ) -> Option<(usize, LoweredValue)> {
+        let execution = &self.calls[index].execution;
+        let slot = indexed_slot_read(execution, instruction, span).ok()??;
+        if !matches!(
+            self.calls[index].slots.get(slot)?,
+            LoweredValue::Bytes(_) | LoweredValue::BytesView(_)
+        ) || !execution.hands_over(instruction)
+            || execution.program().has_scheme_callable_values()
+            || self.evaluator.indexed_root_publication_pending()
+        {
+            return None;
+        }
+        if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
+            return None;
+        }
+        Some((slot, std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit)))
+    }
+
     /// Runs an inline module call, all of which only convert values. Gives
     /// nothing when an operand left the expression.
     fn eval_inline_conversion(
@@ -8397,17 +8444,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let count = args.len();
         let mut values = [const { None }; super::super::MAX_CONVERSION_ARGUMENTS];
-        for (slot, arg) in values.iter_mut().zip(args) {
+        let mut handed_over = None;
+        for (position, (slot, arg)) in values.iter_mut().zip(args).enumerate() {
             let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else { continue };
+            if position == 0
+                && super::super::is_bytes_with_op(op)
+                && let Some((taken, value)) = self.take_handed_over_bytes(index, arg.raw(), value_span)
+            {
+                handed_over = Some(taken);
+                *slot = Some(value);
+                continue;
+            }
             match self.eval_inline_child(index, arg.raw(), value_span)? {
                 InlineOperand::Value(value) => *slot = Some(value),
                 InlineOperand::Escaped => return Ok(None),
                 InlineOperand::Pending => unreachable!("checked inline module argument"),
             }
         }
-        self.evaluator.observe_indexed_module_call(op, value_span, |_| {
-            super::super::convert_values(op, &values[..count], value_span).map(Some)
-        })
+        let converted = self.evaluator.observe_indexed_module_call(op, value_span, |_| {
+            super::super::convert_values(op, &mut values[..count], value_span).map(Some)
+        });
+        if let Some(slot) = handed_over {
+            let failed = matches!(
+                &converted,
+                Err(_)
+                    | Ok(Some(super::super::Converted::Value(LoweredValue::Null)))
+                    | Ok(Some(super::super::Converted::Result(Err(_))))
+            );
+            if failed && let Some(original) = values.first_mut().and_then(Option::take) {
+                self.calls[index].slots[slot] = original;
+            }
+        }
+        converted
     }
 
     /// `?` on an operand that is known to run inline.
@@ -12658,7 +12726,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         state: ModuleArgumentsState,
     ) -> Result<(), RuntimeError> {
-        let ModuleArgumentsState { op, call_plan, values, span, next, .. } = state;
+        let ModuleArgumentsState { op, call_plan, instruction, mut values, span, next, .. } = state;
+        if super::super::is_bytes_with_op(op) {
+            let handed_slot = self.handed_bytes_slot(index, instruction, span);
+            let result = self.evaluator.observe_indexed_module_call(op, span, |_| {
+                super::super::convert_values(op, &mut values, span).map(super::super::Converted::into_value)
+            });
+            if let Some(slot) = handed_slot
+                && matches!(&result, Err(_) | Ok(LoweredValue::Null))
+                && matches!(self.calls[index].slots.get(slot), Some(LoweredValue::Unit))
+                && let Some(original) = values.first_mut().and_then(Option::take)
+            {
+                self.calls[index].slots[slot] = original;
+            }
+            let value = result?;
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
+        }
         let values = super::super::NativeArgumentValues::new(values);
         if op == super::RuntimeOp::UtilsCache {
             return self.step_utils_cache(index, values, span, next);

@@ -692,6 +692,89 @@ fn optional_byte_reads_allocate_within_a_constant_of_an_empty_loop() {
     );
 }
 
+fn byte_write_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-with-scaling.xsh");
+    let report = temp_path(&format!("byte-write-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_WRITE_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte write fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let count = json_u64(json_field(execution, "alloc_count"));
+    (
+        bytes,
+        count,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// In-place byte writes must not copy or box their result on every write.
+#[test]
+fn in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop() {
+    let short_size = 500;
+    let long_size = 1500;
+    let iterations = (long_size - short_size) as u64;
+    let empty_short = byte_write_allocations("2", short_size);
+    let empty_long = byte_write_allocations("2", long_size);
+    let written_short = byte_write_allocations("0", short_size);
+    let written_long = byte_write_allocations("0", long_size);
+    let rebuilt_short = byte_write_allocations("1", short_size);
+    let rebuilt_long = byte_write_allocations("1", long_size);
+    assert_eq!(written_short.2, rebuilt_short.2);
+    assert_eq!(written_long.2, rebuilt_long.2);
+    assert!(written_short.2.ends_with(" 1024\n"), "{}", written_short.2);
+    assert!(written_long.2.ends_with(" 1024\n"), "{}", written_long.2);
+    eprintln!(
+        "byte-with-scaling short={short_size} long={long_size} empty={}/{} written={}/{} rebuilt={}/{}",
+        empty_short.0, empty_short.1, written_short.0, written_short.1, rebuilt_short.0, rebuilt_short.1
+    );
+    eprintln!(
+        "byte-with-scaling long empty={}/{} written={}/{} rebuilt={}/{}",
+        empty_long.0, empty_long.1, written_long.0, written_long.1, rebuilt_long.0, rebuilt_long.1
+    );
+    let empty_bytes = empty_long.0.saturating_sub(empty_short.0);
+    let empty_count = empty_long.1.saturating_sub(empty_short.1);
+    let written_bytes = written_long.0.saturating_sub(written_short.0);
+    let written_count = written_long.1.saturating_sub(written_short.1);
+    assert!(
+        written_bytes <= empty_bytes + 4096 && written_count <= empty_count + 16,
+        "in-place byte writes added {} bytes / {} allocations over {} iterations (empty loop {} / {})",
+        written_bytes.saturating_sub(empty_bytes),
+        written_count.saturating_sub(empty_count),
+        iterations,
+        empty_bytes,
+        empty_count
+    );
+    let rebuilt_bytes = rebuilt_long.0.saturating_sub(rebuilt_short.0);
+    let rebuilt_count = rebuilt_long.1.saturating_sub(rebuilt_short.1);
+    assert!(
+        rebuilt_bytes > written_bytes + 8 * iterations && rebuilt_count > written_count + iterations,
+        "bytes.concat rebuild traffic {}/{} did not exceed in-place writes {}/{}",
+        rebuilt_bytes,
+        rebuilt_count,
+        written_bytes,
+        written_count
+    );
+}
+
 #[test]
 fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
