@@ -96,14 +96,14 @@ pure parity(name: Str, baseline: Exit, candidate: Exit) -> Result[Unit, Error] {
   Ok()
 }
 
-proc invoke(ctx: Context, program: Program, argv: List[Str], cache: Str, observed: Bool) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
+proc invoke(ctx: Context, program: Program, argv: List[Str], cache: Str, observed: Bool, max_wait = 180s) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
   let env: Map[Str] = {
     LC_ALL: "C",
     XSH_PREPARED_CACHE: cache,
     XSH_NATIVE_TEST_DISPATCH: if observed { "1" } else { "0" },
   }
   let remove = ISOLATE |> where . != "XSH_NATIVE_TEST_DISPATCH" |> collect
-  measure.launch(command(program, argv), ctx.work, env, remove, 180s, ctx.work)
+  measure.launch(command(program, argv), ctx.work, env, remove, max_wait, ctx.work)
 }
 
 proc build(ctx: Context, script: Path, artifact: Path, cache: Path, receipt: Path, module_root = "", extra: Map[Str] = {}) [fs, process, env, time, error] -> Result[measure.Launch, Error] {
@@ -274,8 +274,8 @@ proc signals(ctx: Context, sources: Path, self_test: Bool) [fs, process, env, ti
 }
 
 
-proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe: Bool) [fs, process, env, time, error] -> Result[Exit, Error] {
-  let output = invoke(ctx, program, argv, "off", observe)?
+proc checked_invocation(ctx: Context, program: Program, argv: List[Str], observe: Bool, max_wait = 180s) [fs, process, env, time, error] -> Result[Exit, Error] {
+  let output = invoke(ctx, program, argv, "off", observe, max_wait:)?
   result(program, output.status, output.stdout, output.stderr, observe)
 }
 
@@ -424,6 +424,36 @@ proc caught_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error
         fail "caught-error interruption resumed or failed to prove its admitted/refused route"
       }
       fp"{ctx.work}/caught-{action}-dispatch.txt".write_lines(actual.dispatch)
+    }
+    print f"caught propagated {action}: {expected.status}"
+  }
+  for action in ["hard-local", "hard-nested"] {
+    let left = fp"{ctx.work}/caught-{action}-interp"
+    left.mkdir()
+    let expected = checked_invocation(ctx, plain, [left.display(), sleeper, action], false, max_wait: 5s)?
+    child_gone(left)
+    let local = action == "hard-local"
+    let span = if local { f"{script}:51:5-52:1" } else { f"{sources}/spin.xsh:21:5-22:1" }
+    let diagnostic = expected.stderr as Str
+    guard expected.status == 3 and expected.stdout == b"outer\n" and "integer-overflow" in diagnostic and
+      f"at {span}" in diagnostic and "call path:" not in diagnostic and
+      fp"{left}/cleanup".read_text()? == "outer\n" and !fp"{left}/resumed".exists() else {
+      fail f"caught {action}: reference lost its arithmetic fault, original span or cleanup"
+    }
+    fp"{ctx.work}/caught-{action}-interp.stderr".write(expected.stderr)
+    if !self_test {
+      let right = fp"{ctx.work}/caught-{action}-native"
+      right.mkdir()
+      let actual = checked_invocation(ctx, native, [right.display(), sleeper, action], true, max_wait: 5s)?
+      fp"{ctx.work}/caught-{action}-native.stderr".write(actual.stderr)
+      fp"{ctx.work}/caught-{action}-dispatch.txt".write_lines(actual.dispatch)
+      parity(f"caught propagated {action}", expected, actual)
+      child_gone(right)
+      let caller = if local { "caught_overflow_local" } else { "caught_overflow" }
+      guard fp"{right}/cleanup".read_text()? == "outer\n" and !fp"{right}/resumed".exists() and
+        saw(actual.dispatch, caller) and (local or saw(actual.dispatch, "increment_native")) else {
+        fail f"caught {action}: failed to prove the required native arithmetic fault with cleanup"
+      }
     }
     print f"caught propagated {action}: {expected.status}"
   }
