@@ -11062,6 +11062,8 @@ impl<'a> ProducerProof<'a> {
                     if !found { return Err(IrVerifyError::new("ground pattern writer has no authenticated slot projection")); }
                     self.expression(owner, value.raw() as usize, ty, false);
                 }
+                // A loop over a list without items never writes its binder.
+                schema::StmtView::For { iter, .. } if self.is_untyped_empty_list(decoder, iter.raw() as usize)? => {}
                 _ => return Err(IrVerifyError::new("ground producer writer has no authenticated transfer contract")),
         }
         Ok(())
