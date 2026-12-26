@@ -424,7 +424,7 @@ pure ranked(value: Union[Rank, Str]?) -> MaybeText { value }
 pure through_generic_code(value: Str?, marker) -> Str {
   let _ = marker
   let bound: MaybeText = value
-  let holder: MaybeHolder = {cell: value}
+  let holder: MaybeHolder = MaybeHolder(cell: value)
   let listed: List[MaybeText] = [value, 3, null]
   let mapped: Map[Str, MaybeText] = {a: value, b: 1}
   var assigned: MaybeText = 1
@@ -436,8 +436,8 @@ pure through_generic_code(value: Str?, marker) -> Str {
 test test_an_optional_member_fits_an_optional_union {
   let text: Str? = "a"
   let missing: Str? = null
-  let count: Int? = 7
-  assert cells([text, missing, count, 1, null]) == "a,null,7,1,null"
+  let number: Int? = 7
+  assert cells([text, missing, number, 1, null]) == "a,null,7,1,null"
   assert cell(text) == "a"
   assert cell(missing) == "null"
   assert cell(returned(text)) == "a"
