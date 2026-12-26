@@ -339,6 +339,61 @@ pure case_constant_records(n: Int, text: Str) -> List[Token] {
   found
 }
 
+# Record controls also exercise the boxed ownership-transfer route: source
+# evaluation order, width subtyping, and returned records in mixed consumers.
+type ControlPair = {left: Int, right: Int}
+
+pure record_argument(row: ControlPair, offset: Int) -> Int {
+  row.left + offset
+}
+
+# Later argument evaluation changes the caller's binding, never the earlier
+# argument's value. This remains a named translator refusal until supported.
+pure record_argument_snapshot(n: Int, text: Str) -> Int {
+  var row = {left: n, right: text.byte_len()}
+  let observed = record_argument(row, { row = {left: 0, right: 0}; 1 })
+  observed + row.left
+}
+
+# At MAX both operands fail. The error belongs to the first source field,
+# although the physical layout sorts field names in the opposite order.
+pure case_record_field_order(n: Int, text: Str) -> ControlPair {
+  {right: n + 1, left: n + text.byte_len() + 2}
+}
+
+type ControlMixed = {left: Int, flag: Bool, word: Str, right: Int}
+
+pure record_list_item(n: Int, text: Str) -> Result[ControlMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+pure case_record_direct_list(n: Int, text: Str) -> Result[List[ControlMixed]] {
+  Ok([record_list_item(i, text)? for i in [n, 0]])
+}
+
+pure record_mixed_item(n: Int, text: Str) -> Result[ControlMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+type ControlConsumers = {first: Int, rows: List[ControlMixed]}
+
+pure case_record_mixed_consumer(n: Int, text: Str) -> Result[ControlConsumers] {
+  let first = record_mixed_item(n, text)?
+  let rows = [record_mixed_item(i, text)? for i in [0, n]]
+  Ok({first: first.left, rows})
+}
+
+type ControlNarrow = {left: Int}
+
+pure record_narrow(row: ControlNarrow) -> ControlNarrow { row }
+
+pure case_record_width(n: Int, text: Str) -> ControlNarrow {
+  let wider = {left: n, extra: text}
+  record_narrow(wider)
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -387,4 +442,17 @@ test test_cases_keep_their_results {
   assert case_map_index(2, "a,éb") == 8
   assert case_join(2, "a,b") == "a+bab2a,ba,b"
   assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
+}
+
+test test_record_semantic_controls {
+  assert record_argument_snapshot(2, "abc") == 3
+  let ordered = case_record_field_order(2, "abc")
+  assert ordered.left == 7 and ordered.right == 3
+  let boxed = case_record_direct_list(2, "abc")?
+  assert boxed.len() == 2 and boxed[0].left == 4 and boxed[0].right == 3 and !boxed[0].flag and boxed[0].word == "abc"
+  assert boxed[1].left == 2 and boxed[1].right == 1 and boxed[1].flag
+  let both = case_record_mixed_consumer(2, "abc")?
+  assert both.first == 4 and both.rows[0] == boxed[1] and both.rows[1] == boxed[0]
+  let narrowed = case_record_width(1, "kept")
+  assert narrowed.left == 1 and "extra" in narrowed
 }

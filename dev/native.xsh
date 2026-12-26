@@ -20,6 +20,25 @@ proc cargo_build(ctx: context.Context, binary: Str, overrides: Record) [fs, proc
   fp"{ctx.target_dir}/{ctx.target.triple}/{profile}/{binary}"
 }
 
+## Publishes a built executable atomically; repeated builds may replace only
+## an existing regular executable, never the input or Cargo's own artifact.
+export proc publish_executable(built: Path, program: Path, out: Path) [fs, error] {
+  let replace = out.exists(follow_symlinks: false)?
+  if replace {
+    let destination = fs.stat(out, follow_symlinks: false)?
+    guard destination.kind == "file" and out.executable() else {
+      fail f"native output must be absent or a regular executable: {out}"
+    }
+    for protected in [built, program] {
+      let input = fs.stat(protected)?
+      guard destination.dev != input.dev or destination.ino != input.ino else {
+        fail f"native output aliases a build input: {out}"
+      }
+    }
+  }
+  fs.install(built, out, 0o755, parents: true, overwrite: replace)
+}
+
 ## Writes the executable of `program` to `out`. It needs neither this checkout nor `xsh` to run.
 export proc build(ctx: context.Context, program: Path, out: Path) [fs, process, env, error, io] -> Result[Unit, Error] {
   builds.prepare_native_musl(ctx)
@@ -30,8 +49,6 @@ export proc build(ctx: context.Context, program: Path, out: Path) [fs, process, 
     stages.command("native-package", ctx.target.triple, translator.display(), [translator.display(), "package", program.display(), work.display()], ctx.root, {}),
   )
   let built = cargo_build(ctx, "native-program", {XSH_NATIVE_PROGRAM: work.display()})?
-  out.parent().mkdir()
-  built.copy(to: out)
-  out.chmod(0o755)
+  publish_executable(built, program, out)
   print $out
 }
