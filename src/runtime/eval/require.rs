@@ -498,6 +498,7 @@ impl PreparedSchema {
                     LoweredValue::EnvPathList(paths) => paths.entries().iter().cloned().map(LoweredValue::Path).collect(),
                     LoweredValue::List(items) => items,
                     LoweredValue::SharedList(items) => super::lower::take_shared(items),
+                    LoweredValue::DenseList(items) => items.to_values(),
                     value => {
                         return Err(failure(format!(
                             "expected List, found {}",
@@ -615,6 +616,7 @@ impl PreparedSchema {
             Self::Optional(schema) => matches!(value, LoweredValue::Null) || schema.accepts_unchanged(value),
             Self::List(schema) => match value {
                 LoweredValue::SharedList(items) => items.iter().all(|item| schema.accepts_unchanged(item)),
+                LoweredValue::DenseList(items) => items.to_values().iter().all(|item| schema.accepts_unchanged(item)),
                 _ => false,
             },
             Self::Map(key_type, schema) => match value {

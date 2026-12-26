@@ -26,6 +26,7 @@ impl Evaluator {
                 let items = match receiver.materialize_list() {
                     LoweredValue::List(items) => items,
                     LoweredValue::SharedList(items) => (*items).clone(),
+                    LoweredValue::DenseList(items) => items.to_values(),
                     other => {
                         return Err(RuntimeError::new(
                             "type-error",
@@ -74,7 +75,7 @@ impl Evaluator {
 
 pub(in crate::runtime::eval) fn is_queue_method(receiver: &LoweredValue, name: &str, arguments: usize) -> bool {
     match receiver {
-        LoweredValue::List(_) | LoweredValue::SharedList(_) => name == "to_queue" && arguments == 0,
+        LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) => name == "to_queue" && arguments == 0,
         LoweredValue::Stream(_) => name == "push" && arguments == 1,
         _ => false,
     }

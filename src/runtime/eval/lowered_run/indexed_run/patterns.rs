@@ -232,8 +232,19 @@ impl Evaluator {
             }
             PatternView::List { elements, rest } => {
                 let count = elements.len();
-                let materialized = matches!(value, LoweredValue::EnvPathList(_)).then(|| value.clone().materialize_list());
-                let value = materialized.as_ref().unwrap_or(value);
+                let dense_materialized;
+                let env_path_materialized;
+                let value = match value {
+                    LoweredValue::DenseList(items) => {
+                        dense_materialized = LoweredValue::List(items.to_values());
+                        &dense_materialized
+                    }
+                    LoweredValue::EnvPathList(_) => {
+                        env_path_materialized = value.clone().materialize_list();
+                        &env_path_materialized
+                    }
+                    _ => value,
+                };
                 let items = match value {
                     LoweredValue::List(items) => Some(items.as_slice()),
                     LoweredValue::SharedList(items) => Some(items.as_slice()),

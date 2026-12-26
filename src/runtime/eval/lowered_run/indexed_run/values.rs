@@ -935,6 +935,13 @@ fn typed_int_found(found: Option<&LoweredValue>, field: Name, span: Span) -> Res
 }
 
 fn typed_int_list_index(slots: &[LoweredValue], slot: usize, index: i64, span: Span) -> Result<i64, RuntimeError> {
+    if let LoweredValue::DenseList(items) = &slots[slot] {
+        return match items.get(index as usize) {
+            Some(LoweredValue::Int(value)) => Ok(value),
+            Some(_) => Err(RuntimeError::new("type-error", "lowered expression expected Int").with_span(span)),
+            None => Err(RuntimeError::new("index-out-of-range", "list index").with_span(span)),
+        };
+    }
     let items = match &slots[slot] {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),

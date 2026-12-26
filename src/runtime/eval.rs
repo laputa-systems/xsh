@@ -2634,6 +2634,157 @@ impl PreparedCallable {
     fn applications(&self) -> Option<&indexed::full::PreparedInvocationBindings> { match &self.state { PreparedCallableState::Instance(bindings) => Some(bindings), PreparedCallableState::SchemeValue(_) => None } }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct DenseOptInts {
+    values: Vec<i64>,
+    present: Vec<u64>,
+}
+
+impl DenseOptInts {
+    fn len(&self) -> usize { self.values.len() }
+    fn is_present(&self, index: usize) -> bool {
+        self.present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0)
+    }
+    fn set_present(&mut self, index: usize, present: bool) {
+        if self.present.len() <= index / 64 { self.present.resize(index / 64 + 1, 0); }
+        let mask = 1u64 << (index % 64);
+        if present { self.present[index / 64] |= mask; } else { self.present[index / 64] &= !mask; }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum DenseList {
+    Ints(Arc<Vec<i64>>),
+    OptInts(Arc<DenseOptInts>),
+}
+
+impl DenseList {
+    fn len(&self) -> usize {
+        match self { Self::Ints(values) => values.len(), Self::OptInts(values) => values.len() }
+    }
+
+    fn has_null(&self) -> bool {
+        match self {
+            Self::Ints(_) => false,
+            Self::OptInts(values) => (0..values.len()).any(|index| !values.is_present(index)),
+        }
+    }
+
+    fn get(&self, index: usize) -> Option<LoweredValue> {
+        match self {
+            Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
+            Self::OptInts(values) => {
+                if index >= values.len() { return None; }
+                Some(if values.is_present(index) { LoweredValue::Int(values.values[index]) } else { LoweredValue::Null })
+            }
+        }
+    }
+
+    fn to_values(&self) -> Vec<LoweredValue> {
+        (0..self.len()).map(|index| self.get(index).expect("dense list index in range")).collect()
+    }
+
+    fn from_list_items(items: Vec<LoweredValue>) -> Result<Self, Vec<LoweredValue>> {
+        let mut ints = Vec::with_capacity(items.len());
+        let mut any_null = false;
+        for item in &items {
+            match item {
+                LoweredValue::Int(value) => ints.push(*value),
+                LoweredValue::Null => { any_null = true; ints.push(0); }
+                _ => return Err(items),
+            }
+        }
+        if any_null {
+            let mut present = vec![0u64; items.len().div_ceil(64)];
+            for (index, item) in items.iter().enumerate() {
+                if matches!(item, LoweredValue::Int(_)) { present[index / 64] |= 1u64 << (index % 64); }
+            }
+            Ok(Self::OptInts(Arc::new(DenseOptInts { values: ints, present })))
+        } else {
+            Ok(Self::Ints(Arc::new(ints)))
+        }
+    }
+
+    fn retained_bytes(&self) -> u64 {
+        match self {
+            Self::Ints(values) => (values.len() * std::mem::size_of::<i64>()) as u64,
+            Self::OptInts(values) => (values.values.len() * std::mem::size_of::<i64>() + values.present.len() * 8) as u64,
+        }
+    }
+
+    fn slice(&self, start: usize, end: usize) -> Self {
+        match self {
+            Self::Ints(values) => Self::Ints(Arc::new(values[start..end].to_vec())),
+            Self::OptInts(values) => {
+                let mut present = vec![0u64; (end - start).div_ceil(64)];
+                for index in start..end {
+                    if values.is_present(index) { present[(index - start) / 64] |= 1u64 << ((index - start) % 64); }
+                }
+                Self::OptInts(Arc::new(DenseOptInts { values: values.values[start..end].to_vec(), present }))
+            }
+        }
+    }
+
+    fn push_scalar(&mut self, value: LoweredValue) -> Result<(), LoweredValue> {
+        match self {
+            Self::Ints(_) => match value {
+                LoweredValue::Int(number) => {
+                    if let Self::Ints(values) = self { Arc::make_mut(values).push(number); }
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let old = std::mem::replace(self, Self::Ints(Arc::new(Vec::new())));
+                    let Self::Ints(values) = old else { unreachable!("dense ints") };
+                    let mut raw = match Arc::try_unwrap(values) { Ok(raw) => raw, Err(values) => (*values).clone() };
+                    let mut present = vec![0u64; (raw.len() + 1).div_ceil(64)];
+                    for index in 0..raw.len() { present[index / 64] |= 1u64 << (index % 64); }
+                    raw.push(0);
+                    *self = Self::OptInts(Arc::new(DenseOptInts { values: raw, present }));
+                    Ok(())
+                }
+                other => Err(other),
+            },
+            Self::OptInts(values) => match value {
+                LoweredValue::Int(number) => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(number);
+                    values.set_present(index, true);
+                    Ok(())
+                }
+                LoweredValue::Null => {
+                    let values = Arc::make_mut(values);
+                    let index = values.values.len();
+                    values.values.push(0);
+                    values.set_present(index, false);
+                    Ok(())
+                }
+                other => Err(other),
+            },
+        }
+    }
+
+    fn assign(&mut self, index: usize, value: &LoweredValue) -> Result<(), ()> {
+        match self {
+            Self::Ints(values) => match value {
+                LoweredValue::Int(new) => { Arc::make_mut(values)[index] = *new; Ok(()) }
+                _ => Err(()),
+            },
+            Self::OptInts(values) => {
+                let new = match value {
+                    LoweredValue::Int(new) => Some(*new),
+                    LoweredValue::Null => None,
+                    _ => return Err(()),
+                };
+                let values = Arc::make_mut(values);
+                if let Some(new) = new { values.values[index] = new; }
+                values.set_present(index, new.is_some());
+                Ok(())
+            }
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 enum LoweredValue {
     // This private marker survives argument binding only until callee entry.
@@ -2683,6 +2834,7 @@ enum LoweredValue {
     Module(Arc<BTreeMap<Arc<str>, LoweredValue>>),
     List(Vec<LoweredValue>),
     SharedList(Arc<Vec<LoweredValue>>),
+    DenseList(DenseList),
     Map(Arc<BTreeMap<MapKey, LoweredValue>>),
     Set(Arc<BTreeSet<MapKey>>),
     Tag(Box<LoweredTagValue>),
@@ -2712,6 +2864,7 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::Path(p) => p.bytes.capacity() as u64,
         LoweredValue::List(v) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::SharedList(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + v.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::DenseList(v) => v.retained_bytes(),
         LoweredValue::Record(v) | LoweredValue::Module(v) if arc(v, seen) => v.iter().map(|(k, v)| (std::mem::size_of::<(Arc<str>, LoweredValue)>() as u64) + if arc(k, seen) { k.len() as u64 } else { 0 } + retained_bytes(v, seen)).sum(),
         LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
@@ -3149,6 +3302,23 @@ pub(in crate::runtime::eval) fn lowered_values_semantically_equal(
             }
             true
         }
+        (LoweredValue::DenseList(left), LoweredValue::DenseList(right)) => left == right,
+        (LoweredValue::DenseList(left), right @ (LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+            let left = left.to_values();
+            match right {
+                LoweredValue::List(right) => lowered_semantic_slice_eq(&left, right),
+                LoweredValue::SharedList(right) => lowered_semantic_slice_eq(&left, right),
+                _ => false,
+            }
+        }
+        (left @ (LoweredValue::List(_) | LoweredValue::SharedList(_)), LoweredValue::DenseList(right)) => {
+            let right_values = right.to_values();
+            match left {
+                LoweredValue::List(left) => lowered_semantic_slice_eq(left, &right_values),
+                LoweredValue::SharedList(left) => lowered_semantic_slice_eq(left, &right_values),
+                _ => false,
+            }
+        }
         (LoweredValue::List(left), LoweredValue::List(right)) => {
             lowered_semantic_slice_eq(left, right)
         }
@@ -3513,6 +3683,7 @@ impl LoweredValue {
             Self::List(items) => items.iter().all(|value| value.is_plain_data(allow_views)),
             Self::SharedList(items) if allow_views => shared_list_is_context_plain(items),
             Self::SharedList(items) => shared_list_is_inert(items),
+            Self::DenseList(_) => true,
             Self::Tag(tag) => tag.fields.iter().all(|value| value.is_plain_data(allow_views)),
             Self::ResultOk(value) => value.is_plain_data(allow_views),
             Self::StrView(_) | Self::BytesView(_) if allow_views => true,
@@ -3551,6 +3722,7 @@ impl LoweredValue {
         match self.materialize_list() {
             Self::List(items) => Some(items),
             Self::SharedList(items) => Some(lower::take_shared(items)),
+            Self::DenseList(items) => Some(items.to_values()),
             _ => None,
         }
     }
@@ -3622,6 +3794,9 @@ impl LoweredValue {
                     .cloned()
                     .map(LoweredValue::into_value)
                     .collect(),
+            ),
+            Self::DenseList(value) => Value::List(
+                value.to_values().into_iter().map(LoweredValue::into_value).collect(),
             ),
             Self::Map(value) => {
                 let mut map = BTreeMap::new();
@@ -11998,5 +12173,16 @@ assert total > 0\n";
                 .sum();
             assert_eq!(label_hits, 300);
         });
+    }
+}
+
+#[cfg(test)]
+mod lowered_value_layout_tests {
+    use super::{DenseList, LoweredValue};
+
+    #[test]
+    fn dense_lists_keep_lowered_values_at_thirty_two_bytes() {
+        assert_eq!(std::mem::size_of::<LoweredValue>(), 32);
+        assert!(std::mem::size_of::<DenseList>() <= std::mem::size_of::<LoweredValue>());
     }
 }
