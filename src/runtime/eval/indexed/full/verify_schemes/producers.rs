@@ -9483,7 +9483,9 @@ impl<'a> ProducerProof<'a> {
                         }
                     if unresolved.remove(&value) {
                         let ty = expected.get(&name).ok_or_else(|| IrVerifyError::new("checked record field has no producer contract"))?;
-                        if !contextual && !matches!(self.store.tags[value], FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprRecord | FullTag::ExprMethod | FullTag::ExprPreparedConstant) {
+                        if !contextual && !matches!(self.store.tags[value], FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprRecord | FullTag::ExprMethod | FullTag::ExprPreparedConstant)
+                            && !self.checked_empty_collection_module_call(decoder, value, if let Type::Optional(payload) = ty { payload } else { ty })?
+                        {
                             return Err(IrVerifyError::new("checked record field has no producer contract"));
                         }
                         self.budget.charge_clone(ty)?;

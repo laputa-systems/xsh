@@ -83,3 +83,18 @@ print ${value.require(Outer)?.inner.name}
     )?
   }
 }
+
+type Seen = {names: Set[Str], counts: Map[Str, Int], extra: Map[Str, Int]?}
+
+pure seen_once(seen: Seen, name: Str) -> Seen {
+  Seen(names: seen.names.add(name), counts: seen.counts.set(name, (seen.counts.get(name) ?? 0) + 1), extra: seen.extra)
+}
+
+test test_an_empty_collection_call_takes_the_type_of_its_field {
+  var seen = Seen(names: set.empty(), counts: map.empty(), extra: map.empty())
+  for name in ["a", "b", "a"] { seen = seen_once(seen, name) }
+  assert seen.names.len() == 2 and seen.counts.get("a") == Ok(2) and seen.counts.len() == 2
+  assert seen.extra?.len() == 0
+  let {names, counts, extra} = Seen(names: set.empty(), counts: map.empty(), extra: null)
+  assert names.len() + counts.len() == 0 and extra == null
+}
