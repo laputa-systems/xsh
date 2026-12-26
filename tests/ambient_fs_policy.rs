@@ -369,6 +369,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "src/loader.rs",
         "script loader reads user-supplied source and module paths",
     ),
+    (
+        "src/loader/module_graph.rs",
+        "module graph reads the module root and entries supplied on the command line",
+    ),
 ];
 
 #[derive(Default)]
