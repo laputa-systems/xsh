@@ -1611,3 +1611,60 @@ let _ = looped(\"a\", Ok(1))?\n");
         assert_eq!(refusal(&forged), "capture contributions disagree with its actual body", "{first}");
     }
 }
+
+/// The program with the member `from` of its one `Union[Int, Str]` turned into
+/// `to`, a type that the program stores before the union.
+fn with_other_union_member(program: &FullProgram, from: &Type, to: &Type) -> FullProgram {
+    let raw = program.store.semantic.export_raw(&program.symbols);
+    let id = |wanted: &Type| {
+        let mut ids = (0..raw.tables.type_tags.len()).map(|index| TypeId::new(index).unwrap())
+            .filter(|&id| program.store.semantic.to_type(id).unwrap() == *wanted);
+        let id = ids.next().unwrap_or_else(|| panic!("the program stores {wanted}"));
+        assert!(ids.next().is_none(), "a type is stored once");
+        id
+    };
+    let members = raw.tables.type_data[id(&Type::Union(vec![Type::Int, Type::Str])).index()];
+    let (from, to) = (id(from).raw(), id(to).raw());
+    let mut raw = raw.clone();
+    let mut changed = 0;
+    for word in raw.tables.type_extra[members.rhs as usize..][..members.lhs as usize].iter_mut().filter(|word| **word == from) {
+        *word = to;
+        changed += 1;
+    }
+    assert_eq!(changed, 1, "the union holds the member once");
+    let mut forged = program.clone();
+    (forged.store.semantic, forged.symbols) = SemanticPools::from_raw(raw);
+    forged
+}
+
+#[test]
+fn an_optional_value_reaches_only_an_optional_union_that_holds_its_type() {
+    for (name, source, refused) in [
+        ("bound", "pure bound(v: Str?) -> Bool { let x: Union[Int, Str]? = v\n x == null }\nassert !bound(\"a\")\n",
+            "ground producer value disagrees with its checked contract"),
+        ("returned", "pure returned(v: Str?) -> Union[Int, Str]? { v }\nassert returned(\"a\") != null\n",
+            "ground producer value disagrees with its checked contract"),
+        ("passed", "pure taken(v: Union[Int, Str]?) -> Bool { v == null }\npure passed(v: Str?) -> Bool { taken(v) }\nassert !passed(\"a\")\n",
+            "ground producer value disagrees with its checked contract"),
+        ("listed", "pure listed(v: Str?) -> List[Union[Int, Str]?] { [v] }\nassert listed(\"a\").len() == 1\n",
+            "ground producer value disagrees with its checked contract"),
+        ("generic binding", "pure bound(v: Str?, x) -> Bool { let _ = x\n let y: Union[Int, Str]? = v\n y == null }\nassert !bound(\"a\", 1)\n",
+            "generic checked value is not a complete storage contract"),
+        ("generic return", "pure returned(v: Str?, x) -> Union[Int, Str]? { let _ = x\n v }\nassert returned(\"a\", 1) != null\n",
+            "generic body return does not match its scheme return"),
+        ("generic argument", "pure taken(v: Union[Int, Str]?) -> Bool { v == null }\npure passed(v: Str?, x) -> Bool { let _ = x\n taken(v) }\nassert !passed(\"a\", 1)\n",
+            "generic body call argument disagrees with its checked parameter"),
+        ("generic list", "pure listed(v: Str?, x) -> List[Union[Int, Str]?] { let _ = x\n [v] }\nassert listed(\"a\", 1).len() == 1\n",
+            "generic body return does not match its scheme return"),
+        ("top level", "pure same(x) { x }\nlet seen: Str? = \"a\"\nlet top: Union[Int, Str]? = seen\nlet kept = same(top)\nassert kept != null\n",
+            "local initializer disagrees with its declaration annotation"),
+    ] {
+        let program = checked_program("optional-union.xsh", &format!("pure ready() -> Bool {{ true }}\nassert ready()\n{source}"));
+        FullVerifier::verify(&program).unwrap();
+        if !name.starts_with("generic") {
+            // The member that the value does not use may be another type.
+            FullVerifier::verify(&with_other_union_member(&program, &Type::Int, &Type::Bool)).unwrap();
+        }
+        assert_eq!(refusal(&with_other_union_member(&program, &Type::Str, &Type::Bool)), refused, "{name}");
+    }
+}

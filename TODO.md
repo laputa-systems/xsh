@@ -76,16 +76,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** S
 
-### XSH-690 · P3 · An optional value is refused where an optional union holds its type
-
-- **Area:** Checker
-- **Where:** `check.type-mismatch` on assignability of `T?` to `Union[..., T]?`; `SqliteDb.execute` and `query` parameters in the `sqlite` module
-- **Problem:** `proc put(value: Str?) -> Int { let xs: List[Union[Int, Str]?] = [value]; xs.len() }` is refused with `expected Union[Int, Str]?, found Str?`. The scalar form `let x: Union[Int, Str]? = value` is refused too, while the same code with `value: Str` passes. Every value of `Str?` is a value of the target. The cost is in SQLite code: a nullable column cannot be bound from a `Str?` or `Int?`, so each consumer writes one helper for each type that matches on null (`text_cell` and `int_cell` in laputa-systems/xd `xd/runtime.xsh`). Seen in 5490e6006 and release-94356c26.
-- **Recommendation:** Accept `T?` where `Union[..., T]?` is expected, in the same places that accept `T`.
-- **Acceptance:** Both forms run with null and with a string, `db.execute(sql, [value])` binds a `Str?`, and `Str?` for `Union[Int, Str]` without the option is still refused.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
 - **Area:** Checker, constraints
