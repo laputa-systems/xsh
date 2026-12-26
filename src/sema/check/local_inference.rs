@@ -6,6 +6,7 @@ use crate::syntax::arena::{
     ArenaBindingTargetKind, ArenaExprKind, ArenaExprOrRun, ArenaProgram,
     ArenaStmtKind, BindingTargetId, ExprId, ArenaListElementRange, ArenaRecordFieldKind,
 };
+use crate::syntax::node::BinaryOp;
 
 #[derive(Clone, Default)]
 pub(super) struct LocalInference {
@@ -232,15 +233,32 @@ impl Checker {
         })
     }
 
-    /// Makes an operation on an untyped item an error at `source` when that is
-    /// an empty list literal. Returns the enclosing state, for the caller to
-    /// restore where the items leave scope.
+    /// Makes an operation on an untyped item an error at the empty list
+    /// literal that `source` draws its items from. Returns the enclosing
+    /// state, for the caller to restore where the items leave scope.
     pub(super) fn enter_untyped_items(&mut self, program: &ArenaProgram, source: ExprId, ty: &Type) -> Option<Span> {
         let enclosing = self.untyped_items;
-        if ty.contains_recovery()
-            && matches!(program.arena.expr_kind(source), ArenaExprKind::List(elements) if elements.is_empty())
-        { self.untyped_items = Some(program.arena.expr_span(source)); }
+        if ty.contains_recovery() && let Some(list) = Self::empty_list_source(program, source) { self.untyped_items = Some(list); }
         enclosing
+    }
+
+    /// The first empty list literal that gives `source` its items.
+    fn empty_list_source(program: &ArenaProgram, source: ExprId) -> Option<Span> {
+        let mut pending = vec![source];
+        while let Some(source) = pending.pop() {
+            match program.arena.expr_kind(source) {
+                ArenaExprKind::List(elements) if elements.is_empty() => return Some(program.arena.expr_span(source)),
+                ArenaExprKind::List(elements) => {
+                    let first = pending.len();
+                    pending.extend(program.arena.list_element_exprs(elements));
+                    pending[first..].reverse();
+                }
+                ArenaExprKind::Binary { op: BinaryOp::Add, left, right } => pending.extend([right, left]),
+                ArenaExprKind::StructuredPipeline { input, .. } => pending.push(input),
+                _ => {}
+            }
+        }
+        None
     }
 
     pub(super) fn check_item_read(&mut self, ty: Type) -> Type {

@@ -4650,6 +4650,7 @@ impl Checker {
                 }
             });
         self.end_narrowings_the_loop_can_overwrite(arena, &[ArenaChild::Block(block)]);
+        let enclosing_items = self.enter_untyped_items(arena, iter, &iter_ty);
         self.push_scope();
         let item_origin = self.stream_iteration_origin(arena, iter, &iter_ty);
         self.define_binding_target_arena(arena, target, &item_ty, false, span, &item_origin);
@@ -4660,6 +4661,7 @@ impl Checker {
         self.boundary.loop_depth -= 1;
         self.leave_stream_loop(arena, block);
         self.pop_scope();
+        self.untyped_items = enclosing_items;
     }
 
     fn check_match_arena(

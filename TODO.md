@@ -57,15 +57,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** architect
 - **Effort:** L
 
-### XSH-686 · P3 · A list that holds an item of an empty list is refused at load
-
-- **Area:** Checker, IR verifier
-- **Where:** "ground producer writer has no authenticated transfer contract" in `src/runtime/eval/indexed/full/verify_schemes/producers.rs`; `enter_untyped_items` in `src/sema/check/local_inference.rs`
-- **Problem:** `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` passes `xsht check` and is refused at load, with a message at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. The check now reports an operation on such an item, but not one that is only stored in a list. Nobody writes this on purpose, but the check should give the answer.
-- **Recommendation:** Report the empty list without an item type in the check, as for an operation on its item.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-716 · P3 · A CPU limit misses early children and leaves its cgroup behind
 
 - **Area:** Runtime · cgroups
