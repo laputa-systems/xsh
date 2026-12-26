@@ -4,6 +4,9 @@ const PLAIN = b"hello hello hello compression sniff\n"
 const ZLIB_HELLO = b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x15"
 const RAW_HELLO = b"\xcb\x48\xcd\xc9\xc9\x07\0"
 
+# Node gzipSync of Buffer.from("hello"), default level.
+const GZIP_HELLO = b"\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\x07\0\x86\xa6\x10\x36\x05\0\0\0"
+
 # A child script that decodes standard input to standard output with the
 # format named by its first argument, passing unrecognized input through when
 # a second argument is present.
@@ -169,9 +172,6 @@ test test_compression_deflate_rejects_wrong_framing_truncation_and_trailing_data
   packed.write(b"\x78\x9c\xcb\x48\xcd\xc9\xc9\x07\0\x06\x2c\x02\x14")
   test.error_kind(compression.transform(packed, null, "zlib", decode: true, test: true), "compression-transform")
 }
-
-# Node gzipSync of Buffer.from("hello"), default level.
-const GZIP_HELLO = b"\x1f\x8b\x08\0\0\0\0\0\0\x03\xcb\x48\xcd\xc9\xc9\x07\0\x86\xa6\x10\x36\x05\0\0\0"
 
 pure inflate(data: Bytes, max_bytes: UInt) -> Result[Bytes, ArchiveError] {
   compression.decompress(data, .Zlib, max_bytes:)

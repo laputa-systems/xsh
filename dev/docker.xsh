@@ -20,6 +20,10 @@ export type ContainerForge = {root: Path, settings: List[Str]}
 const forge_mount = "/opt/forge-install"
 const forge_root = "/opt/forge"
 
+# rustc in the container uses the musl allocator, whose one lock its code generation threads share. The verification
+# build of xsh took 370 s with 8 jobs, 498 s with 16, and more than four times the CPU time with 32.
+const MAX_BUILD_JOBS = 8
+
 ## Docker could not identify the immutable image for gate execution.
 export error ImageError = InvalidIdentity(detail: Str) | Unavailable(raw_status: Int) | Cancelled(raw_status: Int)
 
@@ -451,10 +455,6 @@ export pure internal_argv(
   ]
   if build_only { argv } else { argv.extend(extra) }
 }
-
-# rustc in the container uses the musl allocator, whose one lock its code generation threads share. The verification
-# build of xsh took 370 s with 8 jobs, 498 s with 16, and more than four times the CPU time with 32.
-const MAX_BUILD_JOBS = 8
 
 proc build_jobs() [env, process, error] -> Result[List[Str], Error] {
   let given = env.get_or("CARGO_BUILD_JOBS", "")?

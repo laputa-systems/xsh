@@ -54,10 +54,10 @@ test test_a_failed_join_never_starts_the_program { |ctx|
 
 test test_a_cgroup_holds_what_leaves_the_session_and_group { |ctx|
   let cgroup = own_cgroup("xsh-tree")?
-  defer { let _ = fp"{cgroup}/cgroup.kill".write("1"); wait until ! populated(cgroup)? within 20s every 5ms; cgroup.remove_dir() }
+  defer { let _ = fp"{cgroup}/cgroup.kill".write("1"); wait until ! populated(cgroup) within 20s every 5ms; cgroup.remove_dir() }
   let root = test.temp_dir(ctx, name: "tree")?
   let child = unix.spawn_process_group(sleeper(cgroup, fp"{root}/seen"), new_session: true)?
-  wait until fp"{root}/seen".exists()? within 20s every 5ms
+  wait until fp"{root}/seen".exists() within 20s every 5ms
   assert cgroup.basename() in fp"{root}/seen".read_text()?
   wait until fp"{cgroup}/cgroup.procs".read_lines()?.len() == 3 within 20s every 5ms
   process.kill_group(child.pid, "KILL")
