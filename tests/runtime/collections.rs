@@ -1087,9 +1087,10 @@ fn for_index_loops_allocate_within_a_constant_of_plain_loops() {
     let indexed_long = for_index_traffic(1, long);
     let record_short = for_index_traffic(2, short);
     let record_long = for_index_traffic(2, long);
-    assert_eq!(total(&plain_short.2), total(&plain_long.2));
-    assert_eq!(total(&indexed_short.2), total(&indexed_long.2));
+    assert_eq!(total(&plain_long.2), total(&indexed_long.2));
     assert_eq!(total(&indexed_long.2), total(&record_long.2));
+    assert_eq!(total(&plain_short.2), total(&indexed_short.2));
+    assert_eq!(total(&indexed_short.2), total(&record_short.2));
     let plain_bytes = plain_long.0.saturating_sub(plain_short.0);
     let plain_count = plain_long.1.saturating_sub(plain_short.1);
     let indexed_bytes = indexed_long.0.saturating_sub(indexed_short.0);

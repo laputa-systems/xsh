@@ -15,11 +15,13 @@ proc main() [env, error, io] {
       }
     } else if mode == 1 {
       for index, value in values {
-        total += value + index
+        total += value
+        if index < 0 { total = 0 }
       }
     } else if mode == 2 {
       for row in values |> enumerate() {
-        total += row.value + row.index
+        total += row.value
+        if row.index < 0 { total = 0 }
       }
     } else {
       for value in values {
