@@ -250,6 +250,153 @@ pub(crate) fn unpack_int_be(
     unpack_int(bytes, offset, width, false, span)
 }
 
+pub(crate) fn with_int_le_arc(
+    data: Arc<[u8]>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    with_int_arc(data, value, width, offset, true)
+}
+
+pub(crate) fn with_int_be_arc(
+    data: Arc<[u8]>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    with_int_arc(data, value, width, offset, false)
+}
+
+#[cfg(test)]
+pub(crate) fn with_int_le_vec(
+    data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Option<Vec<u8>> {
+    with_int_vec(data, value, width, offset, true)
+}
+
+#[cfg(test)]
+pub(crate) fn with_int_be_vec(
+    data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+) -> Option<Vec<u8>> {
+    with_int_vec(data, value, width, offset, false)
+}
+
+pub(crate) fn with_bytes_arc(
+    mut data: Arc<[u8]>,
+    offset: i64,
+    patch: &[u8],
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    let Some(range) = patch_range(data.len(), offset, patch.len()) else {
+        return Err(data);
+    };
+    let slice = Arc::make_mut(&mut data);
+    slice[range].copy_from_slice(patch);
+    Ok(data)
+}
+
+#[cfg(test)]
+pub(crate) fn with_bytes_vec(data: Vec<u8>, offset: i64, patch: &[u8]) -> Option<Vec<u8>> {
+    let range = patch_range(data.len(), offset, patch.len())?;
+    let mut data = data;
+    data[range].copy_from_slice(patch);
+    Some(data)
+}
+
+fn with_int_arc(
+    mut data: Arc<[u8]>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Result<Arc<[u8]>, Arc<[u8]>> {
+    let Some(write) = int_write(data.len(), value, width, offset, little_endian) else {
+        return Err(data);
+    };
+    let slice = Arc::make_mut(&mut data);
+    slice[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
+    Ok(data)
+}
+
+#[cfg(test)]
+fn with_int_vec(
+    mut data: Vec<u8>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Option<Vec<u8>> {
+    let write = int_write(data.len(), value, width, offset, little_endian)?;
+    data[write.offset..write.offset + write.width].copy_from_slice(&write.bytes[..write.width]);
+    Some(data)
+}
+
+struct IntWrite {
+    bytes: [u8; 8],
+    width: usize,
+    offset: usize,
+}
+
+enum IntEncodeFailure {
+    Width,
+    Range,
+}
+
+fn encode_int(
+    value: i64,
+    width: i64,
+    little_endian: bool,
+) -> Result<([u8; 8], usize), IntEncodeFailure> {
+    let width = int_width(width).ok_or(IntEncodeFailure::Width)?;
+    let max = if width == 8 {
+        i64::MAX
+    } else {
+        (1_i64 << (width * 8)) - 1
+    };
+    if !(0..=max).contains(&value) {
+        return Err(IntEncodeFailure::Range);
+    }
+    let bits = value.cast_unsigned();
+    let mut bytes = [0_u8; 8];
+    if little_endian {
+        bytes[..width].copy_from_slice(&bits.to_le_bytes()[..width]);
+    } else {
+        bytes[..width].copy_from_slice(&bits.to_be_bytes()[8 - width..]);
+    }
+    Ok((bytes, width))
+}
+
+fn int_write(
+    len: usize,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+) -> Option<IntWrite> {
+    let (bytes, width) = encode_int(value, width, little_endian).ok()?;
+    let offset = usize::try_from(offset).ok()?;
+    if offset.checked_add(width)? > len {
+        return None;
+    }
+    Some(IntWrite {
+        bytes,
+        width,
+        offset,
+    })
+}
+
+fn patch_range(len: usize, offset: i64, patch_len: usize) -> Option<std::ops::Range<usize>> {
+    let offset = usize::try_from(offset).ok()?;
+    let end = offset.checked_add(patch_len)?;
+    (end <= len).then_some(offset..end)
+}
+
 pub(crate) fn read_int_le(bytes: &[u8], offset: i64, width: i64) -> Option<i64> {
     read_int_bits(bytes, offset, width, true).ok()
 }
@@ -612,19 +759,17 @@ fn pack_int(
     little_endian: bool,
     span: Span,
 ) -> Result<Vec<u8>, RuntimeError> {
-    let width = checked_int_width(width, "bytes-pack", span)?;
-    let max = if width == 8 {
-        i64::MAX
-    } else {
-        (1_i64 << (width * 8)) - 1
-    };
-    if !(0..=max).contains(&value) {
-        return Err(
-            RuntimeError::new("bytes-pack", "value does not fit in requested width")
-                .with_span(span),
-        );
+    match encode_int(value, width, little_endian) {
+        Ok((bytes, width)) => Ok(bytes[..width].to_vec()),
+        Err(IntEncodeFailure::Width) => {
+            Err(RuntimeError::new("bytes-pack", INVALID_INT_WIDTH).with_span(span))
+        }
+        Err(IntEncodeFailure::Range) => Err(RuntimeError::new(
+            "bytes-pack",
+            "value does not fit in requested width",
+        )
+        .with_span(span)),
     }
-    Ok(encode_bits(value.cast_unsigned(), width, little_endian))
 }
 
 fn unpack_int(
@@ -1075,6 +1220,126 @@ mod tests {
                 }
             }
         }
+    }
+
+    fn spliced(data: &[u8], offset: i64, patch: &[u8]) -> Option<Vec<u8>> {
+        let offset = usize::try_from(offset).ok()?;
+        let end = offset.checked_add(patch.len())?;
+        if end > data.len() {
+            return None;
+        }
+        let mut output = data.to_vec();
+        output[offset..end].copy_from_slice(patch);
+        Some(output)
+    }
+
+    #[test]
+    fn in_place_byte_writes_match_pack_and_splice() {
+        let data: Arc<[u8]> = Arc::from(&b"\x80\xff\x7f\0\x01\x02\x03\x04"[..]);
+        for value in [
+            0,
+            1,
+            255,
+            256,
+            65535,
+            65536,
+            4_294_967_295,
+            i64::MAX,
+            -1,
+        ] {
+            for width in [0, 1, 2, 3, 4, 8, 16] {
+                for offset in [-1, 0, 1, 2, 3, 4, 8, 9] {
+                    let expected_le = pack_int_le(value, width, test_span())
+                        .ok()
+                        .and_then(|encoded| spliced(&data, offset, &encoded));
+                    let expected_be = pack_int_be(value, width, test_span())
+                        .ok()
+                        .and_then(|encoded| spliced(&data, offset, &encoded));
+                    let actual_le = with_int_le_arc(data.clone(), value, width, offset)
+                        .ok()
+                        .map(|bytes| bytes.to_vec());
+                    let actual_be = with_int_be_arc(data.clone(), value, width, offset)
+                        .ok()
+                        .map(|bytes| bytes.to_vec());
+                    assert_eq!(actual_le, expected_le, "le value={value} width={width} offset={offset}");
+                    assert_eq!(actual_be, expected_be, "be value={value} width={width} offset={offset}");
+                    assert_eq!(
+                        with_int_le_vec(data.to_vec(), value, width, offset),
+                        expected_le,
+                        "vec le value={value} width={width} offset={offset}"
+                    );
+                    assert_eq!(
+                        with_int_be_vec(data.to_vec(), value, width, offset),
+                        expected_be,
+                        "vec be value={value} width={width} offset={offset}"
+                    );
+                }
+            }
+        }
+        for offset in [-1, 0, 1, 2, 3, 4, 8, 9] {
+            for patch in [b"".as_slice(), b"a", b"ab", b"\x01\x02\x03\x04"] {
+                let expected = spliced(&data, offset, patch);
+                assert_eq!(
+                    with_bytes_arc(data.clone(), offset, patch).ok().map(|bytes| bytes.to_vec()),
+                    expected,
+                    "arc offset={offset} patch={patch:?}"
+                );
+                assert_eq!(
+                    with_bytes_vec(data.to_vec(), offset, patch),
+                    expected,
+                    "vec offset={offset} patch={patch:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn in_place_byte_writes_copy_only_on_shared_storage_and_leave_failures_untouched() {
+        let unique: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
+        let pointer = unique.as_ptr();
+        let patched = with_int_le_arc(unique, 0x1122_3344, 4, 0).expect("valid write");
+        assert_eq!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"\x44\x33\x22\x11");
+
+        let shared: Arc<[u8]> = Arc::from(&b"\0\0\0\0"[..]);
+        let alias = Arc::clone(&shared);
+        let pointer = shared.as_ptr();
+        let patched = with_int_be_arc(shared, 65535, 2, 1).expect("valid write");
+        assert_ne!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"\0\xff\xff\0");
+        assert_eq!(&*alias, b"\0\0\0\0");
+
+        let unique: Arc<[u8]> = Arc::from(&b"abcd"[..]);
+        let pointer = unique.as_ptr();
+        let patched = with_bytes_arc(unique, 1, b"XY").expect("valid patch");
+        assert_eq!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"aXYd");
+
+        let shared: Arc<[u8]> = Arc::from(&b"abcd"[..]);
+        let alias = Arc::clone(&shared);
+        let pointer = shared.as_ptr();
+        let patched = with_bytes_arc(shared, 1, b"XY").expect("valid patch");
+        assert_ne!(patched.as_ptr(), pointer);
+        assert_eq!(&*patched, b"aXYd");
+        assert_eq!(&*alias, b"abcd");
+
+        let original: Arc<[u8]> = Arc::from(&b"\x01\x02"[..]);
+        let pointer = original.as_ptr();
+        let failed = with_int_le_arc(original, 1, 4, 0).expect_err("short buffer");
+        assert_eq!(failed.as_ptr(), pointer);
+        assert_eq!(&*failed, b"\x01\x02");
+        let failed = with_int_be_arc(Arc::clone(&failed), 256, 1, 0).expect_err("value too wide");
+        assert_eq!(&*failed, b"\x01\x02");
+        let failed = with_bytes_arc(Arc::clone(&failed), 1, b"xyz").expect_err("patch too long");
+        assert_eq!(&*failed, b"\x01\x02");
+
+        let unique: Arc<[u8]> = Arc::from(b"abc".as_slice());
+        let pointer = unique.as_ptr();
+        let unchanged = with_bytes_arc(unique, 3, b"").expect("empty patch at end");
+        assert_eq!(unchanged.as_ptr(), pointer);
+        assert_eq!(&*unchanged, b"abc");
+        assert!(with_bytes_vec(b"abc".to_vec(), 4, b"").is_none());
+        assert_eq!(with_bytes_vec(b"abc".to_vec(), 1, b""), Some(b"abc".to_vec()));
     }
 
     #[test]

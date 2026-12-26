@@ -791,6 +791,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the same widths and signedness as unpack_le and unpack_be: 1, 2, or 4 bytes are unsigned and 8 bytes are signed from the low 64 bits. Invalid widths, negative or out-of-range offsets, and truncated buffers return null instead of an error.",
             &["bytes", "decoding", "endian", "optional"],
         )),
+        ("bytes", "with_le" | "with_be") => Some((
+            "Writes a fixed-width little- or big-endian integer into a byte buffer.",
+            "Accepts the same nonnegative values and widths as pack_le and pack_be. Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. Invalid widths, out-of-range values, negative or out-of-range offsets, and buffers too short for the field return null.",
+            &["bytes", "encoding", "endian", "optional"],
+        )),
+        ("bytes", "with_bytes") => Some((
+            "Writes a byte patch into a byte buffer at an offset.",
+            "Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. An empty patch leaves the buffer content unchanged. Negative or out-of-range offsets, or a patch past the end of the buffer, return null.",
+            &["bytes", "copy", "optional"],
+        )),
         ("bytes", "pack_signed") => Some((
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",

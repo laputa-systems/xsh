@@ -75,7 +75,8 @@ fn converts_values(op: RuntimeOp) -> bool {
     matches!(op, RuntimeOp::ErrorFailure | RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
         | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackFloat | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackSigned
         | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadSigned
-        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned)
+        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned
+        | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes | RuntimeOp::BytesWithLe)
 }
 
 impl FullExecution<'_> {

@@ -2799,7 +2799,7 @@ enum Converted {
 }
 
 impl Converted {
-    fn into_value(self) -> LoweredValue {
+    pub(super) fn into_value(self) -> LoweredValue {
         match self {
             Self::Value(value) => value,
             Self::Result(Ok(value)) => lowered_result_ok(value),
@@ -2810,8 +2810,107 @@ impl Converted {
 
 const MAX_CONVERSION_ARGUMENTS: usize = 4;
 
+pub(super) fn is_bytes_with_op(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes)
+}
+
+fn lowered_bytes_with_int(
+    receiver: &mut Option<LoweredValue>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+    operation: &str,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", format!("{operation} expected Bytes")).with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => {
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(bytes, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(bytes, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(bytes) => {
+                    *receiver = Some(LoweredValue::Bytes(bytes));
+                    LoweredValue::Null
+                }
+            }
+        }
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(owned, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(owned, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("{operation} expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
+fn lowered_bytes_with_patch(
+    receiver: &mut Option<LoweredValue>,
+    offset: i64,
+    patch: &[u8],
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", "bytes.with_bytes expected Bytes").with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => match bytes_module::with_bytes_arc(bytes, offset, patch) {
+            Ok(bytes) => LoweredValue::Bytes(bytes),
+            Err(bytes) => {
+                *receiver = Some(LoweredValue::Bytes(bytes));
+                LoweredValue::Null
+            }
+        },
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            match bytes_module::with_bytes_arc(owned, offset, patch) {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("bytes.with_bytes expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
 /// Runs one of the calls `converts_values` names on borrowed arguments.
-fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
+fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
     let int = |index: usize, operation: &str| match values.get(index) {
         Some(Some(LoweredValue::Int(value))) => Ok(*value),
         other => lowered_int_arg(other.cloned().flatten(), operation, span),
@@ -2871,6 +2970,33 @@ fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) ->
                 Some(value) => LoweredValue::Int(value),
                 None => LoweredValue::Null,
             })
+        }
+        (RuntimeOp::BytesWithLe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_le")? } else { 0 };
+            let value = int(1, "bytes.with_le")?;
+            let width = int(2, "bytes.with_le")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, true, "bytes.with_le", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_be")? } else { 0 };
+            let value = int(1, "bytes.with_be")?;
+            let width = int(2, "bytes.with_be")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, false, "bytes.with_be", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBytes, 3) => {
+            let offset = int(1, "bytes.with_bytes")?;
+            let (first, rest) = values.split_at_mut(1);
+            let patch = match rest.get(1).and_then(Option::as_ref) {
+                Some(value) => lowered_bytes_arg(value, "bytes.with_bytes", span)?,
+                None => {
+                    return Err(RuntimeError::new("type-error", "bytes.with_bytes expected Bytes").with_span(span));
+                }
+            };
+            Converted::Value(lowered_bytes_with_patch(&mut first[0], offset, patch, span)?)
         }
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
@@ -7240,7 +7366,8 @@ impl Evaluator {
                 | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
                 | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
                 | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
-                | RuntimeOp::ErrorFailure => convert_values(op, &values.0, span)?.into_value(),
+                | RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes
+                | RuntimeOp::ErrorFailure => convert_values(op, &mut values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
                 let data = lowered_bytes_arg(
