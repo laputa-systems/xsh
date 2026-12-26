@@ -1481,6 +1481,12 @@ pub struct ManagedChild {
 }
 
 impl ManagedChild {
+    /// Whether nothing but its exit has to be done for the child: no input to
+    /// deliver and no deadline to enforce.
+    pub(crate) fn needs_no_service(&self) -> bool {
+        self.input.is_none() && self.deadline.is_none()
+    }
+
     pub(crate) fn completion_error(&self, status: &ProcessStatus) -> Option<RunError> {
         completion_error(status, &[self.accepted_exit_codes], false)
     }

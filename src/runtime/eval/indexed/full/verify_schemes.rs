@@ -764,7 +764,7 @@ fn verify_scheme_tables(
         children: vec![false; store.scheme_schema_children.len()],
     };
     let constructor_roots = record_constructor_roots(store, scopes)?;
-    let used_templates = store.scheme_schema_expectations.iter().filter(|root| root.constructor_instruction != IR_NONE)
+    let used_templates = store.scheme_schema_expectations.iter().filter_map(|row| row.owner.as_deref()).filter(|root| root.constructor_instruction != IR_NONE)
         .map(|root| root.constructor_template as usize).collect::<BTreeSet<_>>();
     if used_templates.iter().any(|index| *index >= store.scheme_schema_definitions.len()) {
         return Err(IrVerifyError::new("record constructor template is out of bounds"));
@@ -1650,7 +1650,7 @@ fn constructor_default_matches(decoder: &FullDecoder<'_>, instruction: usize, li
 }
 
 fn verify_constructor_defaults(store: &FullStore, decoder: &FullDecoder<'_>, record: usize,
-    root: &super::schemes::FullSchemeSchemaExpectation, template: &super::schemes::FullSchemeSchemaDefinition,
+    root: &super::schemes::FullSchemeSchemaOwner, template: &super::schemes::FullSchemeSchemaDefinition,
     budget: &mut SchemeInstantiationBudget) -> Result<(), IrVerifyError>
 {
     let schema::ExprView::Record(entries) = decoder.expression_view(record)? else {
@@ -1694,7 +1694,7 @@ fn actual_constructor_context(
                 return parameter.and_then(|parameter| parameter.schema).map(|schema| decode_scheme_schema(store, owner_scope, schema, budget, 0)).transpose();
             }
             schema::ExprView::CheckedValue { check: ValueCheckView::RecordConstructor(root), .. } => {
-                let root_row = store.scheme_schema_expectations.get(root.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
+                let root_row = store.scheme_schema_expectations.get(root.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?.owner();
                 if root_row.constructor_instruction as usize != instruction { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
                 let application = decode_scheme_schema(store, scheme_scope, root, budget, 0)?;
                 let template = store.scheme_schema_definitions.get(root_row.constructor_template as usize).ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
@@ -1904,6 +1904,7 @@ fn verify_schema_expectation(
         .scheme_schema_expectations
         .get(id.index())
         .ok_or_else(|| IrVerifyError::new("scheme schema expectation id is out of bounds"))?;
+    let recorded = expectation.owner();
     let constructor = match owner { SchemaRootOwner::Constructor(instruction) => Some(instruction), _ => None };
     let ground_return = match owner { SchemaRootOwner::GroundReturn(function) => Some(function), _ => None };
     let (scheme_owner, scheme_parameter) = match owner {
@@ -1911,33 +1912,33 @@ fn verify_schema_expectation(
         SchemaRootOwner::SchemeResult(scheme) => (u32::try_from(scheme).map_err(|_| IrVerifyError::new("scheme schema owner overflows"))?, IR_NONE),
         _ => (IR_NONE, IR_NONE),
     };
-    if expectation.scheme_owner != scheme_owner || expectation.scheme_parameter != scheme_parameter {
+    if recorded.scheme_owner != scheme_owner || recorded.scheme_parameter != scheme_parameter {
         return Err(IrVerifyError::new("scheme schema belongs to another callable boundary"));
     }
     let requirement_owner = match owner { SchemaRootOwner::Requirement(index) => index, _ => IR_NONE };
-    if expectation.requirement_owner != requirement_owner {
+    if recorded.requirement_owner != requirement_owner {
         return Err(IrVerifyError::new("schema belongs to another requirement boundary"));
     }
-    if expectation.ground_return_function != ground_return { return Err(IrVerifyError::new("ground return schema belongs to another function")); }
+    if recorded.ground_return_function != ground_return { return Err(IrVerifyError::new("ground return schema belongs to another function")); }
     let (ground_parameter_function, ground_parameter_slot) = match owner {
         SchemaRootOwner::GroundParameter(function, slot) => (Some(function), slot),
         _ => (None, IR_NONE),
     };
-    if expectation.ground_parameter_function != ground_parameter_function || expectation.ground_parameter_slot != ground_parameter_slot {
+    if recorded.ground_parameter_function != ground_parameter_function || recorded.ground_parameter_slot != ground_parameter_slot {
         return Err(IrVerifyError::new("ground parameter schema belongs to another function or slot"));
     }
-    if expectation.constructor_instruction != constructor.unwrap_or(IR_NONE) { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
+    if recorded.constructor_instruction != constructor.unwrap_or(IR_NONE) { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
     match constructor {
         Some(_) => {
-            let template = store.scheme_schema_definitions.get(expectation.constructor_template as usize)
+            let template = store.scheme_schema_definitions.get(recorded.constructor_template as usize)
                 .ok_or_else(|| IrVerifyError::new("record constructor template is out of bounds"))?;
             constructor_template_scope(store, template)?;
-            if expectation.constructor_defaults.windows(2).any(|pair| pair[0] >= pair[1])
+            if recorded.constructor_defaults.windows(2).any(|pair| pair[0] >= pair[1])
                 || template.defaults.values().any(|index| store.prepared_constants.get(*index as usize).is_none())
-                || expectation.constructor_defaults.iter().any(|field| !template.defaults.contains_key(field))
+                || recorded.constructor_defaults.iter().any(|field| !template.defaults.contains_key(field))
             { return Err(IrVerifyError::new("record constructor template contract is invalid")); }
         }
-        None if expectation.constructor_template != IR_NONE || !expectation.constructor_defaults.is_empty() =>
+        None if recorded.constructor_template != IR_NONE || !recorded.constructor_defaults.is_empty() =>
             return Err(IrVerifyError::new("header schema contains constructor application evidence")),
         None => {}
     }
@@ -3353,7 +3354,7 @@ fn verify_body_expression(
             SchemeType::Ground(result)
         }
         schema::ExprView::CheckedValue { value, check: ValueCheckView::RecordConstructor(schema), .. } => {
-            let root = store.scheme_schema_expectations.get(schema.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?;
+            let root = store.scheme_schema_expectations.get(schema.index()).ok_or_else(|| IrVerifyError::new("record constructor schema is out of bounds"))?.owner();
             if root.constructor_instruction as usize != instruction { return Err(IrVerifyError::new("record constructor schema belongs to another instruction")); }
             let schema = decode_scheme_schema(store, scheme_scope, schema, budget, 0)?;
             if schema.instances.len() != 1 || !schema.children.is_empty()

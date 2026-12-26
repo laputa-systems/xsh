@@ -11,6 +11,41 @@ fn test_helper() -> &'static str {
     cargo_env!("CARGO_BIN_EXE_xsh-test-helper")
 }
 
+#[cfg(target_os = "linux")]
+#[test]
+fn waits_for_an_idle_child_make_no_wakeups() {
+    for (name, wait) in [
+        ("any", "process.wait_any([child])?"),
+        ("ready", "process.wait_ready([child])?"),
+        ("timeout", "process.wait_timeout([child], 20s)?"),
+    ] {
+        let ready = temp_path(&format!("process-idle-{name}-ready"));
+        let _ = std::fs::remove_file(&ready);
+        let source = format!(
+            "let child = spawn run sleep 20 ?\nPath({}).write(\"ready\")?\nlet _ = {wait}\n",
+            xsh_string_literal(ready.to_str().unwrap()),
+        );
+        let path = write_temp_script(&format!("process-idle-{name}"), &source);
+        let mut child = Command::new(cargo_env!("CARGO_BIN_EXE_xsh"))
+            .arg(&path)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn script");
+        wait_for_path(&ready, Duration::from_secs(3), &mut child);
+        std::thread::sleep(Duration::from_millis(200));
+        let before = context_switches(child.id());
+        std::thread::sleep(Duration::from_secs(2));
+        let after = context_switches(child.id());
+        assert_eq!(unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGTERM) }, 0);
+        wait_child_status(&mut child, Duration::from_secs(5));
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(ready);
+        assert!(after - before <= 1, "wait_{name} woke {} times in 2 s", after - before);
+    }
+}
+
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 struct ProcessGroupGuard(Option<libc::pid_t>);
 

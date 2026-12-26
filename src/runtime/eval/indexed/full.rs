@@ -1742,7 +1742,7 @@ impl FullStore {
                 * size_of::<schemes::FullSchemeSchemaInstance>()
             + self.scheme_schema_definitions.capacity() * size_of::<schemes::FullSchemeSchemaDefinition>()
             + self.scheme_schema_definitions.iter().map(|template| template.parameters.len() * size_of::<schemes::FullSchemeTypeParameter>() + template.defaults.len() * size_of::<(Name, u32)>()).sum::<usize>()
-            + self.scheme_schema_expectations.iter().map(|schema| schema.constructor_defaults.len() * size_of::<Name>()).sum::<usize>()
+            + self.scheme_schema_expectations.iter().filter_map(|schema| schema.owner.as_deref()).map(|owner| size_of_val(owner) + owner.constructor_defaults.len() * size_of::<Name>()).sum::<usize>()
             + self.scheme_schema_arguments.capacity() * size_of::<SchemeTypeId>()
             + self.scheme_schema_children.capacity()
                 * size_of::<schemes::FullSchemeSchemaChild>()
@@ -3483,10 +3483,7 @@ impl FullProgram {
         fn push(store: &mut FullStore, schema: &SchemaExpectation) -> schemes::FullSchemeSchemaExpectationId {
             let id = schemes::FullSchemeSchemaExpectationId::from_raw(u32::try_from(store.scheme_schema_expectations.len()).expect("a schema row id")).expect("a schema row id");
             let mut row = schemes::FullSchemeSchemaExpectation {
-                instances: IrRange::default(), children: IrRange::default(), constructor_instruction: IR_NONE,
-                ground_return_function: None, ground_parameter_function: None, ground_parameter_slot: IR_NONE,
-                scheme_owner: IR_NONE, scheme_parameter: IR_NONE, requirement_owner: IR_NONE,
-                constructor_template: IR_NONE, constructor_defaults: Arc::default(),
+                instances: IrRange::default(), children: IrRange::default(), owner: None,
             };
             store.scheme_schema_expectations.push(row.clone());
             let instances_start = store.scheme_schema_instances.len();
@@ -6501,7 +6498,7 @@ impl FullBuilder {
                 if !matches!(contract, FullCallableContract::Ground(_)) { return Err(IrBuildError::format("ground_return_schema_owner", None, 0, 0)); }
                 let schema = schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone()));
                 let root = self.intern_scheme_schema(&schema, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())?;
-                self.store.scheme_schema_expectations[root.index()].ground_return_function = Some(function_id);
+                self.store.scheme_schema_expectations[root.index()].owner_mut().ground_return_function = Some(function_id);
                 Ok(root)
             }).transpose()?;
             let parameter_schemas = if matches!(contract, FullCallableContract::Ground(_)) {
@@ -6512,7 +6509,7 @@ impl FullBuilder {
                     body.checked_parameter_schemas.get(slot).and_then(Option::as_ref).map(|schema| {
                         let schema = schema.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone()));
                         let root = self.intern_scheme_schema(&schema, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())?;
-                        let row = &mut self.store.scheme_schema_expectations[root.index()];
+                        let row = self.store.scheme_schema_expectations[root.index()].owner_mut();
                         row.ground_parameter_function = Some(function_id);
                         row.ground_parameter_slot = u32::try_from(slot).map_err(|_| IrBuildError::format("ground_parameter_schema_slot", None, 0, 0))?;
                         Ok(root)
@@ -24920,7 +24917,7 @@ impl FullCodec for Arc<super::super::require::PreparedSchema> {
             if let super::super::require::PreparedSchema::Module(schema) = self.as_ref() {
                 let context = schema.context.map(&mut |ty| crate::sema::schemes::SchemeType::Ground(ty.clone()));
                 let root = builder.intern_scheme_schema(&context, &BTreeMap::new(), &BTreeMap::new(), &BTreeMap::new())?;
-                builder.store.scheme_schema_expectations[root.index()].requirement_owner = u32::try_from(index)
+                builder.store.scheme_schema_expectations[root.index()].owner_mut().requirement_owner = u32::try_from(index)
                     .map_err(|_| IrBuildError::format("requirement_schema_owner", None, 0, 0))?;
                 builder.store.requirement_schema_roots.push((index as u32, root));
             }
@@ -43950,6 +43947,7 @@ proc read(token, file: Path, spare: Str) [fs] {
             assert_eq!(std::mem::size_of::<schemes::FullScheme>(), 136);
             assert_eq!(std::mem::size_of::<schemes::FullCallInstantiation>(), 76);
             assert_eq!(std::mem::size_of::<schemes::FullInstantiation>(), 72);
+            assert_eq!(std::mem::size_of::<schemes::FullSchemeSchemaExpectation>(), 24);
             let stamp = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .expect("system time should be after epoch")
@@ -46810,12 +46808,12 @@ assert open_bool.extra == 9
         assert_eq!(FullVerifier::verify(&wrong_default).unwrap_err().message, "record constructor default disagrees with its canonical literal");
         let mut borrowed_default = cold();
         let actual = program.store.prepared_constants.iter().position(|constant| constant.0 == LoweredValue::Int(9)).unwrap() as u32;
-        let template = borrowed_default.store.scheme_schema_expectations[root.index()].constructor_template as usize;
+        let template = borrowed_default.store.scheme_schema_expectations[root.index()].owner().constructor_template as usize;
         let extra = *borrowed_default.store.scheme_schema_definitions[template].defaults.keys().find(|name| name.as_str().as_str() == "extra").unwrap();
         *borrowed_default.store.scheme_schema_definitions[template].defaults.get_mut(&extra).unwrap() = actual;
         assert_eq!(FullVerifier::verify(&borrowed_default).unwrap_err().message, "record constructor default contract is used as an executable constant");
         let mut wrong_handle = cold();
-        wrong_handle.store.scheme_schema_expectations[root.index()].constructor_template = IR_NONE - 1;
+        wrong_handle.store.scheme_schema_expectations[root.index()].owner_mut().constructor_template = IR_NONE - 1;
         assert_eq!(FullVerifier::verify(&wrong_handle).unwrap_err().message, "record constructor template is out of bounds");
     }
 
