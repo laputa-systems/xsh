@@ -13,6 +13,7 @@ smallest fixture that exercises the behavior under test.
 | `modules` | module tests | generated or expected module metadata |
 | `lint` | `tests/xsh/lint2-*.xsh` | accepted and rejected lint inputs |
 | `stdlib` | `tests/stdlib_port.rs` | fixed OS-release sources |
+| `net-proxy` | `tests/xsh/stdlib/net_proxy.xsh` | CA and server certificate for `origin.test`, a name outside loopback, valid to 2126 |
 | `interactive-parity` | no executable driver | historical `ish` terminal transcripts |
 | `frontend-indexed` | frontend statistics tests | retained frontend memory corpus |
 

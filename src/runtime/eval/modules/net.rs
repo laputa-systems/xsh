@@ -44,6 +44,7 @@ impl Evaluator {
             tls_verify: options.tls_verify,
             ca_certificate: options.ca_certificate.clone(),
             system_ca_file: options.system_ca_file.clone(),
+            proxy: options.proxy.clone(),
             max_idle_per_host: pool.max_idle_per_host,
             idle_timeout: pool.idle_timeout,
         };
@@ -80,6 +81,9 @@ impl Evaluator {
             tls_verify,
             ca_certificate,
             system_ca_file: self.ssl_cert_file_from_env(),
+            proxy: net::ProxyEnvironment::read(|name| {
+                self.env.get_owned(name.as_bytes()).map(|value| String::from_utf8_lossy(&value).into_owned())
+            }),
         })
     }
 
