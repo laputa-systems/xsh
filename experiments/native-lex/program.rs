@@ -16,6 +16,12 @@ type Outcome<T> = Result<T, String>;
 
 fn describe(error: io::Error) -> String { error.to_string() }
 
+fn hex(bytes: &[u8]) -> String {
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes { let _ = write!(output, "{byte:02x}"); }
+    output
+}
+
 fn hash_file(path: &Path) -> Outcome<String> {
     let mut file = BufReader::new(fs::File::open(path).map_err(|error| format!("{}: {error}", path.display()))?);
     let mut sha = Sha256::new();
@@ -25,7 +31,7 @@ fn hash_file(path: &Path) -> Outcome<String> {
         if count == 0 { break; }
         sha.update(&buffer[..count]);
     }
-    Ok(format!("{:x}", sha.finalize()))
+    Ok(hex(&sha.finalize()))
 }
 
 fn flag(name: &str) -> Outcome<OsString> {
@@ -193,7 +199,7 @@ impl Runtime {
         input("runtime", hash_file(&artifacts.runtime)?.as_bytes(), &mut hash);
         input("metadata", hash_file(&artifacts.metadata)?.as_bytes(), &mut hash);
         input("forge", hash_file(&backend)?.as_bytes(), &mut hash);
-        let digest = format!("{:x}", hash.finalize());
+        let digest = hex(&hash.finalize());
         let identity = version.stdout;
         Ok(Self { directory, revision, target, backend, rustc, identity, digest, artifacts })
     }
@@ -257,7 +263,7 @@ pub(super) fn build(script: &str, output: &Path) -> Outcome<()> {
     for name in ["program.rs", "program.image"] {
         input(name, hash_file(&work.path().join(name))?.as_bytes(), &mut hash);
     }
-    let key = format!("{:x}", hash.finalize());
+    let key = hex(&hash.finalize());
     let cached = match fs::symlink_metadata(&output_receipt) {
         Ok(metadata) if metadata.is_file() && metadata.len() == 130 => {
             Some(fs::read_to_string(&output_receipt).map_err(describe)?)
@@ -299,4 +305,3 @@ pub(super) fn build(script: &str, output: &Path) -> Outcome<()> {
     for line in proved { println!("{line}"); }
     Ok(())
 }
-
