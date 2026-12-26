@@ -1629,7 +1629,8 @@ a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
 request head that `net.parse_request_head` refuses, and `Other` the rest, such
 as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
 
-`ArchiveError` is the family of failures the `archive` module returns. Every
+`ArchiveError` is the family of failures the `archive` module returns, along
+with `compression.compress` and `compression.decompress`. Every
 variant carries `message`, `format: archive.Format?`, `entry: Path?` (the raw
 member name) and `offset: UInt?`. `Open` and `Io` are host failures and
 implement the facet their OS error maps to; `Corrupt` is a malformed header,
@@ -4868,7 +4869,8 @@ effects inferred for, or declared by, the enclosing proc.
 This is a claim the checker proves about XSH code. It does not sandbox a
 spawned process or say what an external program does: `without net` still
 allows `run curl ...` where `process` is permitted. The kernel-enforced
-boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`). `without` is a word only
+boundary for an external child is `linux.run_confined` (`xsht api api:linux.run_confined`), or
+`process.with_confinement` for a child that something else starts. `without` is a word only
 at the start of such a statement, written on one line up to `{`; elsewhere it
 is an ordinary name.
 

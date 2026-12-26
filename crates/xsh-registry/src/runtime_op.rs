@@ -140,6 +140,8 @@ pub enum RuntimeOp {
     CompressionTransform,
 
     CompressionGzipName,
+    CompressionCompress,
+    CompressionDecompress,
     CryptoEd25519Verify,
     LinuxModulePlan,
     LinuxBlockSignatures,
@@ -866,5 +868,7 @@ pub enum RuntimeOp {
     FloatAtan,
     ModulePath,
     ProcessCapture,
+    ProcessWithCgroup,
+    ProcessWithConfinement,
     ProcessWithCredentials,
 }

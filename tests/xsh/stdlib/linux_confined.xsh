@@ -1,5 +1,10 @@
 type Workspace = {declared: Path, writable: Path, outside: Path}
 
+const REPORT_DOMAIN = """name=$1; if [ -n "$NOTIFY_FD" ]; then printf x >&$NOTIFY_FD; fi
+{ cat "$2/declared/input"; cat "$2/outside/secret" || echo hidden; echo x >"$2/outside/made" || echo refused; } >"$name.part" 2>/dev/null
+mv "$name.part" "$name"
+"""
+
 proc landlock_available() [process, env, fs, error] -> Result[Bool] {
   guard system.uname()?.sysname == "Linux" else {
     test.skip("confinement is Linux-only")
@@ -179,6 +184,43 @@ let _ = linux.run_confined(confined, read:)?
   assert process.run(plan)?.exited_with(0)
   assert fp"{w.writable}/plain".read_text()? == "outside secret\n", "an unconfined child inherits descriptor 3"
   assert fp"{w.writable}/confined".read_text()? == "closed\n"
+}
+
+proc reporter(w: Workspace, name: Str) -> Result[Command] {
+  let argv = ["sh", "-c", REPORT_DOMAIN, "sh", name, w.declared.parent.display()]
+  process.with_confinement(process.command_argv("/bin/sh", argv, w.writable), read: [@system_paths()?, w.declared], write: [w.writable, p"/dev/null"], tcp: false)
+}
+
+test test_a_confined_plan_is_confined_on_every_launch { |ctx|
+  guard landlock_available() else { return }
+  let w = workspace(ctx, "confined-plan")?
+  assert process.run(reporter(w, "run")?)?.ok
+  assert process.capture(reporter(w, "capture")?)?.status.ok
+  assert process.spawn(reporter(w, "spawn")?)?.pid > 0
+  let grouped = unix.spawn_process_group(reporter(w, "group")?, notify: true)?
+  let logged = unix.spawn_process_group_log(reporter(w, "logged")?, fp"{w.outside}/log", notify: true)?
+  for child in [grouped, logged] {
+    assert "readable" in unix.poll_fd(child.notify_fd, ["readable"], timeout_ms: 10000)?
+    assert unix.read_fd(child.notify_fd, 1)? == b"x"
+    unix.close_fd(child.notify_fd)
+  }
+  for name in ["run", "capture", "spawn", "group", "logged"] {
+    let report = fp"{w.writable}/{name}"
+    wait until report.exists() within 10s every 5ms
+    assert report.read_text()? == "declared input\nhidden\nrefused\n", name
+  }
+  assert ! fp"{w.outside}/made".exists()?
+}
+
+test test_a_confined_plan_that_cannot_be_enforced_never_starts { |ctx|
+  guard landlock_available() else { return }
+  let w = workspace(ctx, "confined-refused")?
+  let marker = fp"{w.writable}/ran"
+  let plan = process.with_confinement(process.command_argv("/bin/sh", ["sh", "-c", f"touch '{marker}'"], w.writable), read: [@system_paths()?, fp"{w.outside}/missing"], write: [w.writable], tcp: false)
+  assert process.run(plan) is Err(ProcessError.Spawn {..})
+  test.error_kind(unix.spawn_process_group(plan), "confinement")
+  test.error_kind(unix.exec(plan), "confinement")
+  assert ! marker.exists()?
 }
 
 test test_linux_run_confined_fails_before_exec_for_a_missing_declared_path { |ctx|

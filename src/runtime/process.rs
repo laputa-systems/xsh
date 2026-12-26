@@ -1229,6 +1229,8 @@ pub struct ProcessInvocation {
     /// Optional `RLIMIT_AS` in bytes, installed only in the new child.
     pub address_space: Option<u64>,
     /// Optional identity the child takes before it executes the command.
+    /// The cgroup the child joins before it does anything else.
+    pub cgroup: Option<PathBuf>,
     pub credentials: Option<crate::runtime::credentials::Credentials>,
     pub accepted_exit_codes: Option<AcceptedExitCodes>,
     /// Namespace changes the child makes before it executes the command.
@@ -5165,10 +5167,14 @@ fn invocation_command(invocation: &ProcessInvocation, executable: PathBuf) -> Re
     Ok(command)
 }
 
-/// The work of the forked child in the order it needs: namespaces while it has
+/// The work of the forked child in the order it needs: the cgroup by the path
+/// the caller sees, namespaces while it has
 /// the caller's privileges, the requested identity, the Landlock domain, then a
 /// held executable.
 fn prepare_child(command: &mut Command, invocation: &ProcessInvocation) -> Result<(), RunError> {
+    if let Some(cgroup) = &invocation.cgroup {
+        command.cgroup(cgroup).map_err(map_spawn_error)?;
+    }
     if let Some(entry) = &invocation.namespaces {
         crate::runtime::namespace::prepare(entry, command)?;
     }
@@ -5861,6 +5867,12 @@ fn map_spawn_error(error: io::Error) -> RunError {
     {
         return failure;
     }
+    if let Some(cause) = crate::runtime::cgroup::join_failure(&error) {
+        return RunError {
+            errno: cause.raw_os_error(),
+            ..RunError::new("cgroup", format!("cannot join the child's cgroup: {cause}"))
+        };
+    }
     if let Some(cause) = crate::runtime::credentials::change_failure(&error) {
         return RunError {
             errno: cause.raw_os_error(),
@@ -6001,7 +6013,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6822,7 +6834,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -6896,7 +6908,7 @@ mod tests {
                 cpu_max: None,
                 child_umask: None,
                 address_space: None,
-                credentials: None,
+                cgroup: None, credentials: None,
                 accepted_exit_codes: None,
                 namespaces: None,
                 confinement: None,
@@ -7035,7 +7047,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

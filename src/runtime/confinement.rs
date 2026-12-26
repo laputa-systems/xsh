@@ -4,8 +4,8 @@
 //! the child may read and execute beneath the declared read paths, change
 //! files beneath the declared write paths, and nothing else on the
 //! filesystem; signals and abstract unix sockets cannot reach processes outside
-//! the child's domain; and every descriptor above standard error is closed at
-//! exec. Unless TCP is allowed, TCP bind and connect are denied and a seccomp
+//! the child's domain; and every descriptor above standard error that the spawn
+//! does not pass on purpose is closed at exec. Unless TCP is allowed, TCP bind and connect are denied and a seccomp
 //! filter lets the child create Unix sockets only. The ruleset and the filter
 //! are built in the parent, so the child only makes system calls.
 
@@ -321,6 +321,7 @@ mod linux {
         for path in &confinement.write {
             allow_beneath(&ruleset, path, ACCESS_FS_ABI_6)?;
         }
+        command.close_undeclared_fds();
         // SAFETY: the hook makes only raw system calls on a descriptor opened
         // here, and builds an `io::Error` from an errno, which does not allocate.
         unsafe {
@@ -331,9 +332,6 @@ mod linux {
                 }
                 if tcp == TcpAccess::Denied {
                     enter_socket_filter()?;
-                }
-                if libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
-                    return Err(io::Error::last_os_error());
                 }
                 Ok(())
             });
