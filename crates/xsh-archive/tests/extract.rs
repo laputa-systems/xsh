@@ -285,6 +285,56 @@ fn two_extractions_cannot_build_an_escape_in_either_order() {
 }
 
 #[test]
+fn a_replaced_link_cannot_turn_a_kept_link_into_an_escape() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let plain = Policy { links: Links::Refuse, ..replace.clone() };
+    let through = [dir(b"sub"), symlink(b"x", b"sub"), symlink(b"t", b"x/..")];
+    let twice = [dir(b"sub/deep"), symlink(b"x", b"sub/deep"), symlink(b"y", b"x/.."), symlink(b"t", b"y/..")];
+    for (index, (first, second, policy)) in [
+        (&through[..], symlink(b"x", b"."), &replace),
+        (&through[..], file(b"x", b"1"), &replace),
+        (&through[..], file(b"x", b"1"), &plain),
+        (&twice[..], dir(b"x"), &replace),
+        (&twice[..], dir(b"x"), &plain),
+        (&twice[..], file(b"x/below", b"1"), &plain),
+        (&twice[..], symlink(b"x", b"sub"), &replace),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dest = sandbox.path(&format!("kept-{index}"));
+        run(tar_of(first), &dest, &replace).unwrap();
+        let before = fs::read_link(dest.join("x")).unwrap();
+        let error = run(tar_of(&[file(b"new", b"1"), second]), &dest, policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsafe, "case {index}: {error}");
+        assert_eq!(fs::read_link(dest.join("x")).unwrap(), before, "case {index}");
+        assert!(!dest.join("new").exists(), "case {index}");
+        assert!(sandbox.leftovers(&dest).is_empty());
+    }
+}
+
+#[test]
+fn a_link_is_replaced_when_the_kept_links_stay_inside() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let dest = sandbox.path("releases");
+    let first = [file(b"v1/data", b"1"), symlink(b"current", b"v1"), symlink(b"data", b"current/../current/data")];
+    run(tar_of(&first), &dest, &replace).unwrap();
+    // A link that led outside before is not this archive's doing.
+    std::os::unix::fs::symlink(sandbox.outside(), dest.join("away")).unwrap();
+    std::os::unix::fs::symlink("away/sentinel", dest.join("far")).unwrap();
+    run(tar_of(&[file(b"v2/data", b"2"), symlink(b"current", b"v2")]), &dest, &replace).unwrap();
+    assert_eq!(fs::read_link(dest.join("current")).unwrap(), Path::new("v2"));
+    assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "2");
+    // The kept link through the replaced one goes in the same archive.
+    let own = [file(b"current/data", b"3"), symlink(b"data", b"current/data")];
+    run(tar_of(&own), &dest, &replace).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "3");
+    sandbox.assert_outside_untouched();
+}
+
+#[test]
 fn links_that_stay_in_an_existing_destination_are_still_created() {
     let sandbox = Sandbox::new();
     let dest = sandbox.path("dest");

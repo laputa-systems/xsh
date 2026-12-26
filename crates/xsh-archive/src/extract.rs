@@ -8,7 +8,7 @@ use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::hash::{BuildHasher, RandomState};
 use std::io::{self, Read, Write};
-use std::os::unix::ffi::OsStrExt;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -424,6 +424,15 @@ enum Node {
     Other,
 }
 
+/// Where the target of a symbolic link leads, from safe to unsafe.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Lead {
+    Inside,
+    /// It has `..` after a name that is not a directory. A later extraction could put a link there.
+    Unknown,
+    Outside,
+}
+
 struct State<'a> {
     stage: &'a Stage,
     policy: &'a Policy,
@@ -768,87 +777,68 @@ impl State<'_> {
     }
 
     fn check_links(&self, placement: &Placement, budget: &Arc<Budget>) -> Result<()> {
-        if self.policy.links != Links::Contained {
+        if self.policy.links == Links::Verbatim {
             return Ok(());
         }
         let destination = match &placement.target {
             Target::Fresh { .. } => None,
             Target::Existing { destination } => Some(destination),
         };
+        // A staged member comes before what the destination has.
+        let published: Vec<&Root> = std::iter::once(&self.stage.root).chain(destination).collect();
         for (link, entry) in &self.links {
             budget.checkpoint()?;
-            self.check_link(destination, link, entry)?;
-        }
-        Ok(())
-    }
-
-    fn check_link(&self, destination: Option<&Root>, link: &Components, entry: &[u8]) -> Result<()> {
-        let mut pending: Components = link.iter().rev().cloned().collect();
-        let mut reached: Components = Vec::new();
-        let mut in_directory = true;
-        let mut followed = 0;
-        while let Some(part) = pending.pop() {
-            match part.as_slice() {
-                b"" | b"." => {}
-                // A later extraction could put a link where nothing is now.
-                b".." if !in_directory => {
+            match follow(&published, link).map_err(|error| io_error(&error, entry))? {
+                Lead::Inside => {}
+                Lead::Unknown => {
                     return Err(Error::unsafe_entry(
                         entry,
                         "symbolic link target has `..` after a name that is not a directory",
                     ));
                 }
-                b".." => {
-                    if reached.pop().is_none() {
-                        return Err(escapes_through_link(entry));
-                    }
+                Lead::Outside => {
+                    return Err(Error::unsafe_entry(
+                        entry,
+                        "symbolic link target escapes the extraction root through another link",
+                    ));
                 }
-                _ => {
-                    reached.push(part);
-                    match self.published_node(destination, &to_path(&reached)).map_err(|error| io_error(&error, entry))? {
-                        Node::Directory => {}
-                        Node::Other => in_directory = false,
-                        Node::Link(target) => {
-                            // Only a link that was in the destination can be absolute.
-                            if target.as_bytes().first() == Some(&b'/') {
-                                return Err(escapes_through_link(entry));
-                            }
-                            followed += 1;
-                            if followed > MAX_FOLLOWED_LINKS {
-                                return Ok(());
-                            }
-                            reached.pop();
-                            pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
+            }
+        }
+        if let Some(destination) = destination
+            && self.policy.collision == Collision::Replace
+            && self.replaces_link(destination, budget)?
+        {
+            let stage = placement.stage_name.as_ref().expect("a stage exists while extracting");
+            check_kept_links(destination, stage, &published, budget)?;
+        }
+        Ok(())
+    }
+
+    /// Whether a link of the destination gives way to anything but the same link.
+    fn replaces_link(&self, destination: &Root, budget: &Arc<Budget>) -> Result<bool> {
+        let mut pending = vec![PathBuf::new()];
+        while let Some(directory) = pending.pop() {
+            for (name, kind) in destination_entries(&self.stage.root, listed(&directory))? {
+                budget.checkpoint()?;
+                let path = directory.join(name);
+                match destination.metadata(&path) {
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(Error::from_host(&error)),
+                    Ok(existing) if existing.kind == FileKind::Symlink => {
+                        let target = |root: &Root| root.read_link(&path).map_err(|error| Error::from_host(&error));
+                        if kind != FileKind::Symlink || target(&self.stage.root)? != target(destination)? {
+                            return Ok(true);
+                        }
+                    }
+                    Ok(existing) => {
+                        if kind == FileKind::Directory && existing.kind == FileKind::Directory {
+                            pending.push(path);
                         }
                     }
                 }
             }
         }
-        Ok(())
-    }
-
-    /// What `path` will be once the stage is merged into the destination.
-    fn published_node(&self, destination: Option<&Root>, path: &Path) -> io::Result<Node> {
-        for root in std::iter::once(&self.stage.root).chain(destination) {
-            match root.metadata(path) {
-                Ok(metadata) => {
-                    return Ok(match metadata.kind {
-                        FileKind::Directory => Node::Directory,
-                        FileKind::Symlink => Node::Link(root.read_link(path)?),
-                        _ => Node::Other,
-                    });
-                }
-                // The destination can have a link where the stage has a directory.
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        io::ErrorKind::NotFound
-                            | io::ErrorKind::NotADirectory
-                            | io::ErrorKind::InvalidFilename
-                    ) || error.raw_os_error() == Some(libc::ELOOP) => {}
-                Err(error) => return Err(error),
-            }
-        }
-        Ok(Node::Other)
+        Ok(false)
     }
 
     fn hardlink(&mut self, meta: &EntryMeta, components: &Components) -> Result<()> {
@@ -989,11 +979,98 @@ fn existing_directories(destination: &Root, directories: &[(Components, u32)]) -
         .collect()
 }
 
-fn escapes_through_link(entry: &[u8]) -> Error {
-    Error::unsafe_entry(
-        entry,
-        "symbolic link target escapes the extraction root through another link",
-    )
+/// Refuses when a link that stays in the destination would lead further out than it does now.
+fn check_kept_links(destination: &Root, stage: &OsStr, published: &[&Root], budget: &Arc<Budget>) -> Result<()> {
+    let mut pending = vec![Components::new()];
+    while let Some(directory) = pending.pop() {
+        for (name, kind) in destination_entries(destination, listed(&to_path(&directory)))? {
+            budget.checkpoint()?;
+            if directory.is_empty() && name == stage {
+                continue;
+            }
+            let mut path = directory.clone();
+            path.push(name.into_vec());
+            match kind {
+                FileKind::Directory => pending.push(path),
+                FileKind::Symlink => {
+                    let entry = to_path(&path);
+                    let lead = |roots: &[&Root]| {
+                        follow(roots, &path).map_err(|error| io_error(&error, entry.as_os_str().as_bytes()))
+                    };
+                    let after = lead(published)?;
+                    if after != Lead::Inside && after > lead(&[destination])? {
+                        return Err(Error::unsafe_entry(
+                            entry.as_os_str().as_bytes(),
+                            "symbolic link in the destination would escape it through a replaced link",
+                        ));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Follows `link` to its end. A path is what the first of `roots` that has it says.
+fn follow(roots: &[&Root], link: &Components) -> io::Result<Lead> {
+    let mut pending: Components = link.iter().rev().cloned().collect();
+    let mut reached: Components = Vec::new();
+    let mut in_directory = true;
+    let mut followed = 0;
+    while let Some(part) = pending.pop() {
+        match part.as_slice() {
+            b"" | b"." => {}
+            b".." if !in_directory => return Ok(Lead::Unknown),
+            b".." => {
+                if reached.pop().is_none() {
+                    return Ok(Lead::Outside);
+                }
+            }
+            _ => {
+                reached.push(part);
+                match node(roots, &to_path(&reached))? {
+                    Node::Directory => {}
+                    Node::Other => in_directory = false,
+                    Node::Link(target) => {
+                        // Only a link that was in the destination can be absolute.
+                        if target.as_bytes().first() == Some(&b'/') {
+                            return Ok(Lead::Outside);
+                        }
+                        followed += 1;
+                        if followed > MAX_FOLLOWED_LINKS {
+                            return Ok(Lead::Inside);
+                        }
+                        reached.pop();
+                        pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
+                    }
+                }
+            }
+        }
+    }
+    Ok(Lead::Inside)
+}
+
+fn node(roots: &[&Root], path: &Path) -> io::Result<Node> {
+    for root in roots {
+        match root.metadata(path) {
+            Ok(metadata) => {
+                return Ok(match metadata.kind {
+                    FileKind::Directory => Node::Directory,
+                    FileKind::Symlink => Node::Link(root.read_link(path)?),
+                    _ => Node::Other,
+                });
+            }
+            // The destination can have a link where the stage has a directory.
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+                ) || error.raw_os_error() == Some(libc::ELOOP) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(Node::Other)
 }
 
 fn contained(entry: &[u8], link: &Components, target: &[u8]) -> Result<()> {
@@ -1092,6 +1169,10 @@ fn check_conflicts(destination: &Root, stage: &Path, relative: &Path, budget: &A
         }
     }
     Ok(())
+}
+
+fn listed(directory: &Path) -> &Path {
+    if directory.as_os_str().is_empty() { Path::new(".") } else { directory }
 }
 
 fn destination_entries(destination: &Root, path: &Path) -> Result<Vec<(OsString, FileKind)>> {
