@@ -442,7 +442,8 @@ struct State<'a> {
     implicit_dirs: BTreeSet<Components>,
     seen: BTreeSet<Components>,
     files: BTreeSet<Components>,
-    links: BTreeMap<Components, Vec<u8>>,
+    /// Links are created after their check, so a killed extraction leaves none that lead out.
+    links: BTreeMap<Components, EntryMeta>,
     entries: u64,
     file_count: u64,
     bytes: u64,
@@ -482,7 +483,7 @@ fn run(
         return Err(Error::truncated("archive did not reach its end"));
     }
     budget.checkpoint()?;
-    state.check_links(placement, budget)?;
+    state.publishable_links(placement, budget)?;
     let report = Report {
         entries: state.entries,
         files: state.file_count,
@@ -537,6 +538,9 @@ impl State<'_> {
             if self.known_dirs.contains(&prefix) {
                 continue;
             }
+            if self.links.contains_key(&prefix) {
+                return Err(Error::unsafe_entry(&meta.name, "a parent of the member is a symbolic link"));
+            }
             let path = to_path(&prefix);
             match self.stage.root.mkdir(&path, 0o700) {
                 Ok(()) => {
@@ -550,12 +554,6 @@ impl State<'_> {
                         .map_err(|error| io_error(&error, &meta.name))?;
                     match existing.kind {
                         FileKind::Directory => {}
-                        FileKind::Symlink => {
-                            return Err(Error::unsafe_entry(
-                                &meta.name,
-                                "a parent of the member is a symbolic link",
-                            ));
-                        }
                         _ => {
                             return Err(Error::new(
                                 ErrorKind::Collision,
@@ -588,6 +586,13 @@ impl State<'_> {
         self.ensure_parents(meta, components)?;
         let path = to_path(components);
         if !self.known_dirs.contains(components) {
+            if self.links.contains_key(components) {
+                if self.policy.collision == Collision::Refuse {
+                    return Err(Error::new(ErrorKind::Collision, "a directory member collides with a non-directory")
+                        .with_entry(&meta.name));
+                }
+                self.clear(meta, components)?;
+            }
             match self.stage.root.mkdir(&path, 0o700) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
@@ -603,7 +608,6 @@ impl State<'_> {
                                 .remove_file(&path)
                                 .map_err(|error| io_error(&error, &meta.name))?;
                             self.files.remove(components);
-                            self.links.remove(components);
                             self.stage
                                 .root
                                 .mkdir(&path, 0o700)
@@ -668,13 +672,10 @@ impl State<'_> {
     }
 
     fn clear(&mut self, meta: &EntryMeta, components: &Components) -> Result<()> {
-        let path = to_path(components);
-        match self.stage.root.remove_file(&path) {
-            Ok(()) => {
-                self.files.remove(components);
-                self.links.remove(components);
-                Ok(())
-            }
+        self.files.remove(components);
+        self.links.remove(components);
+        match self.stage.root.remove_file(to_path(components)) {
+            Ok(()) => Ok(()),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             Err(error) => self.fail(meta, &error),
         }
@@ -762,33 +763,58 @@ impl State<'_> {
             return Err(Error::unsafe_entry(&meta.name, "link target contains a NUL byte"));
         }
         let replacing = self.prepare_leaf(meta, components)?;
-        let path = to_path(components);
         if replacing {
             self.clear(meta, components)?;
         }
-        self.stage
-            .root
-            .symlink(OsStr::from_bytes(target), &path)
-            .map_err(|error| io_error(&error, &meta.name))?;
-        self.apply_owner(meta, &path)?;
         self.files.insert(components.clone());
-        self.links.insert(components.clone(), meta.name.clone());
+        self.links.insert(components.clone(), meta.clone());
         Ok(())
     }
 
-    fn check_links(&self, placement: &Placement, budget: &Arc<Budget>) -> Result<()> {
+    fn create_links(&self, budget: &Arc<Budget>) -> Result<()> {
+        for (components, meta) in &self.links {
+            budget.checkpoint()?;
+            let path = to_path(components);
+            self.stage
+                .root
+                .symlink(OsStr::from_bytes(meta.link.as_deref().unwrap_or_default()), &path)
+                .map_err(|error| io_error(&error, &meta.name))?;
+            self.apply_owner(meta, &path)?;
+        }
+        Ok(())
+    }
+
+    fn publishable_links(&self, placement: &Placement, budget: &Arc<Budget>) -> Result<()> {
         if self.policy.links == Links::Verbatim {
-            return Ok(());
+            return self.create_links(budget);
         }
         let destination = match &placement.target {
             Target::Fresh { .. } => None,
             Target::Existing { destination } => Some(destination),
         };
-        // A staged member comes before what the destination has.
-        let published: Vec<&Root> = std::iter::once(&self.stage.root).chain(destination).collect();
-        for (link, entry) in &self.links {
+        let mut published = Published {
+            links: Some(&self.links),
+            roots: std::iter::once(&self.stage.root).chain(destination).collect(),
+        };
+        self.check_links(&published, budget)?;
+        self.create_links(budget)?;
+        // On a file system that ignores letter case, a created link can answer to another name too.
+        published.links = None;
+        self.check_links(&published, budget)?;
+        if let Some(destination) = destination
+            && self.policy.collision == Collision::Replace
+            && self.replaces_link(destination, budget)?
+        {
+            let stage = placement.stage_name.as_ref().expect("a stage exists while extracting");
+            check_kept_links(destination, stage, &published, budget)?;
+        }
+        Ok(())
+    }
+
+    fn check_links(&self, published: &Published<'_>, budget: &Arc<Budget>) -> Result<()> {
+        for (link, EntryMeta { name: entry, .. }) in &self.links {
             budget.checkpoint()?;
-            match follow(&published, link).map_err(|error| io_error(&error, entry))? {
+            match published.follow(link).map_err(|error| io_error(&error, entry))? {
                 Lead::Inside => {}
                 Lead::Unknown => {
                     return Err(Error::unsafe_entry(
@@ -803,13 +829,6 @@ impl State<'_> {
                     ));
                 }
             }
-        }
-        if let Some(destination) = destination
-            && self.policy.collision == Collision::Replace
-            && self.replaces_link(destination, budget)?
-        {
-            let stage = placement.stage_name.as_ref().expect("a stage exists while extracting");
-            check_kept_links(destination, stage, &published, budget)?;
         }
         Ok(())
     }
@@ -864,6 +883,9 @@ impl State<'_> {
                 &meta.name,
                 "hard link target is not an earlier regular file of this extraction",
             ));
+        }
+        if self.links.contains_key(&target) {
+            return Err(Error::unsafe_entry(&meta.name, "hard link target is not a regular file"));
         }
         let target_path = to_path(&target);
         let info = self
@@ -980,7 +1002,8 @@ fn existing_directories(destination: &Root, directories: &[(Components, u32)]) -
 }
 
 /// Refuses when a link that stays in the destination would lead further out than it does now.
-fn check_kept_links(destination: &Root, stage: &OsStr, published: &[&Root], budget: &Arc<Budget>) -> Result<()> {
+fn check_kept_links(destination: &Root, stage: &OsStr, published: &Published<'_>, budget: &Arc<Budget>) -> Result<()> {
+    let current = Published { links: None, roots: vec![destination] };
     let mut pending = vec![Components::new()];
     while let Some(directory) = pending.pop() {
         for (name, kind) in destination_entries(destination, listed(&to_path(&directory)))? {
@@ -994,11 +1017,11 @@ fn check_kept_links(destination: &Root, stage: &OsStr, published: &[&Root], budg
                 FileKind::Directory => pending.push(path),
                 FileKind::Symlink => {
                     let entry = to_path(&path);
-                    let lead = |roots: &[&Root]| {
-                        follow(roots, &path).map_err(|error| io_error(&error, entry.as_os_str().as_bytes()))
+                    let lead = |tree: &Published<'_>| {
+                        tree.follow(&path).map_err(|error| io_error(&error, entry.as_os_str().as_bytes()))
                     };
                     let after = lead(published)?;
-                    if after != Lead::Inside && after > lead(&[destination])? {
+                    if after != Lead::Inside && after > lead(&current)? {
                         return Err(Error::unsafe_entry(
                             entry.as_os_str().as_bytes(),
                             "symbolic link in the destination would escape it through a replaced link",
@@ -1012,65 +1035,77 @@ fn check_kept_links(destination: &Root, stage: &OsStr, published: &[&Root], budg
     Ok(())
 }
 
-/// Follows `link` to its end. A path is what the first of `roots` that has it says.
-fn follow(roots: &[&Root], link: &Components) -> io::Result<Lead> {
-    let mut pending: Components = link.iter().rev().cloned().collect();
-    let mut reached: Components = Vec::new();
-    let mut in_directory = true;
-    let mut followed = 0;
-    while let Some(part) = pending.pop() {
-        match part.as_slice() {
-            b"" | b"." => {}
-            b".." if !in_directory => return Ok(Lead::Unknown),
-            b".." => {
-                if reached.pop().is_none() {
-                    return Ok(Lead::Outside);
+/// A tree as it will be: links that are not created yet, then the first root that has a path.
+struct Published<'a> {
+    links: Option<&'a BTreeMap<Components, EntryMeta>>,
+    roots: Vec<&'a Root>,
+}
+
+impl Published<'_> {
+    /// Follows `link` to its end.
+    fn follow(&self, link: &Components) -> io::Result<Lead> {
+        let mut pending: Components = link.iter().rev().cloned().collect();
+        let mut reached: Components = Vec::new();
+        let mut in_directory = true;
+        let mut followed = 0;
+        while let Some(part) = pending.pop() {
+            match part.as_slice() {
+                b"" | b"." => {}
+                b".." if !in_directory => return Ok(Lead::Unknown),
+                b".." => {
+                    if reached.pop().is_none() {
+                        return Ok(Lead::Outside);
+                    }
                 }
-            }
-            _ => {
-                reached.push(part);
-                match node(roots, &to_path(&reached))? {
-                    Node::Directory => {}
-                    Node::Other => in_directory = false,
-                    Node::Link(target) => {
-                        // Only a link that was in the destination can be absolute.
-                        if target.as_bytes().first() == Some(&b'/') {
-                            return Ok(Lead::Outside);
+                _ => {
+                    reached.push(part);
+                    match self.node(&reached)? {
+                        Node::Directory => {}
+                        Node::Other => in_directory = false,
+                        Node::Link(target) => {
+                            // Only a link that was in the destination can be absolute.
+                            if target.as_bytes().first() == Some(&b'/') {
+                                return Ok(Lead::Outside);
+                            }
+                            followed += 1;
+                            if followed > MAX_FOLLOWED_LINKS {
+                                return Ok(Lead::Inside);
+                            }
+                            reached.pop();
+                            pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
                         }
-                        followed += 1;
-                        if followed > MAX_FOLLOWED_LINKS {
-                            return Ok(Lead::Inside);
-                        }
-                        reached.pop();
-                        pending.extend(target.as_bytes().rsplit(|byte| *byte == b'/').map(<[u8]>::to_vec));
                     }
                 }
             }
         }
+        Ok(Lead::Inside)
     }
-    Ok(Lead::Inside)
-}
 
-fn node(roots: &[&Root], path: &Path) -> io::Result<Node> {
-    for root in roots {
-        match root.metadata(path) {
-            Ok(metadata) => {
-                return Ok(match metadata.kind {
-                    FileKind::Directory => Node::Directory,
-                    FileKind::Symlink => Node::Link(root.read_link(path)?),
-                    _ => Node::Other,
-                });
-            }
-            // The destination can have a link where the stage has a directory.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
-                ) || error.raw_os_error() == Some(libc::ELOOP) => {}
-            Err(error) => return Err(error),
+    fn node(&self, components: &Components) -> io::Result<Node> {
+        if let Some(meta) = self.links.and_then(|links| links.get(components)) {
+            return Ok(Node::Link(OsStr::from_bytes(meta.link.as_deref().unwrap_or_default()).to_os_string()));
         }
+        let path = &to_path(components);
+        for root in &self.roots {
+            match root.metadata(path) {
+                Ok(metadata) => {
+                    return Ok(match metadata.kind {
+                        FileKind::Directory => Node::Directory,
+                        FileKind::Symlink => Node::Link(root.read_link(path)?),
+                        _ => Node::Other,
+                    });
+                }
+                // The destination can have a link where the stage has a directory.
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory | io::ErrorKind::InvalidFilename
+                    ) || error.raw_os_error() == Some(libc::ELOOP) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(Node::Other)
     }
-    Ok(Node::Other)
 }
 
 fn contained(entry: &[u8], link: &Components, target: &[u8]) -> Result<()> {

@@ -363,6 +363,79 @@ fn links_that_stay_in_an_existing_destination_are_still_created() {
     sandbox.assert_outside_untouched();
 }
 
+/// Looks for symbolic links below `dest` whenever more of the archive is read.
+struct Watching {
+    bytes: std::io::Cursor<Vec<u8>>,
+    dest: PathBuf,
+    seen: Arc<AtomicU64>,
+}
+
+impl Read for Watching {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut pending = vec![self.dest.clone()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_symlink() {
+                    self.seen.fetch_add(1, Ordering::Relaxed);
+                } else if kind.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        self.bytes.read(buffer)
+    }
+}
+
+#[test]
+fn no_link_exists_before_the_links_are_checked() {
+    let sandbox = Sandbox::new();
+    let big = vec![1_u8; 1 << 20];
+    let good = [symlink(b"a", b"sub"), symlink(b"b", b"a/../data"), file(b"sub/data", b"1"), file(b"data", &big)];
+    let bad = [symlink(b"a", b"."), symlink(b"b", b"a/.."), file(b"data", &big)];
+    for (name, specs, links) in [("good", &good[..], Links::Contained), ("free", &bad[..], Links::Verbatim), ("bad", &bad[..], Links::Contained)] {
+        let dest = sandbox.path(name);
+        fs::create_dir(&dest).unwrap();
+        let seen = Arc::new(AtomicU64::new(0));
+        let source = Watching { bytes: std::io::Cursor::new(tar_of(specs)), dest: dest.clone(), seen: Arc::clone(&seen) };
+        let budget = budget();
+        let mut archive =
+            Archive::open(Source::from_reader(source), Format::Tar, Compression::Plain, Arc::clone(&budget)).unwrap();
+        let policy = Policy { links, ..Policy::default() };
+        let result = extract(&mut archive, &dest, &policy, &budget);
+        assert_eq!(result.is_ok(), name != "bad", "{name}");
+        assert_eq!(seen.load(Ordering::Relaxed), 0, "{name}");
+        assert_eq!(fs::read_link(dest.join("b")).is_ok(), name != "bad", "{name}");
+        assert!(sandbox.leftovers(&dest).is_empty());
+    }
+}
+
+#[test]
+fn members_cannot_use_a_link_that_is_not_created_yet() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let below = [dir(b"sub"), symlink(b"a", b"sub"), file(b"a/data", b"1")];
+    let twice = [symlink(b"a", b"sub"), dir(b"a")];
+    let hard = [file(b"data", b"1"), symlink(b"a", b"data"), hardlink(b"b", b"a")];
+    for (specs, policy, kind) in [
+        (&below[..], Policy::default(), ErrorKind::Unsafe),
+        (&below[..], replace.clone(), ErrorKind::Unsafe),
+        (&hard[..], replace.clone(), ErrorKind::Unsafe),
+        (&twice[..], Policy::default(), ErrorKind::Collision),
+    ] {
+        let error = run(tar_of(specs), &sandbox.path("refused"), &policy).unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(!sandbox.path("refused").exists());
+    }
+    let dest = sandbox.path("replaced");
+    let turns = [symlink(b"a", b"x"), dir(b"a"), file(b"a/data", b"1"), symlink(b"b", b"x"), file(b"b", b"2"), file(b"c", b"3"), symlink(b"c", b"b")];
+    run(tar_of(&turns), &dest, &replace).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("a/data")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(dest.join("b")).unwrap(), "2");
+    assert_eq!(fs::read_link(dest.join("c")).unwrap(), Path::new("b"));
+}
+
 #[test]
 fn hard_links_need_an_earlier_regular_file_of_the_same_extraction() {
     let sandbox = Sandbox::new();
