@@ -96,6 +96,7 @@ export proc publish_evidence(work: Path) [fs, error] {
     "overflow-interp", "overflow-native", "overflow_scalar-interp", "overflow_scalar-native", "repeat-interp", "repeat-native", "stale-interp", "stale-native",
     "caught-short-interp", "caught-short-native", "caught-term-interp", "caught-term-native",
     "caught-deadline-interp", "caught-deadline-native",
+    "caught-hard-local-interp", "caught-hard-local-native", "caught-hard-nested-interp", "caught-hard-nested-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
   ]
   for scope in ["inventory", "interruptions", "scanner", "ratchets", "timing"] {
