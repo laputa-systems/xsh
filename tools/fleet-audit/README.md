@@ -7,21 +7,27 @@ resolved API ids, language constructs, effects and type forms as JSON Lines.
 
 ## Manifest
 
-`fleet-manifest.json` lists the pinned repositories:
+`fleet-manifest.json` lists the 25 pinned repositories (24 fleet repositories
+and `xsh` as the reference):
 
 ```json
 {
+  "schema": "xsh-fleet-surface/manifest/v1",
+  "paths": "$HOME is expanded to the current user's home directory; a revision of worktree:<sha> names a non-git worktree snapshot.",
   "repos": [
-    {"name": "example", "path": "/path/to/checkout", "revision": "40-digit commit", "role": "fleet"}
+    {"name": "example", "path": "$HOME/repos/example", "revision": "40-digit commit", "tree": "40-digit tree", "xsh_files": 12, "role": "software"}
   ]
 }
 ```
 
 - `name`: stable repository name.
-- `path`: local checkout path.
-- `revision`: pinned commit the audit ran at.
-- `role`: `fleet` for audited repositories, `reference` for comparison
-  repositories.
+- `path`: local checkout path; `$HOME` is expanded by the driver.
+- `revision`: pinned commit the audit ran at, or `worktree:<sha>` for a
+  non-git worktree snapshot.
+- `tree`: the pinned tree id.
+- `xsh_files`: count of `.xsh` files at that revision.
+- `role`: `automation`, `software`, `donor`, `campaign` for audited
+  repositories, `reference` for comparison repositories.
 
 The list stays in this file so one run uses the same repository set and
 revisions across machines.
