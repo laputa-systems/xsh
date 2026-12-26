@@ -3739,11 +3739,16 @@ const LOWERED_METHOD_NAMES: &[&str] = &[
     "usage",
     "display",
     "name",
+    "name_bytes",
     "basename",
+    "basename_bytes",
     "dirname",
     "ext",
+    "ext_bytes",
     "ext_or",
+    "ext_bytes_or",
     "with_ext",
+    "with_ext_bytes",
     "normalize",
     "parent",
     "strip_prefix",
@@ -9854,23 +9859,33 @@ fn path_component_bytes(path: &PathValue) -> &[u8] {
     &path.bytes[component_start..end]
 }
 
+pub(super) fn path_name_bytes(path: &PathValue) -> Vec<u8> {
+    pathbuf_from_path_value(path)
+        .file_name()
+        .map(|name| name.as_bytes().to_vec())
+        .unwrap_or_default()
+}
+
+pub(super) fn path_basename_bytes(path: &PathValue) -> Vec<u8> {
+    if !path.bytes.is_empty() && path.bytes.iter().all(|byte| *byte == b'/') {
+        b"/".to_vec()
+    } else {
+        path_component_bytes(path).to_vec()
+    }
+}
+
+pub(super) fn path_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
+    pathbuf_from_path_value(path)
+        .extension()
+        .map(|extension| extension.as_bytes().to_vec())
+}
+
 pub(super) fn path_text_field(path: &PathValue, name: &str) -> Result<String, RuntimeError> {
-    let pathbuf = pathbuf_from_path_value(path);
     Ok(match name {
-        "name" => pathbuf
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_default(),
-        "basename" => {
-            if path.bytes.iter().all(|byte| *byte == b'/') && !path.bytes.is_empty() {
-                "/".to_string()
-            } else {
-                String::from_utf8_lossy(path_component_bytes(path)).into_owned()
-            }
-        }
-        "ext" => pathbuf
-            .extension()
-            .map(|extension| extension.to_string_lossy().into_owned())
+        "name" => String::from_utf8_lossy(&path_name_bytes(path)).into_owned(),
+        "basename" => String::from_utf8_lossy(&path_basename_bytes(path)).into_owned(),
+        "ext" => path_extension_bytes(path)
+            .map(|extension| String::from_utf8_lossy(&extension).into_owned())
             .unwrap_or_default(),
         _ => unreachable!("path text field"),
     })
@@ -9903,25 +9918,34 @@ pub(super) fn path_posix_dirname(path: &PathValue) -> Result<PathValue, RuntimeE
     }
 }
 
-pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+pub(super) fn path_posix_extension_bytes(path: &PathValue) -> Option<Vec<u8>> {
     let name = path_component_bytes(path);
     if name.len() < 2 {
         return None;
     }
     let dot = name[1..].iter().rposition(|byte| *byte == b'.')? + 1;
-    Some(String::from_utf8_lossy(&name[dot + 1..]).into_owned())
+    Some(name[dot + 1..].to_vec())
 }
 
-pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
-    if ext.contains('/') || ext.contains('\0') {
+pub(super) fn path_posix_extension(path: &PathValue) -> Option<String> {
+    path_posix_extension_bytes(path)
+        .map(|extension| String::from_utf8_lossy(&extension).into_owned())
+}
+
+pub(super) fn path_with_ext_bytes(path: &PathValue, ext: &[u8]) -> Result<PathValue, RuntimeError> {
+    if ext.contains(&b'/') || ext.contains(&0) {
         return Err(RuntimeError::new(
             "path-extension",
             "path extensions cannot contain '/' or NUL",
         ));
     }
     let mut pathbuf = pathbuf_from_path_value(path);
-    pathbuf.set_extension(ext);
+    pathbuf.set_extension(OsStr::from_bytes(ext));
     path_value_from_pathbuf(pathbuf)
+}
+
+pub(super) fn path_with_ext(path: &PathValue, ext: &str) -> Result<PathValue, RuntimeError> {
+    path_with_ext_bytes(path, ext.as_bytes())
 }
 
 fn initial_env() -> BTreeMap<Vec<u8>, Vec<u8>> {
@@ -11091,7 +11115,15 @@ mod compact_build_diagnostic_tests {
 
 #[cfg(test)]
 mod path_with_extension_tests {
-    use super::{PathValue, path_with_ext};
+    use super::{
+        PathValue, path_basename_bytes, path_extension_bytes, path_name_bytes,
+        path_posix_extension, path_posix_extension_bytes, path_text_field, path_with_ext,
+        path_with_ext_bytes,
+    };
+
+    fn path(bytes: &[u8]) -> PathValue {
+        PathValue::new(bytes.to_vec()).unwrap()
+    }
 
     #[test]
     fn extension_separators_and_nul_are_rejected_and_empty_removes() {
@@ -11100,6 +11132,64 @@ mod path_with_extension_tests {
         assert_eq!(path_with_ext(&path, "a\0b").unwrap_err().kind, "path-extension");
         assert_eq!(path_with_ext(&path, "").unwrap().bytes, b"dir/file");
         assert_eq!(path_with_ext(&path, "bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"/../..").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"a\0b").unwrap_err().kind, "path-extension");
+        assert_eq!(path_with_ext_bytes(&path, b"").unwrap().bytes, b"dir/file");
+        assert_eq!(path_with_ext_bytes(&path, b"bin").unwrap().bytes, b"dir/file.bin");
+        assert_eq!(path_with_ext_bytes(&path, b"t\xffr").unwrap().bytes, b"dir/file.t\xffr");
+    }
+
+    #[test]
+    fn byte_helpers_preserve_raw_components_and_agree_with_text_fields() {
+        let raw = path(b"dir/name\xff.tar\xfe");
+        assert_eq!(path_name_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_basename_bytes(&raw), b"name\xff.tar\xfe");
+        assert_eq!(path_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(path_posix_extension_bytes(&raw), Some(b"tar\xfe".to_vec()));
+        assert_eq!(
+            path_with_ext_bytes(&raw, b"gz").unwrap().bytes,
+            b"dir/name\xff.gz"
+        );
+
+        for bytes in [
+            &b"foo"[..],
+            b"foo.",
+            b".hidden",
+            b"a.tar.gz",
+            b"/",
+            b"//",
+            b"dir/",
+            b"dir//file",
+            b"",
+        ] {
+            let path = self::path(bytes);
+            assert_eq!(
+                path_text_field(&path, "name").unwrap(),
+                String::from_utf8_lossy(&path_name_bytes(&path)),
+                "name {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "basename").unwrap(),
+                String::from_utf8_lossy(&path_basename_bytes(&path)),
+                "basename {bytes:?}"
+            );
+            assert_eq!(
+                path_text_field(&path, "ext").unwrap(),
+                path_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned())
+                    .unwrap_or_default(),
+                "ext {bytes:?}"
+            );
+            assert_eq!(
+                path_posix_extension(&path),
+                path_posix_extension_bytes(&path)
+                    .map(|ext| String::from_utf8_lossy(&ext).into_owned()),
+                "ext_or {bytes:?}"
+            );
+            let with_ext = path_with_ext(&path, "x").unwrap().bytes;
+            let with_bytes = path_with_ext_bytes(&path, b"x").unwrap().bytes;
+            assert_eq!(with_ext, with_bytes, "with_ext {bytes:?}");
+        }
     }
 }
 

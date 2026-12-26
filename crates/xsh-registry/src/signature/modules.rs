@@ -5341,7 +5341,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "FsEntry" => (
             "Describes one filesystem directory entry and its metadata.",
-            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read.",
+            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read. name and ext are lossy text views; name_bytes preserves the raw filename bytes.",
             &["filesystem", "metadata", "record"],
         ),
         "FsCopyFileResult" => (
