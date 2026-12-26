@@ -598,6 +598,7 @@ diagnostic_codes! {
         LintPreferContextScopeValue = "lint.prefer-context-scope-value", warning, "Let a scope such as `cd` or `env` yield the value instead of a placeholder assigned inside";
         LintPreferDeferBlock = "lint.prefer-defer-block", warning, "Replace a single-use literal cleanup helper with a `defer` block";
         LintPreferEmptyMapLiteral = "lint.prefer-empty-map-literal", warning, "Use `{}` for an empty map in map-typed contexts";
+        LintPreferEarlyMatch = "lint.prefer-early-match", note, "Consider stopping at the first common item when a filtered list is used only for emptiness";
         LintPreferEnvString = "lint.prefer-env-string", warning, "Read an environment variable with a literal identifier name as `e\"NAME\"`";
         LintPreferFail = "lint.prefer-fail", mixed, "Consider replacing a private one-variant message-only error family with `fail MESSAGE` when its nominal identity is not needed";
         LintPreferFileLines = "lint.prefer-file-lines", warning, "Use `path.lines()?` instead of `read_text()?.lines()` in a loop";

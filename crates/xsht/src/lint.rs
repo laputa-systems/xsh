@@ -2479,6 +2479,32 @@ impl<'a> Linter<'a> {
         self.in_scope(name) || self.assignment_contains_spelling(name)
     }
 
+    fn lint_early_match(&mut self, expr: ExprId) {
+        let arena = self.arena;
+        let ArenaExprKind::Call { callee, args } = arena.expr(expr).kind else { return };
+        let ArenaExprKind::Field { base, name } = arena.expr(callee).kind else { return };
+        if name != "is_empty" || !arena.call_args(args).is_empty() {
+            return;
+        }
+        let ArenaExprKind::ListComp { expr: item, qualifiers } = arena.expr(base).kind else { return };
+        let [ArenaCompQualifier::For { target, iter, .. }, ArenaCompQualifier::If { condition, .. }] =
+            arena.comp_qualifiers(qualifiers) else { return };
+        let ArenaBindingTargetKind::Name(binding) = arena.binding_target(*target).kind else { return };
+        let ArenaExprKind::Binary { op: BinaryOp::In, left, right } = arena.expr(*condition).kind else { return };
+        let reads_item = |id| matches!(arena.expr(id).kind, ArenaExprKind::Ident(name) if name == binding);
+        let checked_list = |id| matches!(self.expr_types.get(&arena.expr(id).span), Some(Type::List(_)));
+        if !reads_item(item) || !reads_item(left) || !checked_list(*iter) || !checked_list(right)
+            || !matches!(arena.expr(right).kind, ArenaExprKind::Ident(_))
+        {
+            return;
+        }
+        self.diagnostics.push(
+            Diagnostic::new(Severity::Note, "this list collects every match to test emptiness")
+                .with_code(DiagnosticCode::LintPreferEarlyMatch)
+                .with_label(Label::secondary(arena.expr(expr).span, "for large lists, consider a loop that returns on the first match")),
+        );
+    }
+
     fn lint_json_encode_decode_roundtrip(&mut self, expr: ExprId) {
         let Some(label_span) = self.json_encode_decode_label(expr) else {
             return;

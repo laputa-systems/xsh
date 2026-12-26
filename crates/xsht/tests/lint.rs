@@ -211,6 +211,35 @@ fn linter_named_argument_pun_requires_checked_identifier_resolution() {
 }
 
 #[test]
+fn early_match_needs_checked_lists_and_a_simple_membership_filter() {
+    let source = r#"
+pure overlap(items: List[Str], wanted: List[Str]) -> Bool {
+  ! [id for id in items if id in wanted].is_empty()
+}
+pure keep(items: List[Str], wanted: List[Str]) -> List[Str] {
+  [id for id in items if id in wanted]
+}
+pure different(items: List[Str], wanted: List[Str]) -> Bool {
+  [id.trim() for id in items if id in wanted].is_empty() or
+  [id for id in items if id.trim() in wanted].is_empty() or
+  [id for id in items if id in ["one"]].is_empty()
+}
+"#;
+    let parsed = parse_lint_source(source);
+    let checked = Checker::check_arena(&parsed.arena, source);
+    assert!(checked.diagnostics.is_empty(), "{:?}", checked.diagnostics);
+    for (output, count) in [(None, 0), (Some(Arc::new(checked)), 1)] {
+        let diagnostics = Linter::lint(&parsed.arena, source, LintOptions {
+            checked_output: output,
+            ..LintOptions::default()
+        }).diagnostics;
+        let notes: Vec<_> = diagnostics.iter().filter(|d| d.code == Some(DiagnosticCode::LintPreferEarlyMatch)).collect();
+        assert_eq!(notes.len(), count);
+        assert!(notes.iter().all(|d| d.fix_hints.is_empty()));
+    }
+}
+
+#[test]
 fn linter_prefer_slice_requires_checked_builtin_receiver() {
     let source = "let data = b\"abc\"\nlet part = data.slice(0, 2)\nprint ${part.base64()}\n";
     let parsed = parse_lint_source(source);

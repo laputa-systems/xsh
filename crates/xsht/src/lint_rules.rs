@@ -177,6 +177,7 @@ lint_rules! {
     LintEnvScope: (RuleSetting::Migration, [], FixPolicy::Migration, []);
     LintFsRootReceiver: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::ExpressionGroup(ExpressionGroupSite::CallStyle, lint_call_style_expression)]);
     LintInteractiveCommand: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Statement(StatementSite::InteractiveCommand, lint_statement_interactive_command)]);
+    LintPreferEarlyMatch: (RuleSetting::Always, [ExpressionTypes], FixPolicy::NoFix, [RuleHook::EveryExpression(|linter, expr| linter.lint_early_match(expr))]);
     LintJsonRoundtrip: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Expression(|linter, expr| linter.lint_json_encode_decode_roundtrip(expr))]);
     LintLegacyTestProc: (RuleSetting::NativeTestFile, [FunctionReturns], FixPolicy::ProducerProof, [RuleHook::Root(RootStage::BeforeProgram, run_legacy_test_proc_hook)]);
     LintLexicalBlock: (RuleSetting::Always, [StatementPositions], FixPolicy::ProducerProof, [RuleHook::Statement(StatementSite::LexicalBlock, |linter, statement, _| { if let ArenaStmtKind::If { branches, else_block } = linter.arena.stmt(statement).kind { let span = linter.arena.stmt(statement).span; linter.lint_lexical_block(branches, else_block, span); } })]);
@@ -2873,7 +2874,7 @@ mod tests {
     #[test]
     fn table_contains_every_lint_code_once() {
         let codes: Vec<_> = LINT_RULES.iter().map(|rule| rule.code).collect();
-        assert_eq!(codes.len(), 149);
+        assert_eq!(codes.len(), 150);
         for (index, code) in codes.iter().enumerate() {
             assert_eq!(code.family(), DiagnosticFamily::Lint);
             assert!(codes[..index].iter().all(|previous| previous != code), "duplicate rule: {}", code.name());
