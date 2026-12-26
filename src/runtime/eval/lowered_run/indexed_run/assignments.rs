@@ -44,7 +44,7 @@ pub(super) fn apply_indexed_assignment(
     if indexed_assignment_takes_target(current, op, &value, singleton) {
         let owned = std::mem::replace(current, LoweredValue::Unit);
         return if singleton {
-            super::super::lowered_method_value(owned, "push", vec![value], span)
+            super::super::lowered_method_value(owned, "push", smallvec::smallvec![value], span)
         } else {
             lowered_assign_value(op, owned, value, span)
         };

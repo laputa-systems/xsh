@@ -2691,6 +2691,8 @@ enum LoweredValue {
     UnavailableBinding,
 }
 
+type MethodArgs = SmallVec<[LoweredValue; 4]>;
+
 fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>) -> u64 {
     fn arc<T: ?Sized>(value: &Arc<T>, seen: &mut rustc_hash::FxHashSet<usize>) -> bool {
         seen.insert(Arc::as_ptr(value) as *const () as usize)

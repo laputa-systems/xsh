@@ -124,7 +124,7 @@ use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DeferKind, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
     LoweredFunctionKey, CallableKind, LoweredParamKind,
-    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
+    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue, MethodArgs,
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
@@ -9570,7 +9570,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: &Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if matches!(&receiver, LoweredValue::Path(_))
@@ -9602,7 +9602,7 @@ impl Evaluator {
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && matches!(name, "write_stdin" | "read_stdout" | "read_stdout_line" | "read_stderr" | "close_stdin")
         {
-            return self.eval_lowered_duplex_method(handle, name, values, *span);
+            return self.eval_lowered_duplex_method(handle, name, &values, *span);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && name == "cancel"
@@ -9698,7 +9698,7 @@ impl Evaluator {
             return Ok(ControlFlow::Continue(value));
         }
         if name == "call" && matches!(receiver, LoweredValue::Callable(_)) {
-            return self.eval_lowered_callable_values(&receiver, values, *span).map(ControlFlow::Continue);
+            return self.eval_lowered_callable_values(&receiver, values.into_vec(), *span).map(ControlFlow::Continue);
         }
         if indexed_run::is_queue_method(&receiver, name, values.len()) {
             return self.eval_lowered_queue_method(receiver, name, values, *span).map(ControlFlow::Continue);

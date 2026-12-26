@@ -2,7 +2,7 @@ use crate::runtime::eval::{LoweredSharedState, TracebackFrame};
 use super::pipeline::{ParMapWorkerOwnership, WorkerOutput, par_map_item_failed, worker_refused};
 use super::serial_pipeline::ParMapCallback;
 use super::{
-    Arc, Evaluator, FullExecution, LoweredValue, ParMapItemOutcome, RuntimeError, Span,
+    Arc, Evaluator, FullExecution, LoweredValue, MethodArgs, ParMapItemOutcome, RuntimeError, Span,
     StmtFlow, StreamValue, TraceKind, Traceback, lowered_value_from_runtime_any,
 };
 use crate::runtime::eval::indexed::full::PreparedInvocationBindings;
@@ -18,7 +18,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        mut values: Vec<LoweredValue>,
+        mut values: MethodArgs,
         span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         match (name, receiver) {

@@ -6,7 +6,7 @@ use super::{
     LoweredFunctionKey, CallableKind, LoweredMapCursor,
     LoweredProjectedReduceState, LoweredReduceProjection,
     LoweredListItems, LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
-    LoweredTagValue, LoweredType, LoweredValue, Name, PathValue, ProcessEnd, ProcessInvocation,
+    LoweredTagValue, LoweredType, LoweredValue, MethodArgs, Name, PathValue, ProcessEnd, ProcessInvocation,
     ProcessRedirection, ProcessStatus, RecordMap, RedirectionKind,
     RedirectionStream, ReduceByOp, RunError, RunKind, RuntimeError, RuntimeOp,
     Span, SpawnOptions, StmtFlow, StreamValue, TraceArg, TraceError, TraceKind,
@@ -1622,7 +1622,7 @@ impl Evaluator {
             }
             ExprView::Method { receiver, name, args, span } => {
                 let receiver = operand!(receiver, span);
-                let mut values = Vec::with_capacity(args.len());
+                let mut values = MethodArgs::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, span))?;
                     values.push(operand!(arg, span));
