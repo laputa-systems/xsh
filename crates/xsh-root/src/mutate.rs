@@ -47,6 +47,8 @@ pub struct Metadata {
     pub link_count: u64,
     pub special_device: (u32, u32),
     pub modified: i64,
+    /// When the inode last changed, in seconds and nanoseconds.
+    pub changed: (i64, i64),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -347,6 +349,7 @@ impl Root {
                 narrow(rustix::fs::minor(stat.st_rdev)),
             ),
             modified: narrow(stat.st_mtime),
+            changed: (narrow(stat.st_ctime), narrow(stat.st_ctime_nsec)),
         })
     }
 

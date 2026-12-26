@@ -363,6 +363,58 @@ fn an_extraction_that_stops_while_it_publishes_leaves_no_part_of_it() {
 }
 
 #[test]
+fn old_files_survive_when_another_program_is_in_the_way() {
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let names = ["d/f0", "d/f1", "d/f2", "d/f3"];
+    let (mut back, mut kept) = (0, 0);
+    for theirs in [None, Some("theirs")] {
+        for stop in 0.. {
+            let sandbox = Sandbox::new();
+            let dest = sandbox.path("dest");
+            fs::create_dir_all(dest.join("d")).unwrap();
+            for name in names {
+                fs::write(dest.join(name), "old").unwrap();
+            }
+            let (checks, watched) = (AtomicU64::new(0), dest.clone());
+            let budget = Budget::new(Limits::default(), move || {
+                let now = checks.fetch_add(1, Ordering::Relaxed) == stop;
+                for path in names.map(|name| watched.join(name)) {
+                    if now && fs::read_to_string(&path).unwrap() == "new" {
+                        fs::remove_file(&path).unwrap();
+                        if let Some(theirs) = theirs {
+                            fs::write(&path, theirs).unwrap();
+                        }
+                    }
+                }
+                now
+            });
+            let Err(error) = run_with(tar_of(&names.map(|name| file(name.as_bytes(), b"new"))), &dest, &replace, &budget)
+            else {
+                break;
+            };
+            let taken: Vec<_> =
+                names.into_iter().filter(|name| fs::read_to_string(dest.join(name)).unwrap() != "old").collect();
+            if taken.is_empty() {
+                back += 1;
+                assert!(sandbox.leftovers(&dest).is_empty());
+                continue;
+            }
+            kept += 1;
+            let error = error.to_string();
+            let folder = error.split(' ').find(|word| word.starts_with(".xsh-archive-")).unwrap();
+            for name in &taken {
+                assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), "theirs");
+                assert_eq!(fs::read_to_string(dest.join(folder).join(name)).unwrap(), "old");
+            }
+            assert_eq!(fs::read_dir(dest.join(folder).join("d")).unwrap().count(), taken.len());
+            assert_eq!(sandbox.leftovers(&dest).len(), 1);
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
+        }
+    }
+    assert!(back > 0 && kept > 0, "{back} {kept}");
+}
+
+#[test]
 fn a_link_is_replaced_when_the_kept_links_stay_inside() {
     let sandbox = Sandbox::new();
     let replace = Policy { collision: Collision::Replace, ..Policy::default() };

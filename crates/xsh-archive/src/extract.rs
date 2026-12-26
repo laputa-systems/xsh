@@ -145,7 +145,7 @@ pub fn extract_beneath(
     let mut placement = Placement::prepare(root, dest)?;
     let outcome = placement
         .open_stage()
-        .and_then(|stage| run(archive, &stage, &placement, policy, &filters, budget));
+        .and_then(|stage| run(archive, &stage, &mut placement, policy, &filters, budget));
     match outcome {
         Ok(report) => Ok(report),
         Err(error) => match placement.abort() {
@@ -452,7 +452,7 @@ struct State<'a> {
 fn run(
     archive: &mut Archive,
     stage: &Stage,
-    placement: &Placement,
+    placement: &mut Placement,
     policy: &Policy,
     filters: &[Components],
     budget: &Arc<Budget>,
@@ -1131,14 +1131,14 @@ fn contained(entry: &[u8], link: &Components, target: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn publish(state: &State<'_>, placement: &Placement, budget: &Arc<Budget>) -> Result<()> {
+fn publish(state: &State<'_>, placement: &mut Placement, budget: &Arc<Budget>) -> Result<()> {
     let name = placement
         .stage_name
-        .as_ref()
+        .clone()
         .expect("a stage exists while extracting");
     match &placement.target {
         Target::Fresh { parent, leaf, .. } => parent
-            .rename(Path::new(name), Path::new(leaf), RenameMode::NoReplace)
+            .rename(Path::new(&name), Path::new(leaf), RenameMode::NoReplace)
             .map_err(|error| {
                 if error.kind() == io::ErrorKind::AlreadyExists {
                     Error::new(ErrorKind::Collision, "destination appeared during extraction")
@@ -1147,14 +1147,24 @@ fn publish(state: &State<'_>, placement: &Placement, budget: &Arc<Budget>) -> Re
                 }
             }),
         Target::Existing { destination } => {
-            let stage = Path::new(name);
+            let stage = Path::new(&name);
             check_conflicts(destination, stage, Path::new(""), state.policy.collision, budget)?;
             let mut merge = Merge { destination, stage, budget, can_exchange: true, done: Vec::new() };
             if let Err(error) = merge.directory(Path::new("")) {
-                return Err(match merge.undo() {
-                    0 => error,
-                    left => error.with_context(&format!("{left} published entries could not be put back")),
-                });
+                let undone = merge.undo();
+                if undone.failed.is_empty() {
+                    return Err(error);
+                }
+                let mut context = format!("entries that could not be put back: {}", undone.failed.len());
+                if !undone.replaced.is_empty() {
+                    context.push_str(&format!("; what they replaced is in {} in the destination", stage.display()));
+                    if let Err(error) = merge.keep(&undone.replaced) {
+                        context.push_str(&format!(", with new entries whose links can lead out of it ({error})"));
+                    }
+                    // Cleaning up must not remove it.
+                    placement.stage_name = None;
+                }
+                return Err(error.with_context(&context));
             }
             remove_tree(destination, stage).map_err(|error| Error::from_host(&error))
         }
@@ -1213,12 +1223,17 @@ fn already_there(path: &Path) -> Error {
         .with_entry(path.as_os_str().as_bytes())
 }
 
+/// Tells an entry from one that another program puts in its place, which can
+/// get the same inode. It holds device, inode, size, link count and last change,
+/// without the last when there are more links, since a rename of one changes it for all.
+type Identity = (u64, u64, u64, u64, Option<(i64, i64)>);
+
 /// One change of the destination, with what undoes it.
 enum Step {
     /// Moved from the stage to this name.
-    Added(PathBuf),
+    Added(PathBuf, Option<Identity>),
     /// Swapped with what had this name, which is in the stage now.
-    Exchanged(PathBuf),
+    Exchanged(PathBuf, Option<Identity>),
     /// What had the first name is at the second, in the stage.
     SetAside(PathBuf, PathBuf),
 }
@@ -1250,19 +1265,26 @@ impl Merge<'_> {
         Ok(())
     }
 
+    fn identity(&self, path: &Path) -> io::Result<Identity> {
+        let now = self.destination.metadata(path)?;
+        let changed = (now.kind == FileKind::Directory || now.link_count == 1).then_some(now.changed);
+        Ok((now.device, now.inode, now.size, now.link_count, changed))
+    }
+
     fn add(&mut self, path: PathBuf) -> Result<()> {
         self.destination
             .rename(self.stage.join(&path), &path, RenameMode::NoReplace)
             .map_err(|error| rename_error(&error, &path))?;
-        self.done.push(Step::Added(path));
-        Ok(())
+        let identity = self.identity(&path);
+        self.done.push(Step::Added(path, identity.as_ref().ok().copied()));
+        identity.map(drop).map_err(|error| Error::from_host(&error))
     }
 
     fn replace(&mut self, path: PathBuf) -> Result<()> {
         if self.can_exchange {
             match self.destination.rename(self.stage.join(&path), &path, RenameMode::Exchange) {
                 Ok(()) => {
-                    self.done.push(Step::Exchanged(path.clone()));
+                    self.done.push(Step::Exchanged(path.clone(), self.identity(&path).ok()));
                     return self.took_no_directory(&self.stage.join(&path), &path);
                 }
                 Err(error)
@@ -1294,19 +1316,103 @@ impl Merge<'_> {
         }
     }
 
-    /// Returns how many entries could not be put back.
-    fn undo(&mut self) -> usize {
-        let mut left = 0;
+    fn undo(&mut self) -> Undone {
+        let mut undone = Undone { failed: BTreeSet::new(), replaced: Vec::new() };
         while let Some(step) = self.done.pop() {
-            let undone = match &step {
-                Step::Added(path) => self.destination.rename(path, self.stage.join(path), RenameMode::NoReplace),
-                Step::Exchanged(path) => self.destination.rename(self.stage.join(path), path, RenameMode::Exchange),
-                Step::SetAside(path, aside) => self.destination.rename(aside, path, RenameMode::NoReplace),
+            let (path, replaced) = match step {
+                Step::Added(path, identity) => {
+                    let back = self.take_back(&path, identity, RenameMode::NoReplace);
+                    if back.is_ok_and(|back| back != Back::Occupied) {
+                        continue;
+                    }
+                    (path, None)
+                }
+                Step::Exchanged(path, identity) => {
+                    let taken = self.stage.join(&path);
+                    let back = match self.take_back(&path, identity, RenameMode::Exchange) {
+                        Ok(Back::Gone) => self
+                            .destination
+                            .rename(&taken, &path, RenameMode::NoReplace)
+                            .map(|()| Back::Done),
+                        back => back,
+                    };
+                    if back.is_ok_and(|back| back == Back::Done) {
+                        continue;
+                    }
+                    (path, Some(taken))
+                }
+                Step::SetAside(path, aside) => {
+                    if self.destination.rename(&aside, &path, RenameMode::NoReplace).is_ok() {
+                        continue;
+                    }
+                    (path, Some(aside))
+                }
             };
-            left += usize::from(undone.is_err());
+            undone.replaced.extend(replaced.map(|taken| (taken, path.clone())));
+            undone.failed.insert(path);
         }
-        left
+        undone
     }
+
+    fn take_back(&self, path: &Path, identity: Option<Identity>, mode: RenameMode) -> io::Result<Back> {
+        match self.identity(path) {
+            Ok(found) if Some(found) == identity => {
+                self.destination.rename(path, self.stage.join(path), mode).map(|()| Back::Done)
+            }
+            Ok(_) => Ok(Back::Occupied),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Back::Gone),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Leaves only what was replaced in the stage, each at its old path. The new
+    /// links are only known to be safe in the destination. The old ones lead no
+    /// further out than before, since they are deeper down now, and what they go
+    /// through is a directory as it was or is not there.
+    fn keep(&self, replaced: &[(PathBuf, PathBuf)]) -> io::Result<()> {
+        let taken = replaced.iter().map(|(taken, _)| taken.clone()).collect();
+        let above = replaced
+            .iter()
+            .flat_map(|(_, path)| path.ancestors().skip(1))
+            .map(|directory| self.stage.join(directory))
+            .collect();
+        self.prune(self.stage, &taken, &above)?;
+        for (taken, path) in replaced {
+            let place = self.stage.join(path);
+            if *taken != place {
+                self.destination.rename(taken, place, RenameMode::NoReplace)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn prune(&self, directory: &Path, taken: &BTreeSet<PathBuf>, above: &BTreeSet<PathBuf>) -> io::Result<()> {
+        self.destination.set_mode(directory, 0o700)?;
+        for entry in self.destination.read_dir(directory)? {
+            let path = directory.join(entry.name);
+            if above.contains(&path) {
+                self.prune(&path, taken, above)?;
+            } else if !taken.contains(&path) {
+                remove_tree(self.destination, &path)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Eq, PartialEq)]
+enum Back {
+    Done,
+    /// Another program has removed the new entry.
+    Gone,
+    /// Another program has put its own entry there.
+    Occupied,
+}
+
+struct Undone {
+    failed: BTreeSet<PathBuf>,
+    /// Where each entry is now that could not go back, and the path it had.
+    replaced: Vec<(PathBuf, PathBuf)>,
 }
 
 fn rename_error(error: &io::Error, path: &Path) -> Error {
@@ -1369,6 +1475,8 @@ mod tests {
                 ] {
                     fs::write(dest.join(name), text).unwrap();
                 }
+                fs::hard_link(dest.join("stage/file"), dest.join("stage/both/new/hard")).unwrap();
+                fs::hard_link(dest.join("stage/file"), dest.join("stage/hard")).unwrap();
                 symlink("both", dest.join("link")).unwrap();
                 symlink("both", dest.join("was-link")).unwrap();
                 symlink("file", dest.join("stage/both/link")).unwrap();
@@ -1380,7 +1488,7 @@ mod tests {
                 let mut merge = Merge { destination: &root, stage, budget: &budget, can_exchange, done: Vec::new() };
                 if merge.directory(Path::new("")).is_err() {
                     assert_eq!(merge.done.is_empty(), steps == 0);
-                    assert_eq!(merge.undo(), 0);
+                    assert_eq!(merge.undo().failed.len(), 0);
                     assert_eq!(tree(dest), before, "{can_exchange} {steps}");
                     continue;
                 }
@@ -1390,8 +1498,80 @@ mod tests {
                 for name in ["file", "both/file", "both/link", "both/new/deep/file", "was-link/file", "link"] {
                     assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), "new", "{can_exchange} {name}");
                 }
-                assert_eq!(after.len(), 11, "{after:?}");
+                assert_eq!(after.len(), 13, "{after:?}");
                 break;
+            }
+        }
+    }
+
+    #[test]
+    fn hard_links_go_back_though_each_rename_changes_all() {
+        let base = tempfile::tempdir().unwrap();
+        let dest = base.path();
+        fs::create_dir(dest.join("stage")).unwrap();
+        fs::write(dest.join("a"), "old").unwrap();
+        fs::write(dest.join("stage/a"), "new").unwrap();
+        fs::hard_link(dest.join("stage/a"), dest.join("stage/b")).unwrap();
+        fs::hard_link(dest.join("stage/a"), dest.join("stage/c")).unwrap();
+        let before = tree(dest);
+        let checks = AtomicUsize::new(0);
+        let budget = Budget::new(Limits::default(), move || {
+            // Longer than the steps of a file system's clock.
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            checks.fetch_add(1, Ordering::Relaxed) == 2
+        });
+        let root = Root::open(dest).unwrap();
+        let stage = Path::new("stage");
+        let mut merge = Merge { destination: &root, stage, budget: &budget, can_exchange: true, done: Vec::new() };
+        assert!(merge.directory(Path::new("")).is_err());
+        assert_eq!(merge.done.len(), 2);
+        assert_eq!(merge.undo().failed.len(), 0);
+        assert_eq!(tree(dest), before);
+    }
+
+    #[test]
+    fn what_was_replaced_is_kept_when_it_can_not_go_back() {
+        for can_exchange in [true, false] {
+            let base = tempfile::tempdir().unwrap();
+            let dest = base.path();
+            fs::create_dir_all(dest.join("d/sub")).unwrap();
+            fs::create_dir_all(dest.join("stage/d")).unwrap();
+            for (name, target) in [("d/x", "sub"), ("d/t", "x/.."), ("d/u", "../d/x/.."), ("t", "d/t/..")] {
+                symlink(target, dest.join(name)).unwrap();
+                symlink("new", dest.join("stage").join(name)).unwrap();
+            }
+            fs::write(dest.join("d/file"), "old").unwrap();
+            fs::write(dest.join("stage/d/file"), "new").unwrap();
+            fs::write(dest.join("stage/d/added"), "new").unwrap();
+            let before = tree(dest);
+            let root = Root::open(dest).unwrap();
+            let budget = Budget::uncancelable(Limits::default());
+            let stage = Path::new("stage");
+            let mut merge = Merge { destination: &root, stage, budget: &budget, can_exchange, done: Vec::new() };
+            merge.directory(Path::new("")).unwrap();
+            // Another program moves the directory away and makes a new one with other files.
+            fs::rename(dest.join("d"), dest.join("moved")).unwrap();
+            fs::create_dir(dest.join("d")).unwrap();
+            for name in ["x", "t", "u", "file"] {
+                fs::create_dir(dest.join("d").join(name)).unwrap();
+            }
+            let undone = merge.undo();
+            assert_eq!(undone.failed.len(), 4);
+            for name in ["x", "t", "u", "file"] {
+                assert!(dest.join("d").join(name).is_dir(), "{name}");
+            }
+            assert_eq!(fs::read_link(dest.join("t")).unwrap(), Path::new("d/t/.."));
+            assert_eq!(undone.replaced.len(), 4);
+            merge.keep(&undone.replaced).unwrap();
+            let found = tree(&dest.join(stage));
+            assert_eq!(found.len(), 5, "{found:?}");
+            let old = Root::open(dest.join(stage)).unwrap();
+            for (path, what) in &found {
+                assert_eq!(before.get(path), Some(what), "{path:?}");
+                let components: Components =
+                    path.components().map(|part| part.as_os_str().as_bytes().to_vec()).collect();
+                let tree = Published { links: None, roots: vec![&old] };
+                assert!(tree.follow(&components).unwrap() != Lead::Outside, "{path:?}");
             }
         }
     }
@@ -1410,7 +1590,7 @@ mod tests {
             let mut merge = Merge { destination: &root, stage, budget: &budget, can_exchange, done: Vec::new() };
             let error = merge.replace(PathBuf::from("name")).unwrap_err();
             assert_eq!(error.kind(), ErrorKind::Collision);
-            assert_eq!(merge.undo(), 0);
+            assert_eq!(merge.undo().failed.len(), 0);
             assert_eq!(tree(base.path()), before);
         }
     }
