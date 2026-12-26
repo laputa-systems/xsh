@@ -265,6 +265,21 @@ fn push(list: &mut LoweredValue, item: V) {
     }
 }
 
+/// The numbers of `range(start, end)`, which counts down when it starts above its end.
+pub struct Range { next: i64, remaining: u64, descending: bool }
+
+impl Iterator for Range {
+    type Item = i64;
+
+    #[inline]
+    fn next(&mut self) -> Option<i64> {
+        self.remaining = self.remaining.checked_sub(1)?;
+        let value = self.next;
+        self.next = if self.descending { value.wrapping_sub(1) } else { value.wrapping_add(1) };
+        Some(value)
+    }
+}
+
 /// The evaluator state that compiled code runs against.
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
@@ -430,6 +445,33 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
         list.items().get(index as usize).map(R).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+    }
+
+    /// `map[key]` for an `Int` key.
+    #[inline]
+    pub fn int_at<'a>(&self, map: R<'a>, key: i64, at: At) -> Result<R<'a>, Exit> {
+        map.int_entry(key).ok_or_else(|| self.missing(map, key, at))
+    }
+
+    #[cold]
+    fn missing(&self, map: R<'_>, key: i64, at: At) -> Exit {
+        match lowered_ops::lowered_index_ref(map.0, &LoweredValue::Int(key), at.span()) {
+            Err(error) => Exit::Fault(error),
+            Ok(_) => unreachable!("a missing key"),
+        }
+    }
+
+    /// `list.join(separator)`
+    pub fn join(&self, list: R<'_>, separator: R<'_>, at: At) -> Result<V, Exit> {
+        lowered_ops::lowered_join_list(list.items(), std::slice::from_ref(separator.0), at.span()).map(V).map_err(Exit::Fault)
+    }
+
+    /// `range(start, end)`
+    #[inline]
+    pub fn range(&self, start: i64, end: i64, at: At) -> Result<Range, Exit> {
+        lowered_run::indexed_run::indexed_range_bounds(&LoweredValue::Int(start), &LoweredValue::Int(end), at.span())
+            .map(|(start, end)| Range { next: start, remaining: start.abs_diff(end), descending: start > end })
+            .map_err(Exit::Fault)
     }
 
     /// `list[-distance]`
@@ -632,6 +674,10 @@ pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantica
 pub fn byte_at(text: &str, index: i64) -> Option<i64> {
     usize::try_from(index).ok().and_then(|index| text.as_bytes().get(index)).copied().map(i64::from)
 }
+
+/// `text.count_chars()`
+#[inline]
+pub fn count_chars(text: &str) -> i64 { text.chars().count() as i64 }
 
 /// `text.ord()`
 #[inline]

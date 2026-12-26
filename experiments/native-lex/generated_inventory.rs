@@ -1,5 +1,5 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, failure, find,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,
     ord, parse_int, present, raise, same, text_in, unwrap,
 };
 
