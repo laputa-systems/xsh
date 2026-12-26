@@ -28,6 +28,15 @@ const OVERWRITTEN_NEGATED_TEST = """proc f(start: Any) [] -> List[Int] {
 print f"{f(1).len()}"
 """
 
+const TESTED_NODES = r"""type Inner = {name: Str?, tag: Union[Int, Str]}
+type Node = {kind: Union[Int, Str], seen: Union[Int, Str]?, any: Any, inner: Inner?, n: Int}
+let nodes: List[Node] = [
+  {kind: 3, seen: null, any: 1, inner: {name: "b", tag: 1}, n: 1},
+  {kind: "a", seen: 5, any: "a", inner: null, n: 2},
+  {kind: 1, seen: "ab", any: null, inner: {name: null, tag: "t"}, n: 3},
+]
+"""
+
 const OVERWRITTEN_NULL_TEST = """proc f(start: Int?) [] -> List[Int] {
   var v = start
   var out: List[Int] = []
@@ -256,4 +265,27 @@ print rows.len()
   assert output.status.exited_with(0), output.stdout + output.stderr
   assert output.stdout == "2\n", output.stdout
   assert "compact.indexed-build" not in output.stderr, output.stderr
+}
+
+test test_a_type_test_and_a_null_test_leave_one_member_of_a_nullable_union { |ctx|
+  test.expect(
+    ctx,
+    f"""{TESTED_NODES}pure show(v: Union[Int, Str]?) -> Str {{
+  return "none" when v == null
+  return f"{{v + 1}}" when v is Int
+  v.upper()
+}}
+pure field(n: Node) -> Str {{
+  if n.seen == null {{ return "none" }}
+  if n.seen is Int {{ return f"{{n.seen + 1}}" }}
+  n.seen.upper()
+}}
+pure either(n: Node, x) -> Bool {{ let _ = x; n.seen != null and n.seen is Str and n.seen.starts_with("a") }}
+assert [show(n.seen) for n in nodes] == ["none", "6", "AB"]
+assert [field(n) for n in nodes] == ["none", "6", "AB"]
+assert [either(n, 1) for n in nodes] == [false, false, true]
+assert (nodes |> where {{ |n| n.seen != null and n.seen is Str and n.seen.starts_with("a") }} |> count()) == 1
+""",
+    status: 0,
+  )?
 }

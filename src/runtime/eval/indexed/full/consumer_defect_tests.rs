@@ -1668,3 +1668,67 @@ fn an_optional_value_reaches_only_an_optional_union_that_holds_its_type() {
         assert_eq!(refusal(&with_other_union_member(&program, &Type::Str, &Type::Bool)), refused, "{name}");
     }
 }
+
+const NODES: &str = "type Inner = {name: Str?, tag: Str?}\n\
+type Node = {kind: Union[Int, Str], size: Union[Int, Str], seen: Union[Int, Str]?, last: Union[Int, Str]?, inner: Inner?, outer: Inner?, note: Str?}\n\
+let one: Node = {kind: 3, size: 1, seen: \"a\", last: 1, inner: {name: \"b\", tag: \"c\"}, outer: null, note: \"b\"}\n\
+let nodes = [one, {kind: \"a\", size: 1, seen: null, last: null, inner: null, outer: null, note: null}]\n";
+
+/// The program with each comparison with `null` negated in its own copy.
+fn null_tests_negated(program: &FullProgram) -> Vec<FullProgram> {
+    use crate::syntax::node::BinaryOp;
+    let mut base = program.clone();
+    let mut operation = |wanted| base.store.binary_ops.iter().position(|operation| *operation == wanted).unwrap_or_else(|| {
+        base.store.binary_ops.push(wanted);
+        base.store.binary_ops.len() - 1
+    }) as u32;
+    let (equal, not_equal) = (operation(BinaryOp::Eq), operation(BinaryOp::Ne));
+    (0..base.store.tags.len()).filter(|&site| base.store.tags[site] == FullTag::ExprBinary).filter_map(|site| {
+        let word = first_word(&base, site);
+        let operation = base.store.extra[word];
+        if base.store.tags[base.store.extra[word + 2] as usize] != FullTag::ExprNull || operation != equal && operation != not_equal { return None; }
+        let mut negated = base.clone();
+        negated.store.extra[word] = equal + not_equal - operation;
+        Some(negated)
+    }).collect()
+}
+
+/// The program with one read of the field `from` turned into a read of the
+/// field `to`, once for each read.
+fn field_reads_changed(program: &FullProgram, from: &str, to: &str) -> Vec<FullProgram> {
+    let (from, to) = (owned_field_symbol(program, from), owned_field_symbol(program, to));
+    (0..program.store.tags.len()).filter(|&site| program.store.tags[site] == FullTag::ExprField)
+        .map(|site| first_word(program, site) + 1).filter(|&word| program.store.extra[word] == from)
+        .map(|word| {
+            let mut changed = program.clone();
+            changed.store.extra[word] = to;
+            changed
+        }).collect()
+}
+
+const NO_METHOD: &str = "ground method has no registered parameter contract";
+const NO_NULL_TEST: &str = "checked optional field receiver has no non-null branch proof";
+
+fn refusals(forged: &[FullProgram]) -> Vec<String> {
+    forged.iter().map(refusal).collect()
+}
+
+#[test]
+fn a_type_test_and_a_null_test_prove_one_member_of_a_nullable_union_together() {
+    for (name, body, type_refusal, null_refusals, field_refusals) in [
+        ("local", "let v = n.seen\n if v == null { return false }\n if v is Int { return false }\n v.starts_with(\"a\")",
+            NO_METHOD, vec![], vec![]),
+        ("field", "n.seen != null and n.seen is Str and n.seen.starts_with(\"a\")",
+            NO_METHOD, vec![NO_METHOD], vec![NO_METHOD, NO_NULL_TEST, NO_METHOD]),
+        ("argument", "if n.seen == null { return false }\n if n.seen is Int { return false }\n same(n.seen)",
+            "ground producer value disagrees with its checked contract", vec![NO_NULL_TEST],
+            vec![NO_NULL_TEST, NO_NULL_TEST, "ground producer value disagrees with its checked contract"]),
+    ] {
+        let program = checked_program("nullable-union-read.xsh", &format!("{NODES}pure same(v: Str) -> Bool {{ v == \"a\" }}\npure f(n: Node) -> Bool {{ let _ = n.last\n {body} }}\nprint ${{same(\"a\") and f(one)}}\n"));
+        FullVerifier::verify(&program).unwrap();
+        let instructions = program.store.function_instruction_range(function_index(&program, "f")).unwrap();
+        assert_eq!(refusal(&answers_swapped(&program, instructions)), type_refusal, "{name}");
+        assert_eq!(refusals(&null_tests_negated(&program)), null_refusals, "{name}");
+        if name != "local" { assert_eq!(refusals(&field_reads_changed(&program, "seen", "last")), field_refusals, "{name}"); }
+    }
+}

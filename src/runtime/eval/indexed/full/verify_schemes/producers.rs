@@ -621,16 +621,11 @@ impl<'a> ProducerPrefixContext<'a> {
                     .is_some_and(|tested| is_nominal_error_type(&tested) && tested.matches_expected(required)),
             Type::Int | Type::UInt | Type::Path | Type::List(_) if matches!(required, Type::Validated(validated) if validated.base() == declared) =>
                 self.tested_field_type(decoder, instruction, fields, declared)?.as_ref() == Some(required),
-            Type::Optional(payload) if !fields.is_empty() && **payload == *required => {
-                let mut charge = |amount| self.evidence.work.borrow_mut().charge(amount);
-                for target in self.tested_field_paths(decoder, instruction, fields)? {
-                    let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
-                    if self.evidence.guarded_path_read_is_narrowed(decoder, instruction, &target, super::super::GuardedReadContract::NonNullRead, binding, Some(self), None, &mut charge)? {
-                        return Ok(true);
-                    }
-                }
-                false
-            }
+            Type::Optional(payload) if !fields.is_empty() && **payload == *required => self.null_tests_prove_field(decoder, instruction, fields)?,
+            // The type tests leave one member and `null`, which a null test excludes.
+            Type::Optional(payload) if let Type::Union(members) = payload.unvalidated() =>
+                self.union_member_field_type(decoder, instruction, fields, members, declared)?.is_some_and(reaches)
+                    && self.null_tests_prove_field(decoder, instruction, fields)?,
             Type::Record(stored) if fields.len() < 128 && let Type::Record(required) = required && stored.keys().eq(required.keys()) => {
                 self.evidence.work.borrow_mut().charge(stored.len())?;
                 for ((name, declared), required) in stored.iter().zip(required.values()) {
@@ -644,6 +639,22 @@ impl<'a> ProducerPrefixContext<'a> {
             }
             _ => false,
         })
+    }
+
+    /// Whether the null tests that hold at a read prove that the field that
+    /// `fields` names in it is not `null`.
+    fn null_tests_prove_field(&self, decoder: &FullDecoder<'_>, instruction: usize, fields: &[Name]) -> Result<bool, IrVerifyError> {
+        for target in self.tested_field_paths(decoder, instruction, fields)? {
+            if self.null_tests_prove_path(decoder, instruction, &target, &mut |amount| self.evidence.work.borrow_mut().charge(amount))? { return Ok(true); }
+        }
+        Ok(false)
+    }
+
+    fn null_tests_prove_path(&self, decoder: &FullDecoder<'_>, instruction: usize, target: &(usize, Vec<Name>),
+        charge: &mut dyn FnMut(usize) -> Result<(), IrVerifyError>,
+    ) -> Result<bool, IrVerifyError> {
+        let binding = self.evidence.binding(decoder.store, decoder.owner, instruction, target.0)?;
+        self.evidence.guarded_path_read_is_narrowed(decoder, instruction, target, super::super::GuardedReadContract::NonNullRead, binding, Some(self), None, charge)
     }
 
     /// Proves `target` non-null from a condition read of an immutable binding
@@ -9611,6 +9622,11 @@ impl<'a> ProducerProof<'a> {
                 if result { return Ok(true); }
             }
         }
+        if matches!(actual, Type::Optional(payload) if matches!(payload.unvalidated(), Type::Union(_)))
+            && matches!(self.store.tags[value], FullTag::ExprParam | FullTag::ExprField)
+            && let Some(prefix) = &decoder.producer_prefix
+            && prefix.type_tests_prove_read(decoder, value, actual, expected)?
+        { return Ok(true); }
         Ok((super::runtime_complete_storage_check_type(checked, &mut self.budget)?
             || super::runtime_complete_storage_check_from_source(actual, checked, &mut self.budget)?)
             && super::initializer_type_matches_annotation(actual, checked, &mut self.budget, 0)?)
