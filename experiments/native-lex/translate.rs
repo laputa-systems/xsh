@@ -1595,8 +1595,8 @@ pub fn translate_program(functions: &[Function]) -> Emit<(String, Vec<String>)> 
             String::new()
         };
         let _ = writeln!(code,
-            "    NativeEntry {{ index: {index}, name: {:?}, depth: {}, fallible: {}, invoke: |rt, image, args| xsh_{index}(rt, image{args}){result} }},",
-            own.name, entries[index].unwrap_or_default(), matches!(own.returns, Returns::Result(_)));
+            "    NativeEntry {{ index: {index}, name: {:?}, depth: {}, arity: {}, fallible: {}, invoke: |rt, image, args| xsh_{index}(rt, image{args}){result} }},",
+            own.name, entries[index].unwrap_or_default(), own.params.len(), matches!(own.returns, Returns::Result(_)));
     }
     code.push_str("];\n");
     Ok((render(&tables, &code), report))

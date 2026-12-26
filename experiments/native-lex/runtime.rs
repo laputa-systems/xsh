@@ -96,6 +96,7 @@ pub struct NativeEntry<I> {
     pub index: usize,
     pub name: &'static str,
     pub depth: usize,
+    pub arity: usize,
     pub fallible: bool,
     pub invoke: fn(&mut Runtime<'_>, &I, Arguments<'_>) -> Result<V, Exit>,
 }
@@ -178,8 +179,11 @@ impl Evaluator {
             let (key, kind) = identities.get(entry.index).ok_or("native function index outside the checked image")?;
             let view = program.function_view_at(entry.index).ok_or("native function missing from the checked image")?;
             let header = view.header().map_err(|error| error.message.to_string())?;
+            let fallible = matches!(header.return_kind, super::LoweredReturnKind::Result(_));
             if key.display_name() != entry.name || *kind == crate::sema::types::CallableKind::Stream
                 || !header.captures.is_empty() || entry.depth == 0
+                || header.params.len() != entry.arity || entry.fallible != fallible
+                || !matches!(header.return_kind, super::LoweredReturnKind::Plain(_) | super::LoweredReturnKind::Result(_))
                 || targets[entry.index].is_some() {
                 return Err(format!("native entry {} does not match the checked image", entry.index));
             }
