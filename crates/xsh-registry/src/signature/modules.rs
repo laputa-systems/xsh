@@ -812,6 +812,32 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "read_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadLe,
+            ),
+        ),
+        (
+            "read_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadBe,
+            ),
+        ),
+        (
             "pack_signed",
             sig(
                 vec![
@@ -836,6 +862,20 @@ fn bytes_module() -> ModuleSig {
                 result(Type::Int),
                 true,
                 RuntimeOp::BytesUnpackSigned,
+            ),
+        ),
+        (
+            "read_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadSigned,
             ),
         ),
         (

@@ -786,6 +786,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads 1, 2, or 4 bytes as unsigned and 8 bytes as signed from offset. Use unpack_signed to sign-extend smaller fields.",
             &["bytes", "decoding", "endian"],
         )),
+        ("bytes", "read_le" | "read_be") => Some((
+            "Reads a fixed-width little- or big-endian integer, returning null when the field cannot be read.",
+            "Uses the same widths and signedness as unpack_le and unpack_be: 1, 2, or 4 bytes are unsigned and 8 bytes are signed from the low 64 bits. Invalid widths, negative or out-of-range offsets, and truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "endian", "optional"],
+        )),
         ("bytes", "pack_signed") => Some((
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
@@ -795,6 +800,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads a two's complement integer from a byte offset.",
             "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",
             &["bytes", "decoding", "integer", "endian"],
+        )),
+        ("bytes", "read_signed") => Some((
+            "Reads a two's complement integer, returning null when the field cannot be read.",
+            "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. Invalid endian values, widths, offsets, or truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "integer", "endian", "optional"],
         )),
         ("bytes", "pack_float") => Some((
             "Encodes a floating-point value as binary bytes.",
