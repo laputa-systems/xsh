@@ -1,5 +1,6 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, failure, find, present, raise, text_in, unwrap,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, failure, find,
+    ord, parse_int, present, raise, same, text_in, unwrap,
 };
 
 pub struct Image {

@@ -77,7 +77,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::List(items) => items.iter().collect(),
         Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
-        Expr::Field { base, .. } => vec![base],
+        Expr::Field { base, .. } | Expr::FromEnd { base, .. } | Expr::Decode { text: base, .. } => vec![base],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
         Expr::If { branches, otherwise } => {
@@ -96,7 +96,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
-        | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+        | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
     }
 }
 
@@ -114,7 +114,12 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
         visit(Node::Stmt(statement));
         match statement {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
-            | Stmt::Value(value) | Stmt::Return(value) => walk_expr(value, visit),
+            | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. } => walk_expr(value, visit),
+            Stmt::IfLet { value, body, otherwise, .. } => {
+                walk_expr(value, visit);
+                walk(body, visit);
+                walk(otherwise, visit);
+            }
             Stmt::Guard { value, otherwise, .. } => {
                 walk_expr(value, visit);
                 walk(otherwise, visit);
@@ -137,6 +142,23 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
             Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
         }
     }
+}
+
+/// Every construct of a body that the reader refuses, once.
+fn refused(body: &[Stmt]) -> Vec<&str> {
+    let mut found = Vec::new();
+    walk(body, &mut |node| {
+        let constructs: Vec<&str> = match node {
+            Node::Expr(Expr::Refused(construct)) | Node::Stmt(Stmt::Refused(construct)) => vec![construct],
+            Node::Expr(Expr::Match { arms, .. }) => arms.iter().filter_map(|(pattern, _)| match pattern {
+                Pattern::Refused(construct) => Some(construct.as_str()),
+                _ => None,
+            }).collect(),
+            _ => Vec::new(),
+        };
+        for construct in constructs { if !found.contains(&construct) { found.push(construct); } }
+    });
+    found
 }
 
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
@@ -217,6 +239,7 @@ fn literal(expr: &Expr) -> Option<String> {
         Expr::Int(value) => Some(format!("V::int({value}_i64)")),
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
+        Expr::Tag { function, id, .. } | Expr::Prepared { function, id, .. } => Some(format!("rt.prepared({function}, {id})?")),
         Expr::List(items) if !items.is_empty() => {
             Some(format!("V::list(vec![{}])", items.iter().map(literal).collect::<Option<Vec<_>>>()?.join(", ")))
         }
@@ -254,9 +277,65 @@ fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
     })
 }
 
+/// A record parameter that the body copies once, to change the copy: `var own = param`.
+///
+/// The function takes the record itself, and reads the fields it needs later before it changes it.
+/// A caller that is done with the record then hands it over, and no field is copied.
+struct Taken<'f> {
+    param: usize,
+    /// The statement of the body that copies the parameter.
+    at: usize,
+    /// The fields that the body reads from the parameter then or later.
+    fields: Vec<&'f Expr>,
+}
+
+/// The slot that a chain of fields starts from, and the names after it.
+fn chain(expr: &Expr) -> Option<(usize, String)> {
+    match expr {
+        Expr::Slot(slot) => Some((*slot, String::new())),
+        Expr::Field { base, name, .. } => chain(base).map(|(slot, names)| (slot, format!("{names}.{name}"))),
+        _ => None,
+    }
+}
+
+/// The parameters that a function takes from its callers.
+fn taken(function: &Function) -> Vec<Taken<'_>> {
+    let copies = function.body.iter().enumerate().filter_map(|(at, statement)| match statement {
+        Stmt::Let { slot, value: Expr::Slot(param), .. } if matches!(function.params.get(*param), Some(Ty::Record(_))) => {
+            written(&function.body, *slot).then_some((*param, at))
+        }
+        _ => None,
+    });
+    copies.filter_map(|(param, at)| {
+        let mut chains: Vec<(String, &Expr, usize)> = Vec::new();
+        walk(&function.body[at..], &mut |node| {
+            if let Node::Expr(expr) = node && let Some((slot, names)) = chain(expr) && slot == param {
+                match chains.iter_mut().find(|known| known.0 == names) {
+                    Some(known) => known.2 += 1,
+                    None => chains.push((names, expr, 1)),
+                }
+            }
+        });
+        // A chain is also visited inside each longer one.
+        let alone = |names: &str, count: usize| {
+            let longer = |other: &&(String, &Expr, usize)| {
+                other.0.strip_prefix(names).is_some_and(|rest| rest.starts_with('.') && !rest[1..].contains('.'))
+            };
+            count > chains.iter().filter(longer).map(|other| other.2).sum()
+        };
+        let whole: usize = chains.iter().filter(|known| known.0.is_empty()).map(|known| known.2).sum();
+        let inner: usize = chains.iter().filter(|known| known.0.matches('.').count() == 1).map(|known| known.2).sum();
+        if whole != inner + 1 { return None; }
+        let fields = chains.iter().filter(|known| !known.0.is_empty() && alone(&known.0, known.2)).map(|known| known.1).collect();
+        Some(Taken { param, at, fields })
+    }).collect()
+}
+
 struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
+    /// The fields of taken parameters that were read before the parameter was changed.
+    kept: Vec<(usize, String)>,
     slots: Vec<Ty>,
     /// The loop items that stay borrowed, because nothing writes them.
     items: Vec<usize>,
@@ -273,6 +352,10 @@ impl Translator<'_> {
             Expr::Int(_) => Ty::Int,
             Expr::Bool(_) => Ty::Bool,
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
+            Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+            Expr::Prepared { ty, .. } => ty.clone(),
+            Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
+            Expr::Omitted(_) => return refuse("a default outside a call"),
             Expr::List(items) => {
                 let mut item = Ty::Unknown;
                 for value in items { item = join(&item, &self.ty(value)?)?; }
@@ -281,7 +364,7 @@ impl Translator<'_> {
             Expr::EmptyMap => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
             Expr::Slot(slot) => self.slots[*slot].clone(),
             Expr::Binary { op, left, .. } => match op {
-                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => self.ty(left)?,
+                BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => self.ty(left)?,
                 BinaryOp::And | BinaryOp::Or | BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le
                 | BinaryOp::Gt | BinaryOp::Ge | BinaryOp::In | BinaryOp::NotIn => Ty::Bool,
                 other => return refuse(format!("operator {other:?}")),
@@ -303,7 +386,7 @@ impl Translator<'_> {
                 fields.sort_by(|left, right| left.0.cmp(&right.0));
                 Ty::Record(fields)
             }
-            Expr::Index { base, .. } => match self.ty(base)? {
+            Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("an index into {other:?}")),
@@ -320,9 +403,10 @@ impl Translator<'_> {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
                 (Ty::Str, "byte_len", 0) | (Ty::List(_), "len", 0) => Ty::Int,
-                (Ty::Str, "starts_with" | "ends_with", 1) => Ty::Bool,
+                (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
                 (Ty::Str, "byte_slice", 2) | (Ty::Str, "lower", 0) => Ty::Str,
-                (Ty::Str, "find", 1) => optional(Ty::Int),
+                (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
+                (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -396,7 +480,7 @@ impl Translator<'_> {
                         changed |= self.learn(*slot, &ty)?;
                     }
                     Pattern::Refused(construct) => return refuse(construct),
-                    Pattern::Any | Pattern::Is(_) => {}
+                    Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => {}
                 }
             }
         }
@@ -432,6 +516,12 @@ impl Translator<'_> {
                 Stmt::Guard { slot, value, otherwise } => {
                     changed |= self.infer_expr(value)?;
                     changed |= self.learn_present(*slot, value)?;
+                    changed |= self.infer(otherwise)?;
+                }
+                Stmt::IfLet { slot, value, body, otherwise } => {
+                    changed |= self.infer_expr(value)?;
+                    changed |= self.learn_present(*slot, value)?;
+                    changed |= self.infer(body)?;
                     changed |= self.infer(otherwise)?;
                 }
                 Stmt::Assign { slot, value, .. } => {
@@ -473,11 +563,25 @@ impl Translator<'_> {
                     changed |= self.learn_item(*slot, iter)?;
                     changed |= self.infer(body)?;
                 }
-                Stmt::Break | Stmt::Continue => {}
+                Stmt::Break | Stmt::Continue | Stmt::Default { .. } => {}
                 Stmt::Refused(construct) => return refuse(construct),
             }
         }
         Ok(changed)
+    }
+
+    /// Reads fields of a parameter that is about to change.
+    fn keep(&mut self, fields: &[&Expr]) -> Emit {
+        let mut code = String::new();
+        let mut kept = Vec::new();
+        for field in fields {
+            let ty = self.ty(field)?;
+            let value = self.borrow_place(field, if scalar(&ty) { part(&ty) } else { ".to_owned()" })?;
+            let _ = writeln!(code, "let k{} = {value};", self.kept.len() + kept.len());
+            kept.extend(chain(field));
+        }
+        self.kept.extend(kept);
+        Ok(code)
     }
 
     fn param(&self, slot: usize) -> bool { slot < self.function.params.len() }
@@ -489,6 +593,12 @@ impl Translator<'_> {
         let Ty::Record(fields) = ty else { return refuse(format!("a record shape of {ty:?}")) };
         let names: Vec<String> = fields.iter().map(|field| field.0.clone()).collect();
         Ok((entry(&mut self.tables.shapes, names.clone()), names))
+    }
+
+    /// The shape of a record, and the place of a field in it.
+    fn field(&mut self, record: &Ty, name: &str) -> Emit<(usize, usize)> {
+        let (shape, names) = self.shape(record)?;
+        Ok((shape, names.iter().position(|field| field == name).ok_or("an undeclared field")?))
     }
 
     fn constant(&mut self, expr: &Expr) -> Option<String> {
@@ -504,9 +614,9 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) => true,
+            Expr::Slot(_) | Expr::Str(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
             Expr::List(_) => literal(expr).is_some(),
-            Expr::Index { base, .. } | Expr::Field { base, .. } => self.place(base)?,
+            Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
             Expr::Fallback { left, right } => match &**left {
                 Expr::Method { receiver, name, .. } if name == "get" => {
@@ -531,9 +641,17 @@ impl Translator<'_> {
 
     /// A place as an R, or as the Rust value that `part` takes from it.
     fn borrow_place(&mut self, expr: &Expr, part: &str) -> Emit {
+        if let Some(kept) = chain(expr).and_then(|own| self.kept.iter().position(|known| *known == own)) {
+            return Ok(match (scalar(&self.ty(expr)?), part) {
+                (true, "") => return refuse("a borrowed number"),
+                (true, _) => format!("k{kept}"),
+                (false, ".text()") => format!("k{kept}.text()"),
+                (false, _) => format!("k{kept}.borrow(){part}"),
+            });
+        }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) => {
+            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -546,10 +664,11 @@ impl Translator<'_> {
             Expr::Index { base, index, at: span } => {
                 format!("rt.list_at({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
             }
+            Expr::FromEnd { base, distance, at: span } => {
+                format!("rt.from_end({}, {distance}, {})?{part}", self.operand(base)?, at(*span))
+            }
             Expr::Field { base, name, at: span } => {
-                let record = self.ty(base)?;
-                let (shape, names) = self.shape(&record)?;
-                let field = names.iter().position(|field| field == name).ok_or("an undeclared field")?;
+                let (shape, field) = self.field(&self.ty(base)?, name)?;
                 format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
             }
             Expr::Checked { value, .. } => self.borrow_place(value, part)?,
@@ -602,9 +721,10 @@ impl Translator<'_> {
                     };
                     return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
                 }
-                (Ty::Str, "find", [needle]) => {
-                    return Ok((format!("find({}, {})", self.operand(receiver)?, self.operand(needle)?), Found::Int));
+                (Ty::Str, "find" | "byte_at", [arg]) => {
+                    return Ok((format!("{name}({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
                 }
+                (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
                 _ => {}
             }
         }
@@ -638,6 +758,13 @@ impl Translator<'_> {
                     }).collect();
                     format!("matches!({}, {})", self.read(left)?, items.join(" | "))
                 }
+                (Expr::List(items), _) if left_ty == Ty::Int && literal(right).is_some() => {
+                    let items: Vec<String> = items.iter().filter_map(|item| match item {
+                        Expr::Int(value) => Some(format!("{value}_i64")),
+                        _ => None,
+                    }).collect();
+                    format!("matches!({}, {})", self.read(left)?, items.join(" | "))
+                }
                 (_, Ty::Str) if left_ty == Ty::Str => format!("text_in({}, {})", self.read(left)?, self.read(right)?),
                 (_, Ty::List(item)) if left_ty == **item && (scalar(item) || **item == Ty::Str) => {
                     if calls(left) || calls(right) { return refuse("a call inside an operand"); }
@@ -664,8 +791,21 @@ impl Translator<'_> {
             BinaryOp::Add => "add",
             BinaryOp::Sub => "sub",
             BinaryOp::Mul => "mul",
+            BinaryOp::Div => "div",
+            BinaryOp::Rem => "rem",
             other => return refuse(format!("operator {other:?}")),
         };
+        if matches!(op, BinaryOp::Eq | BinaryOp::Ne) && !(left_ty == right_ty && (scalar(&left_ty) || left_ty == Ty::Str)) {
+            let not = if op == BinaryOp::Eq { "" } else { "!" };
+            for (value, variant) in [(left, right), (right, left)] {
+                if let Expr::Tag { variant, .. } = variant && left_ty == right_ty { return Ok(format!("{not}{}.is({variant:?})", self.whole(value)?)); }
+            }
+            if left_ty == optional(Ty::Int) && right_ty == Ty::Int && matches!(left, Expr::Method { .. }) {
+                return Ok(format!("({} {symbol} Some({}))", self.option(left)?.0, self.read(right)?));
+            }
+            if !fits(&left_ty, &right_ty) && !fits(&right_ty, &left_ty) { return refuse(format!("operator {op:?} on {left_ty:?} and {right_ty:?}")); }
+            return Ok(format!("{not}same({}, {})", self.whole(left)?, self.whole(right)?));
+        }
         let covered = left_ty == right_ty && match op {
             BinaryOp::And | BinaryOp::Or => left_ty == Ty::Bool,
             BinaryOp::Eq | BinaryOp::Ne => scalar(&left_ty) || left_ty == Ty::Str,
@@ -674,10 +814,10 @@ impl Translator<'_> {
         if !covered { return refuse(format!("operator {op:?} on {left_ty:?} and {right_ty:?}")); }
         let (left_code, right_code) = (self.read(left)?, self.read(right)?);
         Ok(match op {
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul if calls(left) || calls(right) => {
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem if calls(left) || calls(right) => {
                 format!("{{ let left = {left_code}; let right = {right_code}; rt.{symbol}(left, right, {})? }}", at(span))
             }
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul => format!("rt.{symbol}({left_code}, {right_code}, {})?", at(span)),
+            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Rem => format!("rt.{symbol}({left_code}, {right_code}, {})?", at(span)),
             _ => format!("({left_code} {symbol} {right_code})"),
         })
     }
@@ -729,7 +869,7 @@ impl Translator<'_> {
                     let (missing, arm) = (self.value(missing, want)?, self.value(arm, want)?);
                     format!("match {lookup} {{ None => {missing}, Some(value) => {{ let s{slot} = {bound}; {arm} }} }}")
                 }
-                _ => return refuse("a match on anything but a binding or null"),
+                _ => self.choice(value, arms, want)?,
             },
             Expr::Fallback { left, right } => {
                 let right = self.value(right, want)?;
@@ -768,6 +908,23 @@ impl Translator<'_> {
         })
     }
 
+    /// A match that tests its arms in order.
+    fn choice(&mut self, value: &Expr, arms: &[(Pattern, Expr)], want: &Ty) -> Emit {
+        let ty = self.ty(value)?;
+        let mut code = format!("{{ let subject = {}; ", self.value(value, &Ty::Any)?);
+        for (pattern, arm) in arms {
+            let test = match pattern {
+                Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => format!("subject.borrow().is({variant:?})"),
+                Pattern::Is(literal) => format!("same(subject.borrow(), {})", self.whole(literal)?),
+                Pattern::Any => return Ok(format!("{code}{{ {} }} }}", self.value(arm, want)?)),
+                _ => return refuse("a match with a pattern among others"),
+            };
+            let _ = write!(code, "if {test} {{ {} }} else ", self.value(arm, want)?);
+        }
+        if !matches!(ty, Ty::Tag(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
+        Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+    }
+
     /// An arm that always runs, with its binding.
     fn bound(&mut self, slot: usize, value: &Expr, arm: &Expr, want: &Ty) -> Emit {
         let ty = self.slots[slot].clone();
@@ -789,17 +946,53 @@ impl Translator<'_> {
             Expr::Int(value) => format!("({value}_i64)"),
             Expr::Bool(value) => value.to_string(),
             Expr::Slot(slot) => format!("s{slot}"),
-            Expr::Index { .. } | Expr::Field { .. } => self.borrow_place(expr, part(&ty))?,
+            Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, part(&ty))?,
             Expr::Binary { op, left, right, at: span } => self.binary(*op, left, right, *span)?,
             Expr::Method { receiver, name, args, .. } => match (name.as_str(), &args[..]) {
                 ("len", []) => format!("{}.count()", self.read(receiver)?),
+                ("is_empty", []) if self.ty(receiver)? == Ty::Str => format!("{}.is_empty()", self.read(receiver)?),
+                ("is_empty", []) => format!("({}.count() == 0)", self.read(receiver)?),
                 ("byte_len", []) => format!("({}.len() as i64)", self.read(receiver)?),
+                ("matches", [text]) => {
+                    let text = self.value(text, &Ty::Str)?;
+                    let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
+                    format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
+                }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("a computed {ty:?}")),
         })
+    }
+
+    /// What an index or a field takes from its base, which may be a value that nothing holds.
+    fn element(&mut self, expr: &Expr, part: &str) -> Emit {
+        let part = if part.is_empty() { ".to_owned()" } else { part };
+        let (Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. }) = expr else { return refuse("an element of nothing") };
+        if self.place(base)? { return self.borrow_place(expr, part); }
+        let ty = self.ty(base)?;
+        let base = self.value(base, &ty)?;
+        let element = match expr {
+            Expr::Field { name, at: span, .. } => {
+                let (shape, field) = self.field(&ty, name)?;
+                format!("image.shape{shape}.field(base.borrow(), {field}, {})", at(*span))
+            }
+            _ => return refuse("an index into a value that nothing holds"),
+        };
+        Ok(format!("{{ let base = {base}; let element = {element}?{part}; element }}"))
+    }
+
+    /// The texts of a sum, from left to right.
+    fn texts<'e>(expr: &'e Expr) -> Vec<&'e Expr> {
+        match expr {
+            Expr::Binary { op: BinaryOp::Add, left, right, .. } => {
+                let mut texts = Self::texts(left);
+                texts.extend(Self::texts(right));
+                texts
+            }
+            _ => vec![expr],
+        }
     }
 
     fn items(&mut self, items: &[Expr]) -> Emit<Vec<String>> {
@@ -817,13 +1010,22 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
             Expr::EmptyMap => "V::empty_map()".into(),
-            Expr::Index { .. } | Expr::Field { .. } => format!("{}.to_owned()", self.borrow_place(expr, "")?),
+            Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
+            Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
+                let mut texts = Vec::new();
+                for text in Self::texts(expr) {
+                    if self.ty(text)? != Ty::Str { return refuse("a sum of a text and another value"); }
+                    texts.push(self.read(text)?);
+                }
+                format!("V::concat(&[{}])", texts.join(", "))
+            }
+            Expr::Method { name, .. } if matches!(name.as_str(), "find" | "byte_at" | "ord") => format!("V::optional({})", self.option(expr)?.0),
             Expr::Record(fields) => {
                 let (shape, names) = self.shape(&ty)?;
                 let mut code = String::from("{ ");
@@ -873,7 +1075,7 @@ impl Translator<'_> {
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
-            Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } | Expr::Decode { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
@@ -907,6 +1109,10 @@ impl Translator<'_> {
                         let check = entry(&mut self.tables.checks, (self.function.index, *id));
                         format!("{{ let value = {}; rt.require(value, &image.check{check}, {}) }}", self.value(value, &Ty::Any)?, at(*span))
                     }
+                    Expr::Decode { text, at: span } => {
+                        if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
+                        format!("{{ let text = {}; rt.decode(text.text(), {}) }}", self.value(text, &Ty::Str)?, at(*span))
+                    }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
@@ -930,14 +1136,21 @@ impl Translator<'_> {
             _ => String::new(),
         };
         let params = callee.params.clone();
-        if params.len() != args.len() { return refuse(format!("a call to {} with defaults", callee.name)); }
+        let handed: Vec<usize> = taken(callee).into_iter().map(|taken| taken.param).collect();
+        let args: Vec<&Expr> = (0..params.len()).map(|slot| match args.get(slot) {
+            Some(Expr::Omitted(_)) | None => match &callee.defaults[slot] {
+                Some(default) if literal(default).is_some() => Ok(default),
+                _ => refuse(format!("a computed default of {}", callee.name)),
+            },
+            Some(arg) => Ok(arg),
+        }).collect::<Emit<_>>()?;
         let mut code = String::from("{ ");
         let mut names = String::new();
-        for (index, (arg, param)) in args.iter().zip(&params).enumerate() {
+        for (index, (arg, param)) in args.into_iter().zip(&params).enumerate() {
             let ty = self.ty(arg)?;
             if !fits(&ty, param) { return refuse(format!("an argument {ty:?} for a parameter {param:?}")); }
             let whole = !matches!(param, Ty::Str) && ty == Ty::Str;
-            let (value, part) = if scalar(param) {
+            let (value, part) = if scalar(param) || handed.contains(&index) {
                 (self.value(arg, param)?, "")
             } else if !scalar(&ty) && !whole && self.place(arg)? {
                 (self.borrow_place(arg, part(param))?, "")
@@ -1023,17 +1236,40 @@ impl Translator<'_> {
                     other => return refuse(format!("a guard on {other:?}")),
                 }
             }
+            Stmt::IfLet { slot, value, body, otherwise } => {
+                let ty = self.slots[*slot].clone();
+                let Ty::Optional(found) = self.ty(value)? else { return refuse("an if let on a value that is never null") };
+                let (lookup, kind) = self.option(value)?;
+                let (body, otherwise) = (self.block(body)?, self.block(otherwise)?);
+                format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {}; {body} }}, None => {{ {otherwise} }} }}", Self::found(kind, &found, &ty)?)
+            }
+            Stmt::Default { value, .. } => {
+                if literal(value).is_none() { return refuse("a computed default"); }
+                String::new()
+            }
             Stmt::Assign { slot, op, value, check, at: span } => {
                 if self.param(*slot) { return refuse("an assignment to a parameter"); }
                 let ty = self.slots[*slot].clone();
                 let code = match (op, &ty, value) {
-                    (AssignOp::Set, ..) => self.value(value, &ty)?,
+                    (AssignOp::Set, ..) => {
+                        let outer = self.last.len();
+                        self.last.extend(used_once(value).into_iter().filter(|used| used == slot));
+                        let code = self.value(value, &ty);
+                        self.last.truncate(outer);
+                        code?
+                    }
                     (AssignOp::Add | AssignOp::Sub, Ty::Int, _) => {
                         let name = if *op == AssignOp::Add { "add" } else { "sub" };
                         format!("{{ let value = {}; rt.{name}(s{slot}, value, {})? }}", self.value(value, &Ty::Int)?, at(*span))
                     }
                     (AssignOp::Add, Ty::List(_), Expr::List(items)) if items.len() == 1 && check.is_none() => {
                         return Ok(format!("{{ let item = {}; rt.list_push(&mut s{slot}, item); }}", self.value(&items[0], &Ty::Any)?));
+                    }
+                    (AssignOp::Add, Ty::List(_), _) if check.is_none() && matches!(self.ty(value)?, Ty::List(_)) => {
+                        return Ok(format!("{{ let value = {}; rt.list_extend(&mut s{slot}, &value); }}", self.value(value, &ty)?));
+                    }
+                    (AssignOp::Add, Ty::Str, _) => {
+                        format!("{{ let value = {}; V::concat(&[s{slot}.text(), value.text()]) }}", self.value(value, &Ty::Str)?)
                     }
                     (op, ty, _) => return refuse(format!("assignment {op:?} to {ty:?}")),
                 };
@@ -1045,12 +1281,45 @@ impl Translator<'_> {
                 };
                 format!("s{slot} = {code};")
             }
-            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } => {
-                let index = match &path[..] {
-                    [Step::Index(index)] => index,
-                    [Step::Refused(construct), ..] => return refuse(construct),
-                    _ => return refuse("a store through a path"),
+            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Field(_)]) => {
+                let [Step::Field(name)] = &path[..] else { unreachable!("a field") };
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let record = self.slots[*slot].clone();
+                let (shape, field) = self.field(&record, name)?;
+                let Ty::Record(fields) = &record else { return refuse("a field of anything but a record") };
+                let ty = fields[field].1.clone();
+                let place = format!("image.shape{shape}.field(s{slot}.borrow(), {field}, {})?", at(*span));
+                let value = match (op, &ty, value) {
+                    (AssignOp::Set, ..) => {
+                        let found = self.ty(value)?;
+                        if !fits(&found, &ty) { return refuse(format!("a store of {found:?} to a field of {ty:?}")); }
+                        self.value(value, &Ty::Any)?
+                    }
+                    (AssignOp::Add | AssignOp::Sub, Ty::Int, _) => {
+                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
+                        format!("{{ let value = {}; let old = {place}.int(); V::int(rt.{name}(old, value, {})?) }}", self.value(value, &Ty::Int)?, at(*span))
+                    }
+                    (AssignOp::Add, Ty::Str, _) => {
+                        format!("{{ let value = {}; V::concat(&[{place}.text(), value.text()]) }}", self.value(value, &Ty::Str)?)
+                    }
+                    (AssignOp::Add, Ty::List(_), Expr::List(items)) if items.len() == 1 => {
+                        return Ok(format!(
+                            "{{ let item = {}; image.shape{shape}.push(&mut s{slot}, {field}, item, {})?; }}",
+                            self.value(&items[0], &Ty::Any)?, at(*span),
+                        ));
+                    }
+                    (AssignOp::Add, Ty::List(_), _) if matches!(self.ty(value)?, Ty::List(_)) => {
+                        return Ok(format!(
+                            "{{ let value = {}; image.shape{shape}.extend(&mut s{slot}, {field}, &value, {})?; }}",
+                            self.value(value, &ty)?, at(*span),
+                        ));
+                    }
+                    (op, ty, _) => return refuse(format!("assignment {op:?} to a field of {ty:?}")),
                 };
+                format!("{{ let value = {value}; image.shape{shape}.store(&mut s{slot}, {field}, value, {})?; }}", at(*span))
+            }
+            Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } => {
+                let [Step::Index(index)] = &path[..] else { return refuse("a store through a path") };
                 if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
                 let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
                 let store = match self.slots[*slot] {
@@ -1128,7 +1397,7 @@ fn rust_type(ty: &Ty, param: bool) -> &'static str {
 
 /// The name of the Rust function for a function.
 fn symbol(function: &Function) -> String {
-    let name: String = function.name.chars().map(|own| if own.is_ascii_alphanumeric() { own } else { '_' }).collect();
+    let name = function.name.rsplit('.').next().unwrap_or_default();
     format!("xsh_{}_{name}", function.index)
 }
 
@@ -1150,11 +1419,24 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
-    let mut translator = Translator { functions, function, slots, items: items(&function.body), last: Vec::new(), tables };
+    let mut translator = Translator { functions, function, kept: Vec::new(), slots, items: items(&function.body), last: Vec::new(), tables };
     while translator.infer(&function.body)? {}
-    let body = translator.block(&function.body)?;
+    let taken = taken(function);
+    let mut body: String = taken.iter().map(|taken| format!("let s{0} = p{0}.borrow();\n", taken.param)).collect();
+    for (at, statement) in function.body.iter().enumerate() {
+        match (taken.iter().find(|taken| taken.at == at), statement) {
+            (Some(taken), Stmt::Let { slot, .. }) => {
+                body.push_str(&translator.keep(&taken.fields)?);
+                let _ = writeln!(body, "let mut s{slot} = p{};", taken.param);
+            }
+            _ => body.push_str(&translator.block(std::slice::from_ref(statement))?),
+        }
+    }
     let params: String = function.params.iter().enumerate()
-        .map(|(slot, ty)| format!(", s{slot}: {}", rust_type(ty, true)))
+        .map(|(slot, ty)| match taken.iter().any(|taken| taken.param == slot) {
+            true => format!(", p{slot}: V"),
+            false => format!(", s{slot}: {}", rust_type(ty, true)),
+        })
         .collect();
     let end = match (function.body.last(), returned) {
         (Some(Stmt::Return(_)), _) => "",
@@ -1194,7 +1476,12 @@ impl Coverage<'_> {
         if self.open.contains(&index) { return Cover::Refused("recursion".into()); }
         let own = &self.functions[index];
         let cover = match function(self.functions, own, &mut Tables::default()) {
-            Err(construct) => Cover::Refused(construct),
+            Err(construct) => {
+                let mut constructs = refused(&own.body);
+                constructs.retain(|other| *other != construct);
+                constructs.insert(0, &construct);
+                Cover::Refused(constructs.join(", "))
+            }
             Ok(_) => {
                 self.open.push(index);
                 let mut depth = 0;
@@ -1237,7 +1524,14 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
         };
         covered += 1;
         code.push_str(&function(functions, own, &mut tables)?);
-        let args: String = own.params.iter().enumerate().map(|(slot, ty)| format!(", args.at({slot}){}", part(ty))).collect();
+        let handed = taken(own);
+        let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
+            let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
+            match default.as_ref().and_then(literal) {
+                Some(code) => format!(", args.or({slot}, &image.constant{}){}", entry(&mut tables.constants, code), own),
+                None => format!(", args.at({slot}){own}"),
+            }
+        }).collect();
         let (Returns::Plain(ty) | Returns::Result(ty)) = &own.returns else { return refuse("a covered function without a value") };
         let value = match ty {
             Ty::Unit => ".map(|()| V::unit())".into(),
@@ -1266,7 +1560,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, failure, find, present, raise, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,

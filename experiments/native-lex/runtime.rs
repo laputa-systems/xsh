@@ -91,6 +91,12 @@ pub struct Args<'a>(&'a [LoweredValue]);
 impl<'a> Args<'a> {
     #[inline]
     pub fn at(self, index: usize) -> R<'a> { R(&self.0[index]) }
+
+    /// An argument, or the default of its parameter when the call omits it.
+    #[inline]
+    pub fn or(self, index: usize, default: &'a V) -> R<'a> {
+        if matches!(self.0[index], LoweredValue::OmittedArgument) { default.borrow() } else { self.at(index) }
+    }
 }
 
 type Run = dyn Fn(&mut Runtime<'_>, Args<'_>) -> Result<V, Exit> + Send + Sync;
@@ -207,6 +213,56 @@ impl<const N: usize> Shape<N> {
             Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
         })
     }
+
+    #[inline]
+    fn field_mut<'a>(&self, record: &'a mut V, field: usize, at: At) -> Result<&'a mut LoweredValue, Exit> {
+        let stored = matches!(&record.0, LoweredValue::RecordVec(fields)
+            if fields.get(self.stored[field]).is_some_and(|(name, _)| *name == self.names[field]));
+        match &mut record.0 {
+            LoweredValue::RecordVec(fields) if stored => Ok(&mut Arc::make_mut(fields)[self.stored[field]].1),
+            record => lowered_ops::lowered_record_field_mut(record, self.names[field], at.span()).map_err(Exit::Fault),
+        }
+    }
+
+    /// `record.field = value`
+    #[inline]
+    pub fn store(&self, record: &mut V, field: usize, value: V, at: At) -> Result<(), Exit> {
+        *self.field_mut(record, field, at)? = lowered_run::lowered_held_value(value.0);
+        Ok(())
+    }
+
+    /// `record.field += list`
+    #[inline]
+    pub fn extend(&self, record: &mut V, field: usize, list: &V, at: At) -> Result<(), Exit> {
+        extend(self.field_mut(record, field, at)?, list);
+        Ok(())
+    }
+
+    /// `record.field += [item]`
+    #[inline]
+    pub fn push(&self, record: &mut V, field: usize, item: V, at: At) -> Result<(), Exit> {
+        push(self.field_mut(record, field, at)?, item);
+        Ok(())
+    }
+}
+
+fn extend(list: &mut LoweredValue, other: &V) {
+    for item in other.borrow().items() { push(list, V(item.clone())); }
+}
+
+/// Appends to a list, which is copied only when another value shares it.
+#[inline]
+fn push(list: &mut LoweredValue, item: V) {
+    let item = lowered_run::lowered_held_value(item.0);
+    match list {
+        LoweredValue::SharedList(items) => Arc::make_mut(items).push(item),
+        LoweredValue::List(items) => {
+            items.push(item);
+            let items = std::mem::replace(list, LoweredValue::Unit);
+            *list = lowered_run::lowered_held_value(items);
+        }
+        other => unreachable!("a checked list, not {}", other.type_name()),
+    }
 }
 
 /// The evaluator state that compiled code runs against.
@@ -280,6 +336,20 @@ impl<'e> Runtime<'e> {
         read::requirement(self.program, function, id).map(Requirement)
     }
 
+    /// The constant that instruction `id` of the function at an index holds.
+    pub fn prepared(&self, function: usize, id: u32) -> Result<V, String> { read::prepared(self.program, function, id).map(V) }
+
+    /// `json.decode(text)`
+    pub fn decode(&self, text: &str, at: At) -> Result<V, Exit> {
+        crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
+    }
+
+    /// `regex.matches(text)`
+    pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
+        let LoweredValue::Regex(regex) = regex.0 else { unreachable!("a checked Regex, not {}", regex.0.type_name()) };
+        self.evaluator.interruptible_search(at.span(), |interrupt| regex.regex.try_is_match(text, interrupt)).map_err(Exit::Fault)
+    }
+
     /// `value.require(Type)`
     pub fn require(&self, value: V, requirement: &Requirement, at: At) -> Result<V, Exit> {
         let span = at.span();
@@ -327,6 +397,16 @@ impl<'e> Runtime<'e> {
         left.checked_mul(right).ok_or_else(|| self.arithmetic(BinaryOp::Mul, left, right, at))
     }
 
+    #[inline]
+    pub fn div(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
+        left.checked_div(right).ok_or_else(|| self.arithmetic(BinaryOp::Div, left, right, at))
+    }
+
+    #[inline]
+    pub fn rem(&self, left: i64, right: i64, at: At) -> Result<i64, Exit> {
+        left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
+    }
+
     pub fn split(&self, text: &str, separator: &str) -> V {
         let parts = split_text(text, separator, None, |part| LoweredValue::Str(part.into()));
         V(lowered_run::lowered_held_value(LoweredValue::List(parts)))
@@ -352,6 +432,14 @@ impl<'e> Runtime<'e> {
         list.items().get(index as usize).map(R).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
     }
 
+    /// `list[-distance]`
+    #[inline]
+    pub fn from_end<'a>(&self, list: R<'a>, distance: usize, at: At) -> Result<R<'a>, Exit> {
+        let items = list.items();
+        items.len().checked_sub(distance).and_then(|index| items.get(index)).map(R)
+            .ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+    }
+
     /// `list[index] = value`
     #[inline]
     pub fn list_store(&self, list: &mut V, index: i64, value: V, at: At) -> Result<(), Exit> {
@@ -368,18 +456,10 @@ impl<'e> Runtime<'e> {
 
     /// `list += [value]`
     #[inline]
-    pub fn list_push(&self, list: &mut V, value: V) {
-        let value = lowered_run::lowered_held_value(value.0);
-        match &mut list.0 {
-            LoweredValue::SharedList(items) => Arc::make_mut(items).push(value),
-            LoweredValue::List(items) => {
-                items.push(value);
-                let items = std::mem::replace(&mut list.0, LoweredValue::Unit);
-                list.0 = lowered_run::lowered_held_value(items);
-            }
-            other => unreachable!("a checked list, not {}", other.type_name()),
-        }
-    }
+    pub fn list_push(&self, list: &mut V, value: V) { push(&mut list.0, value); }
+
+    /// `list += other`
+    pub fn list_extend(&self, list: &mut V, other: &V) { extend(&mut list.0, other); }
 
     /// `map[key] = value` for a map whose keys are `Int`.
     #[inline]
@@ -401,6 +481,10 @@ impl V {
     pub fn null() -> Self { Self(LoweredValue::Null) }
     pub fn unit() -> Self { Self(LoweredValue::Unit) }
     pub fn string(text: String) -> Self { Self(LoweredValue::Str(text.into())) }
+    /// The texts one after the other.
+    pub fn concat(parts: &[&str]) -> Self { Self(LoweredValue::Str(lowered_ops::arc_str_concat(parts.iter().copied()))) }
+    #[inline]
+    pub fn optional(value: Option<i64>) -> Self { value.map_or_else(Self::null, Self::int) }
 
     pub fn list(items: Vec<Self>) -> Self {
         let items = items.into_iter().map(|item| lowered_run::lowered_held_value(item.0)).collect();
@@ -454,6 +538,15 @@ impl<'a> R<'a> {
         match self.0 {
             LoweredValue::Map(entries) => entries,
             other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
+    /// Whether the value is the variant of its enum with that name.
+    #[inline]
+    pub fn is(self, variant: &str) -> bool {
+        match self.0 {
+            LoweredValue::Tag(tag) => &*tag.name == variant,
+            other => unreachable!("a checked enum, not {}", other.type_name()),
         }
     }
 
@@ -530,6 +623,29 @@ pub fn present(value: V) -> Option<V> {
 pub fn text_in(needle: &str, text: &str) -> bool {
     crate::runtime::text_bytes::contains_bytes(text.as_bytes(), needle.as_bytes())
 }
+
+/// `left == right`
+pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantically_equal(left.0, right.0) }
+
+/// `text.byte_at(index)`
+#[inline]
+pub fn byte_at(text: &str, index: i64) -> Option<i64> {
+    usize::try_from(index).ok().and_then(|index| text.as_bytes().get(index)).copied().map(i64::from)
+}
+
+/// `text.ord()`
+#[inline]
+pub fn ord(text: &str) -> Option<i64> {
+    let mut chars = text.chars();
+    match (chars.next(), chars.next()) {
+        (Some(scalar), None) => Some(i64::from(u32::from(scalar))),
+        _ => None,
+    }
+}
+
+/// `text.parse_int()` whose error nothing reads.
+#[inline]
+pub fn parse_int(text: &str) -> Option<i64> { crate::modules::text::parse_int_text(text, Span::new(SourceId::new(0), 0, 0)).ok() }
 
 /// `text.find(needle)`
 #[inline]
