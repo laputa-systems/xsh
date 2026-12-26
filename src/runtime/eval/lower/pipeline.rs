@@ -1009,7 +1009,11 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             .arena
             .block_params(self.program.arena.block(block).params);
         match params {
-            [] => Some((slots.reserve("pipeline.item"), None)),
+            [] => {
+                let name = crate::sema::check::item_binding();
+                let span = self.program.arena.span(self.program.arena.block(block).span);
+                Some((self.declare_source_at(span, name, item_ty.cloned(), slots)?, Some(name)))
+            }
             [param] => {
                 // The callback's source parameter keeps its checked identity;
                 // its spelling only describes the temporary runtime layout.

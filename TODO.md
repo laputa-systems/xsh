@@ -86,16 +86,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** S
 
-### XSH-691 · P3 · A field shorthand that tests a field for null and then compares it does not compile
-
-- **Area:** Lowering, lint
-- **Where:** `this function cannot be compiled yet: unsupported statement in body`; the `xsht lint --fix` rule that rewrites a block to field shorthand
-- **Problem:** `type Node = {verdict: Str?}` with `pure f(nodes: List[Node]) -> Bool { nodes |> any .verdict != null and .verdict != "a" }` is refused with `this function cannot be compiled yet`. The block form `any { |n| n.verdict != null and n.verdict != "a" }` runs, and so does the shorthand with only the null test. `xsht lint --fix` turns the block that runs into the shorthand that does not. Seen in 5490e6006 and release-94356c26.
-- **Recommendation:** Lower the shorthand as the block it stands for. Until then the lint must not offer this rewrite.
-- **Acceptance:** The shorthand runs with the same result as the block, and a lint test holds that a fixed file still passes the check.
-- **Fix with:** none
-- **Effort:** S
-
 ### XSH-693 · P3 · A bounded literal in a generic body or call is refused at load
 
 - **Area:** Checker, IR verifier
