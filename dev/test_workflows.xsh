@@ -40,7 +40,7 @@ export type LibraryCrate = {package: Str, tests: List[Str]}
 ## each crate's `tests/`.
 export const library_crates: List[LibraryCrate] = [
   {package: "xsh-archive", tests: ["create", "extract", "files", "interop", "interrupted", "publication", "reading", "rooted"]},
-  {package: "xsh-codec", tests: ["borrowed_decoder", "gzip_profile"]},
+  {package: "xsh-codec", tests: ["borrowed_decoder", "gzip_profile", "memory"]},
   {package: "xsh-fs", tests: ["discover", "indexed_scan", "newest", "planned", "remove", "stale"]},
   {package: "xsh-net", tests: ["explicit_dns"]},
   {package: "xsh-registry", tests: ["api_reference", "standard_module_contracts"]},
