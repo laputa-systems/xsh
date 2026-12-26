@@ -67,6 +67,37 @@ jobs:
         with:
           target: x86_64-unknown-linux-musl
 
+      - name: Check out the pinned Buildlib source-input verifier
+        uses: actions/checkout@v7.0.1
+        with:
+          repository: laputa-systems/buildlib
+          ref: c15befa75a744f5b6f6e3b48de2b0691a8894096
+          path: .work/native-lex/buildlib
+          sparse-checkout: src/buildlib/xsh
+          persist-credentials: false
+
+      - name: Fetch and verify the frozen Stuff inventory fixtures
+        run: |
+          buildlib="$PWD/.work/native-lex/buildlib"
+          revision="$(git -C "$buildlib" rev-parse HEAD)"
+          test "$revision" = c15befa75a744f5b6f6e3b48de2b0691a8894096
+          cat > .work/native-lex/fetch.xsh <<'XSH'
+          use locks
+          let pinned = locks.load_sources(p"dev/ci-native-lex-sources.lock.json")?
+          for name in ["xsh", "extensions", "mdevd-rs"] {
+            let item = locks.find_input(pinned, name)?
+            let _ = locks.fetch_input(item, fp".work/native-lex/real-{name}.json", timeout: 30s)?
+            print f"{name}: {item.sha256}"
+          }
+          XSH
+          XSH_PREPARED_CACHE=off XSH_MODULE_PATH="$buildlib/src/buildlib/xsh" \
+            dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock .work/native-lex/fetch.xsh
+          {
+            printf 'inventory_fetcher=%s\n' "$revision"
+            sha256sum dev/ci-native-lex-sources.lock.json .work/native-lex/real-{xsh,extensions,mdevd-rs}.json
+            wc -c .work/native-lex/real-{xsh,extensions,mdevd-rs}.json
+          } | tee -a .work/native-lex/identity.txt
+
       - name: Build and execute both exact native experiments
         run: |
           image="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
