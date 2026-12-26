@@ -376,6 +376,15 @@ cli main(src: Path, dest: Path, jobs: UInt = 4, verbose = false) {
   and exit `0`. Unknown or duplicate options and malformed values print usage
   and exit `2`. Both happen before any top-level statement or module
   initializer runs.
+- `--help=json`, as the only argument, prints the same interface as JSON and
+  exits `0`: `{format: "xsh-cli-1", name, description, commands}`, with every
+  subcommand in `commands`. A command has its `path` (a list of words, empty
+  for the script's own entry), `description`, `parameters`, and its declared
+  `name` and `help`. A parameter has its `name`, `type`, `kind` (`operand`,
+  `option` or `rest`), `required`, a constant `default` or the `default_source`
+  of a computed one, and its declared `form` and `min`. An option also has its
+  `names` as typed and whether it takes a `value` (`none`, `optional` or
+  `required`).
 - `cli main` is not callable or exportable, appears only at the entry script's
   top level, and cannot coexist with `proc main`. A `cli` entry in an imported
   module is a check error (`check.cli-entry`). `cli NAME(...)` with any other

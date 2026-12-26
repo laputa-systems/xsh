@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 716
+Next: 717
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -123,16 +123,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Fix each on its own; they share no cause.
 - **Fix with:** none
 - **Effort:** M
-
-### XSH-714 · P3 · Export a program's `cli main` signature as data
-
-- **Area:** Tooling, CLI
-- **Where:** `cli main` and its generated help
-- **Problem:** The checker knows a program's parameters, their types, defaults and descriptions, but a caller can only get them as help text. An agent has to read prose to call the program.
-- **Recommendation:** Print the same signature as JSON from one owner, beside the help text, without running the program. Keep the result type and errors out until a consumer needs them.
-- **Acceptance:** The export of a program with positional, optional, repeated and Boolean parameters is enough to build a valid call, and help and export can't disagree.
-- **Fix with:** none
-- **Effort:** S
 
 ### XSH-634 · P4 · An inferred function refuses a stream whose producer cannot fail
 
