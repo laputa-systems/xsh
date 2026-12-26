@@ -266,3 +266,98 @@ jobs:
             .work/native-program/evidence/
           if-no-files-found: error
           retention-days: 7
+
+  native-poll:
+    # Qualification-only stacked PR; never a product release or merge approval.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      contains(github.event.pull_request.body, '<!-- xsh-native-polling-qualification -->') &&
+      (github.event.action != 'edited' ||
+       (github.event.changes.body != null &&
+        !contains(github.event.changes.body.from, '<!-- xsh-native-polling-qualification -->')))
+    name: Qualify matched native polling (Linux x86-64 musl)
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    concurrency:
+      group: native-poll-${{ github.event.pull_request.number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+    defaults:
+      run:
+        shell: bash -euo pipefail {0}
+    env:
+      XSH_CI_TARGET: x86_64-unknown-linux-musl
+      LC_ALL: C
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Verify exact matched source and toolchain pins
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+        run: |
+          test "$(uname -s):$(uname -m)" = Linux:x86_64
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
+          test -z "$(git status --porcelain --untracked-files=no)"
+          git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
+            .cargo/config.toml .github/tools.lock.json .github/forge.env \
+            Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+          mkdir -p .work/native-poll
+          {
+            printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
+            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree}")"
+            sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
+              .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+          } | tee .work/native-poll/identity.txt
+
+      - uses: laputa-systems/buildlib/setup@v0.16.1
+        with:
+          executor: xsh
+          install-musl-loader: 'false'
+          tools: cpython forge
+          lock: .github/tools.lock.json
+
+      - uses: laputa-systems/buildlib/forge-restore@v0.16.1
+        with:
+          target: x86_64-unknown-linux-musl
+
+      - name: Build both exact products and qualify native polling
+        env:
+          XSH_SOURCE_REVISION: ${{ github.sha }}
+          XSH_NATIVE_POLL_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$XSH_SOURCE_REVISION"
+          image="$(dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_image.xsh)"
+          timeout --kill-after=10s 180s docker pull --platform linux/amd64 "$image"
+          test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
+          printf 'image=%s\nprofile=verification\n' "$image" | tee -a .work/native-poll/identity.txt
+          lscpu | tee -a .work/native-poll/identity.txt
+          dev/bootstrap/xsh-run "$XSH_CI_TARGET" dev/bootstrap/xsh-runtime.lock dev/ci_container.xsh -- native-poll \
+            2>&1 | tee .work/native-poll/container.log
+
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: native-polling-qualification-${{ github.sha }}
+          path: |
+            .work/native-poll/identity.txt
+            .work/native-poll/container.log
+            .work/native-poll/*-diff.txt
+            .work/native-poll/base-checkout.log
+            .work/native-poll/matched-packages.json
+            .work/native-poll/*/evidence/
+            .work/native-poll/*/polling.build.log
+            .work/native-poll/*/polling.compiled.rs
+            .work/native-poll/*/size.json
+            .work/native-poll/*/interruptions.txt
+            .work/native-poll/*/checkpoint-tests.txt
+            .work/native-poll/measurement.log
+            .work/native-poll/measure/*.json
+            .work/native-poll/measure/*.txt
+          if-no-files-found: error
+          retention-days: 7
