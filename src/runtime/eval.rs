@@ -3561,6 +3561,77 @@ fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListF
     });
 }
 
+/// Drops every weak cache entry that names the list at `address`, except the
+/// accepted type, which [`make_mut_shared_list`] hands back to its caller.
+fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
+    SHARED_LIST_FACTS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|known| std::ptr::eq(known.items.as_ptr(), address)) {
+                *slot = None;
+            }
+        }
+    });
+    LIST_EXTENSIONS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| {
+                std::ptr::eq(entry.source.as_ptr(), address)
+                    || std::ptr::eq(entry.target.as_ptr(), address)
+            }) {
+                *slot = None;
+            }
+        }
+    });
+}
+
+/// What the caches proved about a shared list before a write, so the write can
+/// put back what its changed items still support.
+struct SharedListEvidence {
+    facts: SharedListFacts,
+    accepted: Option<Type>,
+}
+
+/// A mutable view of `items` for a write. A cache weak reference would make
+/// `Arc::make_mut` move the list to a new address, and the next fact or type
+/// check would then walk the whole list again. When the caller is the only
+/// strong owner, nothing else names the old contents, so the cache entries
+/// are dropped and the write stays in place; the returned evidence lets the
+/// caller re-establish them from the changed items. A list another strong
+/// holder still references copies on write.
+fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<LoweredValue>, SharedListEvidence) {
+    let evidence = take_shared_list_evidence(items);
+    if std::sync::Arc::strong_count(items) == 1 && std::sync::Arc::weak_count(items) > 0 {
+        forget_shared_list_caches(Arc::as_ptr(items));
+    }
+    (Arc::make_mut(items), evidence)
+}
+
+fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
+    let facts = known_shared_list_facts(items);
+    let accepted = (std::sync::Arc::strong_count(items) == 1)
+        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
+        .flatten();
+    SharedListEvidence { facts, accepted }
+}
+
+/// Puts back the facts and accepted type of a shared list after one item
+/// changed in place, when the changed item still supports them.
+fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: SharedListEvidence, index: usize) {
+    let Some(item) = items.get(index) else { return; };
+    let inert = evidence.facts.inert && item.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && item.is_plain_data(true);
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted
+        && matches!(&ty, Type::List(item_ty) if crate::runtime::eval::lowered_run::lowered_value_fits(item, item_ty))
+    {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
+    }
+}
+
 const LIST_EXTENSION_CACHE: usize = 16;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
@@ -3581,14 +3652,36 @@ thread_local! {
 /// only examine the appended items. Both weak entries pin their addresses, and
 /// a list with a weak reference is moved by every write, so a recorded pair
 /// always names the old contents and a list that begins with them.
+///
+/// A list whose only strong reference is the slot being extended is owned by
+/// this write alone: cache weak entries cannot observe the old contents, so
+/// the append stays in place through [`make_mut_shared_list`].
 fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
-    if std::sync::Arc::weak_count(items) == 0 {
-        Arc::make_mut(items).append(suffix);
-        return;
+    let evidence = take_shared_list_evidence(items);
+    let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
+    let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
+    if std::sync::Arc::strong_count(items) == 1 {
+        if std::sync::Arc::weak_count(items) > 0 {
+            forget_shared_list_caches(Arc::as_ptr(items));
+        }
+        if std::sync::Arc::weak_count(items) == 0 {
+            let accepted_fits = matches!(
+                &evidence.accepted,
+                Some(Type::List(item_ty)) if suffix.iter().all(|value| crate::runtime::eval::lowered_run::lowered_value_fits(value, item_ty))
+            );
+            Arc::make_mut(items).append(suffix);
+            if context_plain {
+                remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+            }
+            if let Some(ty) = evidence.accepted && accepted_fits {
+                crate::runtime::eval::lowered_run::remember_accepted(
+                    crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+                    &ty,
+                );
+            }
+            return;
+        }
     }
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && suffix.iter().all(LoweredValue::is_inert);
-    let context_plain = inert || facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
     let source = Arc::downgrade(items);
     let prefix = items.len();
     Arc::make_mut(items).append(suffix);
@@ -3601,13 +3694,25 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
 }
 
 /// Replace one item of a shared list, keeping what is known of the others.
+/// Like [`append_shared_list`], a sole owner writes in place; a genuinely
+/// shared list copies on write.
 fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && value.is_inert();
-    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
-    Arc::make_mut(items)[index] = value;
+    let (list, evidence) = make_mut_shared_list(items);
+    let inert = evidence.facts.inert && value.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && value.is_plain_data(true);
+    let accepted_fits = matches!(
+        &evidence.accepted,
+        Some(Type::List(item_ty)) if crate::runtime::eval::lowered_run::lowered_value_fits(&value, item_ty)
+    );
+    list[index] = value;
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted && accepted_fits {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
     }
 }
 
@@ -3623,6 +3728,37 @@ fn a_replaced_item_keeps_only_the_facts_it_shares() {
     assert!(facts.context_plain && !facts.inert);
     replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
     assert!(!known_shared_list_facts(&items).inert);
+}
+
+#[cfg(test)]
+#[test]
+fn a_sole_owner_writes_a_pinned_list_in_place_and_a_shared_one_copies() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list");
+    let address = Arc::as_ptr(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(2);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner writes in place");
+    assert_eq!(Arc::weak_count(&items), 0, "the write dropped the stale cache entry");
+    assert_eq!(items[0], LoweredValue::Int(2));
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list again");
+
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(3));
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner replaces in place");
+    assert!(known_shared_list_facts(&items).inert);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(4)]);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner appends in place");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 1);
+    assert!(known_shared_list_facts(&items).inert);
+
+    let snapshot = Arc::clone(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(5);
+    assert_ne!(Arc::as_ptr(&items), Arc::as_ptr(&snapshot), "a shared list copies on write");
+    assert_eq!(snapshot[0], LoweredValue::Int(3));
+    assert_eq!(items[0], LoweredValue::Int(5));
 }
 
 #[cfg(test)]
