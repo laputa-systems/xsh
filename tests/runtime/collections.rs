@@ -1181,6 +1181,73 @@ fn for_index_loops_allocate_within_a_constant_of_plain_loops() {
         record_bytes > indexed_bytes + inner_iterations * 256
             && record_count > indexed_count + inner_iterations,
         "enumerate records no longer cost more than the counted loop: record {record_bytes}/{record_count} indexed {indexed_bytes}/{indexed_count}",
+fn enum_value_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/enum-value-scaling.xsh");
+    let report = temp_path(&format!("enum-value-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_ENUM_VALUE_SIZE", size.to_string())
+        .env("XSH_ENUM_VALUE_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the enum value fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Enum values built by `if` expressions and matched by helpers stay on the
+/// immediate driver instead of handing every iteration to frames.
+#[test]
+fn enum_value_expressions_stay_on_the_immediate_driver() {
+    let short = 200;
+    let long = 2000;
+    let iterations = (long - short) as u64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let control_short = enum_value_traffic(0, short);
+    let control_long = enum_value_traffic(0, long);
+    let control_bytes = control_long.0.saturating_sub(control_short.0);
+    let control_count = control_long.1.saturating_sub(control_short.1);
+    assert_eq!(total(&control_long.2).as_deref(), Some("1000"));
+    let mut per_iteration = Vec::new();
+    for mode in 1..=3usize {
+        let short_run = enum_value_traffic(mode, short);
+        let long_run = enum_value_traffic(mode, long);
+        assert!(short_run.2.starts_with(&format!("{short} ")), "mode {mode}: {}", short_run.2);
+        assert!(long_run.2.starts_with(&format!("{long} ")), "mode {mode}: {}", long_run.2);
+        if mode < 3 {
+            assert_eq!(total(&long_run.2), total(&control_long.2), "mode {mode} computed another total");
+        } else {
+            assert_eq!(total(&long_run.2).as_deref(), Some("2000"), "mode {mode} computed another total");
+        }
+        let bytes = long_run.0.saturating_sub(short_run.0);
+        let count = long_run.1.saturating_sub(short_run.1);
+        per_iteration.push((mode, bytes, count));
+        assert!(
+            bytes <= control_bytes + iterations * 256 && count <= control_count + iterations * 4,
+            "mode {mode} added {} bytes / {} allocations over {iterations} iterations (control {control_bytes}/{control_count})",
+            bytes.saturating_sub(control_bytes),
+            count.saturating_sub(control_count),
+        );
+    }
+    eprintln!(
+        "enum-value-scaling iterations={iterations} control={control_bytes}/{control_count} per_iteration={per_iteration:?}"
     );
 }
 

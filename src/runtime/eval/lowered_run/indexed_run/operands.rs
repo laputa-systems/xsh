@@ -39,7 +39,7 @@ pub(super) fn single_value_block_tail(
     let Some(stmt) = body.next().transpose().map_err(|error| indexed_error(error, span))? else {
         return Ok(None);
     };
-    if execution.transfers_resource(stmt.raw()) {
+    if execution.transfers_resource(stmt.raw()) && !execution.statement_value_is_plain_data(stmt.raw()) {
         return Ok(None);
     }
     let (tag, payload) = indexed_value(execution.instruction_id(stmt.raw()), span)?;

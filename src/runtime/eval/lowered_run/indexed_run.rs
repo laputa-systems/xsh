@@ -1026,7 +1026,7 @@ pub(super) fn indexed_tag_value(
     for field in &mut fields {
         lowered_freeze_large_slot_list(field);
     }
-    LoweredValue::Tag(Box::new(LoweredTagValue {
+    LoweredValue::Tag(Arc::new(LoweredTagValue {
         type_name,
         wire,
         name,
@@ -1957,6 +1957,22 @@ impl Evaluator {
                 }
                 ControlFlow::Continue(finish_record_entries(record))
             }
+            ExprViewKind::Tag => {
+                let view = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?;
+                let ExprView::Tag { type_name, name, fields, wire } = view else {
+                    unreachable!("tag expression has a typed tag view")
+                };
+                let mut values = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let field = field.map_err(|error| indexed_error(error, call_span))?;
+                    match self.eval_indexed_expr(execution, field.raw(), slots, call_span)? {
+                        ControlFlow::Continue(value) => values.push(value),
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    }
+                }
+                ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values))
+            }
             ExprViewKind::List => {
                 let view = ExprView::decode(execution, tag, payload)
                     .map_err(|error| indexed_error(error, call_span))?;
@@ -2238,7 +2254,6 @@ impl Evaluator {
             ExprViewKind::Range |
             ExprViewKind::Glob |
             ExprViewKind::EmptyMap |
-            ExprViewKind::Tag |
             ExprViewKind::TargetVariant |
             ExprViewKind::ListComp |
             ExprViewKind::MapComp |

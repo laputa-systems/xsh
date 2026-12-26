@@ -214,7 +214,7 @@ proc visit(item: Dispatch, ready: Bool) -> Int {
         let second = rows.nth(6).unwrap();
         let fallback = rows.next().unwrap();
 
-        let value = |type_name| LoweredValue::Tag(Box::new(LoweredTagValue {
+        let value = |type_name| LoweredValue::Tag(Arc::new(LoweredTagValue {
             type_name,
             name: Arc::from("Last"),
             fields: vec![LoweredValue::Int(1)],

@@ -307,7 +307,7 @@ impl Evaluator {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::Stream(stream) => for item in &mut stream.items { self.retain_runtime_callable_owners(owner, &mut item.value, span)?; },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { self.retain_forwarded_callable_owners(owner, value, span)?; },
             LoweredValue::ResultOk(value) => self.retain_forwarded_callable_owners(owner, value, span)?,
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => self.retain_runtime_callable_owners(owner, value, span)?,
             _ => {}

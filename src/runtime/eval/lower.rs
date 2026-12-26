@@ -2621,7 +2621,7 @@ fn lower_prepared_literal_with_purpose(
                 if let Some(child) = child { origins.insert(index, child); }
             }
             if !origins.is_empty() { origin = Some(Arc::new(O::Tag(origins))); }
-            LoweredValue::Tag(Box::new(super::LoweredTagValue {
+            LoweredValue::Tag(Arc::new(super::LoweredTagValue {
                 type_name: *family,
                 wire: enums.and_then(|enums| enums.mappings.get(family)).cloned(),
                 name: Arc::from(variant.as_str().as_str()),

@@ -1501,7 +1501,7 @@ pub(super) fn lowered_value_from_runtime(value: &Value, kind: LoweredType) -> Op
                 fields,
                 wire,
             },
-        ) => Some(LoweredValue::Tag(Box::new(LoweredTagValue {
+        ) => Some(LoweredValue::Tag(Arc::new(LoweredTagValue {
             type_name: *type_name,
             wire: wire.clone(),
             name: name.clone(),
@@ -1555,7 +1555,7 @@ pub(super) fn lowered_value_from_runtime_any(value: &Value) -> Option<LoweredVal
             name,
             fields,
             wire,
-        } => Some(LoweredValue::Tag(Box::new(LoweredTagValue {
+        } => Some(LoweredValue::Tag(Arc::new(LoweredTagValue {
             type_name: *type_name,
             wire: wire.clone(),
             name: name.clone(),

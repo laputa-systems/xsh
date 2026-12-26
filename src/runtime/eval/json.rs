@@ -897,7 +897,7 @@ mod tests {
                 fields: Vec::new(),
                 wire: Some(Arc::clone(&mapping)),
             };
-            let lowered = LoweredValue::Tag(Box::new(LoweredTagValue {
+            let lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
                 fields: Vec::new(),
@@ -913,7 +913,7 @@ mod tests {
                 fields: Vec::new(),
                 wire: None,
             };
-            let malformed_lowered = LoweredValue::Tag(Box::new(LoweredTagValue {
+            let malformed_lowered = LoweredValue::Tag(Arc::new(LoweredTagValue {
                 type_name,
                 name: Arc::from("Missing"),
                 fields: vec![LoweredValue::Int(1)],
