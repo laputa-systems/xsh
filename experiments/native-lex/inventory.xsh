@@ -1,3 +1,5 @@
+##! Checked dashboard dependency inventory, shared by the experiment and executable.
+
 const ecosystems = [
   "cargo",
   "pypi",
@@ -195,7 +197,8 @@ pure issue(value: Any) -> Result[Issue, Error] {
   })
 }
 
-pure parse_repository(document: Any) -> Result[RepositoryData, Error] {
+## Checks and normalizes the dashboard dependency inventory.
+export pure parse_repository(document: Any) -> Result[RepositoryData, Error] {
   guard let data = document.require(Object) else { fail "dependency inventory file is malformed" }
   guard let tags = field(data, "tags").require(List[Str]) else {
     fail "dependency inventory repository file is malformed"
@@ -218,8 +221,8 @@ pure parse_repository(document: Any) -> Result[RepositoryData, Error] {
   })
 }
 
-test test_an_empty_inventory_is_read {
-  let data = parse_repository({repository: "a", tags: [], inputs: [], inputs_fingerprint: "b"})?
-  assert data.repository == "a"
-  assert data.edges == []
+# The executable uses the same checked parser as the differential fixture.
+proc main(path: Path) [fs, error, io] {
+  let document = json.decode(path.read_text()?)?
+  print json.encode(parse_repository(document)?)?
 }

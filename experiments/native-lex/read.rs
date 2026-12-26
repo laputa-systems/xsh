@@ -13,7 +13,6 @@ use super::super::{FullProgram, IndexOperand, LoweredFunctionKey, LoweredReturnK
 use super::At;
 use crate::sema::types::{CallableKind, Type};
 use crate::source::Span;
-use crate::symbol::Name;
 use crate::trace::{TracebackFrame, TracebackFrameKind};
 pub use crate::syntax::node::{AssignOp, BinaryOp};
 
@@ -55,7 +54,8 @@ pub enum Expr {
     Index { base: Box<Expr>, index: Box<Expr>, at: At },
     Field { base: Box<Expr>, name: String, at: At },
     Method { receiver: Box<Expr>, name: String, args: Vec<Expr>, at: At },
-    Call { function: String, args: Vec<Expr>, at: At },
+    /// A call of the function at an index of the program.
+    Call { function: usize, args: Vec<Expr>, at: At },
     Ok(Box<Expr>),
     Err(Box<Expr>),
     /// `value?`
@@ -118,18 +118,142 @@ pub enum Stmt {
 
 #[derive(Clone, Debug)]
 pub struct Function {
+    /// The place of the function in its program.
+    pub index: usize,
     pub name: String,
+    pub has_effects: bool,
+    /// The functions that the body calls, in the order in which it names them.
+    pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
     pub captured: Vec<(usize, String)>,
+    pub may_elide_captures: bool,
     pub params: Vec<Ty>,
     pub returns: Returns,
     pub slots: usize,
     pub body: Vec<Stmt>,
 }
 
+pub fn children(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::List(items) => items.iter().collect(),
+        Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
+        | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
+        Expr::Field { base, .. } => vec![base],
+        Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
+        Expr::Index { base, index, .. } => vec![base, index],
+        Expr::If { branches, otherwise } => {
+            branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
+        }
+        Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
+        Expr::Call { args, .. } => args.iter().collect(),
+        Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
+        Expr::Format(parts) => parts.iter().filter_map(|part| match part {
+            Part::Value(value, _) => Some(value),
+            Part::Text(_) => None,
+        }).collect(),
+        Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
+            Clause::For { iter, .. } => iter,
+            Clause::If(condition) => condition,
+        }).chain([&**value]).collect(),
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
+        | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+    }
+}
+
+pub enum Node<'f> { Expr(&'f Expr), Stmt(&'f Stmt) }
+
+pub fn walk_expr<'f>(expr: &'f Expr, visit: &mut dyn FnMut(Node<'f>)) {
+    visit(Node::Expr(expr));
+    if let Expr::Block(body) = expr { walk(body, visit); }
+    for child in children(expr) { walk_expr(child, visit); }
+}
+
+/// Visits every statement and expression of a body, nested blocks included.
+pub fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
+    for statement in body {
+        visit(Node::Stmt(statement));
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
+            | Stmt::Value(value) | Stmt::Return(value) => walk_expr(value, visit),
+            Stmt::Guard { value, otherwise, .. } => {
+                walk_expr(value, visit);
+                walk(otherwise, visit);
+            }
+            Stmt::Store { path, value, .. } => {
+                for step in path { if let Step::Index(index) = step { walk_expr(index, visit); } }
+                walk_expr(value, visit);
+            }
+            Stmt::If { branches, otherwise } => {
+                for (condition, body) in branches {
+                    walk_expr(condition, visit);
+                    walk(body, visit);
+                }
+                walk(otherwise, visit);
+            }
+            Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
+                walk_expr(value, visit);
+                walk(body, visit);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
+        }
+    }
+}
+
+impl Function {
+    /// The translator and image loader reject any captured slot read or written
+    /// by an admitted body, including slot destinations nested in patterns.
+    pub fn referenced_capture(&self) -> Option<&str> {
+        let mut capture = None;
+        let mut check = |slot: usize| {
+            if let Some((_, name)) = self.captured.iter().find(|(index, _)| *index == slot) {
+                capture = capture.or(Some(name.as_str()));
+            }
+        };
+        walk(&self.body, &mut |node| match node {
+            Node::Expr(Expr::Slot(slot)) |
+            Node::Stmt(Stmt::Let { slot, .. } | Stmt::Guard { slot, .. } | Stmt::Assign { slot, .. } | Stmt::Store { slot, .. } | Stmt::For { slot, .. }) => check(*slot),
+            Node::Expr(Expr::Match { arms, .. }) => for (pattern, _) in arms {
+                if let Pattern::Bind(slot) = pattern { check(*slot); }
+            },
+            Node::Expr(Expr::Comprehension { clauses, .. }) => for clause in clauses {
+                if let Clause::For { slot, .. } = clause { check(*slot); }
+            },
+            _ => {}
+        });
+        capture
+    }
+}
+
+/// Only the mandatory, unused immutable script argument capture can be
+/// elided. Other global captures can depend on runtime initialization and
+/// remain on the ordinary route. A real args use is also refused.
+pub(super) fn capture_contract(header: &super::super::FunctionHeader) -> bool {
+    header.captures.is_empty() ||
+        (header.script_argument_word.is_some() &&
+            header.captures.iter().all(|capture| !capture.mutable))
+}
+
+pub(super) fn verified_capture_contract(program: &FullProgram, index: usize, key: LoweredFunctionKey, kind: CallableKind) -> Read<bool> {
+    let function = function(program, index, key, kind)?;
+    let mut unsupported = false;
+    walk(&function.body, &mut |node| {
+        unsupported |= match node {
+            Node::Expr(Expr::Refused(_)) | Node::Stmt(Stmt::Refused(_)) => true,
+            Node::Expr(Expr::Match { arms, .. }) => arms.iter().any(|(pattern, _)| matches!(pattern, Pattern::Refused(_))),
+            Node::Stmt(Stmt::Store { path, .. }) => path.iter().any(|step| matches!(step, Step::Refused(_))),
+            _ => false,
+        };
+    });
+    Ok(!unsupported && !function.has_effects && function.may_elide_captures && function.referenced_capture().is_none())
+}
+
 type Read<T> = Result<T, IrVerifyError>;
 
-fn at(span: Span) -> At { At(span.start() as u32, span.end() as u32) }
+/// The place of an operation that cannot fail.
+const NOWHERE: At = At(0, 0, 0);
+
+fn at(span: Span) -> At { At(span.source_id.raw() as u32, span.start() as u32, span.end() as u32) }
 
 fn ty(ty: &Type) -> Ty {
     match ty {
@@ -171,7 +295,7 @@ fn constant(value: &LoweredValue) -> Expr {
 
 struct Reader<'e, 'p> {
     execution: &'e FullExecution<'p>,
-    calls: Vec<(LoweredFunctionKey, CallableKind)>,
+    calls: Vec<usize>,
 }
 
 impl Reader<'_, '_> {
@@ -263,8 +387,11 @@ impl Reader<'_, '_> {
             }
             ExprView::Call { function, args, span } | ExprView::DirectPureCall { function, args, span } => {
                 let (key, kind) = function.identity(self.execution)?;
-                self.calls.push((key, kind));
-                Expr::Call { function: key_name(key), args: self.arguments(args)?, at: at(span) }
+                let Some(callee) = self.execution.program().function_view(key, kind)? else {
+                    return Ok(Expr::Refused(format!("a call to {}", key.display_name())));
+                };
+                self.calls.push(callee.index());
+                Expr::Call { function: callee.index(), args: self.arguments(args)?, at: at(span) }
             }
             ExprView::Ok(value) => Expr::Ok(Box::new(self.expr(value.raw())?)),
             ExprView::Err { value, cause: None } => Expr::Err(Box::new(self.expr(value.raw())?)),
@@ -367,14 +494,14 @@ impl Reader<'_, '_> {
         Ok(match view {
             BoolView::Bool(value) => Expr::Bool(value),
             BoolView::Slot(slot) => Expr::Slot(slot),
-            BoolView::And(left, right) => self.binary(BinaryOp::And, left.raw(), right.raw(), At(0, 0))?,
-            BoolView::Or(left, right) => self.binary(BinaryOp::Or, left.raw(), right.raw(), At(0, 0))?,
-            BoolView::IntCompare { op, left, right } => self.binary(op, left.raw(), right.raw(), At(0, 0))?,
+            BoolView::And(left, right) => self.binary(BinaryOp::And, left.raw(), right.raw(), NOWHERE)?,
+            BoolView::Or(left, right) => self.binary(BinaryOp::Or, left.raw(), right.raw(), NOWHERE)?,
+            BoolView::IntCompare { op, left, right } => self.binary(op, left.raw(), right.raw(), NOWHERE)?,
             BoolView::LiteralCompareSlot { op, slot, value } => Expr::Binary {
                 op,
                 left: Box::new(Expr::Slot(slot)),
                 right: Box::new(constant(&value.materialize()?)),
-                at: At(0, 0),
+                at: NOWHERE,
             },
             BoolView::StrPredicateSlot { slot, predicate, needle, span } => match std::str::from_utf8(needle) {
                 Ok(needle) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Str(needle.into())], span),
@@ -390,7 +517,7 @@ impl Reader<'_, '_> {
 
     fn stmt(&mut self, raw: u32) -> Read<Stmt> {
         let (tag, payload) = self.execution.instruction_id(raw)?;
-        let here = self.execution.statement_span(raw).map_or(At(0, 0), at);
+        let here = self.execution.statement_span(raw).map_or(NOWHERE, at);
         Ok(match StmtView::decode(self.execution, tag, payload)? {
             StmtView::Let { slot, value, annotation } => Stmt::Let {
                 slot,
@@ -475,24 +602,11 @@ fn predicate_name(predicate: LoweredStrPredicate) -> &'static str {
     }
 }
 
-fn key_name(key: LoweredFunctionKey) -> String {
-    match key {
-        LoweredFunctionKey::Name(name) => name.to_string(),
-        LoweredFunctionKey::Qualified(name) => format!("{name:?}"),
-    }
-}
-
-/// The kind of the declaration that `key` names.
-pub(super) fn kind(program: &FullProgram, key: LoweredFunctionKey) -> CallableKind {
-    let is_proc = program.function_view(key, CallableKind::Proc).is_ok_and(|view| view.is_some());
-    if is_proc { CallableKind::Proc } else { CallableKind::Pure }
-}
-
-/// The traceback frame of a call to `function` at `call`.
-pub(super) fn frame(program: &FullProgram, function: &str, call: Span) -> TracebackFrame {
-    let key = LoweredFunctionKey::Name(Name::intern(function));
-    let kind = kind(program, key);
-    let view = program.function_view(key, kind).ok().flatten().expect("a translated function belongs to its program");
+/// The traceback frame of a call to the function at `index`.
+pub(super) fn frame(program: &FullProgram, index: usize, call: Span) -> TracebackFrame {
+    let view = program.function_view_at(index).expect("a translated function belongs to its program");
+    let execution = view.execution().expect("a verified function executes");
+    let (_, kind) = execution.function_identity().expect("a verified function has a declaration");
     TracebackFrame {
         kind: if kind == CallableKind::Proc { TracebackFrameKind::Proc } else { TracebackFrameKind::Pure },
         name: view.traceback_name().expect("a verified function has a name"),
@@ -501,58 +615,67 @@ pub(super) fn frame(program: &FullProgram, function: &str, call: Span) -> Traceb
     }
 }
 
-/// The check of the `require` that is instruction `id` of `function`.
-pub(super) fn requirement(program: &FullProgram, function: &str, id: u32) -> Result<LoweredTypeCheck, String> {
-    let key = LoweredFunctionKey::Name(Name::intern(function));
+/// The check of the `require` that is instruction `id` of the function at `index`.
+pub(super) fn requirement(program: &FullProgram, index: usize, id: u32) -> Result<LoweredTypeCheck, String> {
     let read = || {
-        let Some(view) = program.function_view(key, kind(program, key))? else { return Ok(None) };
+        let Some(view) = program.function_view_at(index) else { return Ok(None) };
         let execution = view.execution()?;
         let (tag, payload) = execution.instruction_id(id)?;
         let ExprView::Require { check, .. } = ExprView::decode(&execution, tag, payload)? else { return Ok(None) };
         Ok(Some(LoweredTypeCheck { ty: check.ty.materialize()?, name: check.name.into(), schema: check.schema.cloned() }))
     };
-    read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("{function} has no requirement {id}"))
+    read().map_err(|error: IrVerifyError| error.message.to_string())?.ok_or_else(|| format!("function {index} has no requirement {id}"))
 }
 
-/// Reads the roots and every function they call, callers first.
-pub(super) fn functions(program: &FullProgram, roots: &[String]) -> Result<Vec<Function>, String> {
-    let _symbols = program.symbol_owner().enter();
-    let mut pending: Vec<_> = roots.iter().rev().map(|root| {
-        let key = LoweredFunctionKey::Name(Name::intern(root));
-        (key, kind(program, key))
+fn function(program: &FullProgram, index: usize, key: LoweredFunctionKey, kind: CallableKind) -> Read<Function> {
+    let view = program.function_view_at(index).ok_or_else(|| IrVerifyError::at(None, "a function without a declaration"))?;
+    let header = view.header()?;
+    let mut read = Function {
+        index,
+        name: key.display_name(),
+        has_effects: true,
+        calls: Vec::new(),
+        captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
+        may_elide_captures: capture_contract(header),
+        params: Vec::new(),
+        returns: Returns::Other("a stream".into()),
+        slots: header.slot_count,
+        body: Vec::new(),
+    };
+    let signature = match program.verified_callable_type(key, kind) {
+        Some(signature) if kind != CallableKind::Stream => signature,
+        _ => {
+            read.body.push(Stmt::Refused(if kind == CallableKind::Stream { "a stream" } else { "a generic function" }.into()));
+            return Ok(read);
+        }
+    };
+    // Returning a checked error is represented by native Exit. All other
+    // declared effects must run through the ordinary evaluator.
+    read.has_effects = !signature.effects.concrete().is_ok_and(|effects| {
+        effects.is_some_and(|effects| effects.iter().all(|effect| *effect == crate::syntax::node::Effect::Error))
+    });
+    let execution = view.execution()?;
+    let mut reader = Reader { execution: &execution, calls: Vec::new() };
+    let (block, _) = view.body(&execution)?;
+    read.body = reader.block(execution.statement_block_view_id(block)?)?;
+    read.calls = reader.calls;
+    read.params = signature.params.iter().map(|param| match param.rest {
+        true => Ty::Other("rest parameter".into()),
+        false => ty(&param.ty),
     }).collect();
-    let mut seen = Vec::new();
-    let mut functions = Vec::new();
-    while let Some((key, kind)) = pending.pop() {
-        if seen.contains(&(key, kind)) { continue; }
-        seen.push((key, kind));
-        let name = key_name(key);
-        let mut read = || {
-            let Some(view) = program.function_view(key, kind)? else { return Ok(None); };
-            let header = view.header()?;
-            let execution = view.execution()?;
-            let mut reader = Reader { execution: &execution, calls: Vec::new() };
-            let (block, _) = view.body(&execution)?;
-            let body = reader.block(execution.statement_block_view_id(block)?)?;
-            pending.append(&mut reader.calls);
-            let Some(signature) = program.verified_callable_type(key, kind) else { return Ok(None) };
-            Ok(Some(Function {
-                name: name.clone(),
-                captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
-                params: signature.params.iter().map(|param| match param.rest {
-                    true => Ty::Other("rest parameter".into()),
-                    false => ty(&param.ty),
-                }).collect(),
-                returns: match (header.return_kind, ty(&signature.return_ty)) {
-                    (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
-                    (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
-                    (kind, _) => Returns::Other(format!("{kind:?}")),
-                },
-                slots: header.slot_count,
-                body,
-            }))
-        };
-        functions.push(read().map_err(|error: IrVerifyError| format!("{name}: {}", error.message))?.ok_or_else(|| format!("{name}: no such function"))?);
-    }
-    Ok(functions)
+    read.returns = match (header.return_kind, ty(&signature.return_ty)) {
+        (LoweredReturnKind::Plain(_), returned) => Returns::Plain(returned),
+        (LoweredReturnKind::Result(_), Ty::Result(returned)) => Returns::Result(*returned),
+        (kind, _) => Returns::Other(format!("{kind:?}")),
+    };
+    Ok(read)
+}
+
+/// Reads every function of a program, each at its own index.
+pub(super) fn functions(program: &FullProgram) -> Result<Vec<Function>, String> {
+    let _symbols = program.symbol_owner().enter();
+    let identities = program.function_identities().map_err(|error| error.message.to_string())?;
+    identities.into_iter().enumerate().map(|(index, (key, kind))| {
+        function(program, index, key, kind).map_err(|error| format!("function {index}: {}", error.message))
+    }).collect()
 }

@@ -183,3 +183,109 @@ test test_cases_keep_their_results {
   assert case_path_unpropagated(2, "")? == 2
   assert case_spin(2, "") == 2
 }
+
+# Native layout controls: preserve exact record values and source evaluation order.
+type LayoutPair = {left: Int, right: Int}
+
+pure layout_step(row: LayoutPair) -> LayoutPair {
+  {right: row.right + 1, left: row.left + 2}
+}
+
+pure case_layout_pair(n: Int, text: Str) -> LayoutPair {
+  var row = {right: text.byte_len(), left: n}
+  var index = 0
+  while index < 3 { row = layout_step(row); index += 1 }
+  row
+}
+
+pure layout_argument(row: LayoutPair, offset: Int) -> Int {
+  row.left + offset
+}
+
+pure layout_argument_snapshot(n: Int, text: Str) -> Int {
+  var row = {left: n, right: text.byte_len()}
+  let observed = layout_argument(row, { row = {left: 0, right: 0}; 1 })
+  observed + row.left
+}
+
+type LayoutTriple = {left: Int, middle: Int, right: Int}
+
+pure layout_triple(row: LayoutTriple) -> LayoutTriple {
+  {right: row.right + 1, left: row.left + 1, middle: row.middle + 1}
+}
+
+pure case_layout_triple(n: Int, text: Str) -> LayoutTriple {
+  layout_triple({right: text.byte_len(), middle: n, left: n})
+}
+
+# At MAX both operands fail. The error belongs to the first source field,
+# although the physical layout sorts field names in the opposite order.
+pure case_layout_field_order(n: Int, text: Str) -> LayoutPair {
+  {right: n + 1, left: n + text.byte_len() + 2}
+}
+
+type LayoutMixed = {left: Int, flag: Bool, word: Str, right: Int}
+
+pure layout_mixed(row: LayoutMixed) -> LayoutMixed {
+  {word: row.word, flag: row.left == row.right, right: row.right, left: row.left}
+}
+
+pure case_layout_mixed(n: Int, text: Str) -> LayoutMixed {
+  let row = {word: text, right: text.byte_len(), left: n, flag: false}
+  layout_mixed(row)
+}
+
+pure case_layout_boxed_field(n: Int, text: Str) -> Int {
+  let row = layout_step({right: text.byte_len(), left: n})
+  let rows = [row]
+  rows[0].left + rows[0].right
+}
+
+# These helpers have the same output shape but different consumers. The
+# first never needs a native record result; the second also has a typed use.
+pure layout_list_item(n: Int, text: Str) -> Result[LayoutMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+pure case_layout_direct_boxed(n: Int, text: Str) -> Result[List[LayoutMixed]] {
+  Ok([layout_list_item(i, text)? for i in [n, 0]])
+}
+
+pure layout_mixed_item(n: Int, text: Str) -> Result[LayoutMixed] {
+  fail "negative item" when n < 0
+  Ok({word: text, flag: n == 0, right: n + 1, left: n + 2})
+}
+
+type LayoutConsumers = {first: Int, rows: List[LayoutMixed]}
+
+pure case_layout_mixed_consumer(n: Int, text: Str) -> Result[LayoutConsumers] {
+  let native = layout_mixed_item(n, text)?
+  let rows = [layout_mixed_item(i, text)? for i in [0, n]]
+  Ok({first: native.left, rows})
+}
+
+type LayoutNarrow = {left: Int}
+
+pure layout_narrow(row: LayoutNarrow) -> LayoutNarrow { row }
+
+test test_native_layout_controls {
+  let pair = case_layout_pair(2, "abc")
+  assert pair.left == 8 and pair.right == 6
+  assert layout_argument_snapshot(2, "abc") == 3
+  let triple = case_layout_triple(2, "abc")
+  assert triple.left == 3 and triple.middle == 3 and triple.right == 4
+  let ordered = case_layout_field_order(2, "abc")
+  assert ordered.left == 7 and ordered.right == 3
+  let mixed = case_layout_mixed(3, "abc")
+  assert mixed.left == 3 and mixed.right == 3 and mixed.flag and mixed.word == "abc"
+  assert case_layout_boxed_field(2, "a") == 6
+  let boxed = case_layout_direct_boxed(2, "abc")?
+  assert boxed.len() == 2 and boxed[0].left == 4 and boxed[0].right == 3 and !boxed[0].flag and boxed[0].word == "abc"
+  assert boxed[1].left == 2 and boxed[1].right == 1 and boxed[1].flag
+  let both = case_layout_mixed_consumer(2, "abc")?
+  assert both.first == 4 and both.rows[0] == boxed[1] and both.rows[1] == boxed[0]
+  let wider = {left: 1, extra: "kept"}
+  let narrowed = layout_narrow(wider)
+  assert "extra" in narrowed
+}

@@ -257,6 +257,8 @@ impl RawFullProgram {
             leaf_rows: DecodedRows::default(),
             identities: std::sync::OnceLock::new(),
             links: ProgramLinks::default(),
+            #[cfg(feature = "native-lex")]
+            native_dispatch: std::sync::OnceLock::new(),
         }
     }
 }

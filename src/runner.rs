@@ -240,6 +240,63 @@ pub fn run_script_with_shared_stdio(options: RunOptions) -> ScriptOutput {
     output
 }
 
+#[cfg(feature = "native-lex")]
+pub(crate) fn prepare_native_script(script: &str) -> Result<crate::native_lex::NativeSource, String> {
+    let options = RunOptions { script: script.into(), args: Vec::new(), coverage_trace_dir: None };
+    let prepared = try_prepare_program_observed(&options, None, CliLowering::EveryEntry, || {})
+        .map_err(|error| format!("{script}: {error}"))?
+        .map_err(|attempt| String::from_utf8_lossy(&finish_run_attempt(&options, attempt).stderr).into_owned())?;
+    prepared.evaluator.export_native_source(&prepared.plan, prepared.source_id)
+}
+
+#[cfg(feature = "native-lex")]
+pub(crate) fn run_embedded_native<I: Send + Sync + 'static>(
+    options: RunOptions,
+    entry: u32,
+    encoded: &[u8],
+    embedded: &[(u32, &str, &str)],
+    image: fn(&crate::native_lex::Runtime<'_>) -> Result<I, String>,
+    native: &[crate::native_lex::NativeEntry<I>],
+) -> ScriptOutput {
+    let build = || {
+        let mut sources = SourceMap::new();
+        for &(id, name, text) in embedded {
+            sources.add_embedded_file(id, name, text).ok_or("invalid embedded source index")?;
+        }
+        let source_id = crate::source::SourceId::new(entry as usize);
+        let sources = Arc::new(sources);
+        let digests = crate::runtime::eval::source_digests(&sources);
+        let (prepared, _) = PreparedImage::load(
+            encoded, None, &sources, &digests, source_id, crate::runtime::eval::ProofPolicy::Full,
+        ).ok_or("embedded program failed full verification")?;
+        let mut evaluator = evaluator_with_script_arguments(
+            &options.args, prepared.byte_arguments(), sources, script_command_name(&options.script),
+        ).map_err(|output| String::from_utf8_lossy(&output.stderr).into_owned())?
+            .with_script_operand(&options.script)
+            .without_harness_control_env()
+            .with_shared_stdio();
+        if let Some(dir) = std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from) {
+            let counted = std::env::var_os(XSH_COVERAGE_COUNTED_V1_DIR).as_deref() == Some(dir.as_os_str());
+            evaluator = if counted { evaluator.with_coverage_tracing() } else { evaluator.with_tracing().with_coverage() };
+        }
+        let plan = evaluator.install_prepared_image(prepared).ok_or("cannot install verified embedded program")?;
+        evaluator.install_native_dispatch(image, native)?;
+        Ok::<_, String>(PreparedRun {
+            evaluator, plan, source_id, module_roots: Vec::new(),
+            coverage_trace_dir: std::env::var_os(XSH_COVERAGE_TRACE_DIR).map(PathBuf::from),
+            route_witness: None,
+        })
+    };
+    let prepared = {
+        let _preparing = crate::runtime::process::Preparation::begin();
+        build()
+    };
+    match prepared {
+        Ok(prepared) => finish_run_attempt(&options, prepared.run()),
+        Err(error) => ScriptOutput { status: 2, stdout: Vec::new(), stderr: text_bytes(format!("xsh: {error}\n")) },
+    }
+}
+
 /// Run one script like [`run_script_with_shared_stdio`] with the `linux` and
 /// `unix` modules replaced by the given test fakes. Only the native test
 /// harness calls this.

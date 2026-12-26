@@ -1,0 +1,245 @@
+##! Whole-program opt-in gate inside the ordinary pinned, unprivileged Linux test image.
+##! The public Cargo dev alias is warmed before timing, as is the strict Forge runtime.
+##! Correctness and timing both use the same sealed static interpreter and the actual Cargo alias.
+
+use performance.measure
+
+const FORGE = "/opt/forge/bin/forge"
+const TARGET = "x86_64-unknown-linux-musl"
+const XSH = "/opt/xsh/xsh"
+
+proc checked(argv: List[Str]) [process, error, io] {
+  print f"+ {argv.join(" ")}"
+  let command = argv.require(NonEmpty[Str])?
+  let status = run.status @command ?
+  guard status.ok else { fail f"{argv[0]} exited {status.shell_code()?}" }
+}
+
+proc output(argv: List[Str], root: Path, scratch: Path) [fs, process, env, time, error] -> Result[Str, Error] {
+  let result = measure.launch(argv, root, {LC_ALL: "C"}, [], 30s, scratch)?
+  guard result.status == 0 and result.stderr.is_empty() else { fail f"{argv[0]} identity check failed: {result.stderr.utf8() ?? "<bytes>"}" }
+  (result.stdout as Str).trim()
+}
+
+proc verify_checkout(root: Path, scratch: Path, revision: Str) [fs, process, env, time, error] {
+  guard output(["git", "rev-parse", "HEAD"], root, scratch)? == revision and
+    output(["git", "status", "--porcelain", "--untracked-files=no"], root, scratch)? == "" else {
+    fail "native whole-program gate requires the exact clean source checkout"
+  }
+  guard output(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--", "src", "crates/xsht/src", "dev/ratchets.json", "dev/ratchets.xsh", "dev/source_metrics.xsh"], root, scratch)? == "" else {
+    fail "unexpected untracked source or baseline input"
+  }
+}
+
+proc verify_static(file: Path, root: Path, scratch: Path) [fs, process, env, time, error] {
+  let header = output(["readelf", "-h", "-lW", "-dW", file.display()], root, scratch)?
+  guard "X86-64" in header and "INTERP" not in header and "(NEEDED)" not in header else {
+    fail f"{file} was not a static native x86-64 executable"
+  }
+}
+
+proc private_work(path: Path) [fs, error] {
+  guard !path.exists() else { fail f"native gate work already exists: {path}" }
+  path.mkdir()
+  path.chmod(0o700)
+}
+
+proc public_dir(path: Path) [fs, error] {
+  guard !path.exists(follow_symlinks: false) else { fail f"evidence path already exists: {path}" }
+  path.mkdir()
+  path.chmod(0o755)
+}
+
+proc publish_file(source: Path, destination: Path) [fs, error] {
+  if source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "file" {
+    source.copy(to: destination)
+    destination.chmod(0o644)
+  }
+}
+
+pure evidence_file(name: Str) -> Bool {
+  name in ["stdout", "stderr", "cleanup", "hooks"] or
+    ([".json", ".txt", ".log", ".stderr", ".native-receipt"] |> any name.ends_with(.))
+}
+
+proc publish_result_files(source: Path, dest: Path) [fs, error] {
+  return unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
+  public_dir(dest)
+  for entry in fs.children(source)? {
+    if evidence_file(entry.name) {
+      publish_file(entry.path, fp"{dest}/{entry.name}")
+    }
+  }
+}
+
+## Copies only known generated files and gate receipts to a host-readable
+## evidence directory. All original result, cache and runtime modes stay private.
+export proc publish_evidence(work: Path) [fs, error] {
+  let published = fp"{work}/evidence"
+  public_dir(published)
+  for name in ["runtime-identity.json", "native-runtime.txt", "affinity.txt", "native-cargo.jsonl", "forge-build.stderr", "native-link-inputs.txt", "native-link-paired.log", "native-link-rlib-only.log"] {
+    publish_file(fp"{work}/{name}", fp"{published}/{name}")
+  }
+  let generated = fp"{work}/regenerated"
+  if generated.exists(follow_symlinks: false) and fs.stat(generated, follow_symlinks: false)?.kind == "dir" {
+    let dest = fp"{published}/regenerated"
+    public_dir(dest)
+    for name in ["generated.rs", "generated_inventory.rs", "generated_cases.rs"] {
+      for suffix in ["", ".stderr", ".repeat.stderr"] {
+        publish_file(fp"{generated}/{name}{suffix}", fp"{dest}/{name}{suffix}")
+      }
+    }
+  }
+  let cases = [
+    "TERM-interp", "TERM-native", "INT-interp", "INT-native",
+    "escalation-interp", "escalation-native", "short-interp", "short-native",
+    "overflow-interp", "overflow-native", "stale-interp", "stale-native",
+    @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],
+  ]
+  for scope in ["inventory", "interruptions", "ratchets", "timing"] {
+    let source = fp"{work}/qualify-{scope}"
+    continue unless source.exists(follow_symlinks: false) and fs.stat(source, follow_symlinks: false)?.kind == "dir"
+    let dest = fp"{published}/qualify-{scope}"
+    publish_result_files(source, dest)
+    for name in cases {
+      publish_result_files(fp"{source}/{name}", fp"{dest}/{name}")
+    }
+  }
+}
+
+proc verify_regeneration(native: Path, root: Path, work: Path, scratch: Path) [fs, process, env, time, error, io] {
+  let regenerated = fp"{work}/regenerated"
+  private_work(regenerated)
+  let tasks = [
+    {file: "generated.rs", argv: ["translate", "dev/source_metrics.xsh", "lex_scalars"]},
+    {file: "generated_inventory.rs", argv: ["translate", "experiments/native-lex/inventory.xsh", "parse_repository"]},
+    {file: "generated_cases.rs", argv: ["translate-cases", "experiments/native-lex/cases.xsh"]},
+  ]
+  var differs = false
+  for task in tasks {
+    let first = measure.launch([native.display(), @task.argv], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+    let second = measure.launch([native.display(), @task.argv], root, {XSH_PREPARED_CACHE: "off", LC_ALL: "C"}, [], 180s, scratch)?
+    let artifact = fp"{regenerated}/{task.file}"
+    artifact.write(first.stdout)
+    fp"{regenerated}/{task.file}.stderr".write(first.stderr)
+    fp"{regenerated}/{task.file}.repeat.stderr".write(second.stderr)
+    guard first.status == 0 and second.status == 0 and first.stderr.is_empty() and second.stderr.is_empty() and
+      !first.stdout.is_empty() and first.stdout == second.stdout else { fail f"{task.file}: generator refused or was nondeterministic" }
+    let checked_in = fp"{root}/experiments/native-lex/{task.file}"
+    let identical = first.stdout == checked_in.read_bytes()?
+    differs = differs or !identical
+    print f"{task.file}: generated={measure.sha256_file(artifact)?} checked_in={measure.sha256_file(checked_in)?} identical={identical}"
+  }
+  guard !differs else {
+    fail "regenerated source differs from checkout; inspect artifacts, review and commit regeneration, then rerun. Nothing was promoted"
+  }
+}
+
+proc main(...args: List[Str]) [fs, process, env, time, error, io] {
+  guard args.len() == 2 and args[0] in ["correctness", "ratchets"] and args[1] == TARGET else {
+    fail "expected correctness or ratchets on the pinned x86-64 musl image"
+  }
+  let host = system.uname()?
+  guard host.sysname == "Linux" and host.machine == "x86_64" and env.get("CARGO_BUILD_TARGET")? == TARGET and
+    env.get("FORGE_NO_LLVM_FALLBACK")? == "1" and env.get("XSH_CODEGEN")? == "forge" and
+    env.get("FORGE_BACKEND")? == "/opt/forge/lib/librustc_codegen_forge.so" else { fail "wrong native qualification host/backend" }
+  let root = fs.cwd()?
+  let work = fp"{root}/.work/native-program"
+  # The container owns private qualification directories. Export only selected
+  # evidence to a separate readable tree even on a generator refusal.
+  defer { publish_evidence(work) }
+  let scratch = fp"{work}/identity-scratch"
+  private_work(scratch)
+  let revision = env.get("XSH_SOURCE_REVISION")?
+  guard revision.byte_len() == 40 else { fail "missing exact tested merge revision" }
+  verify_checkout(root, scratch, revision)
+  let cargo = process.which("cargo")?
+  let cargo_actual = fp"{output(["rustup", "which", "cargo"], root, scratch)?}".resolve()?
+  let target = fp"{work}/target"
+  let runtime = fp"{target}/{TARGET}/verification"
+  let launcher = fp"{target}/{TARGET}/debug/xsh"
+  let native = fp"{runtime}/native-lex"
+  let interpreter = fp"{runtime}/xsh"
+  let forge_backend = fp"{env.get("FORGE_BACKEND")?}"
+  let rustc = output(["rustc", "-vV"], root, scratch)?
+  env ({CARGO_TARGET_DIR: target.display(), XSH_SOURCE_REVISION: revision, XSH_PREPARED_CACHE: "off"}) {
+    let cargo_messages = fp"{work}/native-cargo.jsonl"
+    let compile_log = fp"{work}/forge-build.stderr"
+    let forge_argv = [FORGE, "build", "--locked", "--profile", "verification", "--target", TARGET, "-p", "xsh", "--features", "native-lex", "--lib", "--bin", "native-lex", "--bin", "xsh", "--message-format=json"]
+    let forge_command = process.command_argv(FORGE, forge_argv, cwd: root, stdout: cargo_messages, stderr: compile_log, timeout: 1800s)
+    let compiled = process.run(forge_command)?
+    guard compiled.ok else { fail "pinned Forge runtime build failed; inspect forge-build.stderr" }
+    cargo_messages.copy(to: fp"{runtime}/native-cargo.jsonl")
+    for file in [native, interpreter] { verify_static(file, root, scratch) }
+    let expected = f"({revision})"
+    guard output([interpreter.display(), "--version"], root, scratch)?.ends_with(expected) else {
+      fail "matched interpreter must come from the exact clean source revision"
+    }
+    verify_regeneration(native, root, work, scratch)
+    env ({XSH_NATIVE_RUNTIME: runtime.display()}) {
+      checked([native.display(), "seal-native-runtime"])
+      fp"{runtime}/native-runtime.receipt".copy(to: fp"{work}/native-runtime.txt")
+      checked([native.display(), "probe-native-runtime", work.display()])
+      verify_static(fp"{work}/native-link-probe", root, scratch)
+    }
+    # The documented cargo dev alias uses plain Cargo for its bootstrap.
+    # Warm that actual launcher only after the generators reproduce, but
+    # do not substitute a direct adapter for the timed invocation.
+    checked([cargo.display(), "dev", "--help"])
+    verify_static(launcher, root, scratch)
+    guard output([launcher.display(), "--version"], root, scratch)?.ends_with(expected) else {
+      fail "launcher must come from the exact clean source revision"
+    }
+    env ({XSH_NATIVE_RUNTIME: runtime.display()}) {
+      let seal = fp"{runtime}/native-runtime.receipt"
+      let sealed = seal.read_text()?
+      let identity = {
+        revision: revision,
+        target: TARGET,
+        profile: "verification",
+        launcher: "warmed plain Cargo dev alias; actual cargo launch measured",
+        rustc: rustc,
+        cargo_proxy_sha256: measure.sha256_file(cargo)?,
+        cargo_sha256: measure.sha256_file(cargo_actual)?,
+        cargo_messages_sha256: measure.sha256_file(fp"{runtime}/native-cargo.jsonl")?,
+        launcher_sha256: measure.sha256_file(launcher)?,
+        builder_sha256: measure.sha256_file(native)?,
+        interpreter_sha256: measure.sha256_file(interpreter)?,
+        forge_sha256: measure.sha256_file(p"/opt/forge/bin/forge")?,
+        forge_backend_sha256: measure.sha256_file(forge_backend)?,
+        seal_sha256: bytes.from_text(sealed).sha256().hex(),
+      }
+      measure.write_json(fp"{work}/runtime-identity.json", identity)
+      let input = fp"{work}/real-xsh.json"
+      let scopes = if args[0] == "ratchets" { ["inventory", "interruptions", "ratchets"] } else { ["inventory", "interruptions"] }
+      var failed = false
+      for scope in scopes {
+        let dest = fp"{work}/qualify-{scope}"
+        private_work(dest)
+        let argv = [XSH, "dev/ci_native_program.xsh", "--", "correctness", "--scope", scope, "--work", dest.display(), "--interpreter", interpreter.display(), "--cargo", cargo.display(), "--inventory", input.display()]
+        let command = argv.require(NonEmpty[Str])?
+        let status = run.status @command ?
+        print f"whole-program {scope}: {status.shell_code()?}"
+        failed = failed or !status.ok
+      }
+      guard !failed else { fail "nonzero whole-program correctness scope; do not qualify or time" }
+      if args[0] == "ratchets" {
+        let cpus = process.affinity()?
+        guard !cpus.is_empty() else { fail "no CPU for matched timings" }
+        let timing = fp"{work}/qualify-timing"
+        private_work(timing)
+        fp"{work}/affinity.txt".write(f"allowed: {[f"{cpu}" for cpu in cpus].join(",")}\nselected: {cpus[0]}\n")
+        checked(["taskset", "-c", f"{cpus[0]}", XSH, "dev/ci_native_program.xsh", "--", "measure", "--work", timing.display(), "--interpreter", interpreter.display(), "--cargo", cargo.display()])
+      }
+      verify_checkout(root, scratch, revision)
+      guard identity.cargo_proxy_sha256 == measure.sha256_file(cargo)? and identity.cargo_sha256 == measure.sha256_file(cargo_actual)? and
+        identity.cargo_messages_sha256 == measure.sha256_file(fp"{runtime}/native-cargo.jsonl")? and identity.launcher_sha256 == measure.sha256_file(launcher)? and
+        identity.builder_sha256 == measure.sha256_file(native)? and identity.interpreter_sha256 == measure.sha256_file(interpreter)? and
+        identity.forge_sha256 == measure.sha256_file(p"/opt/forge/bin/forge")? and
+        identity.forge_backend_sha256 == measure.sha256_file(forge_backend)? and sealed == seal.read_text()? else {
+        fail "qualification changed the pinned native runtime or actual non-generated launcher"
+      }
+      print "whole-program qualification completed with unchanged runtime identity"
+    }
+  }
+}

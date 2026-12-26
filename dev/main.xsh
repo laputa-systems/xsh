@@ -133,6 +133,7 @@ usage: cargo dev COMMAND [OPTIONS]
 
 commands:
   build
+  native PROGRAM.xsh [--out FILE]
   pr-batch [PR...] [--base REF] [--exclude N...] [--skip-label LABEL] [--push]
   image build  build the Linux OCI layout under .work/ (cargo dev image build)
   profile  build xsh and xsht with line tables and frame pointers
@@ -197,6 +198,19 @@ proc dispatch(command: Str, args: List[Str]) [fs, process, env, time, error, io]
   let ctx = lifecycle.create()?
 
   match command {
+    "native" => {
+      let invocation = match args {
+        [program] => {program, output: f"{program}.native"},
+        [program, "--out", output] => {program, output},
+        else => { return Err(usage("native requires PROGRAM.xsh [--out FILE]")) },
+      }
+      let runtime = env.get_or("XSH_NATIVE_RUNTIME", "")?
+      guard runtime != "" else { return Err(usage("native requires XSH_NATIVE_RUNTIME to name a sealed prebuilt runtime")) }
+      let builder = fp"{runtime}/native-lex"
+      let {program, output} = invocation
+      run $builder build-program $program $output
+      return
+    }
     "pr-batch" => {
       let executable = applet.current_exe()?
       let script = fp"{ctx.root}/dev/pr_batch.xsh"

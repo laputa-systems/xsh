@@ -4447,6 +4447,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.push_value(index, FrameValue::Value(value), next);
             return Ok(());
         }
+        #[cfg(feature = "native-lex")]
+        if self.native_target(index, &resolved) {
+            match self.run_native(resolved, arguments, span) {
+                Ok(value) => {
+                    self.refresh_caller_bindings(index, span)?;
+                    self.deliver_call_value(index, value, next)?;
+                }
+                Err(error) => {
+                    if self.calls.len() > index + 1 {
+                        self.calls[index + 1].return_to = Some(self.evaluator.frame_scratch.take_continuation(next));
+                    } else {
+                        self.refresh_caller_bindings(index, span)?;
+                        if let FrameContinuation::UtilsCacheResult(state) = next {
+                            self.evaluator.trace_lowered_utils_cache_result(state.span);
+                        }
+                    }
+                    self.begin_error_unwind(error);
+                }
+            }
+            return Ok(());
+        }
         if let Some(row) = self.leaf_row(index, &resolved) {
             match self.run_leaf(resolved, arguments, row, span) {
                 Ok(value) => {
@@ -4471,6 +4492,70 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             self.lend_caller_bindings(index);
         }
         self.push_call_in_owner(index, resolved, arguments, span, Some(next))
+    }
+
+    #[cfg(feature = "native-lex")]
+    fn native_target(&self, caller: usize, resolved: &ResolvedCall<'p>) -> bool {
+        let program = resolved.program.program();
+        let Some(target) = program.native_dispatch().and_then(|dispatch| dispatch.targets.get(resolved.index))
+            .and_then(Option::as_ref) else { return false; };
+        std::ptr::eq(self.calls[caller].execution.program(), program)
+            && self.leaf.is_none()
+            && self.evaluator.coverage.is_none()
+            && self.evaluator.profile.is_none()
+            && !self.evaluator.trace_enabled
+            && self.evaluator.within_deadlines.is_empty()
+            && resolved.applications == PreparedInvocationBindings::default()
+            && self.evaluator.scalar_fast_path_ready()
+            && !self.evaluator.indexed_root_publication_pending()
+            && target.depth <= MAX_CALL_DEPTH.saturating_sub(self.evaluator.call_stack.len())
+    }
+
+    #[cfg(feature = "native-lex")]
+    fn run_native(
+        &mut self, resolved: ResolvedCall<'p>, arguments: CallArguments, call_span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let ResolvedCall { applications, program, function, kind, index: target } = resolved;
+        let execution = FullExecution::for_function(program, target).map_err(|error| indexed_error(error, call_span))?;
+        let owner = execution.program();
+        let view = owner.function_view_at(target)
+            .ok_or_else(|| RuntimeError::new("unresolved-lowered-call", function.display_name()).with_span(call_span))?;
+        let header = view.header().map_err(|error| indexed_error(error, call_span))?;
+        let slots = match arguments {
+            CallArguments::Slots(slots) => slots,
+            CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
+        };
+        self.evaluator.validate_unused_scalar_captures(header, call_span)?;
+        let definition_span = view.definition_span().map_err(|error| indexed_error(error, call_span))?;
+        let name = view.traceback_name().map_err(|error| indexed_error(error, call_span))?;
+        self.observe_call_enter(function, name, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);
+        let scope_id = self.evaluator.enter_owned_host_scope();
+        let slot_scopes = self.evaluator.frame_scratch.take_slot_scopes(slots.len(), scope_id);
+        // Keep the verified frame on the ordinary machine. A fault leaves
+        // it in place for the same checked cleanup and unwind as a leaf.
+        let native = Arc::clone(owner.native_dispatch().expect("selected native dispatcher"));
+        self.calls.push(CallFrame {
+            owner: FrameOwner::Function(function, kind),
+            producer: false,
+            cancelled: false,
+            scope_id,
+            execution,
+            applications,
+            last_instantiation: None,
+            namespace_guards: None,
+            slots: FrameSlots::Owned(slots),
+            slot_scopes,
+            call_span,
+            definition_span,
+            work: Vec::new(),
+            defers: Vec::new(),
+            block_scopes: Vec::new(),
+            block_defer_offsets: Vec::new(),
+            return_to: None,
+        });
+        let frame = self.calls.last().expect("native call frame");
+        let value = native.call(target, self.evaluator, frame.execution.program(), &frame.slots)?;
+        self.close_leaf(value)
     }
 
     /// The first row of `resolved` when its whole body can run without the
@@ -8011,6 +8096,12 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
 
     #[inline]
     fn scalar_fast_path_ready(&self) -> bool {
+        // The admitted native call must go through push_resolved_target, not
+        // a direct scalar or nested leaf operand that could bypass the table.
+        #[cfg(feature = "native-lex")]
+        if self.evaluator.indexed_program.as_ref().is_some_and(|program| program.native_dispatch().is_some()) {
+            return false;
+        }
         self.evaluator.scalar_fast_path_ready()
             && !self.evaluator.indexed_root_publication_pending()
             && self.scalar_call_depth_ready()

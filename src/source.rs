@@ -356,6 +356,15 @@ impl SourceMap {
         }
     }
 
+    /// Restores a statically loaded source with its original diagnostic name.
+    #[cfg(feature = "native-lex")]
+    pub(crate) fn add_embedded_file(&mut self, raw: u32, name: &str, text: &str) -> Option<SourceId> {
+        let id = self.next_id();
+        if id.raw() != raw as usize { return None; }
+        self.insert(SourceFile::new(id, name, text));
+        Some(id)
+    }
+
     pub fn get(&self, id: SourceId) -> Option<&SourceFile> {
         match self.files.get(id.raw()) {
             Some(file) if file.id() == id => Some(file),
