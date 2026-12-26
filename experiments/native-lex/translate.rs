@@ -70,7 +70,7 @@ fn fits(from: &Ty, want: &Ty) -> bool {
     }
 }
 
-fn at(at: At) -> String { format!("At({}, {})", at.0, at.1) }
+fn at(at: At) -> String { format!("At({}, {}, {})", at.0, at.1, at.2) }
 
 fn children(expr: &Expr) -> Vec<&Expr> {
     match expr {
@@ -244,7 +244,7 @@ enum Found { Int, Borrowed, Owned }
 struct Tables {
     shapes: Vec<Vec<String>>,
     constants: Vec<String>,
-    checks: Vec<(String, u32)>,
+    checks: Vec<(usize, u32)>,
 }
 
 fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
@@ -266,10 +266,6 @@ struct Translator<'f> {
 }
 
 impl Translator<'_> {
-    fn callee(&self, name: &str) -> Emit<&Function> {
-        self.functions.iter().find(|function| function.name == name).ok_or_else(|| format!("a call to {name}"))
-    }
-
     fn ty(&self, expr: &Expr) -> Emit<Ty> {
         Ok(match expr {
             Expr::Null => Ty::Null,
@@ -330,7 +326,7 @@ impl Translator<'_> {
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
-            Expr::Call { function, .. } => match &self.callee(function)?.returns {
+            Expr::Call { function, .. } => match &self.functions[*function].returns {
                 Returns::Plain(ty) => ty.clone(),
                 Returns::Result(ty) => Ty::Result(Box::new(ty.clone())),
                 Returns::Other(kind) => return refuse(format!("a call that returns {kind}")),
@@ -554,7 +550,7 @@ impl Translator<'_> {
                 let record = self.ty(base)?;
                 let (shape, names) = self.shape(&record)?;
                 let field = names.iter().position(|field| field == name).ok_or("an undeclared field")?;
-                format!("image.shape{shape}.field({}, {field}, {}, rt)?{part}", self.operand(base)?, at(*span))
+                format!("image.shape{shape}.field({}, {field}, {})?{part}", self.operand(base)?, at(*span))
             }
             Expr::Checked { value, .. } => self.borrow_place(value, part)?,
             Expr::Fallback { left, right } => {
@@ -739,7 +735,7 @@ impl Translator<'_> {
                 let right = self.value(right, want)?;
                 match self.ty(left)? {
                     Ty::Result(_) if !matches!(**left, Expr::Method { .. }) => format!(
-                        "match {} {{ Ok(value) => value, Err(Exit::Raised(_)) => {right}, Err(fault) => return Err(fault) }}",
+                        "match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {right} }} }}",
                         self.attempt(left, want)?,
                     ),
                     Ty::Result(ty) | Ty::Optional(ty) => {
@@ -801,7 +797,7 @@ impl Translator<'_> {
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { function, args, at: span } => format!("{}?", self.call(function, args, *span)?),
+            Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("a computed {ty:?}")),
         })
     }
@@ -876,9 +872,9 @@ impl Translator<'_> {
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
                 _ => return refuse(format!("method {name}")),
             },
-            Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
-            Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } => format!("settle({})?", self.attempt(expr, &Ty::Any)?),
-            Expr::Call { function, args, at: span } => format!("{}?", self.call(function, args, *span)?),
+            Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::Ok(_) | Expr::Err(_) | Expr::Require { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
             _ => return refuse(format!("an owned {ty:?}")),
         })
     }
@@ -902,13 +898,13 @@ impl Translator<'_> {
                 let Ty::Result(ty) = self.ty(expr)? else { return refuse("an error of a value that has none") };
                 let code = match expr {
                     Expr::Call { function, args, at: span } => {
-                        let code = self.call(function, args, *span)?;
+                        let code = self.call(*function, args, *span)?;
                         if scalar(&ty) == scalar(want) { return self.converted(code, &ty, want); }
                         if !scalar(&ty) || !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
                         return Ok(format!("{code}.map({})", boxed(&ty)));
                     }
                     Expr::Require { value, id, at: span, .. } => {
-                        let check = entry(&mut self.tables.checks, (self.function.name.clone(), *id));
+                        let check = entry(&mut self.tables.checks, (self.function.index, *id));
                         format!("{{ let value = {}; rt.require(value, &image.check{check}, {}) }}", self.value(value, &Ty::Any)?, at(*span))
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
@@ -927,14 +923,14 @@ impl Translator<'_> {
         Ok(format!("match {value} {{ Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, {})) }}", at(span)))
     }
 
-    fn call(&mut self, function: &str, args: &[Expr], span: At) -> Emit {
-        let callee = self.callee(function)?;
+    fn call(&mut self, function: usize, args: &[Expr], span: At) -> Emit {
+        let callee = &self.functions[function];
         let left = match callee.returns {
-            Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function:?}, {}))", at(span)),
+            Returns::Result(_) => format!(".map_err(|exit| rt.left(exit, {function}, {}))", at(span)),
             _ => String::new(),
         };
         let params = callee.params.clone();
-        if params.len() != args.len() { return refuse(format!("a call to {function} with defaults")); }
+        if params.len() != args.len() { return refuse(format!("a call to {} with defaults", callee.name)); }
         let mut code = String::from("{ ");
         let mut names = String::new();
         for (index, (arg, param)) in args.iter().zip(&params).enumerate() {
@@ -951,7 +947,7 @@ impl Translator<'_> {
             let _ = write!(code, "let a{index} = {value}; ");
             let _ = write!(names, ", a{index}{part}");
         }
-        Ok(format!("{code}xsh_{function}(rt, image{names}){left} }}"))
+        Ok(format!("{code}{}(rt, image{names}){left} }}", symbol(callee)))
     }
 
     /// The Exit that returning an Err stands for.
@@ -1017,7 +1013,7 @@ impl Translator<'_> {
                 let otherwise = format!("{{ {otherwise} unreachable!(\"a guard body that ends\") }}");
                 match self.ty(value)? {
                     Ty::Result(_) if !matches!(value, Expr::Method { .. }) => format!(
-                        "let mut s{slot} = match {} {{ Ok(value) => value, Err(Exit::Raised(_)) => {otherwise}, Err(fault) => return Err(fault) }};",
+                        "let mut s{slot} = match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {otherwise} }} }};",
                         self.attempt(value, &ty)?,
                     ),
                     Ty::Result(found) | Ty::Optional(found) => {
@@ -1130,22 +1126,13 @@ fn rust_type(ty: &Ty, param: bool) -> &'static str {
     }
 }
 
-fn recursive(functions: &[Function], function: &Function) -> bool {
-    let mut pending: Vec<&[Stmt]> = vec![&function.body];
-    let mut seen: Vec<&str> = Vec::new();
-    while let Some(body) = pending.pop() {
-        walk(body, &mut |node| {
-            if let Node::Expr(Expr::Call { function, .. }) = node && !seen.contains(&function.as_str()) {
-                seen.push(function);
-                pending.extend(functions.iter().find(|callee| callee.name == *function).map(|callee| &callee.body[..]));
-            }
-        });
-    }
-    seen.contains(&function.name.as_str())
+/// The name of the Rust function for a function.
+fn symbol(function: &Function) -> String {
+    let name: String = function.name.chars().map(|own| if own.is_ascii_alphanumeric() { own } else { '_' }).collect();
+    format!("xsh_{}_{name}", function.index)
 }
 
 fn function(functions: &[Function], function: &Function, tables: &mut Tables) -> Emit {
-    if recursive(functions, function) { return refuse("recursion"); }
     let mut captured = None;
     walk(&function.body, &mut |node| {
         if let Node::Expr(Expr::Slot(slot)) | Node::Stmt(Stmt::Assign { slot, .. } | Stmt::Store { slot, .. }) = node {
@@ -1175,31 +1162,94 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
         _ => "unreachable!(\"a body without a value\")\n",
     };
     Ok(format!(
-        "\npub fn xsh_{}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
-        function.name, rust_type(returned, false),
+        "\nfn {}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
+        symbol(function), rust_type(returned, false),
     ))
 }
 
-/// The Rust module for the functions, with a table of the `cases` that take an Int and a Str.
-pub fn translate(functions: &[Function], cases: &[String]) -> Emit {
+/// The functions that the roots call, directly or not, and the roots.
+pub fn reachable(functions: &[Function], roots: &[usize]) -> Vec<usize> {
+    let mut found = vec![false; functions.len()];
+    let mut pending = roots.to_vec();
+    while let Some(index) = pending.pop() {
+        if !std::mem::replace(&mut found[index], true) { pending.extend(&functions[index].calls); }
+    }
+    (0..functions.len()).filter(|index| found[*index]).collect()
+}
+
+/// How a function takes part in a translation.
+#[derive(Clone)]
+enum Cover {
+    /// The function and the calls below it, the longest chain counted.
+    Depth(usize),
+    Refused(String),
+}
+
+/// Decides which functions are covered, together with every function they call.
+struct Coverage<'f> { functions: &'f [Function], open: Vec<usize>, known: Vec<Option<Cover>> }
+
+impl Coverage<'_> {
+    fn of(&mut self, index: usize) -> Cover {
+        if let Some(known) = &self.known[index] { return known.clone(); }
+        if self.open.contains(&index) { return Cover::Refused("recursion".into()); }
+        let own = &self.functions[index];
+        let cover = match function(self.functions, own, &mut Tables::default()) {
+            Err(construct) => Cover::Refused(construct),
+            Ok(_) => {
+                self.open.push(index);
+                let mut depth = 0;
+                let mut refused = None;
+                for callee in &own.calls {
+                    match self.of(*callee) {
+                        Cover::Depth(below) => depth = depth.max(below),
+                        Cover::Refused(_) => { refused = Some(*callee); break; }
+                    }
+                }
+                self.open.pop();
+                match refused {
+                    None => Cover::Depth(depth + 1),
+                    Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused("recursion".into()),
+                    Some(callee) => Cover::Refused(format!("a call to {}, which is not covered", self.functions[callee].name)),
+                }
+            }
+        };
+        self.known[index] = Some(cover.clone());
+        cover
+    }
+}
+
+/// The Rust module for the functions that the translator covers, and why it refuses each other one.
+pub struct Translation { pub code: String, pub covered: usize, pub refusals: Vec<(usize, String)> }
+
+/// Translates the functions at the given indexes. Those they call have to be among them.
+pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> {
+    let mut coverage = Coverage { functions, open: Vec::new(), known: vec![None; functions.len()] };
     let mut tables = Tables::default();
     let mut code = String::new();
-    for own in functions {
-        let own = function(functions, own, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
-        code.push_str(&own);
-    }
-    if !cases.is_empty() { code.push_str("\npub const CASES: &[Case<Image>] = &[\n"); }
-    for name in cases {
-        let Some(case) = functions.iter().find(|function| function.name == *name) else { return refuse(format!("no case {name}")) };
-        let (Returns::Plain(ty) | Returns::Result(ty)) = &case.returns else { return refuse("a case without a value") };
+    let mut entries = String::new();
+    let mut covered = 0;
+    let mut refusals = Vec::new();
+    for index in wanted {
+        let own = &functions[*index];
+        let depth = match coverage.of(*index) {
+            Cover::Depth(depth) => depth,
+            Cover::Refused(construct) => { refusals.push((*index, construct)); continue; }
+        };
+        covered += 1;
+        code.push_str(&function(functions, own, &mut tables)?);
+        let args: String = own.params.iter().enumerate().map(|(slot, ty)| format!(", args.at({slot}){}", part(ty))).collect();
+        let (Returns::Plain(ty) | Returns::Result(ty)) = &own.returns else { return refuse("a covered function without a value") };
+        let value = match ty {
+            Ty::Unit => ".map(|()| V::unit())".into(),
+            ty if scalar(ty) => format!(".map({})", boxed(ty)),
+            _ => String::new(),
+        };
         let _ = writeln!(
-            code,
-            "    Case {{ name: {name:?}, fallible: {}, run: |rt, image, number, text| xsh_{name}(rt, image, number, text){} }},",
-            matches!(case.returns, Returns::Result(_)),
-            if scalar(ty) { format!(".map({})", boxed(ty)) } else { String::new() },
+            entries,
+            "    Native {{ index: {index}, name: {:?}, depth: {depth}, fallible: {}, run: |rt, image, args| {}(rt, image{args}){value} }},",
+            own.name, matches!(own.returns, Returns::Result(_)), symbol(own),
         );
     }
-    if !cases.is_empty() { code.push_str("];\n"); }
     let mut fields = String::new();
     let mut values = String::new();
     for (index, shape) in tables.shapes.iter().enumerate() {
@@ -1212,9 +1262,13 @@ pub fn translate(functions: &[Function], cases: &[String]) -> Emit {
     }
     for (index, (function, id)) in tables.checks.iter().enumerate() {
         let _ = writeln!(fields, "    check{index}: Requirement,");
-        let _ = writeln!(values, "            check{index}: rt.requirement({function:?}, {id})?,");
+        let _ = writeln!(values, "            check{index}: rt.requirement({function}, {id})?,");
     }
-    Ok(format!(
-        "use xsh::native_lex::{{\n    At, Case, Exit, R, Requirement, Runtime, Shape, V, failure, find, present, raise, settle, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}",
-    ))
+    Ok(Translation {
+        code: format!(
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, failure, find, present, raise, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+        ),
+        covered,
+        refusals,
+    })
 }

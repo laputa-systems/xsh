@@ -11,16 +11,19 @@ use super::lowered_ops;
 use super::lowered_run;
 use super::require;
 use super::type_view::ValueView;
-use super::{Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
+use super::prepared_image::PreparedImageSelection;
+use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
 use crate::runtime::value::{RecordMap, Value, error_constructor, identified_structured_error_constructor};
 use crate::source::{SourceId, SourceMap, Span};
+use crate::sema::types::CallableKind;
 use crate::symbol::Name;
 use crate::syntax::node::BinaryOp;
 use crate::syntax::parser::Parser;
 use crate::trace::{TracebackFrame, TracebackRenderer};
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,9 +36,14 @@ pub struct V(LoweredValue);
 #[derive(Clone, Copy, Debug)]
 pub struct R<'a>(&'a LoweredValue);
 
-/// A byte range of the compiled module, named only when an operation fails.
+/// A byte range of a source of the program, named only when an operation fails.
 #[derive(Clone, Copy, Debug)]
-pub struct At(pub u32, pub u32);
+pub struct At(pub u32, pub u32, pub u32);
+
+impl At {
+    #[inline]
+    fn span(self) -> Span { Span::new(SourceId::new(self.0 as usize), self.1 as usize, self.2 as usize) }
+}
 
 /// Why compiled code left a function before its end.
 #[derive(Debug)]
@@ -63,12 +71,100 @@ impl Exit {
 #[derive(Debug)]
 pub struct Requirement(LoweredTypeCheck);
 
-/// Compiled code that takes an `Int` and a `Str`, with the constants `I` of its module.
-pub struct Case<I> {
+/// A compiled function, with the constants `I` of its module.
+#[derive(Debug)]
+pub struct Native<I> {
+    /// The place of the function in the program it was compiled from.
+    pub index: usize,
     pub name: &'static str,
+    /// The most calls that are open while the function runs, its own included.
+    pub depth: usize,
     /// Whether the function returns a `Result`.
     pub fallible: bool,
-    pub run: fn(&mut Runtime<'_>, &I, i64, &str) -> Result<V, Exit>,
+    pub run: fn(&mut Runtime<'_>, &I, Args<'_>) -> Result<V, Exit>,
+}
+
+/// The checked arguments of a call.
+#[derive(Clone, Copy, Debug)]
+pub struct Args<'a>(&'a [LoweredValue]);
+
+impl<'a> Args<'a> {
+    #[inline]
+    pub fn at(self, index: usize) -> R<'a> { R(&self.0[index]) }
+}
+
+type Run = dyn Fn(&mut Runtime<'_>, Args<'_>) -> Result<V, Exit> + Send + Sync;
+
+/// A compiled function as the interpreter calls it.
+pub(super) struct Entry { depth: usize, fallible: bool, run: Box<Run> }
+
+/// The compiled functions of a program, each at the index of its function.
+#[derive(Default)]
+pub(super) struct Table(Vec<Option<Entry>>);
+
+impl std::fmt::Debug for Table {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{} compiled functions", self.0.iter().flatten().count())
+    }
+}
+
+/// What a compiled function made of its call.
+pub(super) enum Ran {
+    Returned(LoweredValue),
+    Failed(RuntimeError),
+    /// The function handled an error whose traceback the interpreter would keep until the next call.
+    /// Compiled code performs no effect, so the interpreter can run the call again and keep it.
+    Handled,
+}
+
+impl Table {
+    /// Installs compiled functions, with their constants, in the program they were compiled from.
+    fn install<I: Send + Sync + 'static>(
+        runtime: &Runtime<'_>, natives: &'static [Native<I>], image: fn(&Runtime<'_>) -> Result<I, String>,
+    ) -> Result<(), String> {
+        let identities = runtime.program.function_identities().map_err(|error| error.message.to_string())?;
+        let image = Arc::new(image(runtime)?);
+        let mut table = Self((0..identities.len()).map(|_| None).collect());
+        for native in natives {
+            if identities.get(native.index).is_none_or(|(key, _)| key.display_name() != native.name) {
+                return Err(format!("function {} of the program is not {}", native.index, native.name));
+            }
+            let (image, run) = (Arc::clone(&image), native.run);
+            table.0[native.index] = Some(Entry {
+                depth: native.depth,
+                fallible: native.fallible,
+                run: Box::new(move |runtime, args| run(runtime, &image, args)),
+            });
+        }
+        runtime.program.native.set(Arc::new(table)).map_err(|_| "the program already has compiled functions".into())
+    }
+
+    /// The compiled code of the function at an index.
+    #[inline]
+    pub(super) fn get(&self, index: usize) -> Option<&Entry> { self.0.get(index)?.as_ref() }
+}
+
+impl Entry {
+    /// Whether the call may open as many calls as the function and those below it do, and `limit` may be open.
+    pub(super) fn fits(&self, open: usize, limit: usize) -> bool { open + self.depth <= limit }
+
+    /// Runs the call whose frame is the innermost of the evaluator's call stack.
+    pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue]) -> Ran {
+        let mut runtime = Runtime::new(evaluator, program);
+        let result = (self.run)(&mut runtime, Args(slots));
+        if runtime.caught.get() { return Ran::Handled; }
+        let raised = match result {
+            Ok(value) => return Ran::Returned(if self.fallible { V::ok(value).0 } else { value.0 }),
+            Err(Exit::Raised(raised)) => raised,
+            Err(Exit::Fault(error)) => return Ran::Failed(error),
+        };
+        if let Some((span, path)) = raised.path {
+            let mut frames = evaluator.call_stack.clone();
+            frames.extend(path.into_iter().rev());
+            evaluator.record_returned_failure(&raised.error, span, frames);
+        }
+        Ran::Returned(LoweredValue::ResultErr(Box::new(raised.error)))
+    }
 }
 
 /// Record fields in the order the evaluator stores them.
@@ -100,7 +196,7 @@ impl<const N: usize> Shape<N> {
     }
 
     #[inline]
-    pub fn field<'a>(&self, record: R<'a>, field: usize, at: At, runtime: &Runtime<'_>) -> Result<R<'a>, Exit> {
+    pub fn field<'a>(&self, record: R<'a>, field: usize, at: At) -> Result<R<'a>, Exit> {
         if let LoweredValue::RecordVec(fields) = record.0
             && let Some((name, value)) = fields.get(self.stored[field])
             && *name == self.names[field]
@@ -108,7 +204,7 @@ impl<const N: usize> Shape<N> {
             return Ok(R(value));
         }
         lower::lowered_record_field(record.0, self.names[field]).map(R).ok_or_else(|| {
-            Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(runtime.span(at)))
+            Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
         })
     }
 }
@@ -117,34 +213,55 @@ impl<const N: usize> Shape<N> {
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
     program: &'e FullProgram,
-    source: SourceId,
+    /// Whether the code handled an error that a `?` had propagated.
+    caught: Cell<bool>,
 }
 
-impl Runtime<'_> {
-    #[cold]
-    fn span(&self, at: At) -> Span {
-        Span::new(self.source, at.0 as usize, at.1 as usize)
+impl<'e> Runtime<'e> {
+    fn new(evaluator: &'e mut Evaluator, program: &'e FullProgram) -> Self { Self { evaluator, program, caught: Cell::new(false) } }
+
+    /// Drops an error that the program handles. A fault still leaves the function.
+    pub fn caught(&self, exit: Exit) -> Result<(), Exit> {
+        match exit {
+            Exit::Raised(raised) => {
+                if raised.path.is_some() { self.caught.set(true); }
+                Ok(())
+            }
+            fault @ Exit::Fault(_) => Err(fault),
+        }
+    }
+
+    /// A `Result` as a value. A fault still leaves the function.
+    pub fn settle(&self, result: Result<V, Exit>) -> Result<V, Exit> {
+        match result {
+            Ok(value) => Ok(V::ok(value)),
+            Err(Exit::Raised(raised)) => {
+                if raised.path.is_some() { self.caught.set(true); }
+                Ok(V(LoweredValue::ResultErr(Box::new(raised.error))))
+            }
+            Err(fault) => Err(fault),
+        }
     }
 
     #[cold]
     fn fault(&self, kind: &str, message: &str, at: At) -> Exit {
-        Exit::Fault(RuntimeError::new(kind, message).with_span(self.span(at)))
+        Exit::Fault(RuntimeError::new(kind, message).with_span(at.span()))
     }
 
     /// Records that the `?` or the statement at `at` propagates the error, unless an earlier one did.
     #[cold]
     pub fn propagated(&self, mut exit: Exit, at: At) -> Exit {
         if let Exit::Raised(raised) = &mut exit {
-            raised.path.get_or_insert_with(|| (self.span(at), Vec::new()));
+            raised.path.get_or_insert_with(|| (at.span(), Vec::new()));
         }
         exit
     }
 
-    /// Records that a propagated error leaves the call of `function` at `at`.
+    /// Records that a propagated error leaves the call at `at` of the function at an index.
     #[cold]
-    pub fn left(&self, mut exit: Exit, function: &str, at: At) -> Exit {
+    pub fn left(&self, mut exit: Exit, function: usize, at: At) -> Exit {
         if let Exit::Raised(raised) = &mut exit && let Some((_, frames)) = &mut raised.path {
-            frames.push(read::frame(self.program, function, self.span(at)));
+            frames.push(read::frame(self.program, function, at.span()));
         }
         exit
     }
@@ -152,20 +269,20 @@ impl Runtime<'_> {
     /// Answers signals, deadlines and cancellation at a loop's back edge.
     #[inline]
     pub fn poll(&mut self, at: At) -> Result<(), Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
 
-    pub fn requirement(&self, function: &str, id: u32) -> Result<Requirement, String> {
+    pub fn requirement(&self, function: usize, id: u32) -> Result<Requirement, String> {
         read::requirement(self.program, function, id).map(Requirement)
     }
 
     /// `value.require(Type)`
     pub fn require(&self, value: V, requirement: &Requirement, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         unwrap(V(require::require_value(self.evaluator, value.0, &requirement.0, span)))
     }
 
@@ -178,18 +295,18 @@ impl Runtime<'_> {
 
     /// `needle in list`
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         lowered_ops::lowered_membership_value(needle.0, list.0, span).map_err(Exit::Fault)
     }
 
     /// Appends what an interpolation of the value shows.
     pub fn show(&self, text: &mut String, value: &V, at: At) -> Result<(), Exit> {
-        ValueView::Lowered(&value.0).push_display(text, self.span(at)).map_err(Exit::Fault)
+        ValueView::Lowered(&value.0).push_display(text, at.span()).map_err(Exit::Fault)
     }
 
     #[cold]
     fn arithmetic(&self, op: BinaryOp, left: i64, right: i64, at: At) -> Exit {
-        match lowered_ops::checked_int_binary(op, left, right, self.span(at)) {
+        match lowered_ops::checked_int_binary(op, left, right, at.span()) {
             Err(error) => Exit::Fault(error),
             Ok(_) => unreachable!("the inline operation overflowed"),
         }
@@ -217,14 +334,14 @@ impl Runtime<'_> {
 
     #[inline]
     pub fn byte_slice(&self, text: &str, offset: i64, length: i64, at: At) -> Result<V, Exit> {
-        let span = Span::new(self.source, at.0 as usize, at.1 as usize);
+        let span = at.span();
         lowered_ops::lowered_byte_slice_text(text, offset, Some(length), span)
             .map(|text| V(LoweredValue::Str(text)))
             .map_err(Exit::Fault)
     }
 
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", Vec::new(), self.span(at))
+        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", Vec::new(), at.span())
             .map(V)
             .map_err(Exit::Fault)
     }
@@ -282,6 +399,7 @@ impl V {
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     pub fn null() -> Self { Self(LoweredValue::Null) }
+    pub fn unit() -> Self { Self(LoweredValue::Unit) }
     pub fn string(text: String) -> Self { Self(LoweredValue::Str(text.into())) }
 
     pub fn list(items: Vec<Self>) -> Self {
@@ -398,15 +516,6 @@ pub fn unwrap(result: V) -> Result<V, Exit> {
     }
 }
 
-/// A `Result` as a value. A fault still leaves the function.
-pub fn settle(result: Result<V, Exit>) -> Result<V, Exit> {
-    match result {
-        Ok(value) => Ok(V::ok(value)),
-        Err(Exit::Raised(raised)) => Ok(V(LoweredValue::ResultErr(Box::new(raised.error)))),
-        Err(fault) => Err(fault),
-    }
-}
-
 /// The value that `??` keeps.
 pub fn present(value: V) -> Option<V> {
     match value.0 {
@@ -427,6 +536,24 @@ pub fn text_in(needle: &str, text: &str) -> bool {
 pub fn find(text: &str, needle: &str) -> Option<i64> {
     let position = lowered_ops::lowered_find_text_bytes(text, needle, 0);
     (position >= 0).then_some(position)
+}
+
+impl Evaluator {
+    /// The image of a prepared program, and its verified functions, each at its own index.
+    pub(crate) fn native_parts(&self, plan: &CompactIndexedRunPlan) -> Result<(Vec<u8>, Vec<read::Function>), String> {
+        let program = self.indexed_program.as_ref().ok_or("the program was not lowered")?;
+        let prepared = self.prepared_image(plan, program.verified_byte_arguments()).ok_or("the program has no image")?;
+        if prepared.selection != PreparedImageSelection::WholeEntry { return Err("the image holds only a part of the program".into()); }
+        Ok((prepared.image, read::functions(program)?))
+    }
+
+    pub(crate) fn install_native<I: Send + Sync + 'static>(
+        &mut self, natives: &'static [Native<I>], constants: fn(&Runtime<'_>) -> Result<I, String>,
+    ) -> Result<(), String> {
+        let program = Arc::clone(self.indexed_program.as_ref().ok_or("no program")?);
+        let _symbols = program.symbol_owner().enter();
+        Table::install(&Runtime::new(self, &program), natives, constants)
+    }
 }
 
 /// What stops a running program from outside.
@@ -466,8 +593,16 @@ impl Program {
         Ok(Self { evaluator, program, source })
     }
 
-    /// The verified code of the functions and of every function they call.
-    pub fn read(&self, roots: &[String]) -> Result<Vec<read::Function>, String> { read::functions(&self.program, roots) }
+    /// The verified code of every function, each at its own index.
+    pub fn read(&self) -> Result<Vec<read::Function>, String> { read::functions(&self.program) }
+
+    /// The function that a name of the program's own module declares.
+    fn index(&self, function: &str) -> usize {
+        let key = LoweredFunctionKey::Name(self.program.symbol_owner().with_current(|| Name::intern(function)));
+        let view = [CallableKind::Pure, CallableKind::Proc].into_iter()
+            .find_map(|kind| self.program.function_view(key, kind).ok().flatten());
+        view.unwrap_or_else(|| panic!("the program has no function {function}")).index()
+    }
 
     /// Stops what the program runs next `after` a time, as a deadline block or the signal handler does.
     /// A deadline stays open for the life of the program.
@@ -485,11 +620,13 @@ impl Program {
     }
 
     pub fn interpret(&mut self, function: &str, arguments: Vec<V>) -> Result<V, RuntimeError> {
-        let key = LoweredFunctionKey::Name(self.program.symbol_owner().with_current(|| Name::intern(function)));
+        let index = self.index(function);
+        let (key, kind) = self.program.symbol_owner().with_current(|| self.program.function_identity(index))
+            .expect("a verified function has a declaration");
         self.evaluator.eval_indexed_with_invocation(
             &self.program,
             key,
-            read::kind(&self.program, key),
+            kind,
             arguments.into_iter().map(|value| value.0).collect(),
             PreparedInvocationBindings::default(),
             Span::new(self.source, 0, 0),
@@ -523,19 +660,18 @@ impl Program {
     /// Lends the runtime that compiled code and its constants need.
     pub fn with_runtime<T>(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> T) -> T {
         let _symbols = self.program.symbol_owner().enter();
-        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, source: self.source })
+        body(&mut Runtime::new(&mut self.evaluator, &self.program))
     }
 
-    /// Runs compiled code as the body of `function`, which returns a `Result` if it is `fallible`.
-    pub fn native(
-        &mut self,
-        function: &str,
-        fallible: bool,
-        body: impl FnOnce(&mut Runtime<'_>) -> Result<V, Exit>,
-    ) -> Result<V, RuntimeError> {
+    /// Calls a compiled function in place of the interpreted one.
+    pub fn native<I>(&mut self, native: &Native<I>, image: &I, arguments: &[V]) -> Result<V, RuntimeError> {
+        let start = At(self.source.raw() as u32, 0, 0);
+        let arguments: Vec<LoweredValue> = arguments.iter().map(|value| value.0.clone()).collect();
         self.evaluator.pending_traceback = None;
-        let raised = match self.with_runtime(|runtime| body(runtime).map_err(|exit| runtime.left(exit, function, At(0, 0)))) {
-            Ok(value) => return Ok(if fallible { V::ok(value) } else { value }),
+        let raised = match self.with_runtime(|runtime| {
+            (native.run)(runtime, image, Args(&arguments)).map_err(|exit| runtime.left(exit, native.index, start))
+        }) {
+            Ok(value) => return Ok(if native.fallible { V::ok(value) } else { value }),
             Err(Exit::Raised(raised)) => raised,
             Err(Exit::Fault(error)) => return Err(error),
         };

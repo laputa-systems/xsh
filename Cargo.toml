@@ -166,6 +166,13 @@ required-features = ["native-lex"]
 test = false
 
 [[bin]]
+# The executable of one XSH program, which `cargo dev native` builds.
+name = "native-program"
+path = "experiments/native-lex/program.rs"
+required-features = ["native-lex"]
+test = false
+
+[[bin]]
 # The one native helper process the integration tests spawn; each mode is a subcommand.
 name = "xsh-test-helper"
 path = "tests/helpers/main.rs"

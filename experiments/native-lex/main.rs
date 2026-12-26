@@ -10,7 +10,7 @@ mod translate;
 
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
-use xsh::native_lex::{Case, Interruption, Program, RuntimeError, V};
+use xsh::native_lex::{Interruption, Native, Program, RuntimeError, V};
 
 #[cfg(target_os = "linux")]
 #[global_allocator]
@@ -94,11 +94,16 @@ impl<I> Compiled<I> {
     }
 }
 
+/// The compiled function of that name.
+fn native<I>(natives: &'static [Native<I>], name: &str) -> &'static Native<I> {
+    natives.iter().find(|native| native.name == name).unwrap_or_else(|| panic!("{name} is not compiled"))
+}
+
 impl Compiled<generated::Image> {
     fn run(&mut self, engine: Engine, path: &str, source: &str) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("lex_scalars", vec![V::str(path), V::str(source)]),
-            Engine::Native => self.program.native("lex_scalars", true, |runtime| generated::xsh_lex_scalars(runtime, &self.image, path, source)),
+            Engine::Native => self.program.native(native(generated::NATIVE, "lex_scalars"), &self.image, &[V::str(path), V::str(source)]),
         }
     }
 }
@@ -107,9 +112,9 @@ impl Compiled<generated_inventory::Image> {
     fn run(&mut self, engine: Engine, document: &V) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("parse_repository", vec![document.clone()]),
-            Engine::Native => self.program.native("parse_repository", true, |runtime| {
-                generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow())
-            }),
+            Engine::Native => {
+                self.program.native(native(generated_inventory::NATIVE, "parse_repository"), &self.image, std::slice::from_ref(document))
+            }
         }
     }
 }
@@ -117,13 +122,13 @@ impl Compiled<generated_inventory::Image> {
 fn run_case(
     Compiled { program, image }: &mut Compiled<generated_cases::Image>,
     engine: Engine,
-    case: &Case<generated_cases::Image>,
+    case: &Native<generated_cases::Image>,
     number: i64,
     text: &str,
 ) -> Outcome {
     match engine {
         Engine::Interpreter => program.interpret(case.name, vec![V::int(number), V::str(text)]),
-        Engine::Native => program.native(case.name, case.fallible, |runtime| (case.run)(runtime, image, number, text)),
+        Engine::Native => program.native(case, image, &[V::int(number), V::str(text)]),
     }
 }
 
@@ -154,40 +159,53 @@ impl Comparison {
     }
 }
 
-/// The names of the functions of a module that are cases.
-fn case_names(source: &str) -> Vec<String> {
-    source.lines()
-        .filter_map(|line| line.strip_prefix("pure ").or(line.strip_prefix("proc ")))
-        .filter(|line| line.starts_with("case_"))
-        .filter_map(|line| line.split_once('('))
-        .map(|(name, _)| name.to_owned())
-        .collect()
+fn is_case(name: &str) -> bool { name.starts_with("case_") }
+
+fn compiled_cases() -> impl Iterator<Item = &'static Native<generated_cases::Image>> {
+    generated_cases::NATIVE.iter().filter(|native| is_case(native.name))
 }
 
-/// Translates each case on its own, then those that the translator covers together.
-fn translate_cases(path: &str) -> Result<(String, Vec<String>), String> {
-    let source = read(path)?;
-    let program = Program::load(path, &source)?;
-    let mut covered = Vec::new();
-    let mut refusals = Vec::new();
-    for name in case_names(&source) {
-        let roots = [name];
-        match translate::translate(&program.read(&roots)?, &[]) {
-            Ok(_) => covered.extend(roots),
-            Err(refusal) => refusals.push(refusal),
-        }
-    }
-    Ok((translate::translate(&program.read(&covered)?, &covered)?, refusals))
+/// Translates the functions of a module that `root` names, with those they call, and says why it refuses a root.
+fn translate_roots(path: &str, source: &str, root: impl Fn(&str) -> bool) -> Result<(String, Vec<String>), String> {
+    let functions = Program::load(path, source)?.read()?;
+    let roots: Vec<usize> = functions.iter().filter(|function| root(&function.name)).map(|function| function.index).collect();
+    if roots.is_empty() { return Err(format!("{path} has no such function")); }
+    let translation = translate::translate(&functions, &translate::reachable(&functions, &roots))?;
+    let refusals = translation.refusals.into_iter()
+        .filter(|(index, _)| roots.contains(index))
+        .map(|(index, construct)| format!("{}: not covered: {construct}", functions[index].name))
+        .collect();
+    Ok((translation.code, refusals))
 }
+
+fn translate_cases(path: &str) -> Result<(String, Vec<String>), String> { translate_roots(path, &read(path)?, is_case) }
 
 fn translate_function(path: &str, function: &str) -> Result<String, String> {
-    translate::translate(&Program::load(path, &read(path)?)?.read(&[function.to_owned()])?, &[])
+    let (code, refusals) = translate_roots(path, &read(path)?, |name| name == function)?;
+    if refusals.is_empty() { Ok(code) } else { Err(refusals.join("\n")) }
+}
+
+/// Writes what the executable of a program is built from: its image, its sources and its compiled functions.
+fn package(script: &str, directory: &str) -> Result<(), String> {
+    let package = xsh::native_program::package(script)?;
+    let every: Vec<usize> = (0..package.functions.len()).collect();
+    let translation = translate::translate(&package.functions, &every)?;
+    for (index, construct) in &translation.refusals {
+        println!("interpreted: {}: {construct}", package.functions[*index].name);
+    }
+    if translation.covered == 0 { return Err(format!("{script}: no function can be compiled")); }
+    println!("compiled: {} of {} functions", translation.covered, package.functions.len());
+    for (name, bytes) in [("image", &package.image[..]), ("sources", &package.sources), ("compiled.rs", translation.code.as_bytes())] {
+        let path = std::path::Path::new(directory).join(name);
+        std::fs::write(&path, bytes).map_err(|error| format!("{}: {error}", path.display()))?;
+    }
+    Ok(())
 }
 
 fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> {
     let mut cases = load(path, generated_cases::Image::new)?;
     let long = "a".repeat(5000);
-    for case in generated_cases::CASES {
+    for case in compiled_cases() {
         for number in [-1, 0, 1, 2, 3, 7, i64::MAX] {
             for text in ["", "ab", "a,b,,é", &long] {
                 let input = format!("{}({number}, {:.8?})", case.name, text);
@@ -200,7 +218,7 @@ fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> 
 
 /// Stops an endless loop of each engine. Where in the loop the stop lands is a matter of time, so spans are not compared.
 fn compare_interruptions(comparison: &mut Comparison) -> Result<(), String> {
-    let case = generated_cases::CASES.iter().find(|case| case.name == "case_spin").ok_or("no case_spin")?;
+    let case = compiled_cases().find(|case| case.name == "case_spin").ok_or("no case_spin")?;
     for by in [Interruption::Deadline, Interruption::Signal] {
         let stop = |engine| {
             let mut cases = load(CASES, generated_cases::Image::new)?;
@@ -228,10 +246,9 @@ fn compare(paths: &[String]) -> Result<(), String> {
         if translated != committed { return Err(format!("the committed translation of {name} is out of date")); }
     }
     for (source, construct) in REFUSED {
-        let refusal = Program::load("refused.xsh", source)
-            .and_then(|program| translate::translate(&program.read(&["f".to_owned()])?, &[]));
-        if !refusal.as_ref().is_err_and(|refusal| refusal.contains(construct)) {
-            return Err(format!("{source}\nis not refused for {construct}: {refusal:?}"));
+        let (_, refusals) = translate_roots("refused.xsh", source, |name| name == "f")?;
+        if !refusals.iter().any(|refusal| refusal.contains(construct)) {
+            return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
         }
     }
     let mut comparison = Comparison::default();
@@ -298,6 +315,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
             print!("{}", translate_function(module, function)?);
             Ok(())
         }
+        [command, script, directory] if command == "package" => package(script, directory),
         [command, module] if command == "translate-cases" => {
             let (code, refusals) = translate_cases(module)?;
             print!("{code}");
@@ -315,7 +333,7 @@ fn run(arguments: &[String]) -> Result<(), String> {
             measure(Engine::parse(engine)?, repeat, paths)
         }
         _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases MODULE \
-            | translate MODULE FUNCTION | translate-cases MODULE".into()),
+            | translate MODULE FUNCTION | translate-cases MODULE | package SCRIPT DIRECTORY".into()),
     }
 }
 

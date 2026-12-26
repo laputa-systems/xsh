@@ -26,6 +26,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+#[cfg(feature = "native-lex")]
+#[path = "../experiments/native-lex/start.rs"]
+pub mod native_program;
+
 #[cfg(test)]
 static COMPACT_RUNNER_SUCCESSES: AtomicUsize = AtomicUsize::new(0);
 
