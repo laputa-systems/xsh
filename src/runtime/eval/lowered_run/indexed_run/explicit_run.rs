@@ -4525,6 +4525,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             CallArguments::Slots(slots) => slots,
             CallArguments::Values(values) => self.evaluator.bind_lowered_values_owned(header, values, call_span)?,
         };
+        self.evaluator.validate_unused_scalar_captures(header, call_span)?;
         let definition_span = view.definition_span().map_err(|error| indexed_error(error, call_span))?;
         let name = view.traceback_name().map_err(|error| indexed_error(error, call_span))?;
         self.observe_call_enter(function, name, CallEntry::Frame(kind), execution.sources(), definition_span, call_span);

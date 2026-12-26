@@ -6,7 +6,7 @@
 
 use std::fmt::Write;
 use xsh::native_lex::At;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, Part, Pattern, Returns, Step, Stmt, Ty};
+use xsh::native_lex::read::{children, walk, walk_expr, Node, AssignOp, BinaryOp, Check, Clause, Expr, Function, Part, Pattern, Returns, Step, Stmt, Ty};
 
 type Emit<T = String> = Result<T, String>;
 
@@ -72,73 +72,6 @@ fn fits(from: &Ty, want: &Ty) -> bool {
 }
 
 fn at(at: At) -> String { format!("At({}, {}, {})", at.0, at.1, at.2) }
-
-fn children(expr: &Expr) -> Vec<&Expr> {
-    match expr {
-        Expr::List(items) => items.iter().collect(),
-        Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
-        | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
-        Expr::Field { base, .. } => vec![base],
-        Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
-        Expr::Index { base, index, .. } => vec![base, index],
-        Expr::If { branches, otherwise } => {
-            branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
-        }
-        Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
-        Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
-        Expr::Call { args, .. } => args.iter().collect(),
-        Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
-        Expr::Format(parts) => parts.iter().filter_map(|part| match part {
-            Part::Value(value, _) => Some(value),
-            Part::Text(_) => None,
-        }).collect(),
-        Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
-            Clause::For { iter, .. } => iter,
-            Clause::If(condition) => condition,
-        }).chain([&**value]).collect(),
-        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
-        | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
-    }
-}
-
-enum Node<'f> { Expr(&'f Expr), Stmt(&'f Stmt) }
-
-fn walk_expr<'f>(expr: &'f Expr, visit: &mut dyn FnMut(Node<'f>)) {
-    visit(Node::Expr(expr));
-    if let Expr::Block(body) = expr { walk(body, visit); }
-    for child in children(expr) { walk_expr(child, visit); }
-}
-
-/// Visits every statement and expression of a body, nested blocks included.
-fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
-    for statement in body {
-        visit(Node::Stmt(statement));
-        match statement {
-            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
-            | Stmt::Value(value) | Stmt::Return(value) => walk_expr(value, visit),
-            Stmt::Guard { value, otherwise, .. } => {
-                walk_expr(value, visit);
-                walk(otherwise, visit);
-            }
-            Stmt::Store { path, value, .. } => {
-                for step in path { if let Step::Index(index) = step { walk_expr(index, visit); } }
-                walk_expr(value, visit);
-            }
-            Stmt::If { branches, otherwise } => {
-                for (condition, body) in branches {
-                    walk_expr(condition, visit);
-                    walk(body, visit);
-                }
-                walk(otherwise, visit);
-            }
-            Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
-                walk_expr(value, visit);
-                walk(body, visit);
-            }
-            Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
-        }
-    }
-}
 
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
@@ -1176,7 +1109,10 @@ impl Translator<'_> {
             let _ = write!(code, "let a{index} = {value}; ");
             let _ = write!(names, ", a{index}{part}");
         }
-        Ok(format!("{code}xsh_{function}(rt, image{names}){left} }}"))
+        let validate = if self.whole_program && !self.callee(function)?.captured.is_empty() {
+            format!("rt.validate_call({function}, {})?; ", at(span))
+        } else { String::new() };
+        Ok(format!("{code}{validate}xsh_{function}(rt, image{names}){left} }}"))
     }
 
     /// The Exit that returning an Err stands for.
@@ -1427,13 +1363,7 @@ fn boxed_results(functions: &[Function], roots: &[usize]) -> Vec<usize> {
 
 fn function(functions: &[Function], function: &Function, boxed_results: &[usize], whole_program: bool, tables: &mut Tables) -> Emit {
     if recursive(functions, function) { return refuse("recursion"); }
-    let mut captured = None;
-    walk(&function.body, &mut |node| {
-        if let Node::Expr(Expr::Slot(slot)) | Node::Stmt(Stmt::Assign { slot, .. } | Stmt::Store { slot, .. }) = node {
-            captured = captured.or(function.captured.iter().find(|capture| capture.0 == *slot));
-        }
-    });
-    if let Some((_, name)) = captured { return refuse(format!("the captured variable {name}")); }
+    if let Some(name) = function.referenced_capture() { return refuse(format!("the captured variable {name}")); }
     let returned = match &function.returns {
         Returns::Plain(ty) | Returns::Result(ty) if unsigned(ty) => return refuse("a UInt result"),
         Returns::Plain(ty) | Returns::Result(ty) => ty,
@@ -1530,7 +1460,7 @@ pub fn translate_program(functions: &[Function]) -> Emit<(String, Vec<String>)> 
     let mut entries = vec![None; functions.len()];
     let mut reasons: Vec<Option<String>> = functions.iter().map(|own| {
         if own.name == "main" { return Some("the ordinary program driver".into()); }
-        if !own.captured.is_empty() { return Some("captured values".into()); }
+        if !own.may_elide_captures { return Some("a captured runtime binding other than unused script arguments".into()); }
         if own.has_effects { return Some("effects or unresolved callable contract".into()); }
         function(functions, own, &direct_boxed, true, &mut Tables::default()).err()
     }).collect();

@@ -8395,7 +8395,7 @@ impl Evaluator {
     }
 
     #[inline]
-    fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
+    pub(in crate::runtime::eval) fn validate_unused_scalar_captures(&self, header: &FunctionHeader, span: Span) -> Result<(), RuntimeError> {
         if header.captures.is_empty() { return Ok(()); }
         // The verified leaf reads only its integer parameters. An immutable
         // argument list of the checked word type needs no lowered slot.

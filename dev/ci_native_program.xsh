@@ -406,6 +406,37 @@ proc traceback_routes(ctx: Context, self_test: Bool) [fs, process, env, time, er
   }
 }
 
+proc capture_routes(ctx: Context, self_test: Bool) [fs, process, env, time, error, io] {
+  let script = fp"{ctx.repo}/{FIXTURES}/capture.xsh"
+  let plain = Program(xsh: ctx.interpreter, script:, artifact: null)
+  let candidate = build_program(ctx, script, "capture-program", self_test)?
+  let original = checked_invocation(ctx, plain, ["11"], false)?
+  guard original.status == 0 and original.stdout == b"13 15 8 1\n" and original.stderr.is_empty() else {
+    fail "reference capture fixture did not exercise the lexical binding"
+  }
+  if !self_test {
+    let actual = checked_invocation(ctx, candidate, ["11"], true)?
+    parity("genuinely captured callable", original, actual)
+    guard saw(actual.dispatch, "closed") and !saw(actual.dispatch, "captured") and !saw(actual.dispatch, "indirect") and !saw(actual.dispatch, "argument_words") else {
+      fail "closed callable must enter native code; captured and depending callable must stay interpreted"
+    }
+    let coverage = fp"{ctx.work}/capture-program.build.log".read_text()?
+    let reasons = coverage.lines() |> where .starts_with("refused\t") |> collect
+    var captured_refused = false
+    var dependent_refused = false
+    var args_use_refused = false
+    for line in reasons {
+      if "\tcaptured\t" in line and "captured runtime binding" in line { captured_refused = true }
+      if "\tindirect\t" in line and "calls refused function" in line { dependent_refused = true }
+      if "\targument_words\t" in line and "the captured variable args" in line { args_use_refused = true }
+    }
+    guard captured_refused else { fail "missing named refusal for the genuine capture" }
+    guard dependent_refused else { fail "missing named transitive refusal for the capture" }
+    guard args_use_refused else { fail "reading the script arguments is not the unused-capture case" }
+  }
+  print "capture: closed and captured routes preserve lexical binding behavior"
+}
+
 proc ratchet_trial(ctx: Context, plain: Program, native: Program, tree: Path, name: Str, expected: Int, diagnostic: Str, self_test: Bool) [fs, process, env, time, error, io] {
   let left = fp"{ctx.work}/{name}-interp.json"
   let right = fp"{ctx.work}/{name}-native.json"
@@ -741,6 +772,7 @@ proc main(...args: List[Str]) [fs, process, env, time, error, io] {
     signals(ctx, sources, self_test)
     fixture_results(ctx, sources, self_test)
     traceback_routes(ctx, self_test)
+    capture_routes(ctx, self_test)
   }
   if scope in ["all", "ratchets"] { ratchets(ctx, self_test) }
 }

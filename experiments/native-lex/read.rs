@@ -126,10 +126,126 @@ pub struct Function {
     pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
     pub captured: Vec<(usize, String)>,
+    pub may_elide_captures: bool,
     pub params: Vec<Ty>,
     pub returns: Returns,
     pub slots: usize,
     pub body: Vec<Stmt>,
+}
+
+pub fn children(expr: &Expr) -> Vec<&Expr> {
+    match expr {
+        Expr::List(items) => items.iter().collect(),
+        Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
+        | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
+        Expr::Field { base, .. } => vec![base],
+        Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
+        Expr::Index { base, index, .. } => vec![base, index],
+        Expr::If { branches, otherwise } => {
+            branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
+        }
+        Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
+        Expr::Call { args, .. } => args.iter().collect(),
+        Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
+        Expr::Format(parts) => parts.iter().filter_map(|part| match part {
+            Part::Value(value, _) => Some(value),
+            Part::Text(_) => None,
+        }).collect(),
+        Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
+            Clause::For { iter, .. } => iter,
+            Clause::If(condition) => condition,
+        }).chain([&**value]).collect(),
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
+        | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+    }
+}
+
+pub enum Node<'f> { Expr(&'f Expr), Stmt(&'f Stmt) }
+
+pub fn walk_expr<'f>(expr: &'f Expr, visit: &mut dyn FnMut(Node<'f>)) {
+    visit(Node::Expr(expr));
+    if let Expr::Block(body) = expr { walk(body, visit); }
+    for child in children(expr) { walk_expr(child, visit); }
+}
+
+/// Visits every statement and expression of a body, nested blocks included.
+pub fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
+    for statement in body {
+        visit(Node::Stmt(statement));
+        match statement {
+            Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
+            | Stmt::Value(value) | Stmt::Return(value) => walk_expr(value, visit),
+            Stmt::Guard { value, otherwise, .. } => {
+                walk_expr(value, visit);
+                walk(otherwise, visit);
+            }
+            Stmt::Store { path, value, .. } => {
+                for step in path { if let Step::Index(index) = step { walk_expr(index, visit); } }
+                walk_expr(value, visit);
+            }
+            Stmt::If { branches, otherwise } => {
+                for (condition, body) in branches {
+                    walk_expr(condition, visit);
+                    walk(body, visit);
+                }
+                walk(otherwise, visit);
+            }
+            Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
+                walk_expr(value, visit);
+                walk(body, visit);
+            }
+            Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
+        }
+    }
+}
+
+impl Function {
+    /// The translator and image loader reject any captured slot read or written
+    /// by an admitted body, including slot destinations nested in patterns.
+    pub fn referenced_capture(&self) -> Option<&str> {
+        let mut capture = None;
+        let mut check = |slot: usize| {
+            if let Some((_, name)) = self.captured.iter().find(|(index, _)| *index == slot) {
+                capture = capture.or(Some(name.as_str()));
+            }
+        };
+        walk(&self.body, &mut |node| match node {
+            Node::Expr(Expr::Slot(slot)) |
+            Node::Stmt(Stmt::Let { slot, .. } | Stmt::Guard { slot, .. } | Stmt::Assign { slot, .. } | Stmt::Store { slot, .. } | Stmt::For { slot, .. }) => check(*slot),
+            Node::Expr(Expr::Match { arms, .. }) => for (pattern, _) in arms {
+                if let Pattern::Bind(slot) = pattern { check(*slot); }
+            },
+            Node::Expr(Expr::Comprehension { clauses, .. }) => for clause in clauses {
+                if let Clause::For { slot, .. } = clause { check(*slot); }
+            },
+            _ => {}
+        });
+        capture
+    }
+}
+
+/// Only the mandatory, unused immutable script argument capture can be
+/// elided. Other global captures can depend on runtime initialization and
+/// remain on the ordinary route. A real args use is also refused.
+pub(super) fn capture_contract(header: &super::super::FunctionHeader) -> bool {
+    header.captures.is_empty() ||
+        (header.script_argument_word.is_some() &&
+            header.captures.iter().all(|capture| !capture.mutable))
+}
+
+pub(super) fn verified_capture_contract(program: &FullProgram, index: usize, key: LoweredFunctionKey, kind: CallableKind) -> Read<bool> {
+    let function = function(program, index, key, kind)?;
+    let mut unsupported = false;
+    walk(&function.body, &mut |node| {
+        unsupported |= match node {
+            Node::Expr(Expr::Refused(_)) | Node::Stmt(Stmt::Refused(_)) => true,
+            Node::Expr(Expr::Match { arms, .. }) => arms.iter().any(|(pattern, _)| matches!(pattern, Pattern::Refused(_))),
+            Node::Stmt(Stmt::Store { path, .. }) => path.iter().any(|step| matches!(step, Step::Refused(_))),
+            _ => false,
+        };
+    });
+    Ok(!unsupported && !function.has_effects && function.may_elide_captures && function.referenced_capture().is_none())
 }
 
 type Read<T> = Result<T, IrVerifyError>;
@@ -520,6 +636,7 @@ fn function(program: &FullProgram, index: usize, key: LoweredFunctionKey, kind: 
         has_effects: true,
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
+        may_elide_captures: capture_contract(header),
         params: Vec::new(),
         returns: Returns::Other("a stream".into()),
         slots: header.slot_count,

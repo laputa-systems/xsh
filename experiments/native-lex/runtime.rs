@@ -181,7 +181,7 @@ impl Evaluator {
             let header = view.header().map_err(|error| error.message.to_string())?;
             let fallible = matches!(header.return_kind, super::LoweredReturnKind::Result(_));
             if key.display_name() != entry.name || *kind == crate::sema::types::CallableKind::Stream
-                || !header.captures.is_empty() || entry.depth == 0
+                || !read::verified_capture_contract(&program, entry.index, *key, *kind).map_err(|error| error.message.to_string())? || entry.depth == 0
                 || header.params.len() != entry.arity || entry.fallible != fallible
                 || !matches!(header.return_kind, super::LoweredReturnKind::Plain(_) | super::LoweredReturnKind::Result(_))
                 || targets[entry.index].is_some() {
@@ -316,6 +316,15 @@ impl Runtime<'_> {
         let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+    }
+
+    /// Validate the ordinary call's capture metadata at the actual call site,
+    /// even when the compiled body provably never reads the arguments.
+    pub fn validate_call(&self, function: usize, at: At) -> Result<(), Exit> {
+        let header = self.program.function_view_at(function)
+            .expect("the compiled call belongs to its verified program")
+            .header().expect("the compiled call has a verified header");
+        self.evaluator.validate_unused_scalar_captures(&header, self.span(at)).map_err(Exit::Fault)
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
