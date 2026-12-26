@@ -24,6 +24,7 @@ pub struct Span {
 }
 
 impl Span {
+    #[inline]
     pub const fn new(source_id: SourceId, start: usize, end: usize) -> Self {
         assert!(start <= u32::MAX as usize);
         assert!(end >= start);

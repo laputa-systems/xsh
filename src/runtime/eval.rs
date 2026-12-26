@@ -5435,6 +5435,7 @@ impl Evaluator {
     /// Whether the evaluator has been asked to shut down and has no time left
     /// for more items; loops check this between iterations. A non-forced
     /// shutdown still allows deferred cleanup to run to completion.
+    #[inline]
     pub(super) fn shutting_down(&self) -> bool {
         self.signal_state.shutdown_complete
             && (self.signal_state.shutdown_force || self.cleanup_depth == 0 && !self.signal_state.outcome_decided)
@@ -5524,6 +5525,7 @@ impl Evaluator {
     }
 
     #[cfg(feature = "native-tests")]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         match self
             .test_cancellation
@@ -5539,6 +5541,7 @@ impl Evaluator {
     }
 
     #[cfg(not(feature = "native-tests"))]
+    #[inline]
     fn test_cancel_request(&self) -> TestCancelRequest {
         TestCancelRequest::None
     }
@@ -5717,6 +5720,7 @@ impl Evaluator {
     /// Whether the stage this worker belongs to was given up and the worker
     /// has not yet failed for it. The failure is raised once, so the cleanup
     /// it starts runs to its end.
+    #[inline]
     fn stage_abandonment_pending(&self) -> bool {
         !self.stage_abandon_delivered
             && self
@@ -5748,46 +5752,62 @@ impl Evaluator {
             && signal_snapshot().primary.is_none()
     }
 
+    /// A normal checkpoint has no pending interruption. Keep the common
+    /// prefix small so a compiled loop can inline it without the signal hook
+    /// and shutdown machinery. The order and the single signal snapshot are
+    /// shared with the interpreter, including at a native back edge.
+    #[inline]
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
-            self.stage_abandon_delivered = true;
-            self.stage_stop_observed = true;
-            return Err(RuntimeError::new(
-                "canceled",
-                "the parallel stage that started this worker was stopped",
-            )
-            .with_span(span));
+            return Err(self.deliver_stage_abandonment(span));
         }
-        self.check_within_deadline(span)?;
-        for live in self.process_handles.values_mut() {
-            // Delivery failures remain owned by the handle and surface through
-            // its wait or cleanup result, alongside other process I/O failures.
-            let _ = crate::runtime::process::drive_managed_input(&mut live.child);
+        if !self.within_deadlines.is_empty() {
+            self.check_within_deadline(span)?;
+        }
+        if !self.process_handles.is_empty() {
+            self.drive_checkpoint_input();
         }
         let test_cancel = self.test_cancel_request();
         if test_cancel != TestCancelRequest::None {
             return self.deliver_test_cancel(test_cancel, span);
         }
         let snapshot = signal_snapshot();
-        // The entrypoint captures INT and TERM even when this script has no
-        // signal hooks, so the idle fast path must preserve pending shutdown.
-        if self.signal_hooks.is_empty()
-            && self.process_handles.is_empty()
-            && self.live_process_streams == 0
-            && self.net_jobs.is_empty()
-            && self.network_wait_depth == 0
-            && !self.signal_state.hook_running
-            && !self.signal_state.hook_started
-            && !self.signal_state.shutdown_complete
-            && snapshot.primary.is_none()
-        {
-            return Ok(());
-        }
         let Some(primary_number) = snapshot.primary else {
             return Ok(());
         };
+        self.service_recorded_signal(primary_number, snapshot.escalation, span)
+    }
+
+    #[cold]
+    fn deliver_stage_abandonment(&mut self, span: Span) -> RuntimeError {
+        self.stage_abandon_delivered = true;
+        self.stage_stop_observed = true;
+        RuntimeError::new(
+            "canceled",
+            "the parallel stage that started this worker was stopped",
+        )
+        .with_span(span)
+    }
+
+    #[inline(never)]
+    fn drive_checkpoint_input(&mut self) {
+        for live in self.process_handles.values_mut() {
+            // Delivery failures remain owned by the handle and surface through
+            // its wait or cleanup result, alongside other process I/O failures.
+            let _ = crate::runtime::process::drive_managed_input(&mut live.child);
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn service_recorded_signal(
+        &mut self,
+        primary_number: i32,
+        escalation: Option<i32>,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
         let primary = hook_signal_from_number(primary_number);
-        if let Some(escalation_number) = snapshot.escalation {
+        if let Some(escalation_number) = escalation {
             self.service_signal_escalation(&primary, escalation_number, span);
             return Ok(());
         }
@@ -11826,6 +11846,85 @@ mod capture_transfer_tests {
         assert!(!evaluator.owned_scope_parents.contains_key(&child_scope));
         assert!(!evaluator.host_capabilities.contains_key(&0));
         assert!(!evaluator.owned_scope_counts.contains_key(&child_scope));
+    }
+}
+
+#[cfg(test)]
+mod interruption_checkpoint_tests {
+    use super::*;
+
+    #[test]
+    fn abandonment_precedes_due_deadline_at_the_checkpoint_span() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 11, 19);
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+            evaluator.stage_abandoned = Some(Arc::new(std::sync::atomic::AtomicBool::new(true)));
+
+            let error = evaluator.stage_checkpoint(span).expect_err("stage abandonment wins");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the parallel stage that started this worker was stopped");
+            assert_eq!(error.span, Some(span));
+            assert!(evaluator.stage_abandon_delivered);
+            assert!(evaluator.stage_stop_observed);
+            assert!(!evaluator.within_deadlines[0].delivered);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline is still due");
+            assert_eq!(error.kind, "within-deadline");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[cfg(feature = "native-tests")]
+    #[test]
+    fn deadline_precedes_test_cancel_and_force_aborts_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 21, 27);
+            let cancellation = TestCancellation::default();
+            cancellation.cancel();
+            evaluator.test_cancellation = Some(cancellation.clone());
+            let deadline = evaluator.open_within_deadline(Duration::ZERO, span);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("deadline wins");
+            assert_eq!(error.within, Some(deadline));
+            assert_eq!(error.span, Some(span));
+            assert!(!evaluator.signal_state.test_cancel_delivered);
+            evaluator.close_within_deadline(deadline);
+
+            let error = evaluator.stage_checkpoint(span).expect_err("test cancellation remains pending");
+            assert_eq!(error.kind, "canceled");
+            assert_eq!(error.message, "the test harness canceled this test");
+            assert_eq!(error.span, Some(span));
+
+            evaluator.cleanup_depth = 1;
+            cancellation.force();
+            let error = evaluator.stage_checkpoint(span).expect_err("forced cancellation ends cleanup");
+            let abort = error.abort.expect("forced shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+        });
+    }
+
+    #[test]
+    fn recorded_signal_retains_shutdown_status_and_allows_normal_cleanup() {
+        run_eval(|| {
+            let mut evaluator = Evaluator::new(Vec::new());
+            let span = Span::new(SourceId::new(0), 31, 39);
+            // Exercise the post-snapshot handler without changing process-wide
+            // signal atomics while other Rust tests may be running.
+            evaluator.service_recorded_signal(libc::SIGTERM, None, span)
+                .expect("unhooked primary sets shutdown state");
+            let error = evaluator.shutdown_abort(span).expect_err("ordinary work stops");
+            let abort = error.abort.expect("shutdown abort");
+            assert_eq!(abort.status, 3);
+            assert!(!abort.force && abort.shutdown);
+            assert_eq!(error.span, Some(span));
+            evaluator.cleanup_depth = 1;
+            evaluator.shutdown_abort(span).expect("ordinary cleanup continues");
+        });
     }
 }
 
