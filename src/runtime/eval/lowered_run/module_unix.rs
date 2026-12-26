@@ -529,7 +529,7 @@ macro_rules! with_unix_call_rows {
 }
 pub(crate) use with_unix_call_rows;
 
-/// The log fields that show a faked launch the cgroup and the identity its plan names.
+/// The log fields that show a faked launch the cgroup, the identity and the domain its plan names.
 fn fake_placement(plan: &CommandPlan) -> Vec<(&'static str, String)> {
     let mut fields = Vec::new();
     if let Some(cgroup) = &plan.cgroup {
@@ -538,6 +538,15 @@ fn fake_placement(plan: &CommandPlan) -> Vec<(&'static str, String)> {
     if let Some(credentials) = &plan.credentials {
         let groups = credentials.groups.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
         fields.extend([("uid", credentials.uid.to_string()), ("gid", credentials.gid.to_string()), ("groups", groups)]);
+    }
+    if let Some(confinement) = &plan.confinement {
+        let paths = |paths: &[PathValue]| paths.iter().map(|path| path.display().to_string()).collect::<Vec<_>>().join(",");
+        let tcp = confinement.tcp == crate::runtime::confinement::TcpAccess::Allowed;
+        fields.extend([
+            ("confined_read", paths(&confinement.read)),
+            ("confined_write", paths(&confinement.write)),
+            ("confined_tcp", tcp.to_string()),
+        ]);
     }
     fields
 }

@@ -47,25 +47,16 @@ pub(crate) fn join_failure(error: &io::Error) -> Option<io::Error> {
 /// sees the caller's mounts.
 #[cfg(target_os = "linux")]
 pub(crate) fn join_hook(path: &Path) -> io::Result<impl FnMut() -> io::Result<()> + Send + Sync + 'static> {
+    use rustix::fs::{Mode, OFlags};
     use std::os::unix::ffi::OsStringExt as _;
     let procs = std::ffi::CString::new(path.join("cgroup.procs").into_os_string().into_vec())?;
     Ok(move || {
-        // SAFETY: the calls are async-signal-safe and the path outlives them.
-        let joined = unsafe {
-            let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
-            fd >= 0 && {
-                let written = libc::write(fd, b"0".as_ptr().cast(), 1);
-                let errno = *libc::__errno_location();
-                libc::close(fd);
-                *libc::__errno_location() = errno;
-                written == 1
-            }
-        };
-        if joined {
-            Ok(())
-        } else {
-            let errno = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
-            Err(io::Error::from_raw_os_error(JOIN_FAILED | errno))
+        // System calls only, as a forked child requires: rustix makes them without allocating.
+        let joined = rustix::fs::open(procs.as_c_str(), OFlags::WRONLY | OFlags::CLOEXEC, Mode::empty())
+            .and_then(|file| rustix::io::write(&file, b"0"));
+        match joined {
+            Ok(_) => Ok(()),
+            Err(errno) => Err(io::Error::from_raw_os_error(JOIN_FAILED | errno.raw_os_error())),
         }
     })
 }

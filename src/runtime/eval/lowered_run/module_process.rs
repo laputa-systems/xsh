@@ -5,14 +5,15 @@ use super::{
     lowered_int_arg, lowered_int_list_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
-    lowered_path_arg, path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
+    lowered_bool_arg_or, lowered_path_arg, lowered_path_list_arg, path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
     CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
     cancel_managed, open_child_exit_fd, run_capture_with_limit, spawn_duplex_child, with_cleanup_error,
 };
+use crate::runtime::confinement::TcpAccess;
 use crate::runtime::credentials::Credentials;
-use crate::runtime::value::ProcessHandleValue;
+use crate::runtime::value::{ConfinementPlan, ProcessHandleValue};
 use crate::trace::{TraceKind, TracePayload};
 use std::os::fd::OwnedFd;
 
@@ -29,6 +30,16 @@ pub(super) fn with_cgroup(mut values: NativeArgumentValues, span: Span) -> Resul
     let path = lowered_path_arg(values.remove(1), OP, span)?;
     let mut plan = lowered_command_arg(values.remove(0), OP, span)?;
     plan.cgroup = Some(path);
+    Ok(LoweredValue::Command(Box::new(plan)))
+}
+
+pub(super) fn with_confinement(mut values: NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+    const OP: &str = "process.with_confinement";
+    let tcp = if lowered_bool_arg_or(values.pop(), false, OP, span)? { TcpAccess::Allowed } else { TcpAccess::Denied };
+    let write = lowered_path_list_arg(values.remove(2), OP, span)?;
+    let read = lowered_path_list_arg(values.remove(1), OP, span)?;
+    let mut plan = lowered_command_arg(values.remove(0), OP, span)?;
+    plan.confinement = Some(ConfinementPlan { read, write, tcp });
     Ok(LoweredValue::Command(Box::new(plan)))
 }
 

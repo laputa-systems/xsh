@@ -1155,6 +1155,15 @@ pub struct CommandPlan {
     pub rooted_executable: Option<crate::runtime::process::RootedExecutable>,
     pub cgroup: Option<PathValue>,
     pub credentials: Option<crate::runtime::credentials::Credentials>,
+    pub confinement: Option<ConfinementPlan>,
+}
+
+/// The Landlock domain a planned child enters, with paths as the script wrote them.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConfinementPlan {
+    pub read: Vec<PathValue>,
+    pub write: Vec<PathValue>,
+    pub tcp: crate::runtime::confinement::TcpAccess,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

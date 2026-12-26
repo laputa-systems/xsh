@@ -869,5 +869,6 @@ pub enum RuntimeOp {
     ModulePath,
     ProcessCapture,
     ProcessWithCgroup,
+    ProcessWithConfinement,
     ProcessWithCredentials,
 }

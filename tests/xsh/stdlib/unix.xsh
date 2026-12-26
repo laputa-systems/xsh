@@ -95,9 +95,10 @@ test test_unix_fake_records_a_separate_stderr_log { |ctx|
   assert "\"log_path\":\"child.out\"" in line and "\"stderr_path\":\"child.err\"" in line, line
 }
 
-test test_unix_fake_records_the_cgroup_and_identity_a_command_names { |ctx|
+test test_unix_fake_records_the_cgroup_identity_and_domain_a_command_names { |ctx|
   let log = fp"{test.temp_dir(ctx, name: "unix-identity")?}/unix.jsonl"
-  let placed = process.with_cgroup(process.command_argv("demo", ["demo"]), p"/sys/fs/cgroup/demo")
+  let confined = process.with_confinement(process.command_argv("demo", ["demo"]), read: [p"/usr", p"/etc"], write: [p"/run/demo"], tcp: true)
+  let placed = process.with_cgroup(confined, p"/sys/fs/cgroup/demo")
   let command = process.with_credentials(placed, uid: 1000, gid: 1001, groups: [1001, 27])?
   test.unix_fake(ctx, {log: log})
   let _ = unix.spawn_process_group(command)?
@@ -107,7 +108,7 @@ test test_unix_fake_records_the_cgroup_and_identity_a_command_names { |ctx|
   let lines = log.read_lines()?
   assert lines.len() == 4
   for line in lines {
-    for field in ["\"cgroup\":\"/sys/fs/cgroup/demo\"", "\"uid\":\"1000\"", "\"gid\":\"1001\"", "\"groups\":\"1001,27\""] { assert field in line, line }
+    for field in ["\"cgroup\":\"/sys/fs/cgroup/demo\"", "\"uid\":\"1000\"", "\"gid\":\"1001\"", "\"groups\":\"1001,27\"", "\"confined_read\":\"/usr,/etc\"", "\"confined_write\":\"/run/demo\"", "\"confined_tcp\":\"true\""] { assert field in line, line }
   }
 }
 

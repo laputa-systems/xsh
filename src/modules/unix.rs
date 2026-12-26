@@ -10,7 +10,7 @@ use crate::runtime::process::{
 use crate::runtime::spawn::{
     Child as SpawnChild, ChildStdio, Command as SpawnCommand, SignalReset,
 };
-use crate::runtime::value::{ErrorContext, LiveStream, RuntimeError, StreamValue, Value};
+use crate::runtime::value::{ErrorContext, LiveStream, RunError, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use rustix::fd::BorrowedFd;
 use rustix::{fs as rfs, io as rio, pipe as rpipe, process as rprocess, stdio, termios};
@@ -521,8 +521,8 @@ pub(crate) fn exec(
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
-    if let Err(error) = join_and_take_credentials(&mut command, invocation) {
-        return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", error, span)))));
+    if let Err(error) = place_this_process(&mut command, invocation, "unix-exec", span) {
+        return Ok(Value::err(Value::Error(Box::new(error))));
     }
     Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", replace_process(&mut command), span)))))
 }
@@ -553,8 +553,8 @@ pub(crate) fn exec_env(
     }
     keep_script_sigpipe_disposition(&mut command);
     block_signals_in_child(&mut command, block_signals);
-    if let Err(error) = join_and_take_credentials(&mut command, invocation) {
-        return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", error, span)))));
+    if let Err(error) = place_this_process(&mut command, invocation, "unix-exec-env", span) {
+        return Ok(Value::err(Value::Error(Box::new(error))));
     }
     Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", replace_process(&mut command), span)))))
 }
@@ -574,22 +574,32 @@ fn replace_process(command: &mut Command) -> io::Error {
     }
 }
 
-fn join_and_take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io::Result<()> {
+/// Puts the child in its cgroup, then gives it its identity, then its Landlock domain.
+fn place_child(command: &mut SpawnCommand, invocation: &ProcessInvocation, kind: &str, span: Span) -> Result<(), RuntimeError> {
     if let Some(cgroup) = &invocation.cgroup {
-        let hook = crate::runtime::cgroup::join_hook(cgroup)?;
-        // SAFETY: the hook only calls async-signal-safe functions.
-        unsafe {
-            command.pre_exec(hook);
-        }
+        command.cgroup(cgroup).map_err(|error| launch_error(kind, error, span))?;
     }
     if let Some(credentials) = &invocation.credentials {
-        let hook = crate::runtime::credentials::child_hook(credentials)?;
-        // SAFETY: the hook only calls async-signal-safe functions.
-        unsafe {
-            command.pre_exec(hook);
-        }
+        command.credentials(credentials).map_err(|error| launch_error(kind, error, span))?;
+    }
+    if let Some(confinement) = &invocation.confinement {
+        crate::runtime::confinement::prepare(confinement, command).map_err(|error| process_error(error, span))?;
     }
     Ok(())
+}
+
+fn place_this_process(command: &mut Command, invocation: &ProcessInvocation, kind: &str, span: Span) -> Result<(), RuntimeError> {
+    let mut setup = SpawnCommand::new("");
+    place_child(&mut setup, invocation, kind, span)?;
+    setup.transfer_setup_to(command);
+    Ok(())
+}
+
+fn process_error(error: RunError, span: Span) -> RuntimeError {
+    let facets = error.facets();
+    let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
+    runtime.facets = facets;
+    runtime
 }
 
 fn launch_error(kind: &str, error: io::Error, span: Span) -> RuntimeError {
@@ -1218,12 +1228,7 @@ fn spawn_command_from_invocation_cwd(
     span: Span,
 ) -> Result<SpawnCommand, RuntimeError> {
     let executable = resolve_executable(invocation)
-        .map_err(|error| {
-            let facets = error.facets();
-            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
-            runtime.facets = facets;
-            runtime
-        })?;
+        .map_err(|error| process_error(error, span))?;
     let mut command = SpawnCommand::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))
@@ -1234,12 +1239,7 @@ fn spawn_command_from_invocation_cwd(
     for (name, value) in &invocation.env {
         command.env(os_string_from_bytes(name), os_string_from_bytes(value));
     }
-    if let Some(cgroup) = &invocation.cgroup {
-        command.cgroup(cgroup).map_err(|error| launch_error("unix-spawn", error, span))?;
-    }
-    if let Some(credentials) = &invocation.credentials {
-        command.credentials(credentials).map_err(|error| launch_error("unix-spawn", error, span))?;
-    }
+    place_child(&mut command, invocation, "unix-spawn", span)?;
     Ok(command)
 }
 
@@ -1251,12 +1251,7 @@ fn command_from_invocation_cwd(
     span: Span,
 ) -> Result<Command, RuntimeError> {
     let executable = resolve_executable(invocation)
-        .map_err(|error| {
-            let facets = error.facets();
-            let mut runtime = RuntimeError::new(error.kind, error.message).with_span(span);
-            runtime.facets = facets;
-            runtime
-        })?;
+        .map_err(|error| process_error(error, span))?;
     let mut command = Command::new(executable);
     command
         .arg0(OsStr::from_bytes(&invocation.argv0))

@@ -240,8 +240,7 @@ assert process.rlimit("core")?.soft == process.rlimit("core")?.hard
 
 test test_a_failed_exec_leaves_the_script_able_to_write_to_a_closed_pipe { |ctx|
   let garbled = fp"{test.temp_dir(ctx, name: "garbled")?}/program"
-  garbled.write(b"\x7fELF")
-  garbled.chmod(0o755)
+  garbled.write(b"\x7fELF", mode: 0o755)
   let output = test.run_xsh(
     ctx,
     """

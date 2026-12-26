@@ -4315,6 +4315,20 @@ fn process_module() -> ModuleSig {
             ),
         ),
         (
+            "with_confinement",
+            sig(
+                vec![
+                    param("command", Type::Command),
+                    labeled_param("read", Type::List(Box::new(Type::Path))),
+                    labeled_param("write", Type::List(Box::new(Type::Path))),
+                    labeled_param("tcp", Type::Bool),
+                ],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithConfinement,
+            ),
+        ),
+        (
             "with_credentials",
             sig(
                 vec![

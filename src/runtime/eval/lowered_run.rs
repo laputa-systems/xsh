@@ -3174,7 +3174,7 @@ fn empty_command_plan() -> CommandPlan {
         ignore_hup: false,
         same_group: false,
         rooted_executable: None,
-        cgroup: None, credentials: None,
+        cgroup: None, credentials: None, confinement: None,
     }
 }
 
@@ -7620,6 +7620,7 @@ impl Evaluator {
                 self.run_process_invocation(invocation, span)?
             }
             callable; RuntimeOp::ProcessWithCgroup if values.len() == 2 => module_process::with_cgroup(values, span)?,
+            callable; RuntimeOp::ProcessWithConfinement if values.len() == 4 => module_process::with_confinement(values, span)?,
             callable; RuntimeOp::ProcessWithCredentials if values.len() == 4 => module_process::with_credentials(values, span)?,
             callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined

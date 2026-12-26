@@ -2603,6 +2603,7 @@
         "ModulePath",
         "ProcessCapture",
         "ProcessWithCgroup",
+        "ProcessWithConfinement",
         "ProcessWithCredentials"
       ]
     },

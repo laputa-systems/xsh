@@ -114,6 +114,9 @@ pub(crate) enum SpawnAction {
     NewSession,
     ControllingTty(CString),
     Umask(rfs::Mode),
+    /// Marks every descriptor above standard error close-on-exec.
+    #[cfg(target_os = "linux")]
+    CloseOnExec,
 }
 
 impl SpawnAction {
@@ -149,6 +152,14 @@ impl SpawnAction {
                 rprocess::umask(mode);
                 Ok(())
             }),
+            #[cfg(target_os = "linux")]
+            Self::CloseOnExec => Box::new(|| {
+                // SAFETY: a raw system call that changes only the child's descriptor flags.
+                let marked = unsafe {
+                    libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC)
+                };
+                if marked == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+            }),
         }
     }
 }
@@ -175,6 +186,8 @@ impl SpawnPlan {
             | SpawnAction::NewSession
             | SpawnAction::ControllingTty(_)
             | SpawnAction::Umask(_) => {}
+            #[cfg(target_os = "linux")]
+            SpawnAction::CloseOnExec => {}
         }
         self.actions.push(action);
     }
@@ -405,6 +418,12 @@ impl Command {
     pub(crate) fn child_umask(&mut self, mask: u16) -> &mut Self {
         self.plan.push(SpawnAction::Umask(rfs::Mode::from_raw_mode(mask as rfs::RawMode)));
         self
+    }
+
+    /// Keeps every descriptor above standard error from the program, except those passed with `inherit_fd`.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn close_undeclared_fds(&mut self) {
+        self.plan.actions.insert(0, SpawnAction::CloseOnExec);
     }
 
     /// Starts the child inside the cgroup at `path`.
