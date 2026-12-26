@@ -157,6 +157,7 @@ pub fn fs_entry_type() -> Type {
         ("blocks_512".to_string(), Type::Int),
         ("executable".to_string(), Type::Bool),
         ("name".to_string(), Type::Str),
+        ("name_bytes".to_string(), Type::Bytes),
         ("kind".to_string(), Type::Str),
         ("ext".to_string(), Type::Str),
         ("group_executable".to_string(), Type::Bool),

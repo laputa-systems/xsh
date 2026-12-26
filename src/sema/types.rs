@@ -1540,6 +1540,14 @@ impl Type {
             {
                 true
             }
+            // `T?` fits an optional union as `T` fits the union, except that no
+            // member converts it: the test for null has no checked boundary
+            // for its payload.
+            (Self::Optional(actual), Self::Optional(expected))
+                if matches!(expected.as_ref(), Self::Union(_)) && actual.is_stored_member(expected) =>
+            {
+                true
+            }
             (Self::Result(actual_ok, actual_err), Self::Result(expected_ok, expected_err)) => {
                 actual_ok.matches_expected(expected_ok) && actual_err.matches_expected(expected_err)
             }
@@ -1636,6 +1644,16 @@ impl Type {
                     && actual.base().matches_invariant(expected.base())
             }
             _ => self.matches_expected(expected) && expected.matches_expected(self),
+        }
+    }
+
+    /// Whether every value of this type is one that a member of `union` holds
+    /// as it stands.
+    fn is_stored_member(&self, union: &Type) -> bool {
+        match (self, union) {
+            (Self::Union(actual), Self::Union(_)) => actual.iter().all(|member| member.is_stored_member(union)),
+            (actual, Self::Union(members)) => members.iter().any(|member| actual.matches_stored(member)),
+            _ => false,
         }
     }
 

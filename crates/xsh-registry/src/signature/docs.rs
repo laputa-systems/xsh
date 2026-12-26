@@ -786,6 +786,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads 1, 2, or 4 bytes as unsigned and 8 bytes as signed from offset. Use unpack_signed to sign-extend smaller fields.",
             &["bytes", "decoding", "endian"],
         )),
+        ("bytes", "read_le" | "read_be") => Some((
+            "Reads a fixed-width little- or big-endian integer, returning null when the field cannot be read.",
+            "Uses the same widths and signedness as unpack_le and unpack_be: 1, 2, or 4 bytes are unsigned and 8 bytes are signed from the low 64 bits. Invalid widths, negative or out-of-range offsets, and truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "endian", "optional"],
+        )),
+        ("bytes", "with_le" | "with_be") => Some((
+            "Writes a fixed-width little- or big-endian integer into a byte buffer.",
+            "Accepts the same nonnegative values and widths as pack_le and pack_be. Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. Invalid widths, out-of-range values, negative or out-of-range offsets, and buffers too short for the field return null.",
+            &["bytes", "encoding", "endian", "optional"],
+        )),
+        ("bytes", "with_bytes") => Some((
+            "Writes a byte patch into a byte buffer at an offset.",
+            "Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. An empty patch leaves the buffer content unchanged. Negative or out-of-range offsets, or a patch past the end of the buffer, return null.",
+            &["bytes", "copy", "optional"],
+        )),
         ("bytes", "pack_signed") => Some((
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
@@ -795,6 +810,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads a two's complement integer from a byte offset.",
             "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",
             &["bytes", "decoding", "integer", "endian"],
+        )),
+        ("bytes", "read_signed") => Some((
+            "Reads a two's complement integer, returning null when the field cannot be read.",
+            "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. Invalid endian values, widths, offsets, or truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "integer", "endian", "optional"],
         )),
         ("bytes", "pack_float") => Some((
             "Encodes a floating-point value as binary bytes.",
@@ -1843,9 +1863,9 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["linux", "network", "netlink"],
         )),
         ("linux", "ioctl") => Some((
-            "Issues a guarded ioctl whose argument is a fixed-layout structure.",
-            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ and SIOCOUTQ requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
-            &["linux", "network", "ioctl"],
+            "Issues a guarded ioctl on a network, sound or seat device.",
+            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ, SIOCOUTQ, SNDRV_CTL_IOCTL_*, SNDRV_PCM_IOCTL_*, DRM_IOCTL_*_MASTER, EVIOCREVOKE, VT_* and KD* requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. For SNDRV_CTL_IOCTL_TLV_READ and SNDRV_CTL_IOCTL_TLV_WRITE, input starts with the 8-byte snd_ctl_tlv header, whose length must fit the larger of input and out_len, at most 65536 bytes after the header. SNDRV_CTL_IOCTL_ELEM_ADD refuses enumerated elements, whose names the kernel reads through a pointer. VT_ACTIVATE, VT_WAITACTIVE, VT_RELDISP, KDSETMODE and KDSKBMODE take a non-negative integer by value: input is its 4 bytes in native order and out_len is 0. SNDRV_PCM_IOCTL_PREPARE, START, DROP and DRAIN, DRM_IOCTL_SET_MASTER, DRM_IOCTL_DROP_MASTER and EVIOCREVOKE take nothing: input is empty and out_len is 0. SNDRV_PCM_IOCTL_DRAIN on a blocking descriptor and VT_WAITACTIVE wait in the kernel without a deadline. PCM samples move through unix.read_fd and unix.write_fd in whole frames; open the device nonblocking and bound each wait with unix.poll_fd. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
+            &["linux", "network", "ioctl", "sound", "seat"],
         )),
         ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
 
@@ -2571,13 +2591,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "name") => Some((
             "Returns the final path component using native path semantics.",
-            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics.",
+            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics. Invalid UTF-8 is replaced with U+FFFD; name_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "name_bytes") => Some((
+            "Returns the raw bytes of the final path component using native path semantics.",
+            "The result preserves native filename bytes, including bytes that are not valid UTF-8, and is empty for a root-like path; name returns the same component as lossy text.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "basename") => Some((
             "Returns the final component using POSIX basename semantics.",
-            "Trailing slashes are ignored, and a root-only path returns `/`.",
+            "Trailing slashes are ignored, and a root-only path returns `/`. Invalid UTF-8 is replaced with U+FFFD; basename_bytes preserves the raw bytes.",
             &["path", "component", "posix"],
+        )),
+        ("Path", "basename_bytes") => Some((
+            "Returns the raw bytes of the final component using POSIX basename semantics.",
+            "Trailing slashes are ignored, and a root-only path yields `/`. Native filename bytes, including bytes that are not valid UTF-8, are preserved; basename returns the same component as lossy text.",
+            &["path", "component", "posix", "bytes"],
         )),
         ("Path", "dirname") => Some((
             "Returns the directory component using POSIX dirname semantics.",
@@ -2586,13 +2616,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "ext") => Some((
             "Returns the path extension.",
-            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension.",
+            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes") => Some((
+            "Returns the raw bytes of the path extension.",
+            "Extension parsing follows native path component rules and returns empty bytes when no extension is present; ext_bytes_or distinguishes no extension from an empty trailing-dot extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "ext_or") => Some((
             "Returns the path extension, or a fallback when there is no extension.",
-            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension.",
+            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes_or preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes_or") => Some((
+            "Returns the raw bytes of the path extension, or a fallback when there is no extension.",
+            "Unlike ext_bytes(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "normalize") => Some((
             "Normalizes lexical path components.",
@@ -2631,8 +2671,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "with_ext") => Some((
             "Replaces a path extension.",
-            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension. Invalid UTF-8 in the receiver is preserved; with_ext_bytes takes raw extension bytes.",
             &["path", "component"],
+        )),
+        ("Path", "with_ext_bytes") => Some((
+            "Replaces a path extension with raw bytes.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; empty bytes remove the extension. The receiver's native bytes, including bytes that are not valid UTF-8, are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "exists") => Some((
             "Tests whether a path exists, following symbolic links unless asked not to.",

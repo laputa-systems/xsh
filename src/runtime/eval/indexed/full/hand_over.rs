@@ -5,10 +5,11 @@
 //! second one behind in a slot that nothing reads again, so every step copied
 //! the collections in `state`.
 
-use super::schema::{ExprView, StmtView};
+use super::schema::{ExprView, PatternView, StmtView};
 use super::static_calls::StaticArgument;
 use super::wire_shape::{PayloadShape, WordRole};
 use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
+use crate::modules::RuntimeOp;
 use crate::syntax::node::AssignOp;
 use std::sync::atomic::{AtomicU8, Ordering};
 
@@ -93,6 +94,14 @@ impl FullExecution<'_> {
                     found.push(*instruction);
                 }
             }
+        }
+        for (offset, _) in tags.iter().enumerate().filter(|(_, tag)| **tag == FullTag::StmtAssign) {
+            let (tag, payload) = self.instruction_id((self.instruction_range.start + offset) as u32).ok()?;
+            let StmtView::Assign { slot, op: AssignOp::Set, value, .. } = StmtView::decode(self, tag, payload).ok()? else { continue };
+            let Some((receiver, present)) = optional_bytes_write_receiver(self, value.raw(), slot) else { continue };
+            if !self.only_reader_is_owner(slot)? { continue; }
+            found.push(receiver);
+            found.push(present);
         }
         Some(found)
     }
@@ -190,6 +199,129 @@ fn only_reader_before_write(store: &FullStore, root: u32, slot: u32) -> Option<b
         }
     }
     Some(walk.found == 1)
+}
+
+fn expression_param_slot(execution: &FullExecution<'_>, instruction: u32) -> Option<usize> {
+    let (tag, payload) = execution.instruction_id(instruction).ok()?;
+    if tag != FullTag::ExprParam {
+        return None;
+    }
+    let ExprView::Param(slot) = ExprView::decode(execution, tag, payload).ok()? else { return None };
+    Some(slot)
+}
+
+fn pattern_bind_slot(execution: &FullExecution<'_>, pattern: u32) -> Option<usize> {
+    let (tag, payload) = execution.pattern(pattern).ok()?;
+    let PatternView::Bind { slot } = PatternView::decode(execution, tag, payload).ok()? else { return None };
+    Some(slot)
+}
+
+fn pattern_is_null(execution: &FullExecution<'_>, pattern: u32) -> Option<bool> {
+    let (tag, payload) = execution.pattern(pattern).ok()?;
+    let PatternView::Literal(value) = PatternView::decode(execution, tag, payload).ok()? else { return None };
+    value.is_null().ok()
+}
+
+fn slot_words_in_expression(store: &FullStore, root: u32, slot: u32) -> Option<usize> {
+    let mut walk = SlotWalk { store, slot, found: 0, pending: vec![(WordRole::Expr, root as usize)] };
+    while let Some((role, id)) = walk.pending.pop() {
+        match role {
+            WordRole::Pattern => walk.row(store.patterns.get(id)?.payload_shape(), store.pattern_data[id])?,
+            WordRole::Stage => walk.row(store.stages.get(id)?.payload_shape(), store.stage_data[id])?,
+            _ => {
+                let tag = *store.tags.get(id)?;
+                if matches!(tag, FullTag::StmtBreak | FullTag::StmtBreakValue | FullTag::StmtContinue) { return None; }
+                walk.row(tag.payload_shape(), store.data[id])?;
+            }
+        }
+    }
+    Some(walk.found)
+}
+
+fn optional_bytes_write_receiver(execution: &FullExecution<'_>, value: u32, slot: usize) -> Option<(u32, u32)> {
+    let (tag, payload) = execution.instruction_id(value).ok()?;
+    if tag != FullTag::ExprMatch {
+        return None;
+    }
+    let ExprView::MatchExpr { value: subject, arms, .. } = ExprView::decode(execution, tag, payload).ok()? else { return None };
+    let (subject_tag, subject_payload) = execution.instruction_id(subject.raw()).ok()?;
+    if subject_tag != FullTag::ExprModuleCall {
+        return None;
+    }
+    let ExprView::ModuleCall { op, args, .. } = ExprView::decode(execution, subject_tag, subject_payload).ok()? else { return None };
+    if !matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes) {
+        return None;
+    }
+    let mut args = args;
+    let Some(receiver) = args.next()?.ok()? else { return None };
+    if expression_param_slot(execution, receiver.raw())? != slot {
+        return None;
+    }
+    let mut arms = arms;
+    let (absent_pattern, absent_guard, absent_body) = arms.next()?.ok()?;
+    let (present_pattern, present_guard, present_body) = arms.next()?.ok()?;
+    if arms.next().is_some() || absent_guard.is_some() || present_guard.is_some() {
+        return None;
+    }
+    if pattern_is_null(execution, absent_pattern.raw()) != Some(true) {
+        return None;
+    }
+    if expression_param_slot(execution, absent_body.raw())? != slot {
+        return None;
+    }
+    let bound = pattern_bind_slot(execution, present_pattern.raw())?;
+    if expression_param_slot(execution, present_body.raw())? != bound {
+        return None;
+    }
+    let slot = u32::try_from(slot).ok()?;
+    let bound = u32::try_from(bound).ok()?;
+    if bound == slot
+        || slot_words_in_expression(execution.store(), value, slot)? != 2
+        || slot_words_in_expression(execution.store(), value, bound)? != 2
+    {
+        return None;
+    }
+    Some((receiver.raw(), present_body.raw()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::runtime::eval::indexed::full::noncompletion_tests;
+
+    #[test]
+    fn optional_byte_write_receiver_is_handed_over() {
+        let program = noncompletion_tests::checked_program(
+            "byte-write-handover.xsh",
+            r#"
+proc write_fields(count: Int) -> Bytes {
+  var data = b"\0\0\0\0\0\0\0\0"
+  for index in range(count) {
+    data = bytes.with_le(data, index, 4, index % 5) ?? data
+  }
+  data
+}
+"#,
+        );
+        let function = noncompletion_tests::function_index(&program, "write_fields");
+        let execution = program.function_view_at(function).unwrap().execution().unwrap();
+        let mut receivers = Vec::new();
+        for instruction in execution.instruction_range.clone() {
+            let Ok((tag, payload)) = execution.instruction_id(instruction as u32) else { continue };
+            if tag != FullTag::ExprModuleCall {
+                continue;
+            }
+            let Ok(ExprView::ModuleCall { op, args, .. }) = ExprView::decode(&execution, tag, payload) else { continue };
+            if !matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes) {
+                continue;
+            }
+            let mut args = args;
+            let Some(receiver) = args.next().and_then(|arg| arg.ok()).flatten() else { continue };
+            receivers.push((instruction as u32, receiver.raw(), execution.hands_over(receiver.raw())));
+        }
+        assert_eq!(receivers.len(), 1, "{receivers:?}");
+        assert!(receivers[0].2, "the byte write receiver read is handed over: {receivers:?}");
+    }
 }
 
 struct SlotWalk<'a> {

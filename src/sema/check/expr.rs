@@ -1230,6 +1230,13 @@ impl Checker {
                     let ty = self.check_expr_arena(arena, source, *path, Some(&Type::Path));
                     self.expect_type(&Type::Path, &ty, arena.arena.expr_span(*path));
                 }
+                // The scope's own steps propagate past its `Result`: the
+                // removal of the directory, and in a fresh one also the read
+                // of its path.
+                let steps = if path.is_some() { 1 } else { 2 };
+                if let Some(errors) = self.boundary.error_boundary_errors.last_mut() {
+                    errors.extend(std::iter::repeat_n((crate::sema::wrapper_operation::WrapperErrorContribution::Explicit(Type::Error), expr.span), steps));
+                }
                 self.push_scope();
                 if let Some(param) = arena
                     .arena

@@ -1513,6 +1513,7 @@ use checks.disk as usage  # the same module, bound as usage.*</code></pre></figu
 <span class="hl-function">xsht</span> api language:core.defer        <span class="hl-comment"># a language feature</span>
 <span class="hl-function">xsht</span> api search:timeout             <span class="hl-comment"># full-text search</span></code></pre></figure></li>
 <li>In the spec, §5 covers inference, <code>Any</code>, and narrowing; §12 covers signals, cancellation, and process groups; §13 covers pipelines; and §14 covers JSON.</li>
+<li><code>xsht module-graph --root DIR --entry main.xsh</code> prints every file a program loads, and what each import resolves to, as JSON;</li>
 <li><code>xsht highlight script.xsh</code> emits lexer classifications as JSON Lines; <code>xsht grammar</code> prints the language grammar as EBNF or JSON.</li>
 <li><code>xsht trace script.xsh</code> shows process argv and proc durations. Add <code>--syscalls</code> on Linux x86_64 or aarch64 for native syscall totals; <code>--trace-top-syscalls N</code> sets the number of syscall rows shown (default 8).</li>
 <li><code>showcase/</code> holds larger programs (<code>px.xsh</code>, <code>ecount.xsh</code>, <code>run-retry.xsh</code>, <code>wait-for.xsh</code>, and more), and <code>core/</code> holds coreutils-style tools written in XSH.</li></ul>

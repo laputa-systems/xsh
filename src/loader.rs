@@ -22,6 +22,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+mod module_graph;
+pub use module_graph::{ModuleGraph, ModuleGraphImport, ModuleGraphNode, ModuleGraphTarget, resolve_module_graph};
+
 #[derive(Clone, Debug)]
 pub struct EntrySource {
     pub sources: SourceMap,
@@ -1002,7 +1005,7 @@ pub(crate) struct ImportResolutionSnapshot {
 
 impl ImportResolutionSnapshot {
     pub(crate) fn unchanged(&self, roots: &[PathBuf], reads: &ModuleSourceReads) -> bool {
-        let candidates = resolve_module_path_candidates(&self.importer, &self.path, roots);
+        let candidates = resolve_module_path_candidates(&self.importer, &self.path, roots, ModuleSearch::Environment);
         let Some(index) = candidates.iter().position(|candidate| *candidate == self.candidate) else {
             return false;
         };
@@ -1357,6 +1360,16 @@ pub struct ModuleLoader<'a, 'b> {
     entry_probes: Option<&'a mut EntryProbes>,
     resolution_reads: Option<&'a ModuleSourceReads>,
     validated: FxHashSet<String>,
+    search: ModuleSearch,
+}
+
+/// Which directories an import searches after the one that holds its importer.
+#[derive(Clone, Copy)]
+enum ModuleSearch {
+    /// `XSH_MODULE_PATH`, then the roots a caller gives.
+    Environment,
+    /// Only the roots a caller gives.
+    Roots,
 }
 
 impl<'a, 'b> ModuleLoader<'a, 'b> {
@@ -1392,6 +1405,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             entry_probes: None,
             resolution_reads: None,
             validated: FxHashSet::default(),
+            search: ModuleSearch::Environment,
         }
     }
 
@@ -1561,7 +1575,7 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
             };
             let resolution = match self.resolution_reads {
                 Some(reads) => resolve_user_module_observed(importer, &import.path, module_roots, reads, self.entry_probes.as_deref_mut()),
-                None => resolve_user_module_recording(importer, &import.path, module_roots, self.entry_probes.as_deref_mut()),
+                None => resolve_user_module_recording(importer, &import.path, module_roots, self.search, self.entry_probes.as_deref_mut()),
             };
             match resolution {
                 Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, .. }) => {}
@@ -1598,11 +1612,16 @@ impl<'a, 'b> ModuleLoader<'a, 'b> {
                     };
                     let target = self.identity_key(&physical_key, module_roots);
                     import.resolution = ImportResolution::Found(target.clone(), workspace_source_name(&path));
-                    if self.stack.contains(&target) {
+                    if let Some(start) = self.stack.iter().position(|key| *key == target) {
+                        let cycle = self.stack[start..].iter().chain([&target])
+                            .map(|key| format!("`{}`", self.modules[key].path.display()))
+                            .collect::<Vec<_>>()
+                            .join(" imports ");
                         import.diagnostic = Some(
                             Diagnostic::error("cyclic module import")
                                 .with_code(DiagnosticCode::ParseModuleCycle)
-                                .with_label(Label::primary(span, "module import cycle starts here")),
+                                .with_label(Label::primary(span, "module import cycle starts here"))
+                                .with_note(cycle),
                         );
                     } else {
                         self.load_with_cancellation(
@@ -1852,7 +1871,7 @@ pub fn resolve_user_module(
     path: &[Name],
     extra_roots: &[PathBuf],
 ) -> Result<UserModuleResolution, String> {
-    resolve_user_module_recording(importer, path, extra_roots, None).map(|observed| observed.resolution)
+    resolve_user_module_recording(importer, path, extra_roots, ModuleSearch::Environment, None).map(|observed| observed.resolution)
 }
 
 #[derive(Default)]
@@ -1904,15 +1923,16 @@ fn resolve_user_module_recording(
     importer: &Path,
     path: &[Name],
     extra_roots: &[PathBuf],
+    search: ModuleSearch,
     mut probes: Option<&mut EntryProbes>,
 ) -> Result<ObservedImportResolution, String> {
     if path.len() == 1 && api_spec().is_standard_module(&path[0].as_str()) {
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
     if let Some(library) = crate::stdlib::imported_library(path) {
-        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, search), probes);
     }
-    let candidates = resolve_module_path_candidates(importer, path, extra_roots);
+    let candidates = resolve_module_path_candidates(importer, path, extra_roots, search);
     for candidate in &candidates {
         let read = if probes.is_some() {
             fs::File::open(candidate).and_then(|mut file| {
@@ -2078,9 +2098,9 @@ fn resolve_user_module_observed(
         return Ok(ObservedImportResolution { resolution: UserModuleResolution::Standard, identity: None });
     }
     if let Some(library) = crate::stdlib::imported_library(path) {
-        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots), probes);
+        return resolve_library(library, resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment), probes);
     }
-    let candidates = resolve_module_path_candidates(importer, path, extra_roots);
+    let candidates = resolve_module_path_candidates(importer, path, extra_roots, ModuleSearch::Environment);
     for candidate in &candidates {
         match reads.read(candidate) {
             Ok(read) => {
@@ -2105,12 +2125,15 @@ fn resolve_module_path_candidates(
     importer: &Path,
     path: &[Name],
     project_roots: &[PathBuf],
+    search: ModuleSearch,
 ) -> Vec<PathBuf> {
     let mut candidates = vec![module_path_from_base(
         importer.parent().unwrap_or_else(|| Path::new(".")),
         path,
     )];
-    if let Some(paths) = std::env::var_os("XSH_MODULE_PATH") {
+    if let ModuleSearch::Environment = search
+        && let Some(paths) = std::env::var_os("XSH_MODULE_PATH")
+    {
         for base in std::env::split_paths(&paths) {
             candidates.push(module_path_from_base(&base, path));
         }

@@ -88,3 +88,31 @@ test test_item_is_rejected_where_the_parameter_is_written_out { |ctx|
     assert code in output.stderr, f"{source}: {output.stderr}"
   }
 }
+
+test test_a_test_narrows_a_field_of_the_item { |ctx|
+  test.expect(
+    ctx,
+    r"""type Part = {name: Str?}
+type Node = {verdict: Str?, n: Int?, part: Part?}
+let nodes: List[Node] = [
+  {verdict: "b", n: 1, part: {name: "p"}},
+  {verdict: "a", n: null, part: {name: null}},
+  {verdict: null, n: 7, part: null},
+]
+let words: List[Str?] = ["b", null, "a"]
+pure other(nodes: List[Node]) -> Bool { nodes |> any .verdict != null and .verdict != "a" }
+pure none(nodes: List[Node]) -> Bool { nodes |> all .verdict == null or .verdict == "a" }
+pure both(nodes: List[Node]) -> Int { nodes |> where .n != null and .n > 0 and .verdict != null |> count() }
+pure nested(nodes: List[Node]) -> Int { nodes |> where .part != null and .part.name != null and .part.name != "" |> count() }
+pure whole(words: List[Str?]) -> Int { words |> where . != null and . != "a" |> count() }
+pure generic(nodes: List[Node], x) -> Bool { let _ = x; nodes |> any .verdict != null and .verdict != "a" }
+assert other(nodes) and !none(nodes) and generic(nodes, 1)
+assert !other([{verdict: "a", n: 1, part: null}, {verdict: null, n: 1, part: null}])
+assert both(nodes) == 1 and nested(nodes) == 1 and whole(words) == 1
+assert nodes |> any .verdict != null and .verdict != "a"
+nodes |> each { if .verdict != null { print f"{.verdict}" } }
+""",
+    status: 0,
+    stdout: ["b\na\n"],
+  )?
+}

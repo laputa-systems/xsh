@@ -827,9 +827,17 @@ where `p.starts_with(q)` is true (4.13 says where it still fails).
 `p.components()` is that same reading as
 a `List[Path]`, one path per component with its native bytes: `/usr//lib/`
 gives `/`, `usr`, `lib`, and the empty path gives an empty list. `name()`,
-`ext()`, and `parent()` answer the remaining component questions.
-`p.bytes()` is the path's native `Bytes`, lossless where
-`bytes.from_text(p.display())` is not: `Path.parse_bytes(p.bytes())` is `p`. A text test on `.display()` is a different
+`ext()`, and `parent()` answer the remaining component questions;
+`basename()` and `ext_or(fallback)` complete the spelling queries. The text
+spelling views (`name`, `basename`, `ext`, `ext_or`) are lossy: bytes that are
+not valid UTF-8 become U+FFFD. `name_bytes()`, `basename_bytes()`,
+`ext_bytes()`, `ext_bytes_or(fallback)`, and `with_ext_bytes(ext)` are the byte
+spellings that preserve native bytes and agree with their text counterparts on
+UTF-8 paths; `with_ext_bytes` rejects `/` and NUL with `path-extension` like
+`with_ext`. `FsEntry.name_bytes` likewise preserves the raw final filename
+bytes where `FsEntry.name` is lossy. `p.bytes()` is the path's native `Bytes`,
+lossless where `bytes.from_text(p.display())` is not:
+`Path.parse_bytes(p.bytes())` is `p`. A text test on `.display()` is a different
 question, one about bytes: `p.display().starts_with("/us")` is true for
 `/usr/lib`, and `p.display().split("/")` yields text with an empty piece for
 the root and for each repeated separator.

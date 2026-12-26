@@ -318,6 +318,76 @@ fn map_reads_do_not_copy_the_map() {
     );
 }
 
+
+/// Comprehension and literal lists must be read without copying their rows.
+///
+/// The fixture builds both kinds of list before traversal, and the harness
+/// subtracts one pass from seventeen to isolate the cost of each row read.
+fn comprehension_row_read_allocations(sections: usize, passes: usize) -> (u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/comprehension-list-read-scaling.xsh");
+    let report = temp_path(&format!("comprehension-read-{sections}-{passes}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_COMPREHENSION_ROW_SECTIONS", sections.to_string())
+        .env("XSH_COMPREHENSION_ROW_PASSES", passes.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the comprehension read fixture");
+    assert!(
+        output.status.success(),
+        "sections={sections} passes={passes} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let bytes = json_u64(json_field(json_field(&report_json, "execution"), "alloc_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        bytes,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+fn comprehension_read_output(sections: usize, passes: usize) -> String {
+    let mut total: u64 = 0;
+    for pass in 0..passes {
+        for row in 0..8 {
+            total += (row % sections) as u64;
+        }
+        total += (pass % 64) as u64;
+    }
+    format!("{sections} {passes} {total}\n")
+}
+
+#[test]
+fn comprehension_and_literal_list_reads_do_not_copy_rows() {
+    let small_once = comprehension_row_read_allocations(64, 1);
+    let small_many = comprehension_row_read_allocations(64, 17);
+    let large_once = comprehension_row_read_allocations(1024, 1);
+    let large_many = comprehension_row_read_allocations(1024, 17);
+    assert_eq!(small_once.1, comprehension_read_output(64, 1));
+    assert_eq!(small_many.1, comprehension_read_output(64, 17));
+    assert_eq!(large_once.1, comprehension_read_output(1024, 1));
+    assert_eq!(large_many.1, comprehension_read_output(1024, 17));
+    // Each extra pass reads eight comprehension rows and one literal row.
+    let per_read = |once: u64, many: u64| (many - once) as f64 / (16.0 * 9.0);
+    let small_per_read = per_read(small_once.0, small_many.0);
+    let large_per_read = per_read(large_once.0, large_many.0);
+    assert!(
+        small_per_read < 8.0 && large_per_read < 8.0,
+        "per-read allocations: 64-section {small_per_read:.2}, 1024-section {large_per_read:.2}"
+    );
+    assert!(
+        large_per_read <= small_per_read * 2.0 + 1.0,
+        "per-read allocations grew with row size: 64-section {small_per_read:.2}, 1024-section {large_per_read:.2}"
+    );
+}
+
 /// Repeated dynamic `Record` field reads must not copy the other fields.
 #[test]
 fn record_reads_do_not_copy_the_record() {
@@ -396,6 +466,77 @@ fn report_list_append_scaling(scope: &str, form: &str, small: &(u64, u64, String
         "list-append-scaling scope={scope} form={form} small_alloc_bytes={} large_alloc_bytes={} small_cpu_ns={} large_cpu_ns={}",
         small.0, large.0, small.1, large.1,
     );
+}
+
+fn method_args_allocations(mode: &str, count: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/method-args-scaling.xsh");
+    let report = temp_path(&format!("method-args-{mode}-{count}")).with_extension("json");
+    let count = count.to_string();
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+            count.as_str(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .output()
+        .expect("run method argument allocation fixture");
+    assert!(
+        output.status.success(),
+        "{mode} count={count} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocations = json_u64(json_field(execution, "alloc_count"));
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocations,
+        bytes,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+#[test]
+fn method_call_arguments_allocate_within_a_constant_of_an_empty_loop() {
+    let idle_small = method_args_allocations("idle", 500);
+    let idle_large = method_args_allocations("idle", 2000);
+    assert_eq!(idle_small.2, "0\n");
+    assert_eq!(idle_large.2, "0\n");
+    let idle_allocs = (idle_large.0 - idle_small.0) as f64;
+    let idle_bytes = (idle_large.1 - idle_small.1) as f64;
+    for (mode, small_output, large_output) in [
+        ("slice-two", "2000\n", "8000\n"),
+        ("slice-one", "7500\n", "30000\n"),
+        ("len", "8000\n", "32000\n"),
+        ("unpack-propagated", "33652992500\n", "134611970000\n"),
+    ] {
+        let small = method_args_allocations(mode, 500);
+        let large = method_args_allocations(mode, 2000);
+        assert_eq!(small.2, small_output, "{mode}");
+        assert_eq!(large.2, large_output, "{mode}");
+        let allocs_per_call = ((large.0 - small.0) as f64 - idle_allocs) / 1500.0;
+        let bytes_per_call = ((large.1 - small.1) as f64 - idle_bytes) / 1500.0;
+        assert!(
+            allocs_per_call < 0.5,
+            "{mode} allocated {allocs_per_call:.2} times per call over an empty loop"
+        );
+        assert!(
+            bytes_per_call < 16.0,
+            "{mode} allocated {bytes_per_call:.2} bytes per call over an empty loop"
+        );
+    }
+    let unpack_small = method_args_allocations("unpack", 500);
+    let unpack_large = method_args_allocations("unpack", 2000);
+    assert_eq!(unpack_small.2, "33652992500\n");
+    assert_eq!(unpack_large.2, "134611970000\n");
 }
 
 /// Every way of growing a list variable by one element must stay linear in
@@ -557,6 +698,154 @@ fn scoped_record_field_appends_scale_in_allocation_traffic() {
     );
 }
 
+fn byte_read_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-read-scaling.xsh");
+    let report = temp_path(&format!("byte-read-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_READ_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte read fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let count = json_u64(json_field(execution, "alloc_count"));
+    (
+        bytes,
+        count,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Optional integer reads must not box a Result on every field read.
+#[test]
+fn optional_byte_reads_allocate_within_a_constant_of_an_empty_loop() {
+    let size = 2000;
+    let empty = byte_read_allocations("2", size);
+    let unpacked = byte_read_allocations("0", size);
+    let read = byte_read_allocations("1", size);
+    assert_eq!(read.2, unpacked.2);
+    assert_eq!(read.2, format!("{size} {}\n", 84_215_043_u64 * (size as u64 / 8)));
+    eprintln!(
+        "byte-read-scaling size={size} empty={}/{} unpack_le={}/{} read_le={}/{}",
+        empty.0, empty.1, unpacked.0, unpacked.1, read.0, read.1
+    );
+    assert!(
+        read.0 <= empty.0 + 8192 && read.1 <= empty.1 + 64,
+        "optional byte reads allocated {} bytes / {} allocations over the {} / {} empty-loop baseline",
+        read.0.saturating_sub(empty.0),
+        read.1.saturating_sub(empty.1),
+        empty.0,
+        empty.1
+    );
+    assert!(
+        unpacked.0 > read.0 + 8 * size as u64 && unpacked.1 > read.1 + size as u64,
+        "unpack_le traffic {}/{} did not exceed read_le {}/{}",
+        unpacked.0,
+        unpacked.1,
+        read.0,
+        read.1
+    );
+}
+
+fn byte_write_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-with-scaling.xsh");
+    let report = temp_path(&format!("byte-write-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_WRITE_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte write fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    let bytes = json_u64(json_field(execution, "alloc_bytes"));
+    let count = json_u64(json_field(execution, "alloc_count"));
+    (
+        bytes,
+        count,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// In-place byte writes must not copy or box their result on every write.
+#[test]
+fn in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop() {
+    let short_size = 500;
+    let long_size = 1500;
+    let iterations = (long_size - short_size) as u64;
+    let empty_short = byte_write_allocations("2", short_size);
+    let empty_long = byte_write_allocations("2", long_size);
+    let written_short = byte_write_allocations("0", short_size);
+    let written_long = byte_write_allocations("0", long_size);
+    let rebuilt_short = byte_write_allocations("1", short_size);
+    let rebuilt_long = byte_write_allocations("1", long_size);
+    assert_eq!(written_short.2, rebuilt_short.2);
+    assert_eq!(written_long.2, rebuilt_long.2);
+    assert!(written_short.2.ends_with(" 1024\n"), "{}", written_short.2);
+    assert!(written_long.2.ends_with(" 1024\n"), "{}", written_long.2);
+    eprintln!(
+        "byte-with-scaling short={short_size} long={long_size} empty={}/{} written={}/{} rebuilt={}/{}",
+        empty_short.0, empty_short.1, written_short.0, written_short.1, rebuilt_short.0, rebuilt_short.1
+    );
+    eprintln!(
+        "byte-with-scaling long empty={}/{} written={}/{} rebuilt={}/{}",
+        empty_long.0, empty_long.1, written_long.0, written_long.1, rebuilt_long.0, rebuilt_long.1
+    );
+    let empty_bytes = empty_long.0.saturating_sub(empty_short.0);
+    let empty_count = empty_long.1.saturating_sub(empty_short.1);
+    let written_bytes = written_long.0.saturating_sub(written_short.0);
+    let written_count = written_long.1.saturating_sub(written_short.1);
+    assert!(
+        written_bytes <= empty_bytes + 4096 && written_count <= empty_count + 16,
+        "in-place byte writes added {} bytes / {} allocations over {} iterations (empty loop {} / {})",
+        written_bytes.saturating_sub(empty_bytes),
+        written_count.saturating_sub(empty_count),
+        iterations,
+        empty_bytes,
+        empty_count
+    );
+    let rebuilt_bytes = rebuilt_long.0.saturating_sub(rebuilt_short.0);
+    let rebuilt_count = rebuilt_long.1.saturating_sub(rebuilt_short.1);
+    assert!(
+        rebuilt_bytes > written_bytes + 8 * iterations && rebuilt_count > written_count + iterations,
+        "bytes.concat rebuild traffic {}/{} did not exceed in-place writes {}/{}",
+        rebuilt_bytes,
+        rebuilt_count,
+        written_bytes,
+        written_count
+    );
+}
+
 #[test]
 fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
@@ -588,4 +877,133 @@ fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
         small > 0 && large > 0 && large < small * 8,
         "owned checked record list append allocation bytes: {small} at 400; {large} at 1600"
     );
+}
+
+fn shared_list_iteration_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/shared-list-iteration-scaling.xsh");
+    let report = temp_path(&format!("shared-list-iteration-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_LIST_ITER_SIZE", size.to_string())
+        .env("XSH_LIST_ITER_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the shared list iteration fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocated = json_u64(json_field(execution, "alloc_bytes"));
+    let peak = json_u64(json_field(execution, "peak_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocated,
+        peak,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+fn shared_list_iteration_sum(size: usize) -> u64 {
+    (0..size).map(|index| (index % 7) as u64).sum()
+}
+
+fn dense_list_scalar_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/dense-list-scalar-scaling.xsh");
+    let report = temp_path(&format!("dense-list-scalar-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_DENSE_LIST_SIZE", size.to_string())
+        .env("XSH_DENSE_LIST_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the dense list scalar fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocated = json_u64(json_field(execution, "alloc_bytes"));
+    let peak = json_u64(json_field(execution, "peak_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocated,
+        peak,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+#[test]
+fn scalar_list_comprehensions_use_dense_storage() {
+    let size = 1_000_000;
+    let ints = dense_list_scalar_traffic(0, size);
+    assert_eq!(ints.2, format!("{size}\n"));
+    assert!(
+        ints.0 < (size as u64) * 10 && ints.1 < (size as u64) * 10,
+        "Int comprehension allocated {} bytes and peaked at {} bytes for {size} elements",
+        ints.0,
+        ints.1
+    );
+    let opts = dense_list_scalar_traffic(1, size);
+    assert_eq!(opts.2, format!("{size}\n"));
+    assert!(
+        opts.0 < (size as u64) * 10 && opts.1 < (size as u64) * 10,
+        "Int? comprehension allocated {} bytes and peaked at {} bytes for {size} elements",
+        opts.0,
+        opts.1
+    );
+    let rows = 10_000;
+    let cells = (rows * 40) as u64;
+    let table = dense_list_scalar_traffic(2, rows);
+    assert_eq!(table.2, format!("{cells}\n"));
+    assert!(
+        table.1 < cells * 32,
+        "{rows} x 40 Int? rows peaked at {} bytes for {cells} cells",
+        table.1
+    );
+}
+
+#[test]
+fn for_and_comprehension_iteration_borrow_shared_lists() {
+    let size = 500_000;
+    let len = shared_list_iteration_traffic(0, size);
+    let for_loop = shared_list_iteration_traffic(1, size);
+    let comprehension = shared_list_iteration_traffic(2, size);
+    assert_eq!(len.2, format!("{size} 0\n"));
+    assert_eq!(for_loop.2, format!("{size} {}\n", shared_list_iteration_sum(size)));
+    assert_eq!(comprehension.2, format!("{size} 0\n"));
+    // A full copy of the 16 MB list adds at least its backing bytes.
+    let slack = 64 * 1024;
+    for (name, traffic) in [("for", for_loop), ("comprehension", comprehension)] {
+        assert!(
+            traffic.0 <= len.0 + slack,
+            "{name} iteration allocated {} bytes against {} for a length read",
+            traffic.0,
+            len.0
+        );
+        assert!(
+            traffic.1 <= len.1 + slack,
+            "{name} iteration peaked at {} bytes against {} for a length read",
+            traffic.1,
+            len.1
+        );
+    }
 }

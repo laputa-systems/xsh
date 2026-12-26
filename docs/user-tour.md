@@ -1808,6 +1808,8 @@ the [formatter policy](XSHT-FMT.md).
 
 - In the spec, §5 covers inference, `Any`, and narrowing; §12 covers signals,
   cancellation, and process groups; §13 covers pipelines; and §14 covers JSON.
+- `xsht module-graph --root DIR --entry main.xsh` prints every file a program
+  loads, and what each import resolves to, as JSON;
 - `xsht highlight script.xsh` emits lexer classifications as JSON Lines;
   `xsht grammar` prints the language grammar as EBNF or JSON.
 - `xsht trace script.xsh` shows process argv and proc durations. Add

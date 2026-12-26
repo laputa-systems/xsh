@@ -1,4 +1,5 @@
 use lib.workload
+use support.requires
 
 type Report = {
   format: Str,
@@ -61,6 +62,7 @@ test test_workload_counts_what_a_shell_used { |ctx|
 }
 
 test test_workload_names_what_still_runs { |ctx|
+  requires.linux_kernel("what a command left running is read from its cgroup")
   let pid_file = test.temp_path(ctx, name: "left")
   let report = measured(ctx, f"setsid sh -c 'echo $$ >{pid_file}; exec sleep 60' </dev/null >/dev/null 2>&1 & while ! [ -s {pid_file} ]; do sleep 0.01; done")?
   let left = pid_file.read_text()?.trim() as Int

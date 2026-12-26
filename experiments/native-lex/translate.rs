@@ -78,7 +78,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
         Expr::Field { base, .. } | Expr::FromEnd { base, .. } | Expr::Decode { text: base, .. } => vec![base],
-        Expr::Binary { left, right, .. } | Expr::Fallback { left, right } => vec![left, right],
+        Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
         Expr::If { branches, otherwise } => {
             branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
@@ -356,6 +356,7 @@ impl Translator<'_> {
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
             Expr::Omitted(_) => return refuse("a default outside a call"),
+            Expr::Range { .. } => return refuse("a range outside a loop"),
             Expr::List(items) => {
                 let mut item = Ty::Unknown;
                 for value in items { item = join(&item, &self.ty(value)?)?; }
@@ -388,6 +389,7 @@ impl Translator<'_> {
             }
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
+                Ty::Map(key, value) if *key == Ty::Int && matches!(expr, Expr::Index { .. }) => *value,
                 Ty::Unknown => Ty::Unknown,
                 other => return refuse(format!("an index into {other:?}")),
             },
@@ -402,9 +404,10 @@ impl Translator<'_> {
             Expr::Method { receiver, name, args, .. } => match (self.ty(receiver)?, name.as_str(), args.len()) {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
-                (Ty::Str, "byte_len", 0) | (Ty::List(_), "len", 0) => Ty::Int,
+                (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_), "len", 0) => Ty::Int,
                 (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
                 (Ty::Str, "byte_slice", 2) | (Ty::Str, "lower", 0) => Ty::Str,
+                (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
                 (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
@@ -497,6 +500,7 @@ impl Translator<'_> {
     }
 
     fn learn_item(&mut self, slot: usize, iter: &Expr) -> Emit<bool> {
+        if matches!(iter, Expr::Range { .. }) { return self.learn(slot, &Ty::Int); }
         match self.ty(iter)? {
             Ty::List(item) => self.learn(slot, &item),
             other => refuse(format!("a loop over {other:?}")),
@@ -532,6 +536,12 @@ impl Translator<'_> {
                 Stmt::Store { slot, path, value, .. } => {
                     changed |= self.infer_expr(value)?;
                     let value = Box::new(self.ty(value)?);
+                    if let ([Step::Field(name)], Ty::Record(mut fields)) = (&path[..], self.slots[*slot].clone())
+                        && let Some(field) = fields.iter_mut().find(|field| field.0 == *name && field.1 == Ty::Null)
+                    {
+                        field.1 = (*value).clone();
+                        changed |= self.learn(*slot, &Ty::Record(fields))?;
+                    }
                     if let ([Step::Index(index)], ty) = (&path[..], self.slots[*slot].clone()) {
                         changed |= self.infer_expr(index)?;
                         changed |= match ty {
@@ -662,7 +672,8 @@ impl Translator<'_> {
             Expr::Slot(slot) if part == ".text()" => format!("s{slot}.text()"),
             Expr::Slot(slot) => format!("s{slot}.borrow(){part}"),
             Expr::Index { base, index, at: span } => {
-                format!("rt.list_at({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
+                let at_index = if matches!(self.ty(base)?, Ty::Map(..)) { "int_at" } else { "list_at" };
+                format!("rt.{at_index}({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
             }
             Expr::FromEnd { base, distance, at: span } => {
                 format!("rt.from_end({}, {distance}, {})?{part}", self.operand(base)?, at(*span))
@@ -952,6 +963,7 @@ impl Translator<'_> {
                 ("len", []) => format!("{}.count()", self.read(receiver)?),
                 ("is_empty", []) if self.ty(receiver)? == Ty::Str => format!("{}.is_empty()", self.read(receiver)?),
                 ("is_empty", []) => format!("({}.count() == 0)", self.read(receiver)?),
+                ("count_chars", []) => format!("count_chars({})", self.read(receiver)?),
                 ("byte_len", []) => format!("({}.len() as i64)", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
@@ -1071,6 +1083,7 @@ impl Translator<'_> {
                     let (receiver, offset) = (self.operand(receiver)?, self.operand(offset)?);
                     format!("rt.byte_slice({receiver}, {offset}, {}, {})?", self.operand(length)?, at(*span))
                 }
+                ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
                 _ => return refuse(format!("method {name}")),
             },
@@ -1198,6 +1211,12 @@ impl Translator<'_> {
 
     /// The start of a loop that binds each item of a list. Two braces close it.
     fn loop_head(&mut self, slot: usize, iter: &Expr, body: &[Stmt], span: At) -> Emit {
+        if let Expr::Range { start, end, at: bounds } = iter {
+            return Ok(format!(
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; let mut s{slot} = value; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
         let value = match self.items.contains(&slot) && !scalar(&self.slots[slot]) {
             true if *item == self.slots[slot] => "value".into(),
@@ -1560,7 +1579,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,

@@ -82,6 +82,8 @@ pub enum Expr {
     Require { value: Box<Expr>, id: u32, ty: Ty, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
+    /// `range(start, end)`, which only a loop reads.
+    Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
     Match { value: Box<Expr>, arms: Vec<(Pattern, Expr)> },
     Checked { value: Box<Expr>, check: Check, at: At },
@@ -200,11 +202,42 @@ fn constant(value: &LoweredValue) -> Expr {
     }
 }
 
-/// The type of a map of texts, the only prepared map that is covered.
-fn text_map(value: &LoweredValue) -> Option<Ty> {
-    let LoweredValue::Map(entries) = value else { return None };
-    entries.iter().all(|(key, value)| matches!((key, value), (MapKey::Str(_), LoweredValue::Str(_))))
-        .then(|| Ty::Map(Box::new(Ty::Str), Box::new(Ty::Str)))
+fn refused(constant: &Expr) -> bool {
+    match constant {
+        Expr::List(items) => items.iter().any(refused),
+        constant => matches!(constant, Expr::Refused(_)),
+    }
+}
+
+/// The type of a constant, if all its parts are covered.
+fn constant_ty(value: &LoweredValue) -> Option<Ty> {
+    fn shared<'v>(values: impl Iterator<Item = &'v LoweredValue>) -> Option<Ty> {
+        values.map(constant_ty).try_fold(Ty::Unknown, |known, ty| match (known, ty?) {
+            (Ty::Unknown, ty) | (ty, Ty::Unknown) => Some(ty),
+            (known, ty) => (known == ty).then_some(ty),
+        })
+    }
+    Some(match value {
+        LoweredValue::Null => Ty::Null,
+        LoweredValue::Int(_) => Ty::Int,
+        LoweredValue::Bool(_) => Ty::Bool,
+        LoweredValue::Str(_) => Ty::Str,
+        LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
+        LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
+        LoweredValue::Map(entries) if entries.is_empty() => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
+        LoweredValue::Map(entries) if entries.keys().all(|key| matches!(key, MapKey::Str(_))) => {
+            Ty::Map(Box::new(Ty::Str), Box::new(shared(entries.values())?))
+        }
+        LoweredValue::Record(fields) => {
+            Ty::Record(fields.iter().map(|(name, value)| Some((name.to_string(), constant_ty(value)?))).collect::<Option<Vec<_>>>()?)
+        }
+        LoweredValue::RecordVec(fields) => {
+            let mut fields = fields.iter().map(|(name, value)| Some((name.to_string(), constant_ty(value)?))).collect::<Option<Vec<_>>>()?;
+            fields.sort_by(|left, right| left.0.cmp(&right.0));
+            Ty::Record(fields)
+        }
+        _ => return None,
+    })
 }
 
 /// The slot that the condition of an `if let` binds to a value that is not null.
@@ -255,11 +288,9 @@ impl Reader<'_, '_> {
             ExprView::Int(value) => Expr::Int(value),
             ExprView::Bool(value) => Expr::Bool(value),
             ExprView::Str(value) => Expr::Str(value.to_string()),
-            ExprView::PreparedConstant(value) => match text_map(&value.0) {
-                Some(ty) if !matches!(&value.0, LoweredValue::Map(entries) if entries.is_empty()) => {
-                    Expr::Prepared { ty, function: self.function, id: raw }
-                }
-                _ => constant(&value.0),
+            ExprView::PreparedConstant(value) => match (constant(&value.0), constant_ty(&value.0)) {
+                (written, Some(ty)) if refused(&written) => Expr::Prepared { ty, function: self.function, id: raw },
+                (written, _) => written,
             },
             ExprView::PreparedRegex(_) => Expr::Prepared { ty: Ty::Regex, function: self.function, id: raw },
             ExprView::Tag { type_name, name, fields, .. } if fields.len() == 0 => {
@@ -271,6 +302,9 @@ impl Reader<'_, '_> {
             ExprView::StrByteAt { receiver, index, span } => {
                 let (receiver, index) = (self.expr(receiver.raw())?, self.expr(index.raw())?);
                 self.method(receiver, "byte_at", vec![index], span)
+            }
+            ExprView::Range { start, end, span } => {
+                Expr::Range { start: Box::new(self.expr(start.raw())?), end: Box::new(self.expr(end.raw())?), at: at(span) }
             }
             ExprView::Param(slot) => Expr::Slot(slot),
             ExprView::Binary { op, left, right, span } => self.binary(op, left.raw(), right.raw(), at(span))?,
@@ -464,6 +498,12 @@ impl Reader<'_, '_> {
             BoolView::StrPredicateSlot { slot, predicate, needle, span } => match std::str::from_utf8(needle) {
                 Ok(needle) => self.method(Expr::Slot(slot), predicate_name(predicate), vec![Expr::Str(needle.into())], span),
                 Err(_) => Expr::Refused("a predicate on bytes that are not UTF-8".into()),
+            },
+            BoolView::StrContainsSlot { slot, needle, span } => Expr::Binary {
+                op: BinaryOp::In,
+                left: Box::new(Expr::Str(needle.to_string())),
+                right: Box::new(Expr::Slot(slot)),
+                at: at(span),
             },
             _ => Expr::Refused(name.into()),
         })
