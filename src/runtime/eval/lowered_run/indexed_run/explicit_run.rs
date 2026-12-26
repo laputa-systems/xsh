@@ -12002,6 +12002,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 next,
             } => match value {
                 FrameValue::Value(value) => {
+                    let value = super::super::lowered_held_value(value);
                     if state.map {
                         state
                             .map_values
@@ -12592,7 +12593,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let value = if state.map {
             LoweredValue::Map(Arc::new(state.map_values))
         } else {
-            LoweredValue::List(state.values)
+            super::super::lowered_held_value(LoweredValue::List(state.values))
         };
         self.push_value(index, FrameValue::Value(value), *next);
         Ok(())
@@ -12793,7 +12794,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             );
         } else {
             let ListItemsState { values, .. } = *state;
-            self.push_value(index, FrameValue::Value(LoweredValue::List(values)), *next);
+            self.push_value(
+                index,
+                FrameValue::Value(super::super::lowered_held_value(LoweredValue::List(values))),
+                *next,
+            );
         }
         Ok(())
     }

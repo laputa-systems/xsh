@@ -804,6 +804,47 @@ pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
     value
 }
 
+#[cfg(test)]
+mod held_value_tests {
+    use super::*;
+
+    #[test]
+    fn a_held_list_is_shared_only_at_the_threshold() {
+        let empty = lowered_held_value(LoweredValue::List(Vec::new()));
+        assert!(matches!(empty, LoweredValue::List(items) if items.is_empty()));
+        let fifteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 15]));
+        assert!(matches!(fifteen, LoweredValue::List(items) if items.len() == 15));
+        let sixteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 16]));
+        let LoweredValue::SharedList(items) = sixteen else {
+            panic!("a held list of sixteen items shares its storage")
+        };
+        assert_eq!(items.len(), 16);
+        let held_again = lowered_held_value(LoweredValue::SharedList(Arc::clone(&items)));
+        assert!(matches!(held_again, LoweredValue::SharedList(same) if Arc::ptr_eq(&same, &items)));
+        let scalar = lowered_held_value(LoweredValue::Int(1));
+        assert!(matches!(scalar, LoweredValue::Int(1)));
+    }
+
+    #[test]
+    fn a_shared_list_written_after_construction_detaches_from_its_snapshot() {
+        let LoweredValue::SharedList(mut items) =
+            lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(1); 32]))
+        else {
+            panic!("a held list of thirty-two items shares its storage")
+        };
+        let snapshot = Arc::clone(&items);
+        store_list_item(&mut items, 0, LoweredValue::Int(-1));
+        assert_eq!(snapshot[0], LoweredValue::Int(1));
+        assert_eq!(items[0], LoweredValue::Int(-1));
+        assert_eq!(snapshot.len(), items.len());
+        let mut appended = vec![LoweredValue::Int(7)];
+        super::super::append_shared_list(&mut items, &mut appended);
+        assert_eq!(snapshot.len(), 32);
+        assert_eq!(items.len(), 33);
+        assert_eq!(items[32], LoweredValue::Int(7));
+    }
+}
+
 fn lowered_reduce_fields_owned(
     output: LoweredValue,
     key_field: &str,

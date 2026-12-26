@@ -318,6 +318,76 @@ fn map_reads_do_not_copy_the_map() {
     );
 }
 
+
+/// Comprehension and literal lists must be read without copying their rows.
+///
+/// The fixture builds both kinds of list before traversal, and the harness
+/// subtracts one pass from seventeen to isolate the cost of each row read.
+fn comprehension_row_read_allocations(sections: usize, passes: usize) -> (u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/comprehension-list-read-scaling.xsh");
+    let report = temp_path(&format!("comprehension-read-{sections}-{passes}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_COMPREHENSION_ROW_SECTIONS", sections.to_string())
+        .env("XSH_COMPREHENSION_ROW_PASSES", passes.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the comprehension read fixture");
+    assert!(
+        output.status.success(),
+        "sections={sections} passes={passes} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let bytes = json_u64(json_field(json_field(&report_json, "execution"), "alloc_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        bytes,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+fn comprehension_read_output(sections: usize, passes: usize) -> String {
+    let mut total: u64 = 0;
+    for pass in 0..passes {
+        for row in 0..8 {
+            total += (row % sections) as u64;
+        }
+        total += (pass % 64) as u64;
+    }
+    format!("{sections} {passes} {total}\n")
+}
+
+#[test]
+fn comprehension_and_literal_list_reads_do_not_copy_rows() {
+    let small_once = comprehension_row_read_allocations(64, 1);
+    let small_many = comprehension_row_read_allocations(64, 17);
+    let large_once = comprehension_row_read_allocations(1024, 1);
+    let large_many = comprehension_row_read_allocations(1024, 17);
+    assert_eq!(small_once.1, comprehension_read_output(64, 1));
+    assert_eq!(small_many.1, comprehension_read_output(64, 17));
+    assert_eq!(large_once.1, comprehension_read_output(1024, 1));
+    assert_eq!(large_many.1, comprehension_read_output(1024, 17));
+    // Each extra pass reads eight comprehension rows and one literal row.
+    let per_read = |once: u64, many: u64| (many - once) as f64 / (16.0 * 9.0);
+    let small_per_read = per_read(small_once.0, small_many.0);
+    let large_per_read = per_read(large_once.0, large_many.0);
+    assert!(
+        small_per_read < 8.0 && large_per_read < 8.0,
+        "per-read allocations: 64-section {small_per_read:.2}, 1024-section {large_per_read:.2}"
+    );
+    assert!(
+        large_per_read <= small_per_read * 2.0 + 1.0,
+        "per-read allocations grew with row size: 64-section {small_per_read:.2}, 1024-section {large_per_read:.2}"
+    );
+}
+
 /// Repeated dynamic `Record` field reads must not copy the other fields.
 #[test]
 fn record_reads_do_not_copy_the_record() {
