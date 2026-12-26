@@ -428,10 +428,10 @@ fn signal_owned_children<M: Borrow<TimedChildIdentity>>(
     // before sending an ordinary signal directly to avoid duplicates for
     // stable membership and the observed move back into the group. Always
     // send SIGKILL directly as well; it is idempotent and closes the race.
-    let needs_direct = |pid| {
+    let needs_direct = |pid: rprocess::Pid| {
         !owns_group
             || signal == libc::SIGKILL
-            || rprocess::getpgid(Some(pid)).is_ok_and(|pgid| pgid.as_raw_pid() != group.pgid)
+            || process_group_of(pid.as_raw_pid()).is_ok_and(|pgid| pgid != group.pgid)
     };
     let authenticated = !verified.is_empty();
     verified.retain(|&(pid, running)| running && needs_direct(pid));
@@ -3924,12 +3924,33 @@ pub(crate) fn macos_list_pids(kind: u32, argument: u32) -> io::Result<Vec<libc::
     Ok(pids)
 }
 
+/// The process group of `pid`, where 0 names the caller. The group is 0 for a
+/// kernel thread and for a group led from outside the caller's PID namespace;
+/// `rustix::process::getpgid` cannot return that and asserts against it.
+pub(crate) fn process_group_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getpgid only takes and returns integers.
+    process_id_result(unsafe { libc::getpgid(pid) })
+}
+
+/// The session of `pid`, with the same zeros as [`process_group_of`].
+pub(crate) fn session_of(pid: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    // SAFETY: getsid only takes and returns integers.
+    process_id_result(unsafe { libc::getsid(pid) })
+}
+
+fn process_id_result(id: libc::pid_t) -> Result<libc::pid_t, rio::Errno> {
+    if id < 0 {
+        return Err(rio::Errno::from_io_error(&io::Error::last_os_error()).unwrap_or(rio::Errno::INVAL));
+    }
+    Ok(id)
+}
+
 /// Lists the live processes in `session`, its leader included.
 #[cfg(target_os = "macos")]
 pub fn session_members(session: libc::pid_t) -> io::Result<Vec<libc::pid_t>> {
     const PROC_ALL_PIDS: u32 = 1;
     let mut pids = macos_list_pids(PROC_ALL_PIDS, 0)?;
-    pids.retain(|pid| rprocess::getsid(rprocess::Pid::from_raw(*pid)).is_ok_and(|id| id.as_raw_nonzero().get() == session));
+    pids.retain(|pid| session_of(*pid).is_ok_and(|id| id == session));
     Ok(pids)
 }
 

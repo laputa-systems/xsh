@@ -100,7 +100,7 @@ test test_uu_timeout_foreground_signal0_kill_after { |ctx|
 # origin: uutils test_timeout::test_forward_sigint_to_child
 test test_uu_timeout_forward_sigint_to_child { |ctx|
   let s = uu.scene(ctx)?
-  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo got_int; exit 42' INT; : > .child-ready; sleep 5"], "INT")?
+  let r = interrupt(s, ["10", "sh", "-c", "trap 'echo got_int; kill \"$sleeper\"; exit 42' INT; sleep 5 & sleeper=$!; : > .child-ready; wait \"$sleeper\""], "INT")?
   uu.stdout_contains(r, "got_int")
 }
 
