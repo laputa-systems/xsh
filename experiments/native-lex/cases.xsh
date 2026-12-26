@@ -292,6 +292,53 @@ pure case_decode_error(n: Int, text: Str) -> Result[Str] {
   Ok(value.require()?)
 }
 
+pure case_ranges(n: Int, text: Str) -> List[Int] {
+  var seen = [line for line in range(1, n + 1)]
+  for down in range(n, n - 3) { seen += [down * 10] }
+  for never in range(n, n) { seen += [never] }
+  for step in range(0, text.count_chars()) {
+    continue when step == 1
+    break when step > 3
+    seen += [step + 100]
+  }
+  seen
+}
+
+pure case_range_ends(n: Int, text: Str) -> Int {
+  var total = 0
+  for item in range(9223372036854775807 - n, 9223372036854775807) { total += item - 9223372036854775800 }
+  for item in range(total + text.byte_len(), total - 90) { break when item < total; total += 1 }
+  for item in range(-9223372036854775807, if n > 3 { 9223372036854775807 } else { 0 - 9223372036854775807 }) { total += item }
+  total
+}
+
+pure case_map_index(n: Int, text: Str) -> Int {
+  var places: Map[Int, Int] = {}
+  var names: Map[Int, List[Str]] = {}
+  for part in text.split(",") { places[part.byte_len()] = n; names[n] = [part, text] }
+  let own = names[n]
+  places[1] + own.len() + names[n][1].count_chars() + (if n > 3 { places[n] } else { 0 })
+}
+
+pure case_join(n: Int, text: Str) -> Str {
+  let parts = text.split(",")
+  let none = [part for part in parts if part.byte_len() > 40]
+  parts.join("+") + parts.join("") + none.join(text) + [f"{n}", text].join(text)
+}
+
+type Token = {text: Str, at: List[Int], next: Int?}
+const FIRST: Token = {text: "first", at: [3, 4], next: null}
+
+pure case_constant_records(n: Int, text: Str) -> List[Token] {
+  let empty: Token = {text: "", at: [], next: null}
+  var own = FIRST
+  own.next = n
+  own.at += [n]
+  var found: List[Token] = [FIRST, own, empty]
+  if "a" in text { found += [FIRST] }
+  found
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -335,4 +382,9 @@ test test_cases_keep_their_results {
   assert case_from_end(2, "a,b,c") == "ca"
   assert case_decode(1, "ab") == "ab"
   assert case_decode_error(3, "\"x\"")? == "x"
+  assert case_ranges(2, "aébcde") == [1, 2, 20, 10, 0, 100, 102, 103]
+  assert case_range_ends(2, "ab") == 13
+  assert case_map_index(2, "a,éb") == 8
+  assert case_join(2, "a,b") == "a+bab2a,ba,b"
+  assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
 }

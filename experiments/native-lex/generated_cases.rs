@@ -1,5 +1,5 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, failure, find,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,
     ord, parse_int, present, raise, same, text_in, unwrap,
 };
 
@@ -7,6 +7,7 @@ pub struct Image {
     shape0: Shape<5>,
     shape1: Shape<2>,
     shape2: Shape<5>,
+    shape3: Shape<3>,
     constant0: V,
     constant1: V,
     constant2: V,
@@ -30,6 +31,11 @@ pub struct Image {
     constant20: V,
     constant21: V,
     constant22: V,
+    constant23: V,
+    constant24: V,
+    constant25: V,
+    constant26: V,
+    constant27: V,
     check0: Requirement,
     check1: Requirement,
 }
@@ -40,6 +46,7 @@ impl Image {
             shape0: rt.shape(["after", "before", "counts", "kept", "total"]),
             shape1: rt.shape(["first", "second"]),
             shape2: rt.shape(["name", "note", "seen", "size", "start"]),
+            shape3: rt.shape(["at", "next", "text"]),
             constant0: V::str("low"),
             constant1: V::str("none"),
             constant2: rt.prepared(25, 408)?,
@@ -63,6 +70,11 @@ impl Image {
             constant20: V::str("zero"),
             constant21: V::str("not JSON"),
             constant22: V::str("not a text"),
+            constant23: V::str("+"),
+            constant24: V::str(""),
+            constant25: rt.prepared(46, 1036)?,
+            constant26: rt.prepared(46, 1043)?,
+            constant27: rt.prepared(46, 1050)?,
             check0: rt.requirement(40, 831)?,
             check1: rt.requirement(41, 852)?,
         })
@@ -376,6 +388,61 @@ let mut s3 = match { let text = (if (s0 > (2_i64)) { { V::str(s1) } } else { { {
 return Ok::<V, Exit>(match { let value = s3; rt.require(value, &image.check1, At(0, 8339, 8354)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 8339, 8355))) });
 }
 
+fn xsh_42_case_ranges(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s4 = { let mut items = Vec::new(); { let start = (1_i64); let end = rt.add(s0, (1_i64), At(0, 8451, 8456))?; let range = rt.range(start, end, At(0, 8442, 8457))?; for value in range { rt.poll(At(0, 8430, 8457))?; let mut s3 = value; let item = V::int(s3); items.push(item); } } V::list(items) };
+{ let start = s0; let end = rt.sub(s0, (3_i64), At(0, 8482, 8487))?; let range = rt.range(start, end, At(0, 8473, 8488))?; for value in range { rt.poll(At(0, 8461, 8512))?; let mut s5 = value; { let item = V::int(rt.mul(s5, (10_i64), At(0, 8500, 8509))?); rt.list_push(&mut s4, item); }
+ } }
+{ let start = s0; let end = s0; let range = rt.range(start, end, At(0, 8528, 8539))?; for value in range { rt.poll(At(0, 8515, 8559))?; let mut s6 = value; { let item = V::int(s6); rt.list_push(&mut s4, item); }
+ } }
+{ let start = (0_i64); let end = count_chars(s1); let range = rt.range(start, end, At(0, 8574, 8602))?; for value in range { rt.poll(At(0, 8562, 8685))?; let mut s7 = value; if (s7 == (1_i64)) { continue;
+ }
+if (s7 > (3_i64)) { break;
+ }
+{ let item = V::int(rt.add(s7, (100_i64), At(0, 8670, 8680))?); rt.list_push(&mut s4, item); }
+ } }
+return Ok(s4);
+}
+
+fn xsh_43_case_range_ends(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = (0_i64);
+{ let start = rt.sub((9223372036854775807_i64), s0, At(0, 8781, 8804))?; let end = (9223372036854775807_i64); let range = rt.range(start, end, At(0, 8775, 8826))?; for value in range { rt.poll(At(0, 8763, 8866))?; let mut s4 = value; s3 = { let value = rt.sub(s4, (9223372036854775800_i64), At(0, 8838, 8864))?; rt.add(s3, value, At(0, 8829, 8864))? };
+ } }
+{ let start = rt.add(s3, (s1.len() as i64), At(0, 8887, 8910))?; let end = rt.sub(s3, (90_i64), At(0, 8912, 8922))?; let range = rt.range(start, end, At(0, 8881, 8923))?; for value in range { rt.poll(At(0, 8869, 8963))?; let mut s5 = value; if (s5 < s3) { break;
+ }
+s3 = { let value = (1_i64); rt.add(s3, value, At(0, 8951, 8961))? };
+ } }
+{ let start = rt.sub((0_i64), (9223372036854775807_i64), At(0, 8984, 9004))?; let end = (if (s0 > (3_i64)) { { (9223372036854775807_i64) } } else { { rt.sub((0_i64), (9223372036854775807_i64), At(0, 9046, 9069))? } }); let range = rt.range(start, end, At(0, 8978, 9072))?; for value in range { rt.poll(At(0, 8966, 9090))?; let mut s6 = value; s3 = { let value = s6; rt.add(s3, value, At(0, 9075, 9088))? };
+ } }
+return Ok(s3);
+}
+
+fn xsh_44_case_map_index(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = V::empty_map();
+let mut s4 = V::empty_map();
+{ let list = rt.split(s1, ","); let mut position = 0; while let Some(value) = list.borrow().get(position) { rt.poll(At(0, 9223, 9307))?; position += 1; let mut s5 = value; { let key = (s5.text().len() as i64); let value = V::int(s0); rt.int_map_store(&mut s3, key, value); }
+{ let key = s0; let value = V::list(vec![s5.to_owned(), V::str(s1)]); rt.int_map_store(&mut s4, key, value); }
+ } }
+let mut s6 = rt.int_at(s4.borrow(), s0, At(0, 9320, 9328))?.to_owned();
+return Ok(rt.add(rt.add(rt.add(rt.int_at(s3.borrow(), (1_i64), At(0, 9331, 9340))?.int(), s6.borrow().count(), At(0, 9331, 9352))?, count_chars(rt.list_at(rt.int_at(s4.borrow(), s0, At(0, 9355, 9363))?, (1_i64), At(0, 9355, 9366))?.text()), At(0, 9331, 9380))?, (if (s0 > (3_i64)) { { rt.int_at(s3.borrow(), s0, At(0, 9395, 9404))?.int() } } else { { (0_i64) } }), At(0, 9331, 9418))?);
+}
+
+fn xsh_45_case_join(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = rt.split(s1, ",");
+let mut s5 = { let mut items = Vec::new(); { let list = s3.borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 9514, 9531))?; position += 1; let mut s4 = value; if ((s4.text().len() as i64) > (40_i64)) { let item = s4.to_owned(); items.push(item); } } } V::list(items) };
+return Ok(V::concat(&[(rt.join(s3.borrow(), image.constant23.borrow(), At(0, 9559, 9574))?).borrow().text(), (rt.join(s3.borrow(), image.constant24.borrow(), At(0, 9577, 9591))?).borrow().text(), (rt.join(s5.borrow(), (V::str(s1)).borrow(), At(0, 9594, 9609))?).borrow().text(), (rt.join((V::list(vec![{ let mut text = String::new(); let part = V::int(s0); rt.show(&mut text, &part, At(0, 9616, 9617))?; V::string(text) }, V::str(s1)])).borrow(), (V::str(s1)).borrow(), At(0, 9612, 9637))?).borrow().text()]));
+}
+
+fn xsh_46_case_constant_records(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = { let f0 = image.constant24.clone(); let f1 = V::empty_list(); let f2 = V::null(); image.shape3.record([f1, f2, f0]) };
+let mut s4 = image.constant25.clone();
+{ let value = V::int(s0); image.shape3.store(&mut s4, 1, value, At(0, 9890, 9903))?; }
+{ let item = V::int(s0); image.shape3.push(&mut s4, 0, item, At(0, 9905, 9919))?; }
+let mut s5 = V::list(vec![image.constant26.clone(), s4.clone(), s3.clone()]);
+if text_in("a", s1) { { let item = image.constant27.clone(); rt.list_push(&mut s5, item); }
+ }
+return Ok(s5);
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| xsh_0_case_copies(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int) },
@@ -419,4 +486,9 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 39, name: "case_from_end", depth: 1, fallible: false, run: |rt, image, args| xsh_39_case_from_end(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 40, name: "case_decode", depth: 1, fallible: false, run: |rt, image, args| xsh_40_case_decode(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 41, name: "case_decode_error", depth: 1, fallible: true, run: |rt, image, args| xsh_41_case_decode_error(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 42, name: "case_ranges", depth: 1, fallible: false, run: |rt, image, args| xsh_42_case_ranges(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 43, name: "case_range_ends", depth: 1, fallible: false, run: |rt, image, args| xsh_43_case_range_ends(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 44, name: "case_map_index", depth: 1, fallible: false, run: |rt, image, args| xsh_44_case_map_index(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 45, name: "case_join", depth: 1, fallible: false, run: |rt, image, args| xsh_45_case_join(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 46, name: "case_constant_records", depth: 1, fallible: false, run: |rt, image, args| xsh_46_case_constant_records(rt, image, args.at(0).int(), args.at(1).text()) },
 ];
