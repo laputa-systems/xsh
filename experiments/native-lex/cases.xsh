@@ -1,4 +1,7 @@
+type Token = {text: Str, at: List[Int], next: Int?}
+
 const names: Map[Str] = {a: "first", ab: "second"}
+const FIRST = Token("first", [3, 4], null)
 
 error Case = Failed(message: Str, code: Int)
 
@@ -314,10 +317,10 @@ pure case_range_ends(n: Int, text: Str) -> Int {
 
 pure case_map_index(n: Int, text: Str) -> Int {
   var places: Map[Int, Int] = {}
-  var names: Map[Int, List[Str]] = {}
-  for part in text.split(",") { places[part.byte_len()] = n; names[n] = [part, text] }
-  let own = names[n]
-  places[1] + own.len() + names[n][1].count_chars() + (if n > 3 { places[n] } else { 0 })
+  var groups: Map[Int, List[Str]] = {}
+  for part in text.split(",") { places[part.byte_len()] = n; groups[n] = [part, text] }
+  let own = groups[n]
+  places[1] + own.len() + groups[n][1].count_chars() + (if n > 3 { places[n] } else { 0 })
 }
 
 pure case_join(n: Int, text: Str) -> Str {
@@ -326,11 +329,8 @@ pure case_join(n: Int, text: Str) -> Str {
   parts.join("+") + parts.join("") + none.join(text) + [f"{n}", text].join(text)
 }
 
-type Token = {text: Str, at: List[Int], next: Int?}
-const FIRST: Token = {text: "first", at: [3, 4], next: null}
-
 pure case_constant_records(n: Int, text: Str) -> List[Token] {
-  let empty: Token = {text: "", at: [], next: null}
+  let empty = Token("", [], null)
   var own = FIRST
   own.next = n
   own.at += [n]
