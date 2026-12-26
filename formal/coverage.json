@@ -140,7 +140,7 @@
         "ExprListBuild=48|BuildExprRow:ExprView:Expr|ListBuild(values:tokens:[\"Vec\",\"<\",\"(\",\"bool\",\",\",\"BuildExprId\",\",\",\"Span\",\")\",\">\"])|tokens:[\"0\"]|Operands|FrameApply",
         "ExprEmptyMap=49|BuildExprRow:ExprView:Expr|EmptyMap()|tokens:[\"0\"]|Scheduled|FrameApply",
         "ExprRange=51|BuildExprRow:ExprView:Expr|Range(start:tokens:[\"BuildExprId\"],end:tokens:[\"BuildExprId\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameApply",
-        "ExprTag=52|BuildExprRow:ExprView:Expr|Tag(type_name:tokens:[\"Name\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"BuildExprId\",\">\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"])|tokens:[\"0\"]|Scheduled|FrameApply",
+        "ExprTag=52|BuildExprRow:ExprView:Expr|Tag(type_name:tokens:[\"Name\"],name:tokens:[\"Arc\",\"<\",\"str\",\">\"],fields:tokens:[\"Vec\",\"<\",\"BuildExprId\",\">\"],wire:tokens:[\"Option\",\"<\",\"Arc\",\"<\",\"crate\",\"::\",\"sema\",\"::\",\"wire_enums\",\"::\",\"WireEnumMapping\",\">\",\">\"])|tokens:[\"0\"]|Operands|FrameApply",
         "ExprListComp=53|BuildExprRow:ExprView:Expr|ListComp(value:tokens:[\"BuildExprId\"],qualifiers:tokens:[\"LoweredCompQualifiers\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprMapComp=54|BuildExprRow:ExprView:Expr|MapComp(key:tokens:[\"BuildExprId\"],value:tokens:[\"BuildExprId\"],qualifiers:tokens:[\"LoweredCompQualifiers\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
         "ExprPipeline=55|BuildExprRow:ExprView:Expr|ListPipeline(input:tokens:[\"BuildExprId\"],stages:tokens:[\"Vec\",\"<\",\"LoweredPipelineStage\",\">\"],span:tokens:[\"Span\"])|tokens:[\"0\"]|Scheduled|FrameControl",
@@ -1658,7 +1658,7 @@
         "DenseList(tokens:[\"DenseList\"])",
         "Map(tokens:[\"Arc\",\"<\",\"BTreeMap\",\"<\",\"MapKey\",\",\",\"LoweredValue\",\">\",\">\"])",
         "Set(tokens:[\"Arc\",\"<\",\"BTreeSet\",\"<\",\"MapKey\",\">\",\">\"])",
-        "Tag(tokens:[\"Box\",\"<\",\"LoweredTagValue\",\">\"])",
+        "Tag(tokens:[\"Arc\",\"<\",\"LoweredTagValue\",\">\"])",
         "ResultOk(tokens:[\"Box\",\"<\",\"LoweredValue\",\">\"])",
         "ResultErr(tokens:[\"Box\",\"<\",\"Value\",\">\"])",
         "UnavailableBinding"
