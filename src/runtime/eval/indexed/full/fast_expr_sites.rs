@@ -237,6 +237,14 @@ impl FullExecution<'_> {
                 child(right.raw())?;
                 false
             }
+            ExprView::MatchExpr { .. }
+                if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() && !program.has_invocation(instruction) =>
+            {
+                let (value, fallback, _) = self.optional_fallback_parts(tag, payload)?;
+                child(value)?;
+                child(fallback)?;
+                false
+            }
             _ if tag == FullTag::ExprDirectPureCall => {
                 let words = self.scalar_call(instruction)?.inline_script_argument_words()?;
                 proof.0 |= words << SCRIPT_ARGUMENT_WORD_SHIFT;

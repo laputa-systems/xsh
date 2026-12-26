@@ -238,6 +238,37 @@ fn slot_words_in_expression(store: &FullStore, root: u32, slot: u32) -> Option<u
     Some(walk.found)
 }
 
+/// The matched value, the `null` arm's body and the present arm's body of the
+/// two-arm match that `value ?? fallback` lowers to on an optional: `null`
+/// takes the fallback arm and any other value is the present arm's bound
+/// value, whose body is the parameter it binds.
+impl FullExecution<'_> {
+    pub(in crate::runtime::eval) fn optional_fallback_parts(
+        &self,
+        tag: FullTag,
+        payload: super::FullPayload<'_>,
+    ) -> Option<(u32, u32, u32)> {
+        if tag != FullTag::ExprMatch {
+            return None;
+        }
+        let ExprView::MatchExpr { value, arms, .. } = ExprView::decode(self, tag, payload).ok()? else { return None };
+        let mut arms = arms;
+        let (absent_pattern, absent_guard, absent_body) = arms.next()?.ok()?;
+        let (present_pattern, present_guard, present_body) = arms.next()?.ok()?;
+        if arms.next().is_some() || absent_guard.is_some() || present_guard.is_some() {
+            return None;
+        }
+        if pattern_is_null(self, absent_pattern.raw()) != Some(true) {
+            return None;
+        }
+        let slot = pattern_bind_slot(self, present_pattern.raw())?;
+        if expression_param_slot(self, present_body.raw())? != slot {
+            return None;
+        }
+        Some((value.raw(), absent_body.raw(), present_body.raw()))
+    }
+}
+
 fn optional_bytes_write_receiver(execution: &FullExecution<'_>, value: u32, slot: usize) -> Option<(u32, u32)> {
     let (tag, payload) = execution.instruction_id(value).ok()?;
     if tag != FullTag::ExprMatch {
