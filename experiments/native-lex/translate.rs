@@ -1403,6 +1403,7 @@ fn boxed_results(functions: &[Function], roots: &[String]) -> Vec<String> {
     }
     functions.iter().zip(totals).filter_map(|(own, (all, boxed))| {
         if all == 0 || all != boxed || roots.contains(&own.name)
+            || functions.iter().filter(|f| f.name == own.name).count() != 1
             || !matches!(&own.returns, Returns::Result(ty) if is_struct(ty)) {
             return None;
         }
