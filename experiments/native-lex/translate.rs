@@ -1,6 +1,7 @@
 //! Translates the tree of a function and its callees to Rust that calls the runtime.
 //!
-//! Integers and booleans are unboxed, every other value keeps the evaluator's representation.
+//! Integers and booleans are unboxed. Exact concrete records use native structs;
+//! their other fields keep the evaluator's value representation.
 //! A construct outside the coverage stops the translation with its name.
 
 use std::fmt::Write;
@@ -240,11 +241,89 @@ fn boxed(ty: &Ty) -> &'static str { if *ty == Ty::Int { "V::int" } else { "V::bo
 #[derive(Clone, Copy)]
 enum Found { Int, Borrowed, Owned }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FieldKind { Int, Bool, Value }
+
+impl FieldKind {
+    fn of(ty: &Ty) -> Option<Self> {
+        match ty {
+            Ty::Int => Some(Self::Int),
+            Ty::Bool => Some(Self::Bool),
+            Ty::Unknown | Ty::Other(_) | Ty::Unit | Ty::UInt | Ty::Result(_) => None,
+            _ => Some(Self::Value),
+        }
+    }
+
+    fn rust_type(self) -> &'static str {
+        match self {
+            Self::Int => "i64",
+            Self::Bool => "bool",
+            Self::Value => "V",
+        }
+    }
+
+    fn want_ty(self) -> Ty {
+        match self {
+            Self::Int => Ty::Int,
+            Self::Bool => Ty::Bool,
+            Self::Value => Ty::Any,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct StructLayout {
+    shape: usize,
+    fields: Vec<(String, FieldKind)>,
+}
+
+impl StructLayout {
+    fn is_copy(&self) -> bool {
+        self.fields.iter().all(|(_, k)| !matches!(k, FieldKind::Value))
+    }
+}
+
+fn struct_fields(ty: &Ty) -> Option<Vec<(String, FieldKind)>> {
+    let Ty::Record(fields) = ty else { return None };
+    if fields.is_empty() { return None; }
+    let mut layout = fields.iter()
+        .map(|(name, fty)| Some((name.clone(), FieldKind::of(fty)?)))
+        .collect::<Option<Vec<_>>>()?;
+    layout.sort_by(|(left, _), (right, _)| left.cmp(right));
+    Some(layout)
+}
+
+// Layout IDs describe only the Rust representation. The types must also
+// agree, including the types hidden behind V, independently of field order.
+fn exact_type(left: &Ty, right: &Ty) -> bool {
+    match (left, right) {
+        (Ty::Record(left), Ty::Record(right)) => left.len() == right.len()
+            && left.iter().all(|(name, ty)| right.iter().any(|(other, rhs)| name == other && exact_type(ty, rhs))),
+        (Ty::List(left), Ty::List(right))
+        | (Ty::Optional(left), Ty::Optional(right))
+        | (Ty::Result(left), Ty::Result(right)) => exact_type(left, right),
+        (Ty::Map(lk, lv), Ty::Map(rk, rv)) => exact_type(lk, rk) && exact_type(lv, rv),
+        _ => left == right,
+    }
+}
+
+fn is_struct(ty: &Ty) -> bool { struct_fields(ty).is_some() }
+
 #[derive(Default)]
 struct Tables {
     shapes: Vec<Vec<String>>,
+    structs: Vec<StructLayout>,
     constants: Vec<String>,
     checks: Vec<(String, u32)>,
+}
+
+impl Tables {
+    fn record_struct(&mut self, ty: &Ty) -> Option<usize> {
+        let fields = struct_fields(ty)?;
+        let names: Vec<String> = fields.iter().map(|(n, _)| n.clone()).collect();
+        let shape = entry(&mut self.shapes, names);
+        Some(entry(&mut self.structs, StructLayout { shape, fields }))
+    }
 }
 
 fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
@@ -257,6 +336,7 @@ fn entry<T: PartialEq>(table: &mut Vec<T>, value: T) -> usize {
 struct Translator<'f> {
     functions: &'f [Function],
     function: &'f Function,
+    boxed_results: &'f [String],
     slots: Vec<Ty>,
     /// The loop items that stay borrowed, because nothing writes them.
     items: Vec<usize>,
@@ -486,8 +566,45 @@ impl Translator<'_> {
 
     fn param(&self, slot: usize) -> bool { slot < self.function.params.len() }
 
-    /// Whether the slot holds an R instead of a V.
-    fn reference(&self, slot: usize) -> bool { self.param(slot) || self.items.contains(&slot) }
+    /// Whether the slot holds an R instead of a V (or native struct).
+    fn reference(&self, slot: usize) -> bool {
+        self.items.contains(&slot) || (self.param(slot) && !is_struct(&self.slots[slot]) && !scalar(&self.slots[slot]))
+    }
+
+    /// Whether the slot is a borrowed native struct parameter (`&Rec{id}`).
+    fn struct_param(&self, slot: usize) -> bool {
+        self.param(slot) && is_struct(&self.slots[slot])
+    }
+
+    /// Whether `expr` evaluates directly to a native struct value (not a loop-item `R<'_>`).
+    fn expr_is_native_struct(&self, expr: &Expr) -> Emit<bool> {
+        let ty = self.ty(expr)?;
+        if !is_struct(&ty) {
+            return Ok(false);
+        }
+        // A checked record type is width-compatible, not an exact physical shape.
+        // Reads from boxed storage retain the original value (including unlisted fields).
+        Ok(!matches!(expr, Expr::Slot(slot) if self.items.contains(slot))
+            && !matches!(expr, Expr::Index { .. } | Expr::Field { .. }))
+    }
+
+    /// Direct field access `(expr.f{k}, kind)` when `base` has a native struct representation.
+    fn struct_field_access(&mut self, base: &Expr, name: &str) -> Emit<Option<(String, FieldKind)>> {
+        if !self.expr_is_native_struct(base)? {
+            return Ok(None);
+        }
+        let record_ty = self.ty(base)?;
+        let Some(id) = self.tables.record_struct(&record_ty) else { return Ok(None); };
+        let layout = self.tables.structs[id].clone();
+        let Some((idx, (_, kind))) = layout.fields.iter().enumerate().find(|(_, (n, _))| n == name) else {
+            return refuse("an undeclared field");
+        };
+        let base_code = match base {
+            Expr::Slot(slot) => format!("s{slot}"),
+            _ => format!("({})", self.value(base, &record_ty)?),
+        };
+        Ok(Some((format!("{base_code}.f{idx}"), *kind)))
+    }
 
     fn shape(&mut self, ty: &Ty) -> Emit<(usize, Vec<String>)> {
         let Ty::Record(fields) = ty else { return refuse(format!("a record shape of {ty:?}")) };
@@ -551,6 +668,15 @@ impl Translator<'_> {
                 format!("rt.list_at({}, {}, {})?{part}", self.operand(base)?, self.operand(index)?, at(*span))
             }
             Expr::Field { base, name, at: span } => {
+                if let Some((access, kind)) = self.struct_field_access(base, name)? {
+                    return Ok(match kind {
+                        FieldKind::Int if part == ".int()" => access,
+                        FieldKind::Bool if part == ".bool()" => access,
+                        FieldKind::Int | FieldKind::Bool => return refuse("a borrowed unboxed record field"),
+                        FieldKind::Value if part == ".text()" => format!("{access}.text()"),
+                        FieldKind::Value => format!("{access}.borrow(){part}"),
+                    });
+                }
                 let record = self.ty(base)?;
                 let (shape, names) = self.shape(&record)?;
                 let field = names.iter().position(|field| field == name).ok_or("an undeclared field")?;
@@ -580,14 +706,16 @@ impl Translator<'_> {
     fn read(&mut self, expr: &Expr) -> Emit {
         let ty = self.ty(expr)?;
         if scalar(&ty) { return self.value(expr, &ty); }
-        if self.place(expr)? { return self.borrow_place(expr, part(&ty)); }
-        Ok(format!("({}).borrow(){}", self.value(expr, &ty)?, part(&ty)))
+        if !self.expr_is_native_struct(expr)? && self.place(expr)? { return self.borrow_place(expr, part(&ty)); }
+        Ok(format!("({}).borrow(){}", self.value(expr, &Ty::Any)?, part(&ty)))
     }
 
     /// An expression of type R.
     fn whole(&mut self, expr: &Expr) -> Emit {
         let str_param = matches!(expr, Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str);
-        if !scalar(&self.ty(expr)?) && self.place(expr)? && !str_param { return self.borrow_place(expr, ""); }
+        if !scalar(&self.ty(expr)?) && !self.expr_is_native_struct(expr)? && self.place(expr)? && !str_param {
+            return self.borrow_place(expr, "");
+        }
         Ok(format!("({}).borrow()", self.value(expr, &Ty::Any)?))
     }
 
@@ -621,6 +749,9 @@ impl Translator<'_> {
     /// Rust that turns the `value` of a lookup into `want`.
     fn found(found: Found, ty: &Ty, want: &Ty) -> Emit {
         if !fits(ty, want) || scalar(want) && ty != want { return refuse(format!("a lookup of {ty:?} for {want:?}")); }
+        if is_struct(want) {
+            return refuse("a boxed lookup without exact native record provenance");
+        }
         Ok(match (found, scalar(want)) {
             (Found::Int, true) => "value".into(),
             (Found::Int, false) => "V::int(value)".into(),
@@ -729,7 +860,8 @@ impl Translator<'_> {
                         _ => return refuse("a match for null on anything but an optional"),
                     };
                     let (lookup, found) = self.option(value)?;
-                    let bound = Self::found(found, &ty, &self.slots[*slot])?;
+                    let slot_ty = self.slots[*slot].clone();
+                    let bound = Self::found(found, &ty, &slot_ty)?;
                     let (missing, arm) = (self.value(missing, want)?, self.value(arm, want)?);
                     format!("match {lookup} {{ None => {missing}, Some(value) => {{ let s{slot} = {bound}; {arm} }} }}")
                 }
@@ -766,6 +898,12 @@ impl Translator<'_> {
             Expr::Try { value, at: span } => self.propagated(value, want, *span)?,
             _ => {
                 let ty = self.ty(expr)?;
+                if is_struct(&ty) && !self.expr_is_native_struct(expr)? {
+                    if is_struct(want) || !fits(&ty, want) {
+                        return refuse("a boxed value without exact native record provenance");
+                    }
+                    return Ok(format!("{}.to_owned()", self.borrow_place(expr, "")?));
+                }
                 let code = if scalar(&ty) { self.scalar(expr)? } else { self.owned(expr)? };
                 self.converted(code, &ty, want)?
             }
@@ -778,8 +916,19 @@ impl Translator<'_> {
         Ok(format!("{{ let s{slot} = {}; {} }}", self.value(value, &ty)?, self.value(arm, want)?))
     }
 
-    fn converted(&self, code: String, ty: &Ty, want: &Ty) -> Emit {
+    fn converted(&mut self, code: String, ty: &Ty, want: &Ty) -> Emit {
         if !fits(ty, want) || (*ty == Ty::Unit) != (*want == Ty::Unit) { return refuse(format!("{ty:?} as {want:?}")); }
+        let from_s = self.tables.record_struct(ty);
+        let want_s = self.tables.record_struct(want);
+        match (from_s, want_s) {
+            (Some(a), Some(b)) if a == b && exact_type(ty, want) => return Ok(code),
+            // A width-compatible annotation may preserve additional fields. Do not
+            // project them away or fabricate an exact layout at a dynamic boundary.
+            (Some(_), Some(_)) => return refuse("a non-identical native record type conversion"),
+            (Some(_), None) => return Ok(format!("({code}).into_v(image)")),
+            (None, Some(_)) => return refuse("a boxed value without exact native record provenance"),
+            (None, None) => {}
+        }
         Ok(match (scalar(ty), scalar(want)) {
             (true, false) => format!("{}({code})", boxed(ty)),
             (false, true) => format!("({code}).borrow(){}", part(want)),
@@ -793,7 +942,13 @@ impl Translator<'_> {
             Expr::Int(value) => format!("({value}_i64)"),
             Expr::Bool(value) => value.to_string(),
             Expr::Slot(slot) => format!("s{slot}"),
-            Expr::Index { .. } | Expr::Field { .. } => self.borrow_place(expr, part(&ty))?,
+            Expr::Field { base, name, .. } => {
+                if let Some((access, FieldKind::Int | FieldKind::Bool)) = self.struct_field_access(base, name)? {
+                    return Ok(access);
+                }
+                self.borrow_place(expr, part(&ty))?
+            }
+            Expr::Index { .. } => self.borrow_place(expr, part(&ty))?,
             Expr::Binary { op, left, right, at: span } => self.binary(*op, left, right, *span)?,
             Expr::Method { receiver, name, args, .. } => match (name.as_str(), &args[..]) {
                 ("len", []) => format!("{}.count()", self.read(receiver)?),
@@ -810,13 +965,28 @@ impl Translator<'_> {
         items.iter().map(|item| self.value(item, &Ty::Any)).collect()
     }
 
-    /// An expression of type V, or of type () for Unit.
+    /// Construct the boxed shape directly, retaining source field evaluation order.
+    fn boxed_record(&mut self, fields: &[(String, Expr)], ty: &Ty) -> Emit {
+        let (shape, names) = self.shape(ty)?;
+        let mut code = String::from("{ ");
+        for (field, (_, value)) in fields.iter().enumerate() {
+            let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+        }
+        let sorted: Vec<String> = names.iter()
+            .filter_map(|name| fields.iter().position(|field| field.0 == *name))
+            .map(|field| format!("f{field}"))
+            .collect();
+        Ok(format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", ")))
+    }
+
+    /// An expression of type V, Rec{id}, or () for Unit.
     fn owned(&mut self, expr: &Expr) -> Emit {
         let ty = self.ty(expr)?;
         Ok(match expr {
             Expr::Null => "V::null()".into(),
             Expr::Unit => "()".into(),
             Expr::Slot(slot) if self.param(*slot) && ty == Ty::Str => format!("V::str(s{slot})"),
+            Expr::Slot(slot) if self.struct_param(*slot) => format!("(*s{slot}).clone()"),
             Expr::Slot(slot) if self.reference(*slot) => format!("s{slot}.to_owned()"),
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
@@ -827,18 +997,27 @@ impl Translator<'_> {
                 _ => return refuse("a text that changes"),
             },
             Expr::EmptyMap => "V::empty_map()".into(),
-            Expr::Index { .. } | Expr::Field { .. } => format!("{}.to_owned()", self.borrow_place(expr, "")?),
+            Expr::Field { .. } | Expr::Index { .. } => format!("{}.to_owned()", self.borrow_place(expr, "")?),
             Expr::Record(fields) => {
-                let (shape, names) = self.shape(&ty)?;
-                let mut code = String::from("{ ");
-                for (field, (_, value)) in fields.iter().enumerate() {
-                    let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+                if let Some(id) = self.tables.record_struct(&ty) {
+                    let layout = self.tables.structs[id].clone();
+                    let mut code = String::from("{ ");
+                    for (field, (fname, value)) in fields.iter().enumerate() {
+                        let kind = layout.fields.iter()
+                            .find_map(|(n, k)| (n == fname).then_some(*k))
+                            .ok_or("an undeclared field")?;
+                        let want_ty = kind.want_ty();
+                        let _ = write!(code, "let f{field} = {}; ", self.value(value, &want_ty)?);
+                    }
+                    let inits: Vec<String> = layout.fields.iter().enumerate()
+                        .filter_map(|(di, (name, _))| {
+                            fields.iter().position(|f| f.0 == *name).map(|si| format!("f{di}: f{si}"))
+                        })
+                        .collect();
+                    format!("{code}Rec{id} {{ {} }} }}", inits.join(", "))
+                } else {
+                    self.boxed_record(fields, &ty)?
                 }
-                let sorted: Vec<String> = names.iter()
-                    .filter_map(|name| fields.iter().position(|field| field.0 == *name))
-                    .map(|field| format!("f{field}"))
-                    .collect();
-                format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", "))
             }
             Expr::Format(parts) => {
                 let mut code = String::from("{ let mut text = String::new(); ");
@@ -885,7 +1064,7 @@ impl Translator<'_> {
 
     /// An expression of type Result<want, Exit>: what a Result holds, before anything decides about its error.
     fn attempt(&mut self, expr: &Expr, want: &Ty) -> Emit {
-        let rust = rust_type(want, false);
+        let rust = rust_type(want, false, self.tables);
         Ok(match expr {
             Expr::Ok(value) => format!("Ok::<{rust}, Exit>({})", self.value(value, want)?),
             Expr::Err(error) => format!("Err::<{rust}, Exit>({})", self.raised(error)?),
@@ -903,9 +1082,24 @@ impl Translator<'_> {
                 let code = match expr {
                     Expr::Call { function, args, at: span } => {
                         let code = self.call(function, args, *span)?;
-                        if scalar(&ty) == scalar(want) { return self.converted(code, &ty, want); }
-                        if !scalar(&ty) || !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
-                        return Ok(format!("{code}.map({})", boxed(&ty)));
+                        if !fits(&ty, want) { return refuse(format!("{ty:?} as {want:?}")); }
+                        if self.boxed_results.contains(function) {
+                            // Selection proves that this call is immediately used as a
+                            // boxed comprehension item, not as a concrete record.
+                            if *want != Ty::Any { return refuse("a boxed-only call used as a concrete result"); }
+                            return Ok(code);
+                        }
+                        let from_s = self.tables.record_struct(&ty);
+                        let want_s = self.tables.record_struct(want);
+                        return Ok(match (from_s, want_s) {
+                            (Some(a), Some(b)) if a == b && exact_type(&ty, want) => code,
+                            (Some(_), None) => format!("{code}.map(|v| v.into_v(image))"),
+                            (Some(_), Some(_)) => return refuse("a non-identical native record result conversion"),
+                            (None, Some(_)) => return refuse("a boxed result without exact native record provenance"),
+                            (None, None) if scalar(&ty) == scalar(want) => code,
+                            (None, None) if scalar(&ty) => format!("{code}.map({})", boxed(&ty)),
+                            (None, None) => format!("{code}.map(|value| value.borrow(){})", part(want)),
+                        });
                     }
                     Expr::Require { value, id, at: span, .. } => {
                         let check = entry(&mut self.tables.checks, (self.function.name.clone(), *id));
@@ -915,7 +1109,13 @@ impl Translator<'_> {
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
                 if !fits(&ty, want) || *want == Ty::Unit { return refuse(format!("{ty:?} as {want:?}")); }
-                if scalar(want) { format!("{code}.map(|value| value.borrow(){})", part(want)) } else { code }
+                if is_struct(want) {
+                    return refuse("a boxed result without exact native record provenance");
+                } else if scalar(want) {
+                    format!("{code}.map(|value| value.borrow(){})", part(want))
+                } else {
+                    code
+                }
             }
         })
     }
@@ -941,9 +1141,30 @@ impl Translator<'_> {
             let ty = self.ty(arg)?;
             if !fits(&ty, param) { return refuse(format!("an argument {ty:?} for a parameter {param:?}")); }
             let whole = !matches!(param, Ty::Str) && ty == Ty::Str;
+            if is_struct(param) {
+                if let Expr::Slot(slot) = arg && exact_type(&self.slots[*slot], param) && !self.items.contains(slot) {
+                    // Evaluate the record argument before later arguments that can
+                    // write a local. A borrowed local here would delay the snapshot
+                    // (or create an invalid Rust borrow across that write).
+                    if args[index + 1..].iter().any(writes) {
+                        let snapshot = if self.struct_param(*slot) { format!("(*s{slot}).clone()") } else { format!("s{slot}.clone()") };
+                        let _ = write!(code, "let a{index} = {snapshot}; ");
+                        let _ = write!(names, ", &a{index}");
+                    } else {
+                        let arg_ref = if self.struct_param(*slot) { format!("s{slot}") } else { format!("&s{slot}") };
+                        let _ = write!(code, "let a{index} = {arg_ref}; ");
+                        let _ = write!(names, ", a{index}");
+                    }
+                } else {
+                    let val = self.value(arg, param)?;
+                    let _ = write!(code, "let a{index} = {val}; ");
+                    let _ = write!(names, ", &a{index}");
+                }
+                continue;
+            }
             let (value, part) = if scalar(param) {
                 (self.value(arg, param)?, "")
-            } else if !scalar(&ty) && !whole && self.place(arg)? {
+            } else if !scalar(&ty) && !self.expr_is_native_struct(arg)? && !whole && self.place(arg)? {
                 (self.borrow_place(arg, part(param))?, "")
             } else {
                 (self.value(arg, param)?, if *param == Ty::Str { ".text()" } else { ".borrow()" })
@@ -990,9 +1211,10 @@ impl Translator<'_> {
     /// The start of a loop that binds each item of a list. Two braces close it.
     fn loop_head(&mut self, slot: usize, iter: &Expr, body: &[Stmt], span: At) -> Emit {
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
-        let value = match self.items.contains(&slot) && !scalar(&self.slots[slot]) {
-            true if *item == self.slots[slot] => "value".into(),
-            _ => Self::found(Found::Borrowed, &item, &self.slots[slot])?,
+        let slot_ty = self.slots[slot].clone();
+        let value = match self.items.contains(&slot) && !scalar(&slot_ty) {
+            true if *item == slot_ty => "value".into(),
+            _ => Self::found(Found::Borrowed, &item, &slot_ty)?,
         };
         let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
             true => (self.borrow_place(iter, "")?, ""),
@@ -1104,6 +1326,18 @@ impl Translator<'_> {
     }
 
     fn returned(&mut self, value: &Expr) -> Emit {
+        if self.boxed_results.contains(&self.function.name) {
+            let Returns::Result(want) = &self.function.returns else { return refuse("a boxed-only non-Result return"); };
+            if let Expr::Ok(record) = value && let Expr::Record(fields) = &**record {
+                let ty = self.ty(record)?;
+                if !exact_type(&ty, want) { return refuse("a non-identical native record result conversion"); }
+                return Ok(format!("return Ok::<V, Exit>({});", self.boxed_record(fields, &ty)?));
+            }
+            if let Expr::Err(_) = value {
+                return Ok(format!("return {};", self.attempt(value, &Ty::Any)?));
+            }
+            return refuse("a non-constructor boxed-only return");
+        }
         Ok(match (self.ty(value)?, &self.function.returns) {
             (Ty::Result(_), Returns::Result(want)) => {
                 let want = want.clone();
@@ -1119,14 +1353,17 @@ impl Translator<'_> {
     }
 }
 
-fn rust_type(ty: &Ty, param: bool) -> &'static str {
+fn rust_type(ty: &Ty, param: bool, tables: &mut Tables) -> String {
     match ty {
-        Ty::Int => "i64",
-        Ty::Bool => "bool",
-        Ty::Unit => "()",
-        Ty::Str if param => "&str",
-        _ if param => "R<'_>",
-        _ => "V",
+        Ty::Int => "i64".into(),
+        Ty::Bool => "bool".into(),
+        Ty::Unit => "()".into(),
+        _ if let Some(id) = tables.record_struct(ty) => {
+            if param { format!("&Rec{id}") } else { format!("Rec{id}") }
+        }
+        Ty::Str if param => "&str".into(),
+        _ if param => "R<'_>".into(),
+        _ => "V".into(),
     }
 }
 
@@ -1144,7 +1381,50 @@ fn recursive(functions: &[Function], function: &Function) -> bool {
     seen.contains(&function.name.as_str())
 }
 
-fn function(functions: &[Function], function: &Function, tables: &mut Tables) -> Emit {
+/// A fallible record helper may return V directly when all known call sites
+/// immediately put its successful result in a boxed list. No indirect or
+/// mixed-use call is admitted, and externally invoked roots keep their ABI.
+fn boxed_results(functions: &[Function], roots: &[String]) -> Vec<String> {
+    let mut totals = vec![(0_usize, 0_usize); functions.len()];
+    for own in functions {
+        walk(&own.body, &mut |node| match node {
+            Node::Expr(Expr::Call { function, .. }) => {
+                if let Some(i) = functions.iter().position(|f| f.name == *function) { totals[i].0 += 1; }
+            }
+            Node::Expr(Expr::Comprehension { value, .. }) => {
+                if let Expr::Try { value, .. } = &**value
+                    && let Expr::Call { function, .. } = &**value
+                    && let Some(i) = functions.iter().position(|f| f.name == *function) {
+                    totals[i].1 += 1;
+                }
+            }
+            _ => {}
+        });
+    }
+    functions.iter().zip(totals).filter_map(|(own, (all, boxed))| {
+        if all == 0 || all != boxed || roots.contains(&own.name)
+            || functions.iter().filter(|f| f.name == own.name).count() != 1
+            || !matches!(&own.returns, Returns::Result(ty) if is_struct(ty)) {
+            return None;
+        }
+        // This is a representation choice only for exact direct constructors;
+        // the regular translator still rejects all unsupported body constructs.
+        let mut success = false;
+        let mut eligible = true;
+        walk(&own.body, &mut |node| {
+            if let Node::Stmt(Stmt::Return(value)) = node {
+                match value {
+                    Expr::Ok(value) if matches!(&**value, Expr::Record(_)) => success = true,
+                    Expr::Err(_) => {},
+                    _ => eligible = false,
+                }
+            }
+        });
+        (eligible && success).then(|| own.name.clone())
+    }).collect()
+}
+
+fn function(functions: &[Function], function: &Function, boxed_results: &[String], tables: &mut Tables) -> Emit {
     if recursive(functions, function) { return refuse("recursion"); }
     let mut captured = None;
     walk(&function.body, &mut |node| {
@@ -1163,43 +1443,73 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
-    let mut translator = Translator { functions, function, slots, items: items(&function.body), last: Vec::new(), tables };
+    let mut translator = Translator { functions, function, boxed_results, slots, items: items(&function.body), last: Vec::new(), tables };
     while translator.infer(&function.body)? {}
     let body = translator.block(&function.body)?;
     let params: String = function.params.iter().enumerate()
-        .map(|(slot, ty)| format!(", s{slot}: {}", rust_type(ty, true)))
+        .map(|(slot, ty)| format!(", s{slot}: {}", rust_type(ty, true, translator.tables)))
         .collect();
+    let ret_ty = if boxed_results.contains(&function.name) { "V".into() } else { rust_type(returned, false, translator.tables) };
     let end = match (function.body.last(), returned) {
         (Some(Stmt::Return(_)), _) => "",
         (_, Ty::Unit) => "Ok(())\n",
         _ => "unreachable!(\"a body without a value\")\n",
     };
     Ok(format!(
-        "\npub fn xsh_{}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{}, Exit> {{\n{body}{end}}}\n",
-        function.name, rust_type(returned, false),
+        "\npub fn xsh_{}(rt: &mut Runtime<'_>, image: &Image{params}) -> Result<{ret_ty}, Exit> {{\n{body}{end}}}\n",
+        function.name,
     ))
 }
 
 /// The Rust module for the functions, with a table of the `cases` that take an Int and a Str.
-pub fn translate(functions: &[Function], cases: &[String]) -> Emit {
+pub fn translate(functions: &[Function], roots: &[String], cases: &[String]) -> Emit {
     let mut tables = Tables::default();
     let mut code = String::new();
+    let boxed_results = boxed_results(functions, roots);
     for own in functions {
-        let own = function(functions, own, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
+        let own = function(functions, own, &boxed_results, &mut tables).map_err(|construct| format!("{}: not covered: {construct}", own.name))?;
         code.push_str(&own);
     }
     if !cases.is_empty() { code.push_str("\npub const CASES: &[Case<Image>] = &[\n"); }
     for name in cases {
         let Some(case) = functions.iter().find(|function| function.name == *name) else { return refuse(format!("no case {name}")) };
         let (Returns::Plain(ty) | Returns::Result(ty)) = &case.returns else { return refuse("a case without a value") };
+        let map_suffix = if scalar(ty) {
+            format!(".map({})", boxed(ty))
+        } else if is_struct(ty) {
+            ".map(|v| v.into_v(image))".into()
+        } else {
+            String::new()
+        };
         let _ = writeln!(
             code,
-            "    Case {{ name: {name:?}, fallible: {}, run: |rt, image, number, text| xsh_{name}(rt, image, number, text){} }},",
+            "    Case {{ name: {name:?}, fallible: {}, run: |rt, image, number, text| xsh_{name}(rt, image, number, text){map_suffix} }},",
             matches!(case.returns, Returns::Result(_)),
-            if scalar(ty) { format!(".map({})", boxed(ty)) } else { String::new() },
         );
     }
     if !cases.is_empty() { code.push_str("];\n"); }
+    let mut structs = String::new();
+    for (index, layout) in tables.structs.iter().enumerate() {
+        let derive = if layout.is_copy() { "#[derive(Clone, Copy)]" } else { "#[derive(Clone)]" };
+        let _ = writeln!(structs, "\n{derive}\npub struct Rec{index} {{");
+        for (fi, (_, kind)) in layout.fields.iter().enumerate() {
+            let _ = writeln!(structs, "    pub f{fi}: {},", kind.rust_type());
+        }
+        structs.push_str("}\n");
+        let _ = writeln!(structs, "impl Rec{index} {{");
+        let boxed_fields: Vec<String> = layout.fields.iter().enumerate().map(|(fi, (_, kind))| match kind {
+            FieldKind::Int => format!("V::int(self.f{fi})"),
+            FieldKind::Bool => format!("V::bool(self.f{fi})"),
+            FieldKind::Value => format!("self.f{fi}"),
+        }).collect();
+        let _ = writeln!(
+            structs,
+            "    pub fn into_v(self, image: &Image) -> V {{ image.shape{}.record([{}]) }}",
+            layout.shape,
+            boxed_fields.join(", "),
+        );
+        structs.push_str("}\n");
+    }
     let mut fields = String::new();
     let mut values = String::new();
     for (index, shape) in tables.shapes.iter().enumerate() {
@@ -1215,6 +1525,6 @@ pub fn translate(functions: &[Function], cases: &[String]) -> Emit {
         let _ = writeln!(values, "            check{index}: rt.requirement({function:?}, {id})?,");
     }
     Ok(format!(
-        "use xsh::native_lex::{{\n    At, Case, Exit, R, Requirement, Runtime, Shape, V, failure, find, present, raise, settle, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}",
+        "use xsh::native_lex::{{\n    At, Case, Exit, R, Requirement, Runtime, Shape, V, failure, find, present, raise, settle, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{structs}{code}",
     ))
 }

@@ -50,7 +50,7 @@ const EDITS: [(&str, &str); 22] = [
 ];
 
 /// Functions that the translator must refuse, and what it must name.
-const REFUSED: [(&str, &str); 8] = [
+const REFUSED: [(&str, &str); 12] = [
     ("var counter = 0\nproc f(n: Int) [] -> Int { counter += n; counter }", "captured variable counter"),
     ("pure f(n: UInt) -> Int { n - 1 }", "a parameter of UInt"),
     ("pure g(n: UInt) -> Int { n }\npure f(n: Int) -> Int { g(n) }", "an argument Int for a parameter UInt"),
@@ -59,6 +59,10 @@ const REFUSED: [(&str, &str); 8] = [
     ("pure f(n: Int) -> Int { let all: List[UInt] = [n]; all[0] }", "UInt inside another value"),
     ("pure f(n: Int) -> Int { if n < 1 { 0 } else { f(n - 1) } }", "ExprSelfCall"),
     ("pure f(...rest: List[Int]) -> Int { rest.len() }", "rest parameter"),
+    ("type Narrow = {x: Int}\npure f(n: Int) -> Narrow { let wide = {x: n, y: n}; wide }", "non-identical native record"),
+    ("pure f(n: Int) -> Int { let rows = [{x: n}]; let row = rows[0]; row.x }", "boxed value without exact native record provenance"),
+    ("type Pair = {left: Int, right: Int}\npure arg(row: Pair, offset: Int) -> Int { row.left + offset }\npure f(n: Int) -> Int { var row = {left: n, right: 0}; arg(row, { row = {left: 0, right: 0}; 1 }) }", "a write inside an operand"),
+    ("type Narrow = {x: Int}\npure g(n: Int) -> Result[Narrow] { let wide = {x: n, y: n}; Ok(wide) }\npure f(n: Int) -> Result[List[Narrow]] { Ok([g(i)? for i in [n]]) }", "non-identical native record"),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -98,7 +102,9 @@ impl Compiled<generated::Image> {
     fn run(&mut self, engine: Engine, path: &str, source: &str) -> Outcome {
         match engine {
             Engine::Interpreter => self.program.interpret("lex_scalars", vec![V::str(path), V::str(source)]),
-            Engine::Native => self.program.native("lex_scalars", true, |runtime| generated::xsh_lex_scalars(runtime, &self.image, path, source)),
+            Engine::Native => self.program.native("lex_scalars", true, |runtime| {
+                generated::xsh_lex_scalars(runtime, &self.image, path, source).map(|value| value.into_v(&self.image))
+            }),
         }
     }
 }
@@ -108,7 +114,7 @@ impl Compiled<generated_inventory::Image> {
         match engine {
             Engine::Interpreter => self.program.interpret("parse_repository", vec![document.clone()]),
             Engine::Native => self.program.native("parse_repository", true, |runtime| {
-                generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow())
+                generated_inventory::xsh_parse_repository(runtime, &self.image, document.borrow()).map(|value| value.into_v(&self.image))
             }),
         }
     }
@@ -172,16 +178,17 @@ fn translate_cases(path: &str) -> Result<(String, Vec<String>), String> {
     let mut refusals = Vec::new();
     for name in case_names(&source) {
         let roots = [name];
-        match translate::translate(&program.read(&roots)?, &[]) {
+        match translate::translate(&program.read(&roots)?, &roots, &[]) {
             Ok(_) => covered.extend(roots),
             Err(refusal) => refusals.push(refusal),
         }
     }
-    Ok((translate::translate(&program.read(&covered)?, &covered)?, refusals))
+    Ok((translate::translate(&program.read(&covered)?, &covered, &covered)?, refusals))
 }
 
 fn translate_function(path: &str, function: &str) -> Result<String, String> {
-    translate::translate(&Program::load(path, &read(path)?)?.read(&[function.to_owned()])?, &[])
+    let roots = [function.to_owned()];
+    translate::translate(&Program::load(path, &read(path)?)?.read(&roots)?, &roots, &[])
 }
 
 fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> {
@@ -229,7 +236,10 @@ fn compare(paths: &[String]) -> Result<(), String> {
     }
     for (source, construct) in REFUSED {
         let refusal = Program::load("refused.xsh", source)
-            .and_then(|program| translate::translate(&program.read(&["f".to_owned()])?, &[]));
+            .and_then(|program| {
+                let roots = ["f".to_owned()];
+                translate::translate(&program.read(&roots)?, &roots, &[])
+            });
         if !refusal.as_ref().is_err_and(|refusal| refusal.contains(construct)) {
             return Err(format!("{source}\nis not refused for {construct}: {refusal:?}"));
         }
