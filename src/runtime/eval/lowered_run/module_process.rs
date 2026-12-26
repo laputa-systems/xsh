@@ -239,7 +239,7 @@ impl Evaluator {
     }
 
     pub(super) fn eval_lowered_duplex_method(
-        &mut self, handle: &ProcessHandleValue, method: &str, values: Vec<LoweredValue>, span: Span,
+        &mut self, handle: &ProcessHandleValue, method: &str, values: &[LoweredValue], span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         let error = |kind, text| ControlFlow::Continue(lowered_process_run_error(
             RunError::new(kind, text).with_span(span),

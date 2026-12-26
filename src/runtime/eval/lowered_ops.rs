@@ -8,11 +8,13 @@ use crate::runtime::value::NetEndpoint;
 use super::lower::take_shared;
 use super::{
     LoweredReturnKind, LoweredStatsValue, LoweredStrPredicate, LoweredTagValue, LoweredType,
-    LoweredValue, add_error_context, bytes_contains, bytes_find,
+    LoweredValue, MethodArgs, add_error_context, bytes_contains, bytes_find,
     lowered_bytes_view_value, lowered_inline_stats_field_value, lowered_record_vec_get,
     lowered_stats_field_value, lowered_str_view_value, lowered_values_semantically_equal,
-    normalize_path_value, path_parent, path_posix_dirname, path_posix_extension,
-    path_text_field, path_value_from_pathbuf, path_with_ext, pathbuf_from_path_value,
+    normalize_path_value, path_basename_bytes, path_extension_bytes, path_name_bytes,
+    path_parent, path_posix_dirname, path_posix_extension, path_posix_extension_bytes,
+    path_text_field, path_value_from_pathbuf, path_with_ext, path_with_ext_bytes,
+    pathbuf_from_path_value,
 };
 use super::lowered_run::lowered_held_value;
 use super::type_view::ValueView;
@@ -40,6 +42,7 @@ pub(super) fn append_lowered_list_element(
     if splice {
         let items = match value.materialize_list() {
             LoweredValue::List(items) => items,
+            LoweredValue::DenseList(items) => items.to_values(),
             LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
                 Ok(items) => items,
                 Err(items) => {
@@ -242,8 +245,8 @@ pub(super) fn lowered_binary_value(
     if let LoweredValue::Set(elements) = left {
         return super::set::lowered_set_binary_value(op, elements, &right, span);
     }
-    if op == BinaryOp::Add && matches!(left, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::EnvPathList(_)) {
-        return lowered_method_value(left, "extend", vec![right], span);
+    if op == BinaryOp::Add && matches!(left, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) | LoweredValue::EnvPathList(_)) {
+        return lowered_method_value(left, "extend", smallvec::smallvec![right], span);
     }
     if let (Some(left_text), Some(right_text)) =
         (lowered_str_value(&left), lowered_str_value(&right))
@@ -369,6 +372,9 @@ pub(super) fn lowered_membership_value(
         LoweredValue::SharedList(items) => Ok(items
             .iter()
             .any(|item| lowered_values_semantically_equal(item, needle))),
+        LoweredValue::DenseList(items) => Ok((0..items.len())
+            .filter_map(|index| items.get(index))
+            .any(|item| lowered_values_semantically_equal(&item, needle))),
         LoweredValue::Map(fields) => {
             let key = lowered_map_key_ref(needle, span)?;
             require_lowered_map_key_domain(fields, key, span)?;
@@ -536,6 +542,7 @@ pub(super) fn lowered_assertion_value_detail(value: &LoweredValue) -> String {
             ),
             LoweredValue::List(values) => items(values, depth),
             LoweredValue::SharedList(values) => items(values, depth),
+            LoweredValue::DenseList(values) => items(&values.to_values(), depth),
             LoweredValue::Map(fields) => format!(
                 "{{{}}}",
                 fields
@@ -1352,7 +1359,7 @@ pub(super) fn lowered_value_matches(kind: LoweredType, value: &LoweredValue) -> 
             | (LoweredType::Module, LoweredValue::Module(_))
             | (LoweredType::List, LoweredValue::EnvPathList(_))
             | (LoweredType::List, LoweredValue::List(_))
-            | (LoweredType::List, LoweredValue::SharedList(_))
+            | (LoweredType::List, LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
             | (LoweredType::Map, LoweredValue::Map(_))
             | (LoweredType::Set, LoweredValue::Set(_))
             | (LoweredType::Tag, LoweredValue::Tag(_))
@@ -1714,7 +1721,7 @@ pub(super) fn lowered_binding_for_kind(value: &LoweredValue, kind: LoweredType) 
             | LoweredValue::FsEntry(_),
         )
         | (LoweredType::Module, LoweredValue::Module(_))
-        | (LoweredType::List, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::EnvPathList(_))
+        | (LoweredType::List, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) | LoweredValue::EnvPathList(_))
         | (LoweredType::Map, LoweredValue::Map(_))
         | (LoweredType::Set, LoweredValue::Set(_))
         | (LoweredType::Tag, LoweredValue::Tag(_))
@@ -1854,7 +1861,7 @@ pub(super) fn push_lowered_display(
 pub(super) fn lowered_registered_method_value(
     plan: &crate::sema::schemes::RegisteredCallPlan,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     lowered_canonical_registered_method_value(plan.receiver.expect("verified registered method has a receiver"), &plan.name, receiver, args, span)
@@ -1863,7 +1870,7 @@ pub(super) fn lowered_registered_method_value(
 pub(super) fn lowered_registered_method_identity_value(
     method: xsh_registry::signature::RegisteredMethodId,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let (domain, name, _) = crate::modules::api_spec().registered_method(method)
@@ -1887,7 +1894,7 @@ fn lowered_canonical_registered_method_value(
     domain: crate::modules::MethodReceiver,
     name: &str,
     receiver: LoweredValue,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     use crate::modules::MethodReceiver as Domain;
@@ -1918,17 +1925,19 @@ fn lowered_canonical_registered_method_value(
             let LoweredValue::Status(value) = receiver else { unreachable!("verified status method receiver") };
             lowered_status_method_value(*value, name, args, span)
         }
-        Domain::List | Domain::NonEmpty => {
-            let items = match receiver.materialize_list() {
-                LoweredValue::List(items) => items,
-                LoweredValue::SharedList(items) => {
-                    if let Some(value) = lowered_list_method_ref(&items, name, args.clone(), span)? { return Ok(value); }
-                    take_shared(items)
-                }
-                _ => unreachable!("verified list method receiver"),
-            };
-            lowered_list_method_value(items, name, args, span)
-        }
+        Domain::List | Domain::NonEmpty => match receiver.materialize_list() {
+            LoweredValue::List(items) => lowered_list_method_value(items, name, args, span),
+            LoweredValue::SharedList(items) => {
+                if let Some(value) = lowered_list_method_ref(&items, name, &args, span)? { return Ok(value); }
+                lowered_list_method_value(take_shared(items), name, args, span)
+            }
+            LoweredValue::DenseList(mut items) => {
+                let mut args = args;
+                if let Some(value) = lowered_dense_list_method_owned(&mut items, name, &mut args, span)? { return Ok(value); }
+                lowered_list_method_value(items.to_values(), name, args, span)
+            }
+            _ => unreachable!("verified list method receiver"),
+        },
         Domain::Map => {
             let LoweredValue::Map(map) = receiver else { unreachable!("verified map method receiver") };
             if let Some(value) = lowered_map_method_ref(&map, name, &args, span)? { return Ok(value); }
@@ -1950,10 +1959,100 @@ fn lowered_canonical_registered_method_value(
     }
 }
 
+fn lowered_dense_list_method_owned(
+    items: &mut super::DenseList,
+    name: &str,
+    args: &mut super::MethodArgs,
+    span: Span,
+) -> Result<Option<LoweredValue>, RuntimeError> {
+    if name == "push" && args.len() == 1 {
+        let value = lowered_held_value(args.pop().expect("push argument"));
+        return Ok(Some(match items.push_scalar(value) {
+            Ok(()) => LoweredValue::DenseList(items.clone()),
+            Err(value) => {
+                let mut list = items.to_values();
+                list.push(value);
+                LoweredValue::List(list)
+            }
+        }));
+    }
+    if name == "extend" && args.len() == 1 {
+        let other = args.pop().expect("extend argument");
+        let source = match other.materialize_list() {
+            LoweredValue::List(other) => other,
+            LoweredValue::SharedList(other) => (*other).clone(),
+            LoweredValue::DenseList(other) => other.to_values(),
+            other => {
+                return Err(RuntimeError::new(
+                    "type-error",
+                    format!("extend expected List, found {}", other.type_name()),
+                )
+                .with_span(span));
+            }
+        };
+        let mut source = source.into_iter();
+        let mut failed = None;
+        for value in source.by_ref() {
+            if let Err(value) = items.push_scalar(value) {
+                failed = Some(value);
+                break;
+            }
+        }
+        return Ok(Some(match failed {
+            None => LoweredValue::DenseList(items.clone()),
+            Some(value) => {
+                let mut list = items.to_values();
+                list.push(value);
+                list.extend(source);
+                LoweredValue::List(list)
+            }
+        }));
+    }
+    lowered_dense_list_method_value(items, name, args, span)
+}
+
+fn lowered_dense_list_method_value(
+    items: &super::DenseList,
+    name: &str,
+    args: &[LoweredValue],
+    span: Span,
+) -> Result<Option<LoweredValue>, RuntimeError> {
+    let empty = || RuntimeError::new("empty-list", format!("`{name}()` needs a non-empty list, found an empty list")).with_span(span);
+    Ok(match (name, args.len()) {
+        ("len" | "length", 0) => Some(LoweredValue::Int(items.len() as i64)),
+        ("is_empty", 0) => Some(LoweredValue::Bool(items.len() == 0)),
+        ("first", 0) => Some(items.get(0).ok_or_else(empty)?),
+        ("last", 0) => {
+            if items.len() == 0 { return Err(empty()); }
+            Some(items.get(items.len() - 1).expect("dense list index in range"))
+        }
+        ("get", 1) => {
+            let index = match &args[0] {
+                LoweredValue::Int(index) => *index,
+                other => {
+                    return Err(RuntimeError::new(
+                        "type-error",
+                        format!("get expected Int index, found {}", other.type_name()),
+                    )
+                    .with_span(span));
+                }
+            };
+            Some(match usize::try_from(index).ok().and_then(|index| items.get(index)) {
+                Some(value) => LoweredValue::ResultOk(Box::new(value)),
+                None => lowered_result_err(
+                    "index-out-of-bounds",
+                    format!("list index {index} is out of bounds"),
+                ),
+            })
+        }
+        _ => None,
+    })
+}
+
 pub(super) fn lowered_method_value(
     receiver: LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let receiver = receiver.materialize_list();
@@ -2010,9 +2109,14 @@ pub(super) fn lowered_method_value(
         } => lowered_inline_stats_method_value(blanks, code, comments, name, args, span),
         LoweredValue::StatsBlob(stats) => lowered_stats_method_value(&stats, name, args, span),
         LoweredValue::List(items) => lowered_list_method_value(items, name, args, span),
+        LoweredValue::DenseList(mut items) => {
+            let mut args = args;
+            if let Some(value) = lowered_dense_list_method_owned(&mut items, name, &mut args, span)? { return Ok(value); }
+            lowered_list_method_value(items.to_values(), name, args, span)
+        }
         LoweredValue::SharedList(mut items) => {
             if let Some(value) =
-                lowered_list_method_ref(items.as_slice(), name, args.clone(), span)?
+                lowered_list_method_ref(items.as_slice(), name, &args, span)?
             {
                 Ok(value)
             } else if std::sync::Arc::weak_count(&items) != 0
@@ -2165,7 +2269,7 @@ impl BitOp {
 fn lowered_int_method_value(
     value: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -2213,7 +2317,7 @@ fn lowered_float_to_int_result(value: f64, span: Span) -> LoweredValue {
 fn lowered_float_method_value(
     value: crate::runtime::value::FloatValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -2333,7 +2437,7 @@ fn lowered_non_ascii_str(
 
 fn lowered_close_matches(
     word: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let type_error = |expected: &str| RuntimeError::new("type-error", expected).with_span(span);
@@ -2396,7 +2500,7 @@ fn lowered_repeat_value(
 pub(super) fn lowered_str_method_value(
     text: &LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let text_value = lowered_str_arg(text, name, span)?;
@@ -2749,7 +2853,7 @@ fn lowered_bytes_split(
 pub(super) fn lowered_bytes_method_value(
     receiver: &LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     let bytes = lowered_bytes_arg(receiver, name, span)?;
@@ -2906,7 +3010,7 @@ pub(super) fn lowered_bytes_method_value(
 pub(super) fn lowered_digest_method_value(
     digest: Box<crate::runtime::value::DigestValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3063,7 +3167,7 @@ fn status_kind_err(status: &ProcessStatus, otherwise: &str) -> LoweredValue {
 pub(super) fn lowered_status_method_value(
     status: ProcessStatus,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3159,7 +3263,7 @@ fn path_component_predicate(
 pub(super) fn lowered_path_method_value(
     path: PathValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3182,15 +3286,24 @@ pub(super) fn lowered_path_method_value(
         "name" if args.is_empty() => path_text_field(&path, "name")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "name_bytes" if args.is_empty() => {
+            Ok(LoweredValue::Bytes(path_name_bytes(&path).into()))
+        }
         "basename" if args.is_empty() => path_text_field(&path, "basename")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "basename_bytes" if args.is_empty() => {
+            Ok(LoweredValue::Bytes(path_basename_bytes(&path).into()))
+        }
         "dirname" if args.is_empty() => path_posix_dirname(&path)
             .map(LoweredValue::Path)
             .map_err(|error| error.with_span(span)),
         "ext" if args.is_empty() => path_text_field(&path, "ext")
             .map(|value| LoweredValue::Str(value.into()))
             .map_err(|error| error.with_span(span)),
+        "ext_bytes" if args.is_empty() => Ok(LoweredValue::Bytes(
+            path_extension_bytes(&path).unwrap_or_default().into(),
+        )),
         "ext_or" if args.len() == 1 => {
             let fallback = lowered_str_arg(&args[0], "ext_or", span)?;
             Ok(LoweredValue::Str(
@@ -3199,9 +3312,23 @@ pub(super) fn lowered_path_method_value(
                     .into(),
             ))
         }
+        "ext_bytes_or" if args.len() == 1 => {
+            let fallback = lowered_bytes_arg(&args[0], "ext_bytes_or", span)?;
+            Ok(LoweredValue::Bytes(
+                path_posix_extension_bytes(&path)
+                    .unwrap_or_else(|| fallback.to_vec())
+                    .into(),
+            ))
+        }
         "with_ext" if args.len() == 1 => {
             let ext = lowered_str_arg(&args[0], "with_ext", span)?;
             path_with_ext(&path, ext)
+                .map(LoweredValue::Path)
+                .map_err(|error| error.with_span(span))
+        }
+        "with_ext_bytes" if args.len() == 1 => {
+            let ext = lowered_bytes_arg(&args[0], "with_ext_bytes", span)?;
+            path_with_ext_bytes(&path, ext)
                 .map(LoweredValue::Path)
                 .map_err(|error| error.with_span(span))
         }
@@ -3279,7 +3406,7 @@ pub(super) fn lowered_path_method_value(
 pub(super) fn lowered_record_method_value(
     record: &BTreeMap<Arc<str>, LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3307,10 +3434,10 @@ pub(super) fn lowered_record_method_value(
 fn lowered_record_vec_method_value(
     record: &[(Name, LoweredValue)],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_record_vec_method_ref(record, name, args, span).and_then(|value| {
+    lowered_record_vec_method_ref(record, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3321,10 +3448,10 @@ fn lowered_record_vec_method_value(
 fn lowered_stats_method_value(
     stats: &LoweredStatsValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_stats_method_ref(stats, name, args, span).and_then(|value| {
+    lowered_stats_method_ref(stats, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3337,10 +3464,10 @@ fn lowered_inline_stats_method_value(
     code: i64,
     comments: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
-    lowered_inline_stats_method_ref(blanks, code, comments, name, args, span).and_then(|value| {
+    lowered_inline_stats_method_ref(blanks, code, comments, name, &args, span).and_then(|value| {
         value.ok_or_else(|| {
             RuntimeError::new("unsupported-call", "unsupported lowered Record method")
                 .with_span(span)
@@ -3454,6 +3581,11 @@ pub(super) fn lowered_index_from_end_value(
             .and_then(|index| values.get(index))
             .cloned()
             .ok_or_else(out_of_range),
+        LoweredValue::DenseList(values) => values
+            .len()
+            .checked_sub(distance)
+            .and_then(|index| values.get(index))
+            .ok_or_else(out_of_range),
         _ => Err(
             RuntimeError::new("type-error", "an index from the end requires a list")
                 .with_span(span),
@@ -3479,6 +3611,11 @@ pub(super) fn lowered_index_borrowed(
         ),
         (LoweredValue::SharedList(values), LoweredValue::Int(index)) => Some(
             values.get(*index as usize).cloned().ok_or_else(|| {
+                RuntimeError::new("index-out-of-range", "list index").with_span(span)
+            }),
+        ),
+        (LoweredValue::DenseList(values), LoweredValue::Int(index)) => Some(
+            values.get(*index as usize).ok_or_else(|| {
                 RuntimeError::new("index-out-of-range", "list index").with_span(span)
             }),
         ),
@@ -3619,6 +3756,12 @@ pub(super) fn lowered_slice_value(
             }
             Ok(LoweredValue::List(values[start..end].to_vec()))
         }
+        LoweredValue::DenseList(values) => {
+            let len = values.len();
+            let start = to_index(start, len, span)?.unwrap_or(0);
+            let end = to_index(end, len, span)?.unwrap_or(len).max(start);
+            Ok(LoweredValue::DenseList(values.slice(start, end)))
+        }
         value @ (LoweredValue::Str(_) | LoweredValue::StrView(_)) => {
             let (text, view_start, view_end) =
                 lowered_str_parts(&value).expect("text slice receiver");
@@ -3662,7 +3805,7 @@ pub(super) fn lowered_slice_value(
 pub(super) fn lowered_list_method_value(
     items: Vec<LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3699,6 +3842,7 @@ pub(super) fn lowered_list_method_value(
             match args.into_iter().next().unwrap().materialize_list() {
                 LoweredValue::List(other) => items.extend(other),
                 LoweredValue::SharedList(other) => items.extend(other.iter().cloned()),
+                LoweredValue::DenseList(other) => items.extend(other.to_values()),
                 other => {
                     return Err(RuntimeError::new(
                         "type-error",
@@ -3723,6 +3867,7 @@ fn lowered_list_method_suffix(name: &str, args: &[LoweredValue]) -> Option<Vec<L
         ("push", [item]) => Some(vec![item.clone()]),
         ("extend", [LoweredValue::List(items)]) => Some(items.clone()),
         ("extend", [LoweredValue::SharedList(items)]) => Some(items.to_vec()),
+        ("extend", [LoweredValue::DenseList(items)]) => Some(items.to_values()),
         _ => None,
     }
 }
@@ -3752,7 +3897,7 @@ fn lowered_list_end(
 pub(super) fn lowered_list_method_ref(
     items: &[LoweredValue],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -3846,7 +3991,7 @@ fn lowered_map_method_ref(
 pub(super) fn lowered_map_method_value(
     map: BTreeMap<MapKey, LoweredValue>,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3915,7 +4060,7 @@ pub(super) fn lowered_map_method_value(
 pub(super) fn lowered_result_method_value(
     result: LoweredValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: MethodArgs,
     span: Span,
 ) -> Result<LoweredValue, RuntimeError> {
     match name {
@@ -3949,7 +4094,7 @@ pub(super) fn lowered_result_method_value(
 fn lowered_record_vec_method_ref(
     record: &[(Name, LoweredValue)],
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -3975,7 +4120,7 @@ fn lowered_record_vec_method_ref(
 fn lowered_stats_method_ref(
     stats: &LoweredStatsValue,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -4001,7 +4146,7 @@ fn lowered_inline_stats_method_ref(
     code: i64,
     comments: i64,
     name: &str,
-    args: Vec<LoweredValue>,
+    args: &[LoweredValue],
     span: Span,
 ) -> Result<Option<LoweredValue>, RuntimeError> {
     match name {
@@ -4307,6 +4452,17 @@ mod record_update_tests {
         let updated = lowered_record_update_batch(
             LoweredValue::RecordVec(Arc::clone(&base)),
             vec![(vec![items], LoweredValue::List(large), span)],
+            span,
+        )
+        .unwrap();
+        let LoweredValue::RecordVec(fields) = updated else {
+            panic!("record representation");
+        };
+        assert!(matches!(&fields[0].1, LoweredValue::DenseList(values) if values.len() == 16));
+        let strings = vec![LoweredValue::Str("x".into()); 16];
+        let updated = lowered_record_update_batch(
+            LoweredValue::RecordVec(Arc::clone(&base)),
+            vec![(vec![items], LoweredValue::List(strings), span)],
             span,
         )
         .unwrap();

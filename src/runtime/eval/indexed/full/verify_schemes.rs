@@ -1626,7 +1626,13 @@ fn constructor_default_matches(decoder: &FullDecoder<'_>, instruction: usize, li
         (schema::ExprView::Null, LoweredValue::Null) => true,
         (schema::ExprView::EmptyMap, LoweredValue::Map(expected)) => expected.is_empty(),
         (schema::ExprView::List(values), expected) => {
-            let expected = match expected { LoweredValue::List(items) => items.as_slice(), LoweredValue::SharedList(items) => items.as_slice(), _ => return Ok(false) };
+            let dense;
+            let expected = match expected {
+                LoweredValue::List(items) => items.as_slice(),
+                LoweredValue::SharedList(items) => items.as_slice(),
+                LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
+                _ => return Ok(false),
+            };
             if values.len() != expected.len() { return Ok(false); }
             let mut matches = true;
             for (actual, expected) in values.zip(expected.iter()) {

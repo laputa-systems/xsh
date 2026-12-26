@@ -337,6 +337,78 @@ assert rows[3][0] == 0
 print ${sums.len()}
 """
 
+const ITERATION_ALIASING = r"""let rows = [[i for i in range(64)] for _ in range(3)]
+var visited = 0
+for row in rows {
+  var local = row
+  local[0] = -1
+  visited += local[0]
+}
+assert visited == -3
+assert rows[0][0] == 0
+assert rows[1][0] == 0
+assert rows[2][0] == 0
+let doubled = [row[1] * 2 for row in rows]
+assert doubled == [2, 2, 2]
+let filtered = [x for x in rows[0] if x % 8 == 0]
+assert filtered == [0, 8, 16, 24, 32, 40, 48, 56]
+var seen: List[Int] = []
+for x in [i for i in range(32)] {
+  if x % 3 == 0 { continue }
+  if x > 10 { break }
+  seen += [x]
+}
+assert seen == [1, 2, 4, 5, 7, 8, 10]
+var snapshot = [i for i in range(32)]
+let expected = [i for i in range(32)]
+var before: List[Int] = []
+for x in snapshot {
+  before += [x]
+  snapshot = snapshot.push(-1)
+}
+assert before == expected
+assert snapshot.len() == 64
+print ${rows[0][0] + doubled[0] + filtered.len() + seen.len() + before.len()}
+"""
+
+const ITERATION_RESOURCES = r"""proc hold() [fs, process, error] -> Result[Bool] {
+  let first = spawn run sleep 30 ?
+  var children: List[ProcessHandle] = [first]
+  for _ in range(19) { children += [spawn run sleep 30 ?] }
+  var count = 0
+  for child in children {
+    if child.pid > 0 { count += 1 }
+  }
+  {
+    let root = fs.tempdir()?
+    let kept = root.host_path()?
+    let mark = {rows: children, n: count}
+    for child in mark.rows {
+      assert child.pid > 0
+    }
+    assert process.list()? |> any { .pid == children[0].pid }
+    for child in children { child.cancel(kill_after: 0ms) }
+    assert kept.exists()?
+  }
+  defer { for child in children { child.cancel(kill_after: 0ms) } }
+  Ok(count == 20)
+}
+assert hold()?
+print "kept"
+"""
+
+test test_iteration_over_shared_lists_keeps_value_semantics { |ctx|
+  for source in [ITERATION_ALIASING, in_procedure(ITERATION_ALIASING)] {
+    let output = test.expect(ctx, source, status: 0)?
+    assert output.stdout == "49\n", output.stdout
+  }
+}
+
+test test_iteration_over_shared_lists_retains_children { |ctx|
+  let output = test.expect(ctx, ITERATION_RESOURCES, status: 0)?
+  assert output.stdout == "kept\n", output.stdout
+}
+
 pure in_procedure(source: Str) -> Str {
   let lines = source.trim().split("\n")
   let types = [line for line in lines if line.starts_with("type ")]

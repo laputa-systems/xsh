@@ -22,6 +22,7 @@ pub(super) enum ValueView<'a> {
     Key(MapKeyRef<'a>),
     Int(i64),
     Str,
+    Bytes,
     Path(&'a [u8]),
     Map(&'a BTreeMap<MapKey, LoweredValue>),
     EmptyMap,
@@ -92,9 +93,9 @@ impl<'a> ValueView<'a> {
         Some(match self {
             Self::Int(_) | Self::Key(MapKeyRef::Int(_)) => Type::Int,
             Self::Str | Self::Key(MapKeyRef::Str(_)) => Type::Str,
+            Self::Bytes | Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Path(_) | Self::Key(MapKeyRef::Path(_)) => Type::Path,
             Self::Key(MapKeyRef::Bool(_)) => Type::Bool,
-            Self::Key(MapKeyRef::Bytes(_)) => Type::Bytes,
             Self::Key(MapKeyRef::Duration(_)) => Type::Duration,
             Self::Runtime(value) => match value {
                 Value::Null => Type::Null,
@@ -158,7 +159,7 @@ impl<'a> ValueView<'a> {
                 LoweredValue::NetSocket(socket) => socket.endpoint.value_type(),
                 LoweredValue::Unit => Type::Unit,
                 LoweredValue::Tag(tag) => Type::Tag(tag.type_name),
-                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_)
+                LoweredValue::UnavailableBinding | LoweredValue::OmittedArgument | LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
                 | LoweredValue::Map(_) | LoweredValue::Set(_) | LoweredValue::Stream(_)
                 | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::FsEntry(_)
                 | LoweredValue::Stats { .. } | LoweredValue::StatsBlob(_) | LoweredValue::Module(_)
@@ -255,6 +256,7 @@ impl<'a> ValueView<'a> {
             Self::Runtime(Value::List(items)) => Some(items.len()),
             Self::Lowered(LoweredValue::List(items)) => Some(items.len()),
             Self::Lowered(LoweredValue::SharedList(items)) => Some(items.len()),
+            Self::Lowered(LoweredValue::DenseList(items)) => Some(items.len()),
             _ => None,
         }
     }
@@ -337,6 +339,7 @@ impl<'a> ValueView<'a> {
         match name {
             "path" if !entry.path_bytes().contains(&0) => Some(Self::Path(entry.path_bytes())),
             "name" | "ext" | "kind" => Some(Self::Str),
+            "name_bytes" => Some(Self::Bytes),
             _ => None,
         }
     }
@@ -463,7 +466,16 @@ pub(super) fn value_matches_type_with_contract_paths(
         | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener | Type::TcpConnection | Type::UdpSocket | Type::HttpStream| Type::Http2Connection
         | Type::Unit | Type::Tag(_) => value.scalar_type().as_ref() == Some(ty),
         Type::EnvPathList => accepts_contract(value, RetainedValueContract::EnvironmentPathList, path),
-        Type::List(item) => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
+        Type::List(item) => match value {
+            ValueView::Lowered(LoweredValue::DenseList(items)) => {
+                let int = LoweredValue::Int(0);
+                let null = LoweredValue::Null;
+                child(ValueView::Lowered(&int), item, path, SchemaComponent::Item, accepts_contract)
+                    && (!items.has_null()
+                        || child(ValueView::Lowered(&null), item, path, SchemaComponent::Item, accepts_contract))
+            }
+            value => value.all_list(|value| child(value, item, path, SchemaComponent::Item, accepts_contract)),
+        },
         Type::Map(key, item) => {
             if value.map_fields() {
                 key.as_ref() == &Type::Str && value.all_record_values(|value| child(value, item, path, SchemaComponent::Value, accepts_contract))

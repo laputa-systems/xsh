@@ -98,7 +98,7 @@ use super::lower::{
 };
 use super::lowered_ops::{
     is_string_keyed_record, published_map,
-    append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
+    append_lowered_map_literal, checked_int_binary,
     select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
     lowered_index_value, lowered_map_key_value, lowered_map_literal_key, lowered_method_value,
@@ -124,7 +124,7 @@ use crate::runtime::eval::indexed::full::decode::{CompTargetView, InlineList};
 use super::{
     Binding, DeferKind, DynamicFunction, Evaluator, Flow, FsRootHandle, FunctionHeader, LoweredCompTarget,
     LoweredFunctionKey, CallableKind, LoweredParamKind,
-    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue,
+    LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredType, LoweredValue, MethodArgs,
     Name, ReduceByOp,
     StmtFlow, assign_lowered_bytes_view, assign_lowered_str_view, bytes_contains,
     check_env_name, compound_assignment_value, exit_status, lowered_inline_stats_field_value,
@@ -764,6 +764,7 @@ fn lowered_pipeline_item_count(value: &LoweredValue) -> Option<usize> {
     match value {
         LoweredValue::List(items) => Some(items.len()),
         LoweredValue::SharedList(items) => Some(items.len()),
+        LoweredValue::DenseList(items) => Some(items.len()),
         LoweredValue::Map(entries) => Some(entries.len()),
         _ => None,
     }
@@ -794,7 +795,139 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
         return;
     }
     let items = std::mem::take(items);
-    *slot = LoweredValue::SharedList(Arc::new(items));
+    *slot = match super::DenseList::from_list_items(items) {
+        Ok(dense) => LoweredValue::DenseList(dense),
+        Err(items) => LoweredValue::SharedList(Arc::new(items)),
+    };
+}
+
+pub(super) enum LoweredListBuilder {
+    Ints(Vec<i64>),
+    OptInts { values: Vec<i64>, present: Vec<u64> },
+    Items(Vec<LoweredValue>),
+}
+
+impl LoweredListBuilder {
+    pub(super) fn new() -> Self {
+        Self::Ints(Vec::new())
+    }
+
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self::Ints(Vec::with_capacity(capacity))
+    }
+
+    pub(super) fn visit_retained(
+        &self,
+        visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
+    ) {
+        if let Self::Items(items) = self {
+            super::visit_retained_lowered_values(items, visitor);
+        }
+    }
+
+    fn degrade_to_items(&mut self) {
+        match self {
+            Self::Items(_) => {}
+            Self::Ints(values) => {
+                let values = std::mem::take(values);
+                *self = Self::Items(values.into_iter().map(LoweredValue::Int).collect());
+            }
+            Self::OptInts { values, present } => {
+                let values = std::mem::take(values);
+                let present = std::mem::take(present);
+                *self = Self::Items(values.into_iter().enumerate().map(|(index, number)| {
+                    if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                        LoweredValue::Int(number)
+                    } else {
+                        LoweredValue::Null
+                    }
+                }).collect());
+            }
+        }
+    }
+
+    pub(super) fn push_held(&mut self, value: LoweredValue) {
+        match self {
+            Self::Items(items) => items.push(value),
+            Self::Ints(values) => match value {
+                LoweredValue::Int(number) => values.push(number),
+                LoweredValue::Null => {
+                    let values = std::mem::take(values);
+                    let mut present = vec![0u64; (values.len() + 1).div_ceil(64)];
+                    for index in 0..values.len() {
+                        present[index / 64] |= 1u64 << (index % 64);
+                    }
+                    let index = values.len();
+                    let mut values = values;
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    *self = Self::OptInts { values, present };
+                }
+                other => {
+                    let values = std::mem::take(values);
+                    let mut items = Vec::with_capacity(values.len() + 1);
+                    items.extend(values.into_iter().map(LoweredValue::Int));
+                    items.push(other);
+                    *self = Self::Items(items);
+                }
+            },
+            Self::OptInts { values, present } => match value {
+                LoweredValue::Int(number) => {
+                    let index = values.len();
+                    values.push(number);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    present[index / 64] |= 1u64 << (index % 64);
+                }
+                LoweredValue::Null => {
+                    let index = values.len();
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                }
+                other => {
+                    self.degrade_to_items();
+                    self.push_held(other);
+                }
+            },
+        }
+    }
+
+    pub(super) fn append_held(
+        &mut self,
+        value: LoweredValue,
+        splice: bool,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        if splice {
+            self.degrade_to_items();
+        } else if !matches!(self, Self::Items(_)) && !matches!(value, LoweredValue::Int(_) | LoweredValue::Null) {
+            self.degrade_to_items();
+        }
+        if let Self::Items(items) = self {
+            return super::lowered_ops::append_lowered_list_element(items, value, splice, span);
+        }
+        self.push_held(value);
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> LoweredValue {
+        match self {
+            Self::Ints(values) if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::Ints(Arc::new(values)))
+            }
+            Self::OptInts { values, present } if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::OptInts(Arc::new(super::DenseOptInts { values, present })))
+            }
+            Self::Ints(values) => LoweredValue::List(values.into_iter().map(LoweredValue::Int).collect()),
+            Self::OptInts { values, present } => LoweredValue::List(values.into_iter().enumerate().map(|(index, number)| {
+                if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                    LoweredValue::Int(number)
+                } else {
+                    LoweredValue::Null
+                }
+            }).collect()),
+            Self::Items(items) => lowered_held_value(LoweredValue::List(items)),
+        }
+    }
 }
 
 /// A value about to become part of a record, list or map. Reading it back out
@@ -815,8 +948,15 @@ mod held_value_tests {
         let fifteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 15]));
         assert!(matches!(fifteen, LoweredValue::List(items) if items.len() == 15));
         let sixteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 16]));
-        let LoweredValue::SharedList(items) = sixteen else {
-            panic!("a held list of sixteen items shares its storage")
+        let LoweredValue::DenseList(items) = sixteen else {
+            panic!("a held list of sixteen Ints lives in dense storage")
+        };
+        assert_eq!(items.len(), 16);
+        let held_again = lowered_held_value(LoweredValue::DenseList(items.clone()));
+        assert!(matches!(held_again, LoweredValue::DenseList(same) if same.len() == 16));
+        let shared = lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("a".into()); 16]));
+        let LoweredValue::SharedList(items) = shared else {
+            panic!("a held list of sixteen non-scalar items shares its storage")
         };
         assert_eq!(items.len(), 16);
         let held_again = lowered_held_value(LoweredValue::SharedList(Arc::clone(&items)));
@@ -828,20 +968,20 @@ mod held_value_tests {
     #[test]
     fn a_shared_list_written_after_construction_detaches_from_its_snapshot() {
         let LoweredValue::SharedList(mut items) =
-            lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(1); 32]))
+            lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("x".into()); 32]))
         else {
-            panic!("a held list of thirty-two items shares its storage")
+            panic!("a held list of thirty-two strings shares its storage")
         };
         let snapshot = Arc::clone(&items);
-        store_list_item(&mut items, 0, LoweredValue::Int(-1));
-        assert_eq!(snapshot[0], LoweredValue::Int(1));
-        assert_eq!(items[0], LoweredValue::Int(-1));
+        store_list_item(&mut items, 0, LoweredValue::Str("-".into()));
+        assert_eq!(snapshot[0], LoweredValue::Str("x".into()));
+        assert_eq!(items[0], LoweredValue::Str("-".into()));
         assert_eq!(snapshot.len(), items.len());
-        let mut appended = vec![LoweredValue::Int(7)];
+        let mut appended = vec![LoweredValue::Str("y".into())];
         super::super::append_shared_list(&mut items, &mut appended);
         assert_eq!(snapshot.len(), 32);
         assert_eq!(items.len(), 33);
-        assert_eq!(items[32], LoweredValue::Int(7));
+        assert_eq!(items[32], LoweredValue::Str("y".into()));
     }
 }
 
@@ -2573,6 +2713,7 @@ fn lowered_str_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Str]"))
@@ -2613,6 +2754,7 @@ fn lowered_argv_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2684,6 +2826,7 @@ fn lowered_path_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2712,6 +2855,7 @@ pub(super) fn lowered_int_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Int]"))
@@ -2737,9 +2881,11 @@ pub(super) fn lowered_int_list_arg(
 }
 
 fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<LoweredValue, RuntimeError>, RuntimeError> {
+    let dense;
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         _ => {
             return Err(RuntimeError::new("type-error", "bytes.from_ints expected List[Int]")
                 .with_span(span));
@@ -2799,7 +2945,7 @@ enum Converted {
 }
 
 impl Converted {
-    fn into_value(self) -> LoweredValue {
+    pub(super) fn into_value(self) -> LoweredValue {
         match self {
             Self::Value(value) => value,
             Self::Result(Ok(value)) => lowered_result_ok(value),
@@ -2810,8 +2956,107 @@ impl Converted {
 
 const MAX_CONVERSION_ARGUMENTS: usize = 4;
 
+pub(super) fn is_bytes_with_op(op: RuntimeOp) -> bool {
+    matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes)
+}
+
+fn lowered_bytes_with_int(
+    receiver: &mut Option<LoweredValue>,
+    value: i64,
+    width: i64,
+    offset: i64,
+    little_endian: bool,
+    operation: &str,
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", format!("{operation} expected Bytes")).with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => {
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(bytes, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(bytes, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(bytes) => {
+                    *receiver = Some(LoweredValue::Bytes(bytes));
+                    LoweredValue::Null
+                }
+            }
+        }
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            let patched = if little_endian {
+                bytes_module::with_int_le_arc(owned, value, width, offset)
+            } else {
+                bytes_module::with_int_be_arc(owned, value, width, offset)
+            };
+            match patched {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("{operation} expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
+fn lowered_bytes_with_patch(
+    receiver: &mut Option<LoweredValue>,
+    offset: i64,
+    patch: &[u8],
+    span: Span,
+) -> Result<LoweredValue, RuntimeError> {
+    let Some(data) = receiver.take() else {
+        return Err(RuntimeError::new("arity", "bytes.with_bytes expected Bytes").with_span(span));
+    };
+    let result = match data {
+        LoweredValue::Bytes(bytes) => match bytes_module::with_bytes_arc(bytes, offset, patch) {
+            Ok(bytes) => LoweredValue::Bytes(bytes),
+            Err(bytes) => {
+                *receiver = Some(LoweredValue::Bytes(bytes));
+                LoweredValue::Null
+            }
+        },
+        LoweredValue::BytesView(view) => {
+            let owned: Arc<[u8]> = Arc::from(view.as_slice());
+            match bytes_module::with_bytes_arc(owned, offset, patch) {
+                Ok(bytes) => LoweredValue::Bytes(bytes),
+                Err(_) => {
+                    *receiver = Some(LoweredValue::BytesView(view));
+                    LoweredValue::Null
+                }
+            }
+        }
+        other => {
+            let error = RuntimeError::new(
+                "type-error",
+                format!("bytes.with_bytes expected Bytes, found {}", other.type_name()),
+            )
+            .with_span(span);
+            *receiver = Some(other);
+            return Err(error);
+        }
+    };
+    Ok(result)
+}
+
 /// Runs one of the calls `converts_values` names on borrowed arguments.
-fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
+fn convert_values(op: RuntimeOp, values: &mut [Option<LoweredValue>], span: Span) -> Result<Converted, RuntimeError> {
     let int = |index: usize, operation: &str| match values.get(index) {
         Some(Some(LoweredValue::Int(value))) => Ok(*value),
         other => lowered_int_arg(other.cloned().flatten(), operation, span),
@@ -2858,6 +3103,47 @@ fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) ->
                 bytes_module::unpack_int_be(data("bytes.unpack_be")?, offset, int(1, "bytes.unpack_be")?, span).map(LoweredValue::Int),
             )
         }
+        (RuntimeOp::BytesReadLe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_le")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_le(data("bytes.read_le")?, offset, int(1, "bytes.read_le")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
+        (RuntimeOp::BytesReadBe, 2 | 3) => {
+            let offset = if values.len() == 3 { int(2, "bytes.read_be")? } else { 0 };
+            Converted::Value(match bytes_module::read_int_be(data("bytes.read_be")?, offset, int(1, "bytes.read_be")?) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            })
+        }
+        (RuntimeOp::BytesWithLe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_le")? } else { 0 };
+            let value = int(1, "bytes.with_le")?;
+            let width = int(2, "bytes.with_le")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, true, "bytes.with_le", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBe, 3 | 4) => {
+            let offset = if values.len() == 4 { int(3, "bytes.with_be")? } else { 0 };
+            let value = int(1, "bytes.with_be")?;
+            let width = int(2, "bytes.with_be")?;
+            Converted::Value(lowered_bytes_with_int(
+                &mut values[0], value, width, offset, false, "bytes.with_be", span,
+            )?)
+        }
+        (RuntimeOp::BytesWithBytes, 3) => {
+            let offset = int(1, "bytes.with_bytes")?;
+            let (first, rest) = values.split_at_mut(1);
+            let patch = match rest.get(1).and_then(Option::as_ref) {
+                Some(value) => lowered_bytes_arg(value, "bytes.with_bytes", span)?,
+                None => {
+                    return Err(RuntimeError::new("type-error", "bytes.with_bytes expected Bytes").with_span(span));
+                }
+            };
+            Converted::Value(lowered_bytes_with_patch(&mut first[0], offset, patch, span)?)
+        }
         (RuntimeOp::BytesPackSigned, 3) => Converted::Result(
             bytes_module::pack_signed(
                 int(0, "bytes.pack_signed")?, int(1, "bytes.pack_signed")?, text(2, "bytes.pack_signed")?, span,
@@ -2868,6 +3154,15 @@ fn convert_values(op: RuntimeOp, values: &[Option<LoweredValue>], span: Span) ->
                 data("bytes.unpack_signed")?, int(1, "bytes.unpack_signed")?, int(2, "bytes.unpack_signed")?,
                 text(3, "bytes.unpack_signed")?, span,
             ).map(LoweredValue::Int),
+        ),
+        (RuntimeOp::BytesReadSigned, 4) => Converted::Value(
+            match bytes_module::read_signed(
+                data("bytes.read_signed")?, int(1, "bytes.read_signed")?, int(2, "bytes.read_signed")?,
+                text(3, "bytes.read_signed")?,
+            ) {
+                Some(value) => LoweredValue::Int(value),
+                None => LoweredValue::Null,
+            },
         ),
         (RuntimeOp::BytesPackFloat, 3) => {
             let Some(LoweredValue::Float(value)) = &values[0] else {
@@ -2964,7 +3259,7 @@ fn lowered_optional_env_record(
         // a search path; nothing else is an environment value here.
         let bytes = match value {
             LoweredValue::Path(path) => path.bytes.clone(),
-            LoweredValue::List(_) | LoweredValue::SharedList(_) => {
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) => {
                 value_to_env_bytes(value.clone().into_value(), span)?
             }
             value => match lowered_str_value(value) {
@@ -3057,7 +3352,7 @@ fn lowered_env_value_bytes(value: &LoweredValue, span: Span) -> Result<Vec<u8>, 
     if let LoweredValue::Path(path) = value {
         return Ok(path.bytes.clone());
     }
-    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)) {
+    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)) {
         return value_to_env_bytes(value.clone().into_value(), span);
     }
     let mut text = String::new();
@@ -3173,9 +3468,11 @@ fn lowered_accepted_exit_codes(
     value: LoweredValue,
     span: Span,
 ) -> Result<crate::runtime::process::AcceptedExitCodes, RuntimeError> {
+    let dense;
     let items = match &value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         _ => {
             return Err(
                 RuntimeError::new("accept-policy", "accept must be a nonempty List[Int]")
@@ -3943,6 +4240,7 @@ fn lowered_path_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -4387,11 +4685,63 @@ fn lowered_splice_arg_items(
             Ok(items) => Ok(items),
             Err(items) => Ok(items.as_ref().clone()),
         },
+        LoweredValue::DenseList(items) => Ok(items.to_values()),
         other => Err(RuntimeError::new(
             "type-error",
             format!("`@` expected List, found {}", other.type_name()),
         )
         .with_span(span)),
+    }
+}
+
+pub(super) enum LoweredListItems {
+    Owned(std::vec::IntoIter<LoweredValue>),
+    Shared { items: Arc<Vec<LoweredValue>>, position: usize },
+    Dense { items: super::DenseList, position: usize },
+}
+
+impl LoweredListItems {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(items) => items.len(),
+            Self::Shared { items, position } => items.len().saturating_sub(*position),
+            Self::Dense { items, position } => items.len().saturating_sub(*position),
+        }
+    }
+
+    pub(super) fn get_owned(&self, index: usize) -> Option<LoweredValue> {
+        match self {
+            Self::Owned(items) => items.as_slice().get(index).cloned(),
+            Self::Shared { items, position } => items.get(position.saturating_add(index)).cloned(),
+            Self::Dense { items, position } => items.get(position.saturating_add(index)),
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<LoweredValue> {
+        match self {
+            Self::Owned(items) => items.next(),
+            Self::Shared { items, position } => {
+                let item = items.get(*position).cloned();
+                *position += 1;
+                item
+            }
+            Self::Dense { items, position } => {
+                let item = items.get(*position);
+                *position += 1;
+                item
+            }
+        }
+    }
+
+    pub(super) fn visit_retained_values(
+        &self,
+        visitor: &mut dyn for<'retained> FnMut(crate::runtime::eval::RetainedValueRef<'retained>),
+    ) {
+        match self {
+            Self::Owned(items) => crate::runtime::eval::visit_retained_lowered_values(items.as_slice(), visitor),
+            Self::Shared { items, .. } => crate::runtime::eval::visit_retained_lowered_values(items.iter(), visitor),
+            Self::Dense { .. } => {}
+        }
     }
 }
 
@@ -5045,6 +5395,11 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
                 None => false,
             })
         }
+        (LoweredValue::DenseList(dense), Type::List(item)) => {
+            let int = LoweredValue::Int(0);
+            let null = LoweredValue::Null;
+            lowered_value_fits(&int, item) && (!dense.has_null() || lowered_value_fits(&null, item))
+        }
         (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
         (LoweredValue::SharedList(items), Type::List(item)) => {
             if items.len() < ACCEPTED_CONTAINER_MIN_LEN {
@@ -5437,24 +5792,40 @@ impl Evaluator {
         Ok(cloned)
     }
 
+    fn lowered_list_iteration_items(
+        &mut self,
+        value: LoweredValue,
+        span: Span,
+        message: &'static str,
+    ) -> Result<LoweredListItems, RuntimeError> {
+        match value.materialize_list() {
+            LoweredValue::List(items) => Ok(LoweredListItems::Owned(items.into_iter())),
+            LoweredValue::SharedList(items) => Ok(LoweredListItems::Shared { items, position: 0 }),
+            LoweredValue::DenseList(items) => Ok(LoweredListItems::Dense { items, position: 0 }),
+            LoweredValue::Stream(stream) => self
+                .collect_lowered_stream_values(*stream, span)
+                .map(|items| LoweredListItems::Owned(items.into_iter())),
+            // A set is iterated as its elements in key order.
+            LoweredValue::Set(elements) => Ok(LoweredListItems::Owned(super::set::lowered_set_items(&elements).into_iter())),
+            LoweredValue::ResultOk(value) => self.lowered_list_iteration_items(*value, span, message),
+            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+        }
+    }
+
     fn lowered_list_items(
         &mut self,
         value: LoweredValue,
         span: Span,
         message: &'static str,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
-        match value.materialize_list() {
-            LoweredValue::List(items) => Ok(items),
-            LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
+        match self.lowered_list_iteration_items(value, span, message)? {
+            LoweredListItems::Owned(items) => Ok(items.collect()),
+            LoweredListItems::Shared { items, .. } => match Arc::try_unwrap(items) {
                 Ok(items) => Ok(items),
                 Err(items) => self.clone_shared_items(&items, span),
             },
-            LoweredValue::Stream(stream) => self.collect_lowered_stream_values(*stream, span),
-            // A set is iterated as its elements in key order.
-            LoweredValue::Set(elements) => Ok(super::set::lowered_set_items(&elements)),
-            LoweredValue::ResultOk(value) => self.lowered_list_items(*value, span, message),
-            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
-            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+            LoweredListItems::Dense { items, .. } => Ok(items.to_values()),
         }
     }
 
@@ -7160,7 +7531,9 @@ impl Evaluator {
             callable; RuntimeOp::BytesFromText | RuntimeOp::BytesFromInts | RuntimeOp::BytesConcat
                 | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned | RuntimeOp::BytesPackFloat
                 | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackSigned | RuntimeOp::BytesUnpackFloat
-                | RuntimeOp::ErrorFailure => convert_values(op, &values.0, span)?.into_value(),
+                | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadSigned
+                | RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes
+                | RuntimeOp::ErrorFailure => convert_values(op, &mut values.0, span)?.into_value(),
             callable; RuntimeOp::BytesSqueeze if values.len() == 2 => {
                 let byte = lowered_int_arg(values.get(1).cloned(), "bytes.squeeze", span)?;
                 let data = lowered_bytes_arg(
@@ -7835,6 +8208,9 @@ impl Evaluator {
                 Some(LoweredValue::SharedList(items)) => {
                     super::set::lowered_set_from_items(&items, span)?
                 }
+                Some(LoweredValue::DenseList(items)) => {
+                    super::set::lowered_set_from_items(&items.to_values(), span)?
+                }
                 _ => {
                     return Err(
                         RuntimeError::new("type-error", "set.from expected a list").with_span(span)
@@ -7857,9 +8233,11 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::ShlexJoin if values.len() == 1 => {
+                let dense;
                 let argv = match values.first() {
                     Some(LoweredValue::List(items)) => items.as_slice(),
                     Some(LoweredValue::SharedList(items)) => items.as_slice(),
+                    Some(LoweredValue::DenseList(items)) => { dense = items.to_values(); dense.as_slice() }
                     _ => return Err(
                         RuntimeError::new("type-error", "shlex.join expected List[Str]").with_span(span),
                     ),
@@ -9490,7 +9868,7 @@ impl Evaluator {
         &mut self,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: &Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
         if matches!(&receiver, LoweredValue::Path(_))
@@ -9522,7 +9900,7 @@ impl Evaluator {
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && matches!(name, "write_stdin" | "read_stdout" | "read_stdout_line" | "read_stderr" | "close_stdin")
         {
-            return self.eval_lowered_duplex_method(handle, name, values, *span);
+            return self.eval_lowered_duplex_method(handle, name, &values, *span);
         }
         if let LoweredValue::ProcessHandle(handle) = &receiver
             && name == "cancel"
@@ -9618,7 +9996,7 @@ impl Evaluator {
             return Ok(ControlFlow::Continue(value));
         }
         if name == "call" && matches!(receiver, LoweredValue::Callable(_)) {
-            return self.eval_lowered_callable_values(&receiver, values, *span).map(ControlFlow::Continue);
+            return self.eval_lowered_callable_values(&receiver, values.into_vec(), *span).map(ControlFlow::Continue);
         }
         if indexed_run::is_queue_method(&receiver, name, values.len()) {
             return self.eval_lowered_queue_method(receiver, name, values, *span).map(ControlFlow::Continue);

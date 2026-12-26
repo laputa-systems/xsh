@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 717
+Next: 718
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -38,6 +38,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Start with a body that only calls leaves, the `ident_part` shape. Let a body that contains calls start as a leaf and give it a scheduler record only at the first row that needs one. Resolve a call through a local or a record field on the row path as a static call is. For records, what remains is the per-field check and storage steps. Do not add argument types to the scalar plan. Native recursion is ruled out by the native stack depth.
 - **Fix with:** make-it-fast
 - **Effort:** L
+
+### XSH-717 · P2 · Dense scalar lists keep the plain List image alias and pay a materialization on every warm hit
+
+- **Area:** Runtime · prepared images, dense lists
+- **Where:** `src/runtime/eval/indexed/full.rs` (`lowered_value_schema!` alias `Self::DenseList(value) => List { fields { value.to_values() } }`), `src/runtime/eval/indexed/full/program_image.rs`, `tests/xsh/dense-list-values.xsh`
+- **Problem:** Dense scalar lists (`LoweredValue::DenseList`, `List[Int]` and `List[Int?]` of 16 or more elements) encode their prepared-image value through the plain `List` alias, so a warm hit decodes a dense constant as a `List` of 32-byte `LoweredValue`s and pays one full materialization. The alias is correct and round-trips (covered by `dense_lists_encode_through_the_plain_list_image_alias` and `test_dense_list_prepared_cache_round_trip`), but malformed dense payloads cannot be rejected by tag and warm-hit decode cost and image size still count the wide form.
+- **Recommendation:** Add a tagged dense-list image value with widths and presence-bitmap length validated by the verifier, refuse malformed widths or bitmap lengths and old-reader mismatch cleanly, and measure image size and warm-hit decode cost on the row fixture before making it the default.
+- **Acceptance:** A prepared image carrying a dense list decodes to dense storage on a warm hit with equal values; malformed width or bitmap payloads are rejected at verify time; images produced before the change still decode as plain lists; and the row-fixture warm-hit decode allocation drops from a `List` materialization to the dense buffer size.
+- **Fix with:** make-it-fast
+- **Effort:** M
 
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 

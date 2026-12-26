@@ -812,6 +812,73 @@ fn bytes_module() -> ModuleSig {
             ),
         ),
         (
+            "read_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadLe,
+            ),
+        ),
+        (
+            "read_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadBe,
+            ),
+        ),
+        (
+            "with_le",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithLe,
+            ),
+        ),
+        (
+            "with_be",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("value", Type::Int),
+                    param("width", Type::Int),
+                    default_param("offset", Type::UInt),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBe,
+            ),
+        ),
+        (
+            "with_bytes",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::UInt),
+                    param("patch", Type::Bytes),
+                ],
+                Type::Optional(Box::new(Type::Bytes)),
+                true,
+                RuntimeOp::BytesWithBytes,
+            ),
+        ),
+        (
             "pack_signed",
             sig(
                 vec![
@@ -836,6 +903,20 @@ fn bytes_module() -> ModuleSig {
                 result(Type::Int),
                 true,
                 RuntimeOp::BytesUnpackSigned,
+            ),
+        ),
+        (
+            "read_signed",
+            sig(
+                vec![
+                    param("data", Type::Bytes),
+                    param("offset", Type::Int),
+                    param("width", Type::Int),
+                    param("endian", Type::Str),
+                ],
+                Type::Optional(Box::new(Type::Int)),
+                true,
+                RuntimeOp::BytesReadSigned,
             ),
         ),
         (
@@ -5341,7 +5422,7 @@ fn record_doc(name: &str) -> Option<RecordDoc> {
         ),
         "FsEntry" => (
             "Describes one filesystem directory entry and its metadata.",
-            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read.",
+            "Metadata is a host snapshot; permission and timestamp fields can change after the record is read. name and ext are lossy text views; name_bytes preserves the raw filename bytes.",
             &["filesystem", "metadata", "record"],
         ),
         "FsCopyFileResult" => (

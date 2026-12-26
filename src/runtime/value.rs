@@ -278,6 +278,7 @@ impl FsEntryValue {
                 | "uid"
                 | "path"
                 | "name"
+                | "name_bytes"
                 | "ext"
                 | "kind"
                 | "executable"
@@ -307,6 +308,12 @@ impl FsEntryValue {
                     .file_name()
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
+            )),
+            "name_bytes" => Ok(Value::Bytes(
+                self.path
+                    .file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
             )),
             "ext" => Ok(Value::Str(
                 self.path
@@ -342,6 +349,7 @@ impl FsEntryValue {
             "mode",
             "modified",
             "name",
+            "name_bytes",
             "other_executable",
             "owner_executable",
             "path",

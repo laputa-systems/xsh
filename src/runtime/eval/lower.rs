@@ -9134,9 +9134,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         checked.map(|ty| LoweredContract::Checked(std::borrow::Cow::Borrowed(ty)))
     }
 
+    /// Whether a type test gives a read another type than its storage. A test
+    /// on a field does so for the record that holds it.
     fn type_test_narrows_read(&self, id: ExprId, slots: &SlotScope) -> bool {
-        matches!(self.stored_expression_type(id, slots), Some(stored @ (Type::Any | Type::Union(_)))
-            if self.bodies.expr_types.get(&id).is_some_and(|checked| checked != stored))
+        let (Some(stored), Some(checked)) = (self.stored_expression_type(id, slots), self.bodies.expr_types.get(&id)) else { return false };
+        match stored {
+            Type::Any | Type::Union(_) => checked != stored,
+            Type::Record(_) => matches!(checked, Type::Record(_)) && compact_checked_type_is_concrete(checked) && !checked.contains_recovery()
+                && !only_optional_read_narrowing(stored, checked),
+            _ => false,
+        }
     }
 
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
@@ -11042,6 +11049,42 @@ pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue, span: Spa
         (LoweredValue::SharedList(acc), LoweredValue::SharedList(value)) => {
             let mut acc = (*acc).clone();
             acc.extend(value.iter().cloned());
+            LoweredValue::List(acc)
+        }
+        (LoweredValue::DenseList(mut acc), value) => {
+            let items: Vec<LoweredValue> = match value {
+                LoweredValue::List(value) => value,
+                LoweredValue::SharedList(value) => value.iter().cloned().collect(),
+                LoweredValue::DenseList(value) => value.to_values(),
+                _ => return Ok(LoweredValue::DenseList(acc)),
+            };
+            let mut source = items.into_iter();
+            let mut failed = None;
+            for item in source.by_ref() {
+                if let Err(item) = acc.push_scalar(item) {
+                    failed = Some(item);
+                    break;
+                }
+            }
+            match failed {
+                None => LoweredValue::DenseList(acc),
+                Some(item) => {
+                    let mut list = acc.to_values();
+                    list.push(item);
+                    list.extend(source);
+                    LoweredValue::List(list)
+                }
+            }
+        }
+        (acc @ LoweredValue::List(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::List(mut acc) = acc else { unreachable!() };
+            acc.extend(value.to_values());
+            LoweredValue::List(acc)
+        }
+        (acc @ LoweredValue::SharedList(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::SharedList(acc) = acc else { unreachable!() };
+            let mut acc = (*acc).clone();
+            acc.extend(value.to_values());
             LoweredValue::List(acc)
         }
         (LoweredValue::Record(acc_map), LoweredValue::Record(val_map)) => {
