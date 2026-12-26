@@ -411,15 +411,15 @@ assert match failed_str {
 }
 "#;
         let deferred_program = fixture(deferred);
-        let deferred_result = std::panic::catch_unwind(|| {
+        let deferred_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             FullVerifier::verify(&deferred_program).unwrap();
             execute_both(&deferred_program);
-        });
+        }));
         let returned_program = fixture(returned);
-        let returned_result = std::panic::catch_unwind(|| {
+        let returned_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             FullVerifier::verify(&returned_program).unwrap();
             execute_both(&returned_program);
-        });
+        }));
         let failures = [
             ("defer assertion", deferred_result.is_err()),
             ("error.fail return", returned_result.is_err()),
