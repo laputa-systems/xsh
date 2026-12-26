@@ -5,7 +5,7 @@ use super::{
     DeferKind, Evaluator, FileRedirectionMode, Flow, FormatSpec, FunctionHeader, FunctionName,
     LoweredFunctionKey, CallableKind, LoweredMapCursor,
     LoweredProjectedReduceState, LoweredReduceProjection,
-    LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
+    LoweredListItems, LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
     LoweredTagValue, LoweredType, LoweredValue, Name, PathValue, ProcessEnd, ProcessInvocation,
     ProcessRedirection, ProcessStatus, RecordMap, RedirectionKind,
     RedirectionStream, ReduceByOp, RunError, RunKind, RuntimeError, RuntimeOp,

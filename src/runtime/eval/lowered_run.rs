@@ -4395,6 +4395,48 @@ fn lowered_splice_arg_items(
     }
 }
 
+pub(super) enum LoweredListItems {
+    Owned(std::vec::IntoIter<LoweredValue>),
+    Shared { items: Arc<Vec<LoweredValue>>, position: usize },
+}
+
+impl LoweredListItems {
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Owned(items) => items.len(),
+            Self::Shared { items, position } => items.len().saturating_sub(*position),
+        }
+    }
+
+    pub(super) fn get(&self, index: usize) -> Option<&LoweredValue> {
+        match self {
+            Self::Owned(items) => items.as_slice().get(index),
+            Self::Shared { items, position } => items.get(position.saturating_add(index)),
+        }
+    }
+
+    pub(super) fn next(&mut self) -> Option<LoweredValue> {
+        match self {
+            Self::Owned(items) => items.next(),
+            Self::Shared { items, position } => {
+                let item = items.get(*position).cloned();
+                *position += 1;
+                item
+            }
+        }
+    }
+
+    pub(super) fn visit_retained_values(
+        &self,
+        visitor: &mut dyn for<'retained> FnMut(crate::runtime::eval::RetainedValueRef<'retained>),
+    ) {
+        match self {
+            Self::Owned(items) => crate::runtime::eval::visit_retained_lowered_values(items.as_slice(), visitor),
+            Self::Shared { items, .. } => crate::runtime::eval::visit_retained_lowered_values(items.iter(), visitor),
+        }
+    }
+}
+
 // Direct scalar iteration retains its evaluated source, including view bounds.
 // Advancing produces one scalar view or byte value without an intermediate List.
 enum LoweredScalarCursor {
@@ -5437,24 +5479,38 @@ impl Evaluator {
         Ok(cloned)
     }
 
+    fn lowered_list_iteration_items(
+        &mut self,
+        value: LoweredValue,
+        span: Span,
+        message: &'static str,
+    ) -> Result<LoweredListItems, RuntimeError> {
+        match value.materialize_list() {
+            LoweredValue::List(items) => Ok(LoweredListItems::Owned(items.into_iter())),
+            LoweredValue::SharedList(items) => Ok(LoweredListItems::Shared { items, position: 0 }),
+            LoweredValue::Stream(stream) => self
+                .collect_lowered_stream_values(*stream, span)
+                .map(|items| LoweredListItems::Owned(items.into_iter())),
+            // A set is iterated as its elements in key order.
+            LoweredValue::Set(elements) => Ok(LoweredListItems::Owned(super::set::lowered_set_items(&elements).into_iter())),
+            LoweredValue::ResultOk(value) => self.lowered_list_iteration_items(*value, span, message),
+            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
+            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
+        }
+    }
+
     fn lowered_list_items(
         &mut self,
         value: LoweredValue,
         span: Span,
         message: &'static str,
     ) -> Result<Vec<LoweredValue>, RuntimeError> {
-        match value.materialize_list() {
-            LoweredValue::List(items) => Ok(items),
-            LoweredValue::SharedList(items) => match Arc::try_unwrap(items) {
+        match self.lowered_list_iteration_items(value, span, message)? {
+            LoweredListItems::Owned(items) => Ok(items.collect()),
+            LoweredListItems::Shared { items, .. } => match Arc::try_unwrap(items) {
                 Ok(items) => Ok(items),
                 Err(items) => self.clone_shared_items(&items, span),
             },
-            LoweredValue::Stream(stream) => self.collect_lowered_stream_values(*stream, span),
-            // A set is iterated as its elements in key order.
-            LoweredValue::Set(elements) => Ok(super::set::lowered_set_items(&elements)),
-            LoweredValue::ResultOk(value) => self.lowered_list_items(*value, span, message),
-            LoweredValue::ResultErr(value) => Err(runtime_error_from_value(*value, span)),
-            _ => Err(RuntimeError::new("type-error", message).with_span(span)),
         }
     }
 
