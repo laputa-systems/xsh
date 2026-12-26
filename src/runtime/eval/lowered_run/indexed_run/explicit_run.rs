@@ -5157,6 +5157,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 };
                 Ok(InlineOperand::Value(super::lowered_index_value(base_val, key_val, value_span)?))
             }
+            FullTag::ExprMatch => {
+                let (subject, missing_body, present_body) = execution
+                    .optional_fallback_parts(tag, payload)
+                    .ok_or_else(|| RuntimeError::new("lowered-ir", "inline match is not an optional fallback").with_span(span))?;
+                let value = match self.eval_inline_child(index, subject, span)? {
+                    InlineOperand::Value(value) => value,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline optional fallback subject"),
+                };
+                if matches!(value, LoweredValue::Null) {
+                    if self.evaluator.coverage.is_some() {
+                        self.evaluator.cover_expression_selection(&execution, instruction, missing_body, span)?;
+                    }
+                    self.eval_inline_child(index, missing_body, span)
+                } else {
+                    if self.evaluator.coverage.is_some() {
+                        self.evaluator.cover_expression_selection(&execution, instruction, present_body, span)?;
+                    }
+                    Ok(InlineOperand::Value(value))
+                }
+            }
             FullTag::ExprResultFallback => {
                 let ExprView::ResultFallback { left, right } =
                     ExprView::decode(&execution, tag, payload)
@@ -16764,6 +16785,7 @@ proc queued() -> Str {
             pure judged(n: Int) -> Result[Int] { if n < 0 { Err(error.failure(\"below\")) } else { Ok(n) } }\n\
             pure word_at(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + bytes.unpack_le(data, 1, offset: at + 1)? * 256)\n}\n\
             pure raw_at(data: Bytes, at: Int) -> Result[Int] { bytes.unpack_le(data, 1, at) }\n\
+            pure optional_at(data: Bytes, at: Int) -> Result[Int] { Ok(bytes.read_le(data, 8, at) ?? 0) }\n\
             pure counted(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(counted(n - 1)? + 1)\n}\n\
             pure even(n: Int) -> Result[Int] {\n  return Ok(1) when n == 0\n  odd(n - 1)\n}\n\
             pure odd(n: Int) -> Result[Int] {\n  return Ok(0) when n == 0\n  even(n - 1)\n}\n\
@@ -16802,6 +16824,10 @@ proc queued() -> Str {
                 r#"let n = word_at(b"abc", 2)?; f"{n}""#,
                 r#"let n = raw_at(b"abc", 9)?; f"{n}""#,
                 r#"match word_at(b"abc", 2) { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"let n = optional_at(b"abcdefgh", 0)?; f"{n}""#,
+                r#"let n = optional_at(b"abc", 9)?; f"{n}""#,
+                r#"f"{optional_at(b"abcdefgh", 0)?} {optional_at(b"abc", 9)?}""#,
+                r#"match optional_at(b"abcdefgh", 0) { Ok(n) => f"{n}", Err(e) => e.message }"#,
                 r#"f"{counted(5)?} {even(7)?} {odd(7)?}""#,
                 r#"let h = Hook(run: hook); let held = hook; f"{h.run(m)? + held(m)?}""#,
                 r#"let n = unsigned(m, 3); f"{n}""#,
@@ -16838,6 +16864,7 @@ proc queued() -> Str {
             pure loops(m: Map[Int]) -> Int {\n  var n = 0\n  for i in range(m.len()) { n += i }\n  n\n}\n\
             pure guards(n: Int) -> Result[Int] {\n  if n < 0 { return Err(error.failure(\"below\")) }\n  Ok(n)\n}\n\
             pure reads(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + 1)\n}\n\
+            pure optional_reads(data: Bytes, at: Int) -> Result[Int] { Ok(bytes.read_le(data, 8, at) ?? 0) }\n\
             pure tail(data: Bytes) -> Result[Int] { bytes.unpack_le(data, 1) }\n\
             pure asks(n: Int) -> Result[Int] { Ok(guards(n)? + 1) }\n\
             pure repeats(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(repeats(n - 1)? + 1)\n}\n\
@@ -16850,6 +16877,7 @@ proc queued() -> Str {
                 ("defers", CallableKind::Proc, false),
                 ("guards", CallableKind::Pure, true),
                 ("reads", CallableKind::Pure, true),
+                ("optional_reads", CallableKind::Pure, true),
                 ("tail", CallableKind::Pure, true),
                 ("asks", CallableKind::Pure, false),
                 ("repeats", CallableKind::Pure, false),

@@ -763,6 +763,66 @@ fn optional_byte_reads_allocate_within_a_constant_of_an_empty_loop() {
     );
 }
 
+fn proc_byte_read_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/optional-fallback-proc-read.xsh");
+    let report = temp_path(&format!("proc-byte-read-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_READ_PROC_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the optional fallback proc fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// An optional byte read inside a Result-returning proc must not copy its
+/// receiver: `value ?? fallback` on an optional lowers to a match the inline
+/// expression proof admits beside the Result fallback.
+#[test]
+fn result_proc_optional_byte_reads_do_not_copy_the_receiver() {
+    let size = 2000;
+    let unpacked = proc_byte_read_allocations("0", size);
+    let read = proc_byte_read_allocations("1", size);
+    assert_eq!(read.2, unpacked.2);
+    eprintln!(
+        "optional-fallback-proc-read size={size} unpack_le={}/{} read_le={}/{}",
+        unpacked.0, unpacked.1, read.0, read.1
+    );
+    assert!(
+        read.0 <= unpacked.0 && read.1 <= unpacked.1,
+        "read_le traffic {}/{} exceeded unpack_le {}/{}",
+        read.0,
+        read.1,
+        unpacked.0,
+        unpacked.1
+    );
+    assert!(
+        read.0 < size as u64 * 1024,
+        "read_le allocated {} bytes, which copies the 4096-byte receiver on every call",
+        read.0
+    );
+}
+
 fn byte_write_allocations(mode: &str, size: usize) -> (u64, u64, String) {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/runtime/byte-with-scaling.xsh");
