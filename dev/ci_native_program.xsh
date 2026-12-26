@@ -157,7 +157,7 @@ proc ticks(pid: Int) [fs, error] -> Result[Int, Error] {
   fields[11] as Int + fields[12] as Int
 }
 
-proc spinning(child: ProcessHandle, stderr: Path, observed: Bool) [fs, time, error] {
+proc spinning(child: ProcessHandle, stderr: Path, observed: Bool, entry: Str) [fs, time, error] {
   var at_entry = null
   let end = time.monotonic()? + 5000000000
   while time.monotonic()? < end {
@@ -165,7 +165,7 @@ proc spinning(child: ProcessHandle, stderr: Path, observed: Bool) [fs, time, err
     # avoids signaling in the narrow interval before the loop itself starts.
     let diagnostics = stderr.read_bytes()?
     let complete = (diagnostics.utf8() ?? "").ends_with("\n")
-    if at_entry == null and (!observed or (complete and saw(remove_receipt(diagnostics)?.calls, "spin"))) {
+    if at_entry == null and (!observed or (complete and saw(remove_receipt(diagnostics)?.calls, entry))) {
       at_entry = ticks(child.pid)?
     }
     if let start = at_entry { return when ticks(child.pid)? - start >= 2 }
@@ -179,12 +179,12 @@ proc child_gone(root: Path) [fs, error] {
   guard !fp"/proc/{pid}".exists() else { fail f"owned child {pid} outlived program cleanup" }
 }
 
-proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path) [fs, process, time, error] -> Result[Exit, Error] {
+proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path, nested: Bool) [fs, process, time, error] -> Result[Exit, Error] {
   slot.mkdir()
   let out = fp"{slot}/stdout"
   let err = fp"{slot}/stderr"
   let sleep = process.which("sleep")?.display()
-  let argv = command(program, [slot.display(), sleep, "spin"])
+  let argv = command(program, [slot.display(), sleep, if nested { "nested" } else { "spin" }])
   let observing = program.artifact != null
   let env: Map[Bytes] = {
     LC_ALL: b"C",
@@ -194,7 +194,7 @@ proc interrupted(program: Program, signal: Str, escalate: Bool, slot: Path) [fs,
   let plan = process.command_argv(argv[0], argv, cwd: slot, env:, env_clear: true, stdin: p"/dev/null", stdout: out, stderr: err)
   let handle = spawn plan?
   wait_for(fp"{slot}/ready", handle)
-  spinning(handle, err, observing)
+  spinning(handle, err, observing, if nested and !escalate { "nested_spin" } else { "spin" })
   let owned_pid = fp"{slot}/child".read_text()? as Int
   guard fp"/proc/{owned_pid}".exists() else { fail "owned sleeper was not live before signal delivery" }
   process.kill(handle.pid, signal:)
@@ -225,14 +225,18 @@ proc signals(ctx: Context, sources: Path, self_test: Bool) [fs, process, env, ti
   let hooked = Program(xsh: ctx.interpreter, script: escalation, artifact: null)
   let native = build_program(ctx, fixture, "interrupt-program", self_test)?
   let native_hooked = build_program(ctx, escalation, "escalation-program", self_test)?
-  for signal in ["TERM", "INT", "escalation"] {
-    let escalating = signal == "escalation"
-    let primary = if escalating { "TERM" } else { signal }
-    let original = interrupted(if escalating { hooked } else { plain }, primary, escalating, fp"{ctx.work}/{signal}-interp")?
+  for signal in ["TERM", "INT", "escalation", "nested", "nested-escalation"] {
+    let escalating = signal in ["escalation", "nested-escalation"]
+    let nested = signal in ["nested", "nested-escalation"]
+    let primary = if escalating or nested { "TERM" } else { signal }
+    let original = interrupted(if escalating { hooked } else { plain }, primary, escalating, fp"{ctx.work}/{signal}-interp", nested)?
     if !self_test {
-      let observed = interrupted(if escalating { native_hooked } else { native }, primary, escalating, fp"{ctx.work}/{signal}-native")?
+      let observed = interrupted(if escalating { native_hooked } else { native }, primary, escalating, fp"{ctx.work}/{signal}-native", nested)?
       parity(signal, original, observed)
-      guard saw(observed.dispatch, "spin") else { fail "expected an actual native spin dispatch" }
+      guard saw(observed.dispatch, if nested and !escalating { "nested_spin" } else { "spin" }) else { fail "expected an actual native spin dispatch" }
+      if nested and escalating {
+        guard !saw(observed.dispatch, "nested_spin") else { fail "armed hooks must retain ordinary nested frames" }
+      }
 
     }
     print f"{signal}: {original.status}; {original.stdout.utf8() ?? "<bytes>"}"

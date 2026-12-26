@@ -17,5 +17,6 @@ on TERM [fs, time, error] {
 on INT [fs, error] { fp"{root}/hooks".write_atomic("unexpected-int\n"); print "unexpected-int" }
 
 fp"{root}/ready".write_atomic("ready")
+if args[2] == "nested" { let sample = loops.nested_spin(1000000000000); print $sample; exit 0 }
 let value = loops.spin(1000000000000)
 print f"unexpected completion: {value}"

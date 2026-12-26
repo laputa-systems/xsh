@@ -4508,6 +4508,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             && resolved.applications == PreparedInvocationBindings::default()
             && self.evaluator.scalar_fast_path_ready()
             && !self.evaluator.indexed_root_publication_pending()
+            && (self.evaluator.signal_hooks.is_empty() || target.depth == 1)
             && target.depth <= MAX_CALL_DEPTH.saturating_sub(self.evaluator.call_stack.len())
     }
 
@@ -4554,7 +4555,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             return_to: None,
         });
         let frame = self.calls.last().expect("native call frame");
-        let value = native.call(target, self.evaluator, frame.execution.program(), &frame.slots)?;
+        let value = native.call(target, self.evaluator, frame.execution.program(), &frame.slots, call_span)?;
         self.close_leaf(value)
     }
 

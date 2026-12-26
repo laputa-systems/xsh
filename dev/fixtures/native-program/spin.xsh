@@ -9,3 +9,6 @@ export pure spin(limit: Int) -> Int {
 
 ## Raises the ordinary checked-integer overflow from this source.
 export pure increment(value: Int) -> Int { value + 1 }
+
+## Keeps the inner spin's logical native call site distinct from its driver.
+export pure nested_spin(limit: Int) -> Int { spin(limit) }

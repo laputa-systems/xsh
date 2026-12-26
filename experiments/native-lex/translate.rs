@@ -1112,7 +1112,11 @@ impl Translator<'_> {
         let validate = if self.whole_program && !self.callee(function)?.captured.is_empty() {
             format!("rt.validate_call({function}, {})?; ", at(span))
         } else { String::new() };
-        Ok(format!("{code}{validate}xsh_{function}(rt, image{names}){left} }}"))
+        if self.whole_program {
+            Ok(format!("{code}{validate}let prior = rt.enter_call({}); let result = xsh_{function}(rt, image{names}); rt.leave_call(prior); result{left} }}", at(span)))
+        } else {
+            Ok(format!("{code}xsh_{function}(rt, image{names}){left} }}"))
+        }
     }
 
     /// The Exit that returning an Err stands for.
@@ -1243,7 +1247,8 @@ impl Translator<'_> {
                 code
             }
             Stmt::While { condition, body, at: span } => {
-                format!("while {} {{ rt.poll({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
+                let poll = if self.whole_program { "poll_while" } else { "poll" };
+                format!("while {} {{ rt.{poll}({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;

@@ -11,5 +11,6 @@ fp"{root}/ready".write_atomic("ready")
 let action = args[2]
 if action == "short" { let sample = loops.spin(8); print $sample; exit 0 }
 if action == "overflow" { let sample = loops.increment(9223372036854775807); print $sample; exit 0 }
+if action == "nested" { let sample = loops.nested_spin(1000000000000); print $sample; exit 0 }
 let value = loops.spin(1000000000000)
 print f"unexpected completion: {value}"

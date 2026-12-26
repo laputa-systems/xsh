@@ -124,13 +124,13 @@ impl std::fmt::Debug for NativeDispatch {
 
 impl NativeDispatch {
     pub(in crate::runtime::eval) fn call(
-        &self, index: usize, evaluator: &mut Evaluator, program: &FullProgram, arguments: &[LoweredValue],
+        &self, index: usize, evaluator: &mut Evaluator, program: &FullProgram, arguments: &[LoweredValue], call_span: Span,
     ) -> Result<LoweredValue, RuntimeError> {
         let target = self.targets[index].as_ref().expect("dispatch selected an installed target");
         if self.witness && !target.witnessed.swap(true, std::sync::atomic::Ordering::Relaxed) {
             eprintln!("xsh-native-dispatch\t{index}\t{}", target.name);
         }
-        let mut runtime = Runtime { evaluator, program };
+        let mut runtime = Runtime { evaluator, program, call_span: Some(call_span) };
         match (target.invoke)(&mut runtime, Arguments(arguments)) {
             Ok(value) => Ok(if target.fallible { V::ok(value).0 } else { value.0 }),
             Err(Exit::Raised(raised)) if target.fallible => {
@@ -173,7 +173,7 @@ impl Evaluator {
         if program.loads_native_modules() { return Err("the embedded program loads modules at runtime".into()); }
         let _symbols = program.symbol_owner().enter();
         let identities = program.function_identities().map_err(|error| error.message.to_string())?;
-        let image = Arc::new(image(&Runtime { evaluator: self, program: &program })?);
+        let image = Arc::new(image(&Runtime { evaluator: self, program: &program, call_span: None })?);
         let mut targets: Vec<Option<NativeTarget>> = (0..identities.len()).map(|_| None).collect();
         for entry in entries {
             let (key, kind) = identities.get(entry.index).ok_or("native function index outside the checked image")?;
@@ -279,6 +279,9 @@ impl<const N: usize> Shape<N> {
 pub struct Runtime<'e> {
     evaluator: &'e mut Evaluator,
     program: &'e FullProgram,
+    /// The logical call site for product checkpoints whose ordinary route
+    /// reports the caller, rather than an explicit operation span.
+    call_span: Option<Span>,
 }
 
 impl Runtime<'_> {
@@ -316,6 +319,28 @@ impl Runtime<'_> {
         let span = Span::new(SourceId::new(at.0 as usize), at.1 as usize, at.2 as usize);
         self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
         self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+    }
+
+    /// A while statement has no independent operation span in the ordinary
+    /// frame machine: it polls at that function call's logical call site.
+    #[inline]
+    pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
+        let span = self.call_span.unwrap_or_else(|| self.span(at));
+        self.evaluator.service_pending_signal(span).map_err(Exit::Fault)?;
+        self.evaluator.shutdown_abort(span).map_err(Exit::Fault)
+    }
+
+    /// A nested compiled edge changes only the logical checkpoint location.
+    /// Evaluate its arguments before entering, and restore on every Result.
+    #[inline]
+    pub fn enter_call(&mut self, at: At) -> Option<Span> {
+        let span = self.span(at);
+        self.call_span.replace(span)
+    }
+
+    #[inline]
+    pub fn leave_call(&mut self, prior: Option<Span>) {
+        self.call_span = prior;
     }
 
     /// Validate the ordinary call's capture metadata at the actual call site,
@@ -700,7 +725,7 @@ impl Program {
     /// Lends the runtime that compiled code and its constants need.
     pub fn with_runtime<T>(&mut self, body: impl FnOnce(&mut Runtime<'_>) -> T) -> T {
         let _symbols = self.program.symbol_owner().enter();
-        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program })
+        body(&mut Runtime { evaluator: &mut self.evaluator, program: &self.program, call_span: None })
     }
 
     /// Runs compiled code as the body of `function`, which returns a `Result` if it is `fallible`.
