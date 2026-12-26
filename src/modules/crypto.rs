@@ -1,8 +1,12 @@
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
 use graviola::Error as GraviolaError;
+use graviola::aead::AesGcm;
 use graviola::hashing::{HashOutput, Sha256, hmac::Hmac};
+use graviola::key_agreement::p256 as p256_agreement;
+use graviola::signing::ecdsa::{P256, SigningKey, VerifyingKey};
 use graviola::signing::eddsa::Ed25519VerifyingKey;
+use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
 
 fn hmac_sha256_of(key: &[u8], message: &[u8], span: Span) -> Result<Hmac<Sha256>, RuntimeError> {
     graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hmac-hardware", error.to_string()).with_span(span))?;
@@ -122,6 +126,281 @@ pub(crate) fn ed25519_verify(
         Err(error) => Err(RuntimeError::new(
             "crypto-ed25519-provider",
             format!("Ed25519 verification provider failed: {error}"),
+        )
+        .with_span(span)),
+    }
+}
+
+fn p256_secret(secret: &[u8], operation: &str, span: Span) -> Result<p256_agreement::StaticPrivateKey, RuntimeError> {
+    if secret.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-p256-secret-length",
+            format!("{operation}: P-256 secret key must be exactly 32 bytes"),
+        )
+        .with_span(span));
+    }
+    p256_agreement::StaticPrivateKey::from_bytes(secret).map_err(|error| {
+        RuntimeError::new(
+            "crypto-p256-secret",
+            format!("{operation}: invalid P-256 secret key: {error}"),
+        )
+        .with_span(span)
+    })
+}
+
+fn p256_public_key(public_key: &[u8], operation: &str, span: Span) -> Result<VerifyingKey<P256>, RuntimeError> {
+    if public_key.len() != 65 || public_key.first() != Some(&0x04) {
+        return Err(RuntimeError::new(
+            "crypto-p256-public-key",
+            format!("{operation}: P-256 public key must be a 65-byte X9.62 uncompressed point"),
+        )
+        .with_span(span));
+    }
+    VerifyingKey::<P256>::from_x962_uncompressed(public_key).map_err(|error| {
+        RuntimeError::new(
+            "crypto-p256-public-key",
+            format!("{operation}: invalid P-256 public key: {error}"),
+        )
+        .with_span(span)
+    })
+}
+
+/// The 65-byte X9.62 uncompressed public point of a 32-byte P-256 secret scalar.
+pub(crate) fn p256_public(secret: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    let secret = p256_secret(secret, "crypto.p256_public", span)?;
+    Ok(secret.public_key_uncompressed().to_vec())
+}
+
+/// An ASN.1 DER ECDSA P-256 signature over SHA-256 of `message`.
+///
+/// Graviola signs with RFC 6979 and the section 3.6 additional randomness;
+/// the signature is not normalised to low-S.
+pub(crate) fn p256_ecdsa_sign(secret: &[u8], message: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-p256-hardware", error.to_string()).with_span(span))?;
+    let private_key = p256_secret(secret, "crypto.p256_ecdsa_sign", span)?;
+    let key = SigningKey::<P256> { private_key };
+    let mut signature = [0u8; 80];
+    let der = key.sign_asn1::<Sha256>(&[message], &mut signature).map_err(|error| match error {
+        GraviolaError::OutOfRange | GraviolaError::WrongLength => RuntimeError::new(
+            "crypto-p256-signature-length",
+            format!("crypto.p256_ecdsa_sign: signature buffer too small: {error}"),
+        )
+        .with_span(span),
+        _ => RuntimeError::new(
+            "crypto-p256-provider",
+            format!("crypto.p256_ecdsa_sign: signing provider failed: {error}"),
+        )
+        .with_span(span),
+    })?;
+    Ok(der.to_vec())
+}
+
+/// Whether `signature` is a valid ASN.1 DER ECDSA P-256 signature over SHA-256 of `message`.
+pub(crate) fn p256_ecdsa_verify(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    span: Span,
+) -> Result<bool, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-p256-hardware", error.to_string()).with_span(span))?;
+    let key = p256_public_key(public_key, "crypto.p256_ecdsa_verify", span)?;
+    match key.verify_asn1::<Sha256>(&[message], signature) {
+        Ok(()) => Ok(true),
+        Err(GraviolaError::BadSignature) => Ok(false),
+        Err(error) => Err(RuntimeError::new(
+            "crypto-p256-provider",
+            format!("crypto.p256_ecdsa_verify: verification provider failed: {error}"),
+        )
+        .with_span(span)),
+    }
+}
+
+/// The 32-byte P-256 ECDH shared secret of a secret scalar and a peer's public point.
+pub(crate) fn p256_ecdh(secret: &[u8], peer_public: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-p256-hardware", error.to_string()).with_span(span))?;
+    if secret.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-p256-secret-length",
+            "crypto.p256_ecdh: P-256 secret key must be exactly 32 bytes",
+        )
+        .with_span(span));
+    }
+    if peer_public.len() != 65 || peer_public.first() != Some(&0x04) {
+        return Err(RuntimeError::new(
+            "crypto-p256-public-key",
+            "crypto.p256_ecdh: P-256 public key must be a 65-byte X9.62 uncompressed point",
+        )
+        .with_span(span));
+    }
+    let secret = p256_agreement::StaticPrivateKey::from_bytes(secret).map_err(|error| {
+        RuntimeError::new(
+            "crypto-p256-secret",
+            format!("crypto.p256_ecdh: invalid P-256 secret key: {error}"),
+        )
+        .with_span(span)
+    })?;
+    let peer = p256_agreement::PublicKey::from_x962_uncompressed(peer_public).map_err(|error| {
+        RuntimeError::new(
+            "crypto-p256-public-key",
+            format!("crypto.p256_ecdh: invalid P-256 public key: {error}"),
+        )
+        .with_span(span)
+    })?;
+    let shared = secret.diffie_hellman(&peer).map_err(|error| {
+        RuntimeError::new(
+            "crypto-p256-provider",
+            format!("crypto.p256_ecdh: key agreement provider failed: {error}"),
+        )
+        .with_span(span)
+    })?;
+    Ok(shared.0.to_vec())
+}
+
+fn aes128_gcm_key<'a>(
+    key: &'a [u8],
+    nonce: &[u8],
+    operation: &str,
+    span: Span,
+) -> Result<([u8; 12], AesGcm), RuntimeError> {
+    if key.len() != 16 {
+        return Err(RuntimeError::new(
+            "crypto-aes-gcm-key-length",
+            format!("{operation}: AES-128-GCM key must be exactly 16 bytes"),
+        )
+        .with_span(span));
+    }
+    if nonce.len() != 12 {
+        return Err(RuntimeError::new(
+            "crypto-aes-gcm-nonce-length",
+            format!("{operation}: AES-GCM nonce must be exactly 12 bytes"),
+        )
+        .with_span(span));
+    }
+    let mut fixed = [0u8; 12];
+    fixed.copy_from_slice(nonce);
+    Ok((fixed, AesGcm::new(key)))
+}
+
+/// AES-128-GCM sealing: returns the ciphertext followed by its 16-byte tag.
+pub(crate) fn aes128_gcm_seal(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-aes-gcm-hardware", error.to_string()).with_span(span))?;
+    let (nonce, cipher) = aes128_gcm_key(key, nonce, "crypto.aes128_gcm_seal", span)?;
+    let mut output = vec![0u8; plaintext.len() + 16];
+    let (body, tag) = output.split_at_mut(plaintext.len());
+    body.copy_from_slice(plaintext);
+    let mut tag_out = [0u8; 16];
+    cipher.encrypt(&nonce, aad, body, &mut tag_out);
+    tag.copy_from_slice(&tag_out);
+    Ok(output)
+}
+
+/// AES-128-GCM opening: returns the plaintext, or `None` when the tag does
+/// not authenticate the ciphertext and associated data.
+pub(crate) fn aes128_gcm_open(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-aes-gcm-hardware", error.to_string()).with_span(span))?;
+    let (nonce, cipher) = aes128_gcm_key(key, nonce, "crypto.aes128_gcm_open", span)?;
+    if sealed.len() < 16 {
+        return Err(RuntimeError::new(
+            "crypto-aes-gcm-length",
+            "crypto.aes128_gcm_open: sealed data must hold at least the 16-byte tag",
+        )
+        .with_span(span));
+    }
+    let (body, tag) = sealed.split_at(sealed.len() - 16);
+    let mut plaintext = body.to_vec();
+    match cipher.decrypt(&nonce, aad, &mut plaintext, tag) {
+        Ok(()) => Ok(Some(plaintext)),
+        Err(GraviolaError::DecryptFailed) => Ok(None),
+        Err(error) => Err(RuntimeError::new(
+            "crypto-aes-gcm-provider",
+            format!("crypto.aes128_gcm_open: decryption provider failed: {error}"),
+        )
+        .with_span(span)),
+    }
+}
+
+/// RFC 5869 HKDF-SHA256 extract: the 32-byte pseudorandom key of `salt` and `ikm`.
+pub(crate) fn hkdf_sha256_extract(salt: &[u8], ikm: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hkdf-hardware", error.to_string()).with_span(span))?;
+    let mut extract = Hmac::<Sha256>::new(salt);
+    extract.update(ikm);
+    Ok(extract.finish().as_ref().to_vec())
+}
+
+/// RFC 5869 HKDF-SHA256 expand: `length` bytes derived from the pseudorandom key.
+pub(crate) fn hkdf_sha256_expand(prk: &[u8], info: &[u8], length: i64, span: Span) -> Result<Vec<u8>, RuntimeError> {
+    const MAX_LENGTH: i64 = 255 * 32;
+    if prk.is_empty() {
+        return Err(RuntimeError::new(
+            "crypto-hkdf-key-length",
+            "crypto.hkdf_sha256_expand: pseudorandom key must not be empty",
+        )
+        .with_span(span));
+    }
+    let Ok(length) = usize::try_from(length) else {
+        return Err(RuntimeError::new(
+            "crypto-hkdf-length",
+            format!("crypto.hkdf_sha256_expand: length must be between 1 and {MAX_LENGTH}"),
+        )
+        .with_span(span));
+    };
+    if length == 0 || length as i64 > MAX_LENGTH {
+        return Err(RuntimeError::new(
+            "crypto-hkdf-length",
+            format!("crypto.hkdf_sha256_expand: length must be between 1 and {MAX_LENGTH}"),
+        )
+        .with_span(span));
+    }
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-hkdf-hardware", error.to_string()).with_span(span))?;
+    let mut output = Vec::with_capacity(length);
+    let mut previous: Vec<u8> = Vec::new();
+    let mut counter = 1u8;
+    while output.len() < length {
+        let mut expand = Hmac::<Sha256>::new(prk);
+        expand.update(&previous);
+        expand.update(info);
+        expand.update([counter]);
+        previous = expand.finish().as_ref().to_vec();
+        let take = (length - output.len()).min(previous.len());
+        output.extend_from_slice(&previous[..take]);
+        counter = counter.wrapping_add(1);
+    }
+    Ok(output)
+}
+
+/// RSA PKCS#1 v1.5 SHA-256 verification against a PKCS#1 DER public key.
+pub(crate) fn rsa_verify_pkcs1_sha256(
+    public_key: &[u8],
+    message: &[u8],
+    signature: &[u8],
+    span: Span,
+) -> Result<bool, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-rsa-hardware", error.to_string()).with_span(span))?;
+    let key = RsaVerifyingKey::from_pkcs1_der(public_key).map_err(|error| {
+        RuntimeError::new(
+            "crypto-rsa-public-key",
+            format!("crypto.rsa_verify_pkcs1_sha256: invalid PKCS#1 RSA public key: {error}"),
+        )
+        .with_span(span)
+    })?;
+    match key.verify_pkcs1_sha256(signature, message) {
+        Ok(()) => Ok(true),
+        Err(GraviolaError::BadSignature) => Ok(false),
+        Err(error) => Err(RuntimeError::new(
+            "crypto-rsa-provider",
+            format!("crypto.rsa_verify_pkcs1_sha256: verification provider failed: {error}"),
         )
         .with_span(span)),
     }
