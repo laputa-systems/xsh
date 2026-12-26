@@ -917,6 +917,70 @@ fn shared_list_iteration_sum(size: usize) -> u64 {
     (0..size).map(|index| (index % 7) as u64).sum()
 }
 
+fn dense_list_scalar_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/dense-list-scalar-scaling.xsh");
+    let report = temp_path(&format!("dense-list-scalar-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_DENSE_LIST_SIZE", size.to_string())
+        .env("XSH_DENSE_LIST_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the dense list scalar fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocated = json_u64(json_field(execution, "alloc_bytes"));
+    let peak = json_u64(json_field(execution, "peak_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocated,
+        peak,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+#[test]
+fn scalar_list_comprehensions_use_dense_storage() {
+    let size = 1_000_000;
+    let ints = dense_list_scalar_traffic(0, size);
+    assert_eq!(ints.2, format!("{size}\n"));
+    assert!(
+        ints.0 < (size as u64) * 10 && ints.1 < (size as u64) * 10,
+        "Int comprehension allocated {} bytes and peaked at {} bytes for {size} elements",
+        ints.0,
+        ints.1
+    );
+    let opts = dense_list_scalar_traffic(1, size);
+    assert_eq!(opts.2, format!("{size}\n"));
+    assert!(
+        opts.0 < (size as u64) * 10 && opts.1 < (size as u64) * 10,
+        "Int? comprehension allocated {} bytes and peaked at {} bytes for {size} elements",
+        opts.0,
+        opts.1
+    );
+    let rows = 10_000;
+    let cells = (rows * 40) as u64;
+    let table = dense_list_scalar_traffic(2, rows);
+    assert_eq!(table.2, format!("{cells}\n"));
+    assert!(
+        table.1 < cells * 32,
+        "{rows} x 40 Int? rows peaked at {} bytes for {cells} cells",
+        table.1
+    );
+}
+
 #[test]
 fn for_and_comprehension_iteration_borrow_shared_lists() {
     let size = 500_000;

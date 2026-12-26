@@ -31,7 +31,7 @@ use super::{
     LoweredTypeCheck, LoweredValue, MethodArgs, Name, RegisteredDefer, ResolvedAssignStep, RuntimeError, Span,
     RedirectionKind, RunKind, StmtFlow, StreamValue, TraceArg, TraceKind, TracePayload,
     TracebackFrame, TracebackFrameKind,
-    append_call_argument, append_lowered_list_element, append_lowered_map_literal,
+    append_call_argument, append_lowered_map_literal,
     append_checked_local_record_list, apply_indexed_assignment, apply_indexed_path_assignment,
     assign_lowered_bytes_view,
     assign_lowered_str_view,
@@ -459,7 +459,7 @@ struct ListCompState {
     position: ListPosition<LoweredCompQualifier>,
     iterators: Vec<CompIterator>,
     streams: CompStreams,
-    values: Vec<LoweredValue>,
+    values: super::super::LoweredListBuilder,
     map_values: BTreeMap<MapKey, LoweredValue>,
     pulls: u32,
     span: Span,
@@ -486,7 +486,7 @@ impl ListCompState {
         {
             visitor(crate::runtime::eval::RetainedValueRef::Stream(&stream.0));
         }
-        visit_retained_lowered_values(&self.values, visitor);
+        self.values.visit_retained(visitor);
         visit_retained_lowered_values(self.map_values.values(), visitor);
     }
 }
@@ -563,7 +563,7 @@ struct ListItemsState {
     position: IndexedListLiteralPosition,
     splice: bool,
     item_span: Span,
-    values: Vec<LoweredValue>,
+    values: super::super::LoweredListBuilder,
     span: Span,
 }
 
@@ -1851,7 +1851,7 @@ impl FrameContinuation {
                 tail.next.visit_retained_values(visitor);
             } }
             C::ListItems { state, next } => {
-                visit_retained_lowered_values(&state.values, visitor);
+                state.values.visit_retained(visitor);
                 next.visit_retained_values(visitor);
             }
             C::MapLiteralItems { state, next } => {
@@ -2852,6 +2852,9 @@ fn take_consumed_receiver(
                 retain_prefix(RootPrefix::List(items));
                 LoweredValue::List(Vec::new())
             }
+            (LoweredValue::DenseList(_), _) => {
+                std::mem::replace(&mut slots[slot], LoweredValue::Unit)
+            }
             (LoweredValue::Map(entries), [key, _]) if same_domain(entries.keys().next(), key) => {
                 retain_prefix(RootPrefix::Map(entries));
                 LoweredValue::Map(Arc::default())
@@ -2886,8 +2889,11 @@ fn take_consumed_list_operand(
     left: LoweredValue,
     right: &LoweredValue,
 ) -> LoweredValue {
-    if matches!(left, LoweredValue::SharedList(_))
-        && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
+    if matches!(left, LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
+        && matches!(
+            right,
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
+        )
     {
         take_consumed_receiver(evaluator, retain_prefix, slots, consume, left, &[])
     } else {
@@ -6756,7 +6762,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
                     let slot = slot as usize;
-                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
+                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
                         && !self.slot_take_blocked(index, slot, span)
                     {
                         super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
@@ -8123,7 +8129,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<(u32, Span)>, RuntimeError> {
         if !matches!(
             self.calls[index].slots.get(slot),
-            Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
+            Some(LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
         ) {
             return Ok(None);
         }
@@ -9060,10 +9066,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     span,
                 )?;
                 items.preflight(span)?;
-                let capacity = items.len();
                 if let Some((operand, splice, item_span)) = items.next_operand(span)? {
                     let position = items.position();
-                    let values = Vec::with_capacity(capacity);
+                    let capacity = items.len();
+                    let values = super::super::LoweredListBuilder::with_capacity(capacity);
                     self.push_expr(
                         index,
                         operand,
@@ -9214,7 +9220,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     position,
                     iterators: Vec::new(),
                     streams,
-                    values: Vec::new(),
+                    values: super::super::LoweredListBuilder::new(),
                     map_values: BTreeMap::new(),
                     pulls: 0,
                     span: value_span,
@@ -9426,7 +9432,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         )? == Some(state.slot)
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
                             match (name, self.calls[index].slots.get(state.slot)) {
-                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))) => {
                                     !self.root_write_through_blocked()
                                 }
                                 ("set", Some(LoweredValue::Map(_))) | ("add", Some(LoweredValue::Set(_))) => {
@@ -11721,12 +11727,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             },
             FrameContinuation::ListItems { mut state, next } => match value {
                 FrameValue::Value(value) => {
-                    append_lowered_list_element(
-                        &mut state.values,
-                        value,
-                        state.splice,
-                        state.item_span,
-                    )?;
+                    state.values.append_held(value, state.splice, state.item_span)?;
                     self.step_list_literal(index, state, next)?;
                 }
                 FrameValue::Break(value) => {
@@ -12070,7 +12071,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             .map_values
                             .insert(key.expect("map comprehension key was evaluated"), value);
                     } else {
-                        state.values.push(value);
+                        state.values.push_held(value);
                     }
                     self.step_list_comp(index, state, next)?;
                 }
@@ -12655,7 +12656,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let value = if state.map {
             LoweredValue::Map(Arc::new(state.map_values))
         } else {
-            super::super::lowered_held_value(LoweredValue::List(state.values))
+            state.values.finish()
         };
         self.push_value(index, FrameValue::Value(value), *next);
         Ok(())
@@ -12872,11 +12873,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             );
         } else {
             let ListItemsState { values, .. } = *state;
-            self.push_value(
-                index,
-                FrameValue::Value(super::super::lowered_held_value(LoweredValue::List(values))),
-                *next,
-            );
+            self.push_value(index, FrameValue::Value(values.finish()), *next);
         }
         Ok(())
     }
@@ -13893,7 +13890,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if item_index == items.len() { return Ok(()); }
         bind_lowered_comp_target(
             &target,
-            items.get(item_index).expect("checked list item index").clone(),
+            items.get_owned(item_index).expect("checked list item index"),
             &mut self.calls[index].slots,
             span,
         )?;
@@ -13982,7 +13979,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
                 unreachable!("list loop work is on top")
             };
-            let item = items.get(*item_index).cloned();
+            let item = items.get_owned(*item_index);
             *item_index += 1;
             if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
             let Some(item) = item else {

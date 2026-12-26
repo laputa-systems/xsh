@@ -873,6 +873,7 @@ impl Evaluator {
         match value.materialize_list() {
             LoweredValue::List(values) => Ok(values),
             LoweredValue::SharedList(values) => self.clone_shared_items(&values, span),
+            LoweredValue::DenseList(values) => Ok(values.to_values()),
             LoweredValue::Stream(stream) => self
                 .collect_stream_values(*stream, span)?
                 .into_iter()

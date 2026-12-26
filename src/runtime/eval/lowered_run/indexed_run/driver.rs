@@ -834,7 +834,7 @@ impl Evaluator {
         let mut lent = false;
         for (slot, binding) in slots.iter_mut().zip(&mut root.bindings) {
             let Some(binding) = binding else { continue };
-            if !matches!(slot, LoweredValue::SharedList(_) | LoweredValue::Map(_) | LoweredValue::Set(_)
+            if !matches!(slot, LoweredValue::SharedList(_) | LoweredValue::DenseList(_) | LoweredValue::Map(_) | LoweredValue::Set(_)
                     | LoweredValue::Record(_) | LoweredValue::RecordVec(_) | LoweredValue::Tag(_))
                 || self.binding_graph_edges.contains_key(binding.identity.as_ref())
             {

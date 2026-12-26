@@ -14304,7 +14304,7 @@ impl<'a> FullDecoder<'a> {
                 }
                 if let Type::Validated(validated) = expected {
                     let holds = match validated.validation() {
-                        crate::sema::validated::Validation::NonEmpty => match value { V::List(values) => !values.is_empty(), V::SharedList(values) => !values.is_empty(), _ => false },
+                        crate::sema::validated::Validation::NonEmpty => match value { V::List(values) => !values.is_empty(), V::SharedList(values) => !values.is_empty(), V::DenseList(values) => values.len() > 0, _ => false },
                         crate::sema::validated::Validation::RelPath => matches!(value, V::Path(path) if crate::sema::validated::is_rel_path(&path.bytes)),
                         crate::sema::validated::Validation::Range(range) => matches!(value, V::Int(value) if range.contains(*value)),
                         crate::sema::validated::Validation::Nominal(_) => evidence.proves_nominal(expected, &self.store.semantic)?,
@@ -24670,6 +24670,7 @@ fn prepared_constant_data_work(value: &LoweredValue, depth: usize) -> Option<usi
         LoweredValue::Set(values) => values.len().checked_add(1),
         LoweredValue::List(values) => children(&mut values.iter()),
         LoweredValue::SharedList(values) => children(&mut values.iter()),
+        LoweredValue::DenseList(values) => values.len().checked_add(1),
         LoweredValue::Record(values) => children(&mut values.values()),
         LoweredValue::Map(values) => children(&mut values.values())?.checked_add(values.len()),
         LoweredValue::Tag(value) => {
@@ -25210,6 +25211,7 @@ lowered_value_schema! {
         Self::StrView(value) => Str { fields { Arc::<str>::from(value.as_str()) } }
         Self::BytesView(value) => Bytes { fields { Arc::<[u8]>::from(value.as_slice()) } }
         Self::SharedList(value) => List { fields { value.as_ref() } }
+        Self::DenseList(value) => List { fields { value.to_values() } }
     }
     custom {
         Set = 19 {
@@ -45084,6 +45086,26 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
             header.store.in_place.take();
             assert!(header.store.in_place.get().is_none());
             FullVerifier::verify(&header).expect_err("a header assignment must close its actual replacement target return");
+        });
+    }
+
+    #[test]
+    fn dense_lists_encode_through_the_plain_list_image_alias() {
+        run_with_large_stack(|| {
+            let symbols = crate::symbol::SymbolOwner::new();
+            let _symbols = symbols.enter();
+            let items: Vec<LoweredValue> = (0..20)
+                .map(|index| if index % 3 == 0 { LoweredValue::Null } else { LoweredValue::Int(index) })
+                .collect();
+            let expected = items.clone();
+            let dense = crate::runtime::eval::DenseList::from_list_items(items)
+                .expect("mixed Int and null list is dense");
+            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
+            let id = builder.encode_value_id(&LoweredValue::DenseList(dense)).unwrap();
+            let decoder = stage_view_decoder(&builder.store);
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[id])).unwrap();
+            let LoweredValue::List(items) = decoded else { panic!("dense values encode through the List alias") };
+            assert_eq!(items, expected);
         });
     }
 

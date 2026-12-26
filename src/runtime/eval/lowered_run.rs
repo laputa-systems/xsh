@@ -98,7 +98,7 @@ use super::lower::{
 };
 use super::lowered_ops::{
     is_string_keyed_record, published_map,
-    append_lowered_list_element, append_lowered_map_literal, checked_int_binary,
+    append_lowered_map_literal, checked_int_binary,
     select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, lowered_assign_value, lowered_binary_value, lowered_bytes_arg,
     lowered_bytes_parts, lowered_bytes_value, lowered_contains_value, lowered_index_from_end_value,
     lowered_index_value, lowered_map_key_value, lowered_map_literal_key, lowered_method_value,
@@ -764,6 +764,7 @@ fn lowered_pipeline_item_count(value: &LoweredValue) -> Option<usize> {
     match value {
         LoweredValue::List(items) => Some(items.len()),
         LoweredValue::SharedList(items) => Some(items.len()),
+        LoweredValue::DenseList(items) => Some(items.len()),
         LoweredValue::Map(entries) => Some(entries.len()),
         _ => None,
     }
@@ -794,7 +795,139 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
         return;
     }
     let items = std::mem::take(items);
-    *slot = LoweredValue::SharedList(Arc::new(items));
+    *slot = match super::DenseList::from_list_items(items) {
+        Ok(dense) => LoweredValue::DenseList(dense),
+        Err(items) => LoweredValue::SharedList(Arc::new(items)),
+    };
+}
+
+pub(super) enum LoweredListBuilder {
+    Ints(Vec<i64>),
+    OptInts { values: Vec<i64>, present: Vec<u64> },
+    Items(Vec<LoweredValue>),
+}
+
+impl LoweredListBuilder {
+    pub(super) fn new() -> Self {
+        Self::Ints(Vec::new())
+    }
+
+    pub(super) fn with_capacity(capacity: usize) -> Self {
+        Self::Ints(Vec::with_capacity(capacity))
+    }
+
+    pub(super) fn visit_retained(
+        &self,
+        visitor: &mut dyn for<'a> FnMut(crate::runtime::eval::RetainedValueRef<'a>),
+    ) {
+        if let Self::Items(items) = self {
+            super::visit_retained_lowered_values(items, visitor);
+        }
+    }
+
+    fn degrade_to_items(&mut self) {
+        match self {
+            Self::Items(_) => {}
+            Self::Ints(values) => {
+                let values = std::mem::take(values);
+                *self = Self::Items(values.into_iter().map(LoweredValue::Int).collect());
+            }
+            Self::OptInts { values, present } => {
+                let values = std::mem::take(values);
+                let present = std::mem::take(present);
+                *self = Self::Items(values.into_iter().enumerate().map(|(index, number)| {
+                    if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                        LoweredValue::Int(number)
+                    } else {
+                        LoweredValue::Null
+                    }
+                }).collect());
+            }
+        }
+    }
+
+    pub(super) fn push_held(&mut self, value: LoweredValue) {
+        match self {
+            Self::Items(items) => items.push(value),
+            Self::Ints(values) => match value {
+                LoweredValue::Int(number) => values.push(number),
+                LoweredValue::Null => {
+                    let values = std::mem::take(values);
+                    let mut present = vec![0u64; (values.len() + 1).div_ceil(64)];
+                    for index in 0..values.len() {
+                        present[index / 64] |= 1u64 << (index % 64);
+                    }
+                    let index = values.len();
+                    let mut values = values;
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    *self = Self::OptInts { values, present };
+                }
+                other => {
+                    let values = std::mem::take(values);
+                    let mut items = Vec::with_capacity(values.len() + 1);
+                    items.extend(values.into_iter().map(LoweredValue::Int));
+                    items.push(other);
+                    *self = Self::Items(items);
+                }
+            },
+            Self::OptInts { values, present } => match value {
+                LoweredValue::Int(number) => {
+                    let index = values.len();
+                    values.push(number);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                    present[index / 64] |= 1u64 << (index % 64);
+                }
+                LoweredValue::Null => {
+                    let index = values.len();
+                    values.push(0);
+                    if present.len() <= index / 64 { present.resize(index / 64 + 1, 0); }
+                }
+                other => {
+                    self.degrade_to_items();
+                    self.push_held(other);
+                }
+            },
+        }
+    }
+
+    pub(super) fn append_held(
+        &mut self,
+        value: LoweredValue,
+        splice: bool,
+        span: Span,
+    ) -> Result<(), RuntimeError> {
+        if splice {
+            self.degrade_to_items();
+        } else if !matches!(self, Self::Items(_)) && !matches!(value, LoweredValue::Int(_) | LoweredValue::Null) {
+            self.degrade_to_items();
+        }
+        if let Self::Items(items) = self {
+            return super::lowered_ops::append_lowered_list_element(items, value, splice, span);
+        }
+        self.push_held(value);
+        Ok(())
+    }
+
+    pub(super) fn finish(self) -> LoweredValue {
+        match self {
+            Self::Ints(values) if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::Ints(Arc::new(values)))
+            }
+            Self::OptInts { values, present } if values.len() >= LOWERED_SHARED_LIST_THRESHOLD => {
+                LoweredValue::DenseList(super::DenseList::OptInts(Arc::new(super::DenseOptInts { values, present })))
+            }
+            Self::Ints(values) => LoweredValue::List(values.into_iter().map(LoweredValue::Int).collect()),
+            Self::OptInts { values, present } => LoweredValue::List(values.into_iter().enumerate().map(|(index, number)| {
+                if present.get(index / 64).is_some_and(|word| word & (1u64 << (index % 64)) != 0) {
+                    LoweredValue::Int(number)
+                } else {
+                    LoweredValue::Null
+                }
+            }).collect()),
+            Self::Items(items) => lowered_held_value(LoweredValue::List(items)),
+        }
+    }
 }
 
 /// A value about to become part of a record, list or map. Reading it back out
@@ -815,8 +948,15 @@ mod held_value_tests {
         let fifteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 15]));
         assert!(matches!(fifteen, LoweredValue::List(items) if items.len() == 15));
         let sixteen = lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(0); 16]));
-        let LoweredValue::SharedList(items) = sixteen else {
-            panic!("a held list of sixteen items shares its storage")
+        let LoweredValue::DenseList(items) = sixteen else {
+            panic!("a held list of sixteen Ints lives in dense storage")
+        };
+        assert_eq!(items.len(), 16);
+        let held_again = lowered_held_value(LoweredValue::DenseList(items.clone()));
+        assert!(matches!(held_again, LoweredValue::DenseList(same) if same.len() == 16));
+        let shared = lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("a".into()); 16]));
+        let LoweredValue::SharedList(items) = shared else {
+            panic!("a held list of sixteen non-scalar items shares its storage")
         };
         assert_eq!(items.len(), 16);
         let held_again = lowered_held_value(LoweredValue::SharedList(Arc::clone(&items)));
@@ -828,20 +968,20 @@ mod held_value_tests {
     #[test]
     fn a_shared_list_written_after_construction_detaches_from_its_snapshot() {
         let LoweredValue::SharedList(mut items) =
-            lowered_held_value(LoweredValue::List(vec![LoweredValue::Int(1); 32]))
+            lowered_held_value(LoweredValue::List(vec![LoweredValue::Str("x".into()); 32]))
         else {
-            panic!("a held list of thirty-two items shares its storage")
+            panic!("a held list of thirty-two strings shares its storage")
         };
         let snapshot = Arc::clone(&items);
-        store_list_item(&mut items, 0, LoweredValue::Int(-1));
-        assert_eq!(snapshot[0], LoweredValue::Int(1));
-        assert_eq!(items[0], LoweredValue::Int(-1));
+        store_list_item(&mut items, 0, LoweredValue::Str("-".into()));
+        assert_eq!(snapshot[0], LoweredValue::Str("x".into()));
+        assert_eq!(items[0], LoweredValue::Str("-".into()));
         assert_eq!(snapshot.len(), items.len());
-        let mut appended = vec![LoweredValue::Int(7)];
+        let mut appended = vec![LoweredValue::Str("y".into())];
         super::super::append_shared_list(&mut items, &mut appended);
         assert_eq!(snapshot.len(), 32);
         assert_eq!(items.len(), 33);
-        assert_eq!(items[32], LoweredValue::Int(7));
+        assert_eq!(items[32], LoweredValue::Str("y".into()));
     }
 }
 
@@ -2573,6 +2713,7 @@ fn lowered_str_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Str]"))
@@ -2613,6 +2754,7 @@ fn lowered_argv_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2684,6 +2826,7 @@ fn lowered_path_list(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -2712,6 +2855,7 @@ pub(super) fn lowered_int_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(
                 RuntimeError::new("type-error", format!("{operation} expected List[Int]"))
@@ -2737,9 +2881,11 @@ pub(super) fn lowered_int_list_arg(
 }
 
 fn lowered_bytes_from_ints(value: &LoweredValue, span: Span) -> Result<Result<LoweredValue, RuntimeError>, RuntimeError> {
+    let dense;
     let items = match value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         _ => {
             return Err(RuntimeError::new("type-error", "bytes.from_ints expected List[Int]")
                 .with_span(span));
@@ -3113,7 +3259,7 @@ fn lowered_optional_env_record(
         // a search path; nothing else is an environment value here.
         let bytes = match value {
             LoweredValue::Path(path) => path.bytes.clone(),
-            LoweredValue::List(_) | LoweredValue::SharedList(_) => {
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_) => {
                 value_to_env_bytes(value.clone().into_value(), span)?
             }
             value => match lowered_str_value(value) {
@@ -3206,7 +3352,7 @@ fn lowered_env_value_bytes(value: &LoweredValue, span: Span) -> Result<Vec<u8>, 
     if let LoweredValue::Path(path) = value {
         return Ok(path.bytes.clone());
     }
-    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_)) {
+    if matches!(value, LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)) {
         return value_to_env_bytes(value.clone().into_value(), span);
     }
     let mut text = String::new();
@@ -3322,9 +3468,11 @@ fn lowered_accepted_exit_codes(
     value: LoweredValue,
     span: Span,
 ) -> Result<crate::runtime::process::AcceptedExitCodes, RuntimeError> {
+    let dense;
     let items = match &value {
         LoweredValue::List(items) => items.as_slice(),
         LoweredValue::SharedList(items) => items.as_slice(),
+        LoweredValue::DenseList(items) => { dense = items.to_values(); dense.as_slice() }
         _ => {
             return Err(
                 RuntimeError::new("accept-policy", "accept must be a nonempty List[Int]")
@@ -4092,6 +4240,7 @@ fn lowered_path_list_arg(
     let items = match value {
         LoweredValue::List(items) => items,
         LoweredValue::SharedList(items) => items.iter().cloned().collect(),
+        LoweredValue::DenseList(items) => items.to_values(),
         _ => {
             return Err(RuntimeError::new(
                 "type-error",
@@ -4536,6 +4685,7 @@ fn lowered_splice_arg_items(
             Ok(items) => Ok(items),
             Err(items) => Ok(items.as_ref().clone()),
         },
+        LoweredValue::DenseList(items) => Ok(items.to_values()),
         other => Err(RuntimeError::new(
             "type-error",
             format!("`@` expected List, found {}", other.type_name()),
@@ -4547,6 +4697,7 @@ fn lowered_splice_arg_items(
 pub(super) enum LoweredListItems {
     Owned(std::vec::IntoIter<LoweredValue>),
     Shared { items: Arc<Vec<LoweredValue>>, position: usize },
+    Dense { items: super::DenseList, position: usize },
 }
 
 impl LoweredListItems {
@@ -4554,13 +4705,15 @@ impl LoweredListItems {
         match self {
             Self::Owned(items) => items.len(),
             Self::Shared { items, position } => items.len().saturating_sub(*position),
+            Self::Dense { items, position } => items.len().saturating_sub(*position),
         }
     }
 
-    pub(super) fn get(&self, index: usize) -> Option<&LoweredValue> {
+    pub(super) fn get_owned(&self, index: usize) -> Option<LoweredValue> {
         match self {
-            Self::Owned(items) => items.as_slice().get(index),
-            Self::Shared { items, position } => items.get(position.saturating_add(index)),
+            Self::Owned(items) => items.as_slice().get(index).cloned(),
+            Self::Shared { items, position } => items.get(position.saturating_add(index)).cloned(),
+            Self::Dense { items, position } => items.get(position.saturating_add(index)),
         }
     }
 
@@ -4569,6 +4722,11 @@ impl LoweredListItems {
             Self::Owned(items) => items.next(),
             Self::Shared { items, position } => {
                 let item = items.get(*position).cloned();
+                *position += 1;
+                item
+            }
+            Self::Dense { items, position } => {
+                let item = items.get(*position);
                 *position += 1;
                 item
             }
@@ -4582,6 +4740,7 @@ impl LoweredListItems {
         match self {
             Self::Owned(items) => crate::runtime::eval::visit_retained_lowered_values(items.as_slice(), visitor),
             Self::Shared { items, .. } => crate::runtime::eval::visit_retained_lowered_values(items.iter(), visitor),
+            Self::Dense { .. } => {}
         }
     }
 }
@@ -5236,6 +5395,11 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
                 None => false,
             })
         }
+        (LoweredValue::DenseList(dense), Type::List(item)) => {
+            let int = LoweredValue::Int(0);
+            let null = LoweredValue::Null;
+            lowered_value_fits(&int, item) && (!dense.has_null() || lowered_value_fits(&null, item))
+        }
         (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
         (LoweredValue::SharedList(items), Type::List(item)) => {
             if items.len() < ACCEPTED_CONTAINER_MIN_LEN {
@@ -5637,6 +5801,7 @@ impl Evaluator {
         match value.materialize_list() {
             LoweredValue::List(items) => Ok(LoweredListItems::Owned(items.into_iter())),
             LoweredValue::SharedList(items) => Ok(LoweredListItems::Shared { items, position: 0 }),
+            LoweredValue::DenseList(items) => Ok(LoweredListItems::Dense { items, position: 0 }),
             LoweredValue::Stream(stream) => self
                 .collect_lowered_stream_values(*stream, span)
                 .map(|items| LoweredListItems::Owned(items.into_iter())),
@@ -5660,6 +5825,7 @@ impl Evaluator {
                 Ok(items) => Ok(items),
                 Err(items) => self.clone_shared_items(&items, span),
             },
+            LoweredListItems::Dense { items, .. } => Ok(items.to_values()),
         }
     }
 
@@ -8042,6 +8208,9 @@ impl Evaluator {
                 Some(LoweredValue::SharedList(items)) => {
                     super::set::lowered_set_from_items(&items, span)?
                 }
+                Some(LoweredValue::DenseList(items)) => {
+                    super::set::lowered_set_from_items(&items.to_values(), span)?
+                }
                 _ => {
                     return Err(
                         RuntimeError::new("type-error", "set.from expected a list").with_span(span)
@@ -8064,9 +8233,11 @@ impl Evaluator {
                 }
             }
             callable; RuntimeOp::ShlexJoin if values.len() == 1 => {
+                let dense;
                 let argv = match values.first() {
                     Some(LoweredValue::List(items)) => items.as_slice(),
                     Some(LoweredValue::SharedList(items)) => items.as_slice(),
+                    Some(LoweredValue::DenseList(items)) => { dense = items.to_values(); dense.as_slice() }
                     _ => return Err(
                         RuntimeError::new("type-error", "shlex.join expected List[Str]").with_span(span),
                     ),
