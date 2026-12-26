@@ -87,15 +87,50 @@ test test_linux_run_confined_denies_tcp_unless_allowed { |ctx|
   fp"{w.declared}/xsht-config.ini".write("")
   let client = fp"{w.declared}/client.xsh"
   client.write(f"""let c = linux.net_constants()
-let fd = linux.socket(c.AF_INET, c.SOCK_STREAM)?
 print f"no_new_privs {{linux.privileges()?.no_new_privs}}"
-match linux.connect(fd, {{family: "inet", address: "127.0.0.1", port: {port}}}) {{
+proc connect() [net, process, error] -> Result[Unit] {{
+  let fd = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+  linux.connect(fd, {{family: "inet", address: "127.0.0.1", port: {port}}})
+}}
+match connect() {{
   Ok(_) => print "connected"
   Err(_) => print "refused"
 }}
 """)
   assert connect_probe(ctx, w, client, false)? == "no_new_privs true\nrefused\n"
   assert connect_probe(ctx, w, client, true)? == "no_new_privs true\nconnected\n"
+}
+
+test test_linux_run_confined_without_tcp_creates_unix_sockets_only { |ctx|
+  guard landlock_available() else { return }
+  let w = workspace(ctx, "confined-sockets")?
+  let probe = fp"{w.declared}/probe.xsh"
+  probe.write("""let c = linux.net_constants()
+proc attempt(name: Str, family: Int, kind: Int) [process, net, error] -> Result[Unit] {
+  match linux.socket(family, kind) {
+    Ok(fd) => {
+      unix.close_fd(fd)
+      print f"{name} opened"
+    }
+    Err(failure) => print f"{name} {failure.errno ?? 0}"
+  }
+}
+attempt("unix", c.AF_UNIX, c.SOCK_STREAM)
+attempt("udp", c.AF_INET, c.SOCK_DGRAM)
+attempt("udp6", c.AF_INET6, c.SOCK_DGRAM)
+attempt("raw", c.AF_INET, c.SOCK_RAW)
+attempt("netlink", c.AF_NETLINK, c.SOCK_RAW)
+""")
+  fp"{w.declared}/xsht-config.ini".write("")
+  let nested = fp"{w.declared}/nested.xsh"
+  nested.write(f"""let _ = run "{ctx.xsh_bin}" "{probe}"?
+""")
+  let refused = "unix opened\nudp 97\nudp6 97\nraw 97\nnetlink 97\n"
+  assert connect_probe(ctx, w, probe, false)? == refused
+  assert connect_probe(ctx, w, nested, false)? == refused, "a grandchild keeps the filter"
+  let open = connect_probe(ctx, w, probe, true)?
+  assert "udp opened" in open, open
+  assert "netlink opened" in open, open
 }
 
 test test_linux_run_confined_xsh_starts_below_an_unreadable_project_config { |ctx|

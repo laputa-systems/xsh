@@ -1049,3 +1049,23 @@ proc main() [io, error, fs] {
     name: "mytool.xsh",
   )?
 }
+
+test test_cli_commands_reads_a_short_value_attached_or_as_the_next_argument {
+  let schema = {
+    go: {
+      rest: "raw",
+      options: {
+        lines: {kind: "Int", form: "-n N"},
+        verbose: {kind: "Bool", form: "-v"},
+      },
+    },
+  }
+  for argv in [["go", "-n4", "x"], ["go", "-n", "4", "x"], ["go", "x", "-vn", "4"], ["go", "-vn4", "x"]] {
+    let parsed = cli.commands(argv, schema)?
+    assert parsed.get("lines")? == 4, argv.join(" ")
+    assert (parsed.get("raw")?.require(List[Str])?).join(",") == "x", argv.join(" ")
+  }
+  let flag = cli.commands(["go", "-v", "4"], schema)?
+  assert (flag.get("raw")?.require(List[Str])?).join(",") == "4"
+  assert "missing value for -n" in failure_message(cli.commands(["go", "x", "-n"], schema))
+}

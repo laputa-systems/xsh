@@ -4,7 +4,7 @@
 
 use super::{signal_info, signal_record, signal_table};
 use crate::modules::RuntimeOp;
-use crate::runtime::process::{set_sigchld_action, set_sigpipe_ignored, sigpipe_ignored};
+use crate::runtime::process::{process_group_of, session_of, set_sigchld_action, set_sigpipe_ignored, sigpipe_ignored};
 use crate::runtime::value::{PathValue, RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use rustix::process::{self as rprocess, Pid};
@@ -305,8 +305,8 @@ fn parent_pid() -> Result<Value, RuntimeError> {
 
 fn group_id(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let pid = pid_arg(args.int_or(0, 0)?, "process.group_id", args.span())?;
-    match rprocess::getpgid(pid) {
-        Ok(pgid) => ok(pid_value(pgid)),
+    match process_group_of(Pid::as_raw(pid)) {
+        Ok(pgid) => ok(Value::Int(pgid.into())),
         Err(error) => Err(host_error("process-group-id", error, args.span())),
     }
 }
@@ -322,8 +322,8 @@ fn set_group_id(args: &Args<'_>) -> Result<Value, RuntimeError> {
 
 fn session_id(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let pid = pid_arg(args.int_or(0, 0)?, "process.session_id", args.span())?;
-    match rprocess::getsid(pid) {
-        Ok(sid) => ok(pid_value(sid)),
+    match session_of(Pid::as_raw(pid)) {
+        Ok(sid) => ok(Value::Int(sid.into())),
         Err(error) => Err(host_error("process-session-id", error, args.span())),
     }
 }

@@ -3,10 +3,11 @@
 //! The one supported profile is Landlock ABI 6 or newer plus `no_new_privs`:
 //! the child may read and execute beneath the declared read paths, change
 //! files beneath the declared write paths, and nothing else on the
-//! filesystem; TCP bind and connect are denied unless allowed; signals and
-//! abstract unix sockets cannot reach processes outside the child's domain;
-//! and every descriptor above standard error is closed at exec. The ruleset
-//! is built in the parent, so the child only makes three system calls.
+//! filesystem; signals and abstract unix sockets cannot reach processes outside
+//! the child's domain; and every descriptor above standard error is closed at
+//! exec. Unless TCP is allowed, TCP bind and connect are denied and a seccomp
+//! filter lets the child create Unix sockets only. The ruleset and the filter
+//! are built in the parent, so the child only makes system calls.
 
 #[cfg(target_os = "linux")]
 use crate::runtime::value::RunError;
@@ -123,6 +124,18 @@ mod linux {
     const CREATE_RULESET_VERSION: libc::c_uint = 1 << 0;
     const RULE_PATH_BENEATH: libc::c_int = 1;
 
+    #[cfg(target_arch = "x86_64")]
+    const AUDIT_ARCH: u32 = 0xc000_003e;
+    #[cfg(target_arch = "aarch64")]
+    const AUDIT_ARCH: u32 = 0xc000_00b7;
+    /// x86-64 numbers its x32 system calls from here, and arm64 has none this high.
+    const FOREIGN_SYSCALL_BIT: u32 = 0x4000_0000;
+    const SECCOMP_DATA_NR: u32 = 0;
+    const SECCOMP_DATA_ARCH: u32 = 4;
+    /// The low word of the first argument: both targets are little-endian, and
+    /// the kernel reads a socket family as an `int`.
+    const SECCOMP_DATA_FIRST_ARGUMENT: u32 = 16;
+
     #[repr(C)]
     struct RulesetAttr {
         handled_access_fs: u64,
@@ -183,6 +196,75 @@ mod linux {
         Ok(unsafe { OwnedFd::from_raw_fd(fd as i32) })
     }
 
+    const fn statement(code: u32, k: u32) -> libc::sock_filter {
+        libc::sock_filter { code: code as u16, jt: 0, jf: 0, k }
+    }
+
+    const fn jump(code: u32, k: u32, jt: u8, jf: u8) -> libc::sock_filter {
+        libc::sock_filter { code: (libc::BPF_JMP | libc::BPF_K | code) as u16, jt, jf, k }
+    }
+
+    const fn refuse(errno: i32) -> libc::sock_filter {
+        statement(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ERRNO | errno as u32)
+    }
+
+    /// Lets `socket` and `socketpair` create Unix sockets only. `io_uring` can
+    /// create sockets without either call, and a foreign system call table
+    /// numbers them differently, so both are absent for the child.
+    static UNIX_SOCKETS_ONLY: [libc::sock_filter; 12] = [
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, SECCOMP_DATA_ARCH),
+        jump(libc::BPF_JEQ, AUDIT_ARCH, 0, 9),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, SECCOMP_DATA_NR),
+        jump(libc::BPF_JGE, FOREIGN_SYSCALL_BIT, 7, 0),
+        jump(libc::BPF_JEQ, libc::SYS_io_uring_setup as u32, 6, 0),
+        jump(libc::BPF_JEQ, libc::SYS_socket as u32, 1, 0),
+        jump(libc::BPF_JEQ, libc::SYS_socketpair as u32, 0, 2),
+        statement(libc::BPF_LD | libc::BPF_W | libc::BPF_ABS, SECCOMP_DATA_FIRST_ARGUMENT),
+        jump(libc::BPF_JEQ, libc::AF_UNIX as u32, 0, 1),
+        statement(libc::BPF_RET | libc::BPF_K, libc::SECCOMP_RET_ALLOW),
+        refuse(libc::EAFNOSUPPORT),
+        refuse(libc::ENOSYS),
+    ];
+
+    fn check_socket_filter() -> Result<(), RunError> {
+        let action = libc::SECCOMP_RET_ERRNO;
+        // SAFETY: the call reads one action number and changes nothing.
+        let code = unsafe {
+            libc::syscall(libc::SYS_seccomp, libc::SECCOMP_GET_ACTION_AVAIL, 0 as libc::c_uint, &action as *const u32)
+        };
+        if code != 0 {
+            return Err(failure(format!(
+                "confinement without TCP requires seccomp filters: {}",
+                io::Error::last_os_error()
+            ))
+            .with_errno(libc::EOPNOTSUPP));
+        }
+        Ok(())
+    }
+
+    /// Installs [`UNIX_SOCKETS_ONLY`] on the calling thread. It makes one
+    /// system call, so a forked child may use it.
+    fn enter_socket_filter() -> io::Result<()> {
+        let program = libc::sock_fprog {
+            len: UNIX_SOCKETS_ONLY.len() as u16,
+            filter: UNIX_SOCKETS_ONLY.as_ptr().cast_mut(),
+        };
+        // SAFETY: `program` describes a static filter, which the kernel copies
+        // and never writes.
+        let code = unsafe {
+            libc::syscall(
+                libc::SYS_seccomp,
+                libc::SECCOMP_SET_MODE_FILTER,
+                0 as libc::c_uint,
+                &program as *const libc::sock_fprog,
+            )
+        };
+        if code != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
     fn allow_beneath(ruleset: &OwnedFd, authority: &FilesystemAuthority, access: u64) -> Result<(), RunError> {
         match authority {
             FilesystemAuthority::Path(path) => {
@@ -228,7 +310,11 @@ mod linux {
     /// it between fork and exec.
     pub(crate) fn prepare(confinement: &Confinement, command: &mut Command) -> Result<(), RunError> {
         check_landlock_abi(probe_abi())?;
-        let ruleset = create_ruleset(confinement.tcp)?;
+        let tcp = confinement.tcp;
+        if tcp == TcpAccess::Denied {
+            check_socket_filter()?;
+        }
+        let ruleset = create_ruleset(tcp)?;
         for path in &confinement.read {
             allow_beneath(&ruleset, path, ACCESS_FS_READ)?;
         }
@@ -242,6 +328,9 @@ mod linux {
                 rustix::thread::set_no_new_privs(true)?;
                 if libc::syscall(libc::SYS_landlock_restrict_self, ruleset.as_raw_fd(), 0 as libc::c_uint) != 0 {
                     return Err(io::Error::last_os_error());
+                }
+                if tcp == TcpAccess::Denied {
+                    enter_socket_filter()?;
                 }
                 if libc::syscall(libc::SYS_close_range, 3 as libc::c_uint, libc::c_uint::MAX, libc::CLOSE_RANGE_CLOEXEC) != 0 {
                     return Err(io::Error::last_os_error());

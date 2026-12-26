@@ -252,3 +252,15 @@ test test_linux_namespace_entries_are_not_part_of_the_linux_fake { |ctx|
   test.error_kind(linux.namespaces(), "linux-fake-unsupported")
   test.error_kind(linux.run_in_namespaces(plan, unshare: ["user"], map_root_user: true), "linux-fake-unsupported")
 }
+
+test test_linux_pid_namespace_reads_a_session_led_from_outside_as_zero { |ctx|
+  guard require_user_namespaces(ctx) else { return }
+  let root = test.temp_dir(ctx, name: "ns-session")?
+  let script = fp"{root}/session.xsh"
+  script.write("""print f"{process.session_id()?} {process.group_id()?}"
+linux.kill_all(signal: "TERM", except_pid1: true)?
+print "done"
+""")
+  let result = probe(ctx, f"exec '{ctx.xsh_bin}' '{script}'", ["user", "pid"], fork: true)?
+  assert result == {status: 0, stdout: "0 0\ndone\n"}, result.stdout
+}
