@@ -52,7 +52,7 @@ use super::{
     resolve_assign_index,
 };
 use crate::runtime::eval::indexed::full::ProgramOwner;
-use super::{LoweredMapCursor, LoweredScalarCursor};
+use super::{LoweredListItems, LoweredMapCursor, LoweredScalarCursor};
 use crate::map_key::MapKey;
 use crate::runtime::eval::indexed::IrBlockId;
 use crate::runtime::eval::indexed::full::schema::{
@@ -435,7 +435,7 @@ enum CompIterator {
         active: CompIteratorState,
     },
     Items {
-        items: std::vec::IntoIter<LoweredValue>,
+        items: LoweredListItems,
         active: CompIteratorState,
     },
     Stream {
@@ -474,9 +474,7 @@ impl ListCompState {
             match iterator {
                 CompIterator::Scalars { .. } | CompIterator::Stream { .. } => {}
                 CompIterator::Map { cursor, .. } => cursor.visit_retained_values(visitor),
-                CompIterator::Items { items, .. } => {
-                    visit_retained_lowered_values(items.as_slice(), visitor);
-                }
+                CompIterator::Items { items, .. } => items.visit_retained_values(visitor),
             }
         }
         for stream in self
@@ -2132,7 +2130,7 @@ enum FrameWork {
     },
     ForItems {
         target: Box<LoweredCompTarget>,
-        items: Vec<LoweredValue>,
+        items: LoweredListItems,
         index: usize,
         body: u32,
         span: Span,
@@ -3136,9 +3134,7 @@ impl ProducerFrameState {
                     next.visit_retained_values(visitor);
                 } }
                 FrameWork::ForMap { cursor, .. } => cursor.visit_retained_values(visitor),
-                FrameWork::ForItems { items, .. } => {
-                    visit_retained_lowered_values(items, visitor);
-                }
+                FrameWork::ForItems { items, .. } => items.visit_retained_values(visitor),
                 FrameWork::ForStream(state) => { let WorkForStreamState { stream, .. } = state; {
                     visitor(crate::runtime::eval::RetainedValueRef::Stream(stream));
                 } }
@@ -11043,7 +11039,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         });
                         return Ok(());
                     }
-                    let items = self.evaluator.lowered_list_items(
+                    let items = self.evaluator.lowered_list_iteration_items(
                         value,
                         span,
                         "lowered for expected List",
@@ -11888,7 +11884,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 "comprehension expected List or Stream",
                             )?;
                             state.iterators.push(CompIterator::Items {
-                                items: items.into_iter(),
+                                items: LoweredListItems::Owned(items.into_iter()),
                                 active,
                             });
                         }
@@ -11898,13 +11894,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             active,
                         });
                     } else {
-                        let items = self.evaluator.lowered_list_items(
+                        let items = self.evaluator.lowered_list_iteration_items(
                             iterable,
                             active.span,
                             "comprehension expected List or Stream",
                         )?;
                         state.iterators.push(CompIterator::Items {
-                            items: items.into_iter(),
+                            items,
                             active,
                         });
                     }
@@ -13798,7 +13794,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         target: Box<LoweredCompTarget>,
-        items: Vec<LoweredValue>,
+        items: LoweredListItems,
         item_index: usize,
         body: u32,
         span: Span,
@@ -13815,7 +13811,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if item_index == items.len() { return Ok(()); }
         bind_lowered_comp_target(
             &target,
-            items[item_index].clone(),
+            items.get(item_index).expect("checked list item index").clone(),
             &mut self.calls[index].slots,
             span,
         )?;

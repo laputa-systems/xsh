@@ -659,3 +659,68 @@ fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
         "owned checked record list append allocation bytes: {small} at 400; {large} at 1600"
     );
 }
+
+fn shared_list_iteration_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/shared-list-iteration-scaling.xsh");
+    let report = temp_path(&format!("shared-list-iteration-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_LIST_ITER_SIZE", size.to_string())
+        .env("XSH_LIST_ITER_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the shared list iteration fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_text = std::fs::read_to_string(&report).expect("read runtime stats report");
+    let report_json = json_parse(&report_text);
+    let execution = json_field(&report_json, "execution");
+    let allocated = json_u64(json_field(execution, "alloc_bytes"));
+    let peak = json_u64(json_field(execution, "peak_bytes"));
+    let _ = std::fs::remove_file(&report);
+    (
+        allocated,
+        peak,
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+fn shared_list_iteration_sum(size: usize) -> u64 {
+    (0..size).map(|index| (index % 7) as u64).sum()
+}
+
+#[test]
+fn for_and_comprehension_iteration_borrow_shared_lists() {
+    let size = 500_000;
+    let len = shared_list_iteration_traffic(0, size);
+    let for_loop = shared_list_iteration_traffic(1, size);
+    let comprehension = shared_list_iteration_traffic(2, size);
+    assert_eq!(len.2, format!("{size} 0\n"));
+    assert_eq!(for_loop.2, format!("{size} {}\n", shared_list_iteration_sum(size)));
+    assert_eq!(comprehension.2, format!("{size} 0\n"));
+    // A full copy of the 16 MB list adds at least its backing bytes.
+    let slack = 64 * 1024;
+    for (name, traffic) in [("for", for_loop), ("comprehension", comprehension)] {
+        assert!(
+            traffic.0 <= len.0 + slack,
+            "{name} iteration allocated {} bytes against {} for a length read",
+            traffic.0,
+            len.0
+        );
+        assert!(
+            traffic.1 <= len.1 + slack,
+            "{name} iteration peaked at {} bytes against {} for a length read",
+            traffic.1,
+            len.1
+        );
+    }
+}
