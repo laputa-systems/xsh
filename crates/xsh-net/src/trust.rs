@@ -487,11 +487,11 @@ mod tests {
     }
 
     fn verifying_agent(trust: Arc<TrustGuard>, ca: PathBuf, executor: &Arc<Executor<'static>>, tls_verify: bool) -> NetAgent {
-        let key = NetAgentKey { pool: "test".into(), tls_verify, ca_certificate: Some(ca), system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(60) };
+        let key = NetAgentKey { pool: "test".into(), tls_verify, ca_certificate: Some(ca), system_ca_file: None, proxy: crate::ProxyEnvironment::default(), max_idle_per_host: 1, idle_timeout: Duration::from_secs(60) };
         let tls = tls_config_for_key(&key, Arc::clone(&trust)).unwrap();
         NetAgent {
-            h1_client: h12_client(Arc::clone(executor), tls.clone(), Arc::clone(&trust), 1, Duration::from_secs(60), true),
-            auto_client: h12_client(Arc::clone(executor), tls, trust, 1, Duration::from_secs(60), false),
+            h1_client: h12_client(Arc::clone(executor), tls.clone(), Arc::clone(&trust), Arc::default(), 1, Duration::from_secs(60), true),
+            auto_client: h12_client(Arc::clone(executor), tls, trust, Arc::default(), 1, Duration::from_secs(60), false),
         }
     }
 
