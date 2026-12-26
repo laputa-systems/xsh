@@ -1,5 +1,6 @@
 use ci_container as ci
 use ci_image
+use ci_native_program as gate
 use ci_native_program_container as whole
 
 pure inputs() -> ci.HostInputs {
@@ -397,4 +398,53 @@ test test_native_program_publication_keeps_private_work_and_only_copies_evidence
   assert !fp"{published}/qualify-interruptions/interrupt-program".exists()?
   assert !fp"{saved}/cache".exists()?
   assert !fp"{saved}/linked.json".exists(follow_symlinks: false)?
+}
+
+test test_native_program_cold_reset_preserves_runtime_units { |ctx|
+  let profile = test.temp_dir(ctx, name: "native-program-cold")?
+  let package = fp"{profile}/build/xsh"
+  let generated = fp"{package}/1234567890abcdef"
+  let runtime = fp"{package}/2222222222222222"
+  let translator = fp"{package}/3333333333333333"
+  for unit in [generated, runtime, translator] {
+    fp"{unit}/fingerprint".mkdir()
+    fp"{unit}/out".mkdir()
+  }
+  fp"{runtime}/fingerprint/lib-xsh".write("runtime")
+  fp"{runtime}/out/libxsh.rlib".write("runtime")
+  fp"{translator}/fingerprint/bin-native-lex".write("translator")
+  fp"{translator}/out/native_lex".write("translator")
+  fp"{generated}/fingerprint/bin-native-program".write("generated")
+  fp"{generated}/fingerprint/bin-native-program.json".write("{}")
+  fp"{generated}/out/native_program".write("generated")
+  fp"{profile}/native-program".write("generated")
+  fp"{profile}/native-program.d".write("generated depfile")
+  # A mixed fingerprint is a hard refusal before any target deletion.
+  let mixed = fp"{generated}/fingerprint/lib-xsh"
+  mixed.write("unexpected runtime")
+  assert gate.reset_generated(profile) is Err(_)
+  assert fp"{profile}/native-program".exists()?
+  assert generated.exists()?
+  mixed.remove()
+  assert gate.reset_generated(profile)? == ["1234567890abcdef"]
+  assert !generated.exists()?
+  assert !fp"{profile}/native-program".exists()?
+  assert !fp"{profile}/native-program.d".exists()?
+  assert fp"{runtime}/out/libxsh.rlib".read_text()? == "runtime"
+  assert fp"{translator}/out/native_lex".read_text()? == "translator"
+}
+
+test test_native_program_cold_gate_requires_actual_forge_compile {
+  let miss = "unit\tnative_program\tx86_64-unknown-linux-musl\tbin\t100\t150\tmiss\tforge\tstored\t42\n"
+  let hit = "unit\tnative_program\tx86_64-unknown-linux-musl\tbin\t100\t150\thit\tstore\tcopy\t42\n"
+  let wrong = miss.replace("\tmiss\tforge\t", with: "\tmiss\tllvm\t")
+  let runtime = miss.replace("native_program", with: "xsh")
+  assert gate.generated_route(gate.forge_units(miss)?, true)? == "forge-compiled"
+  assert gate.generated_route(gate.forge_units(hit)?, true) is Err(_)
+  assert gate.generated_route(gate.forge_units(wrong)?, true) is Err(_)
+  assert gate.generated_route(gate.forge_units(runtime + miss)?, true) is Err(_)
+  assert gate.generated_route(gate.forge_units("")?, true) is Err(_)
+  assert gate.generated_route(gate.forge_units(hit)?, false)? == "forge-store-hit"
+  assert gate.generated_route(gate.forge_units("")?, false)? == "no-wrapper-observed"
+  assert gate.forge_units("unit\tbad") is Err(_)
 }
