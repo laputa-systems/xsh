@@ -7,7 +7,7 @@ export pure hard_inner(n: Int) -> Int { n + 1 }
 export pure result_hard(n: Int) -> Result[Int, Error] { Ok(n + 1) }
 
 pure error_if_negative(n: Int) -> Result[Int, Error] {
-  if n < 0 { fail "negative" }
+  guard n >= 0 else { fail "negative" }
   n + 1
 }
 

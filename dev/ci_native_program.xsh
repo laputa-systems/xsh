@@ -365,7 +365,7 @@ proc traceback_routes(ctx: Context, self_test: Bool) [fs, process, env, time, er
   let candidate = build_program(ctx, script, "traceback-program", self_test)?
   for action in ["hard_outer", "checked_hard", "checked_direct", "checked_store", "checked_cleared"] {
     let original = checked_invocation(ctx, reference, [action], false)?
-    let diagnostic = original.stderr.utf8()?
+    let diagnostic = original.stderr as Str
     guard original.status == 3 and original.stdout.is_empty() else {
       fail f"{action}: expected only the reference failure, got {original.status}: {diagnostic}"
     }
