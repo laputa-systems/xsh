@@ -2662,7 +2662,7 @@ impl Checker {
 }
 
 /// Collects destructured names through the arena's binding-target child relation.
-fn append_binding_target_names_arena(
+pub(super) fn append_binding_target_names_arena(
     program: &ArenaProgram,
     target: crate::syntax::arena::BindingTargetId,
     names: &mut Vec<Name>,

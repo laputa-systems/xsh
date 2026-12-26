@@ -5,13 +5,13 @@ use super::{
     DeferKind, Evaluator, FileRedirectionMode, Flow, FormatSpec, FunctionHeader, FunctionName,
     LoweredFunctionKey, CallableKind, LoweredMapCursor,
     LoweredProjectedReduceState, LoweredReduceProjection,
-    LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
-    LoweredTagValue, LoweredType, LoweredValue, Name, PathValue, ProcessEnd, ProcessInvocation,
+    LoweredListItems, LoweredReturnKind, LoweredScalarCursor, LoweredStrPredicate,
+    LoweredTagValue, LoweredType, LoweredValue, MethodArgs, Name, PathValue, ProcessEnd, ProcessInvocation,
     ProcessRedirection, ProcessStatus, RecordMap, RedirectionKind,
     RedirectionStream, ReduceByOp, RunError, RunKind, RuntimeError, RuntimeOp,
     Span, SpawnOptions, StmtFlow, StreamValue, TraceArg, TraceError, TraceKind,
     TracePayload, Traceback, TracebackFrame, TracebackFrameKind, Type, Value,
-    append_lowered_list_element, append_lowered_map_literal, assign_lowered_bytes_view,
+    append_lowered_map_literal, assign_lowered_bytes_view,
     assign_lowered_str_view, bind_indexed_comp_target, bind_lowered_comp_target, btree_map,
     bytes_contains,
     check_env_name, checked_int_binary, select_lowered_extremum, validate_lowered_extrema_item, compare_lowered_sort_keys, compound_assignment_value,
@@ -1622,7 +1622,7 @@ impl Evaluator {
             }
             ExprView::Method { receiver, name, args, span } => {
                 let receiver = operand!(receiver, span);
-                let mut values = Vec::with_capacity(args.len());
+                let mut values = MethodArgs::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, span))?;
                     values.push(operand!(arg, span));
@@ -1963,18 +1963,18 @@ impl Evaluator {
                 let ExprView::List(items) = view else {
                     unreachable!("list literal tag has a typed list view")
                 };
-                let mut result = Vec::with_capacity(items.len());
+                let mut result = super::super::lowered_run::LoweredListBuilder::new();
                 for item in items {
                     let expr = item.map_err(|error| indexed_error(error, call_span))?;
                     let span = call_span;
                     match self.eval_indexed_expr(execution, expr.raw(), slots, span)? {
                         ControlFlow::Continue(value) => {
-                            append_lowered_list_element(&mut result, value, false, span)?
+                            result.append_held(value, false, span)?
                         }
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(LoweredValue::List(result))
+                ControlFlow::Continue(result.finish())
             }
             ExprViewKind::ListBuild => {
                 let view = ExprView::decode(execution, tag, payload)
@@ -1982,18 +1982,18 @@ impl Evaluator {
                 let ExprView::ListBuild(items) = view else {
                     unreachable!("list build tag has a typed list build view")
                 };
-                let mut result = Vec::with_capacity(items.len());
+                let mut result = super::super::lowered_run::LoweredListBuilder::new();
                 for item in items {
                     let (splice, expr, span) =
                         item.map_err(|error| indexed_error(error, call_span))?;
                     match self.eval_indexed_expr(execution, expr.raw(), slots, span)? {
                         ControlFlow::Continue(value) => {
-                            append_lowered_list_element(&mut result, value, splice, span)?
+                            result.append_held(value, splice, span)?
                         }
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(LoweredValue::List(result))
+                ControlFlow::Continue(result.finish())
             }
             ExprViewKind::Field => {
                 let ExprView::Field { base, name, span } =

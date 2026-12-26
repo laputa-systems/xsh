@@ -398,6 +398,88 @@ print ${consume("a", 1, [], 1)}
   assert count(stderr, "err[") == 7, stderr
 }
 
+type MaybeText = Union[Int, Str]?
+
+type MaybeHolder = {cell: MaybeText}
+
+type Rank = Int range 1..=9
+
+pure cell(value: MaybeText) -> Str {
+  return "null" when value == null
+  match value {
+    text is Str => text
+    number is Int => f"{number}"
+  }
+}
+
+pure cells(values: List[MaybeText]) -> Str {
+  values |> map(cell) |> collect() |> join(",")
+}
+
+pure returned(value: Str?) -> MaybeText { value }
+
+pure ranked(value: Union[Rank, Str]?) -> MaybeText { value }
+
+# The parameter without a type makes the body generic.
+pure through_generic_code(value: Str?, marker) -> Str {
+  let _ = marker
+  let bound: MaybeText = value
+  let holder: MaybeHolder = MaybeHolder(value)
+  let listed: List[MaybeText] = [value, 3, null]
+  let mapped: Map[Str, MaybeText] = {a: value, b: 1}
+  var assigned: MaybeText = 1
+  assigned = value
+  let chosen: MaybeText = if marker == 1 { value } else { 4 }
+  f"{cell(bound)} {cell(holder.cell)} {cells(listed)} {cell(mapped["a"])} {cell(assigned)} {cell(chosen)}"
+}
+
+test test_an_optional_member_fits_an_optional_union {
+  let text: Str? = "a"
+  let missing: Str? = null
+  let number: Int? = 7
+  assert cells([text, missing, number, 1, null]) == "a,null,7,1,null"
+  assert cell(text) == "a"
+  assert cell(missing) == "null"
+  assert cell(returned(text)) == "a"
+  assert cell(returned(missing)) == "null"
+  assert cell(ranked(3)) == "3"
+  assert cell(ranked(null)) == "null"
+  assert through_generic_code(text, 1) == "a a a,3,null a a a"
+  assert through_generic_code(missing, 1) == "null null null,3,null null null null"
+}
+
+# The option stays on the outside, no member converts the value, and a
+# collection of the optional member is not a collection of the optional union.
+test test_an_optional_member_fits_no_other_union { |ctx|
+  let stderr = check_errors(
+    ctx,
+    r"""type Rank = Int range 1..=9
+
+pure consume(text: Str?, number: Int?, flag: Bool?, texts: List[Str?], wide: Union[Int, Str, Bool]?) -> Int {
+  let a: Union[Int, Str] = text
+  let b: Union[Int, Str]? = flag
+  let c: Union[UInt, Str]? = number
+  let d: Union[Rank, Str]? = number
+  let e: List[Union[Int, Str]?] = texts
+  let f: Union[Int, Str]? = wide
+  let g: List[Union[Int, Str]] = [text]
+  let h: Union[Int, Str]? = text
+  0
+}
+
+print ${consume("a", 1, true, [], null)}
+""",
+  )?
+  assert "expected Union[Int, Str], found Str?" in stderr, stderr
+  assert "expected Union[Int, Str]?, found Bool?" in stderr, stderr
+  assert "expected Union[UInt, Str]?, found Int?" in stderr, stderr
+  assert "expected Union[Int range 1..=9, Str]?, found Int?" in stderr, stderr
+  assert "expected List[Union[Int, Str]?], found List[Str?]" in stderr, stderr
+  assert "expected Union[Int, Str]?, found Union[Int, Str, Bool]?" in stderr, stderr
+  assert count(stderr, "err[check.type-mismatch]") == 7, stderr
+  assert count(stderr, "err[") == 7, stderr
+}
+
 test test_union_type_tests_name_members_and_matches_cover_them { |ctx|
   let stderr = check_errors(
     ctx,

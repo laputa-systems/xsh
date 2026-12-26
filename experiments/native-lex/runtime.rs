@@ -35,7 +35,14 @@ pub struct V(LoweredValue);
 
 /// A borrowed XSH value.
 #[derive(Clone, Copy, Debug)]
-pub struct R<'a>(&'a LoweredValue);
+pub struct R<'a>(ReadValue<'a>);
+
+#[derive(Clone, Copy, Debug)]
+enum ReadValue<'a> {
+    Borrowed(&'a LoweredValue),
+    Int(i64),
+    Null,
+}
 
 /// A byte range of a source of the program, named only when an operation fails.
 #[derive(Clone, Copy, Debug)]
@@ -91,7 +98,7 @@ pub struct Args<'a>(&'a [LoweredValue]);
 
 impl<'a> Args<'a> {
     #[inline]
-    pub fn at(self, index: usize) -> R<'a> { R(&self.0[index]) }
+    pub fn at(self, index: usize) -> R<'a> { R::borrow(&self.0[index]) }
 
     /// An argument, or the default of its parameter when the call omits it.
     #[inline]
@@ -231,13 +238,13 @@ impl<const N: usize> Shape<N> {
 
     #[inline]
     pub fn field<'a>(&self, record: R<'a>, field: usize, at: At) -> Result<R<'a>, Exit> {
-        if let LoweredValue::RecordVec(fields) = record.0
+        if let LoweredValue::RecordVec(fields) = record.borrowed()
             && let Some((name, value)) = fields.get(self.stored[field])
             && *name == self.names[field]
         {
-            return Ok(R(value));
+            return Ok(R::borrow(value));
         }
-        lower::lowered_record_field(record.0, self.names[field]).map(R).ok_or_else(|| {
+        lower::lowered_record_field(record.borrowed(), self.names[field]).map(R::borrow).ok_or_else(|| {
             Exit::Fault(RuntimeError::new("missing-field", self.names[field].to_string()).with_span(at.span()))
         })
     }
@@ -275,7 +282,10 @@ impl<const N: usize> Shape<N> {
 }
 
 fn extend(list: &mut LoweredValue, other: &V) {
-    for item in other.borrow().items() { push(list, V(item.clone())); }
+    let source = other.borrow();
+    for index in 0..source.len() {
+        push(list, source.at(index).expect("index in list").to_owned());
+    }
 }
 
 /// Appends to a list, which is copied only when another value shares it.
@@ -283,6 +293,13 @@ fn extend(list: &mut LoweredValue, other: &V) {
 fn push(list: &mut LoweredValue, item: V) {
     let item = lowered_run::lowered_held_value(item.0);
     match list {
+        LoweredValue::DenseList(items) => {
+            if let Err(item) = items.push_scalar(item) {
+                let mut values = items.to_values();
+                values.push(item);
+                *list = lowered_run::lowered_held_value(LoweredValue::List(values));
+            }
+        }
         LoweredValue::SharedList(items) => Arc::make_mut(items).push(item),
         LoweredValue::List(items) => {
             items.push(item);
@@ -419,7 +436,7 @@ impl<'e> Runtime<'e> {
 
     /// `regex.matches(text)`
     pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
-        let LoweredValue::Regex(regex) = regex.0 else { unreachable!("a checked Regex, not {}", regex.0.type_name()) };
+        let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
         self.evaluator.interruptible_search(at.span(), |interrupt| regex.regex.try_is_match(text, interrupt)).map_err(Exit::Fault)
     }
 
@@ -439,7 +456,7 @@ impl<'e> Runtime<'e> {
     /// `needle in list`
     pub fn member(&self, needle: R<'_>, list: R<'_>, at: At) -> Result<bool, Exit> {
         let span = at.span();
-        lowered_ops::lowered_membership_value(needle.0, list.0, span).map_err(Exit::Fault)
+        lowered_ops::lowered_membership_value(&needle.value(), list.borrowed(), span).map_err(Exit::Fault)
     }
 
     /// Appends what an interpolation of the value shows.
@@ -494,7 +511,7 @@ impl<'e> Runtime<'e> {
     }
 
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", Vec::new(), at.span())
+        lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
             .map_err(Exit::Fault)
     }
@@ -502,7 +519,7 @@ impl<'e> Runtime<'e> {
     /// `list[index]`
     #[inline]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
-        list.items().get(index as usize).map(R).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+        list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
     }
 
     /// `map[key]` for an `Int` key.
@@ -513,7 +530,7 @@ impl<'e> Runtime<'e> {
 
     #[cold]
     fn missing(&self, map: R<'_>, key: i64, at: At) -> Exit {
-        match lowered_ops::lowered_index_ref(map.0, &LoweredValue::Int(key), at.span()) {
+        match lowered_ops::lowered_index_ref(map.borrowed(), &LoweredValue::Int(key), at.span()) {
             Err(error) => Exit::Fault(error),
             Ok(_) => unreachable!("a missing key"),
         }
@@ -521,7 +538,15 @@ impl<'e> Runtime<'e> {
 
     /// `list.join(separator)`
     pub fn join(&self, list: R<'_>, separator: R<'_>, at: At) -> Result<V, Exit> {
-        lowered_ops::lowered_join_list(list.items(), std::slice::from_ref(separator.0), at.span()).map(V).map_err(Exit::Fault)
+        let dense;
+        let items = match list.borrowed() {
+            LoweredValue::DenseList(values) => {
+                dense = values.to_values();
+                dense.as_slice()
+            }
+            _ => list.items(),
+        };
+        lowered_ops::lowered_join_list(items, std::slice::from_ref(separator.borrowed()), at.span()).map(V).map_err(Exit::Fault)
     }
 
     /// `range(start, end)`
@@ -535,18 +560,24 @@ impl<'e> Runtime<'e> {
     /// `list[-distance]`
     #[inline]
     pub fn from_end<'a>(&self, list: R<'a>, distance: usize, at: At) -> Result<R<'a>, Exit> {
-        let items = list.items();
-        items.len().checked_sub(distance).and_then(|index| items.get(index)).map(R)
+        list.len().checked_sub(distance).and_then(|index| list.at(index))
             .ok_or_else(|| self.fault("index-out-of-range", "list index", at))
     }
 
     /// `list[index] = value`
     #[inline]
     pub fn list_store(&self, list: &mut V, index: i64, value: V, at: At) -> Result<(), Exit> {
-        if index as usize >= list.borrow().items().len() {
+        if index as usize >= list.borrow().len() {
             return Err(self.fault("index-out-of-range", "list index", at));
         }
         match &mut list.0 {
+            LoweredValue::DenseList(items) => {
+                if items.assign(index as usize, &value.0).is_err() {
+                    let mut values = items.to_values();
+                    values[index as usize] = lowered_run::lowered_held_value(value.0);
+                    list.0 = lowered_run::lowered_held_value(LoweredValue::List(values));
+                }
+            }
             LoweredValue::List(items) => items[index as usize] = lowered_run::lowered_held_value(value.0),
             LoweredValue::SharedList(items) => lowered_run::store_list_item(items, index as usize, value.0),
             other => unreachable!("a checked list, not {}", other.type_name()),
@@ -600,16 +631,50 @@ impl V {
     fn ok(value: Self) -> Self { Self(LoweredValue::ResultOk(Box::new(value.0))) }
 
     #[inline]
-    pub fn text(&self) -> &str { R(&self.0).text() }
+    pub fn text(&self) -> &str { self.borrow().text() }
 
     #[inline]
-    pub fn borrow(&self) -> R<'_> { R(&self.0) }
+    pub fn borrow(&self) -> R<'_> { R::borrow(&self.0) }
 }
 
 impl<'a> R<'a> {
+    fn borrow(value: &'a LoweredValue) -> Self { Self(ReadValue::Borrowed(value)) }
+
+    fn borrowed(self) -> &'a LoweredValue {
+        let ReadValue::Borrowed(value) = self.0 else { unreachable!("expected a non-scalar") };
+        value
+    }
+
+    fn value(self) -> std::borrow::Cow<'a, LoweredValue> {
+        use std::borrow::Cow;
+        match self.0 {
+            ReadValue::Borrowed(value) => Cow::Borrowed(value),
+            ReadValue::Int(value) => Cow::Owned(LoweredValue::Int(value)),
+            ReadValue::Null => Cow::Owned(LoweredValue::Null),
+        }
+    }
+
+    fn len(self) -> usize {
+        match self.borrowed() {
+            LoweredValue::DenseList(items) => items.len(),
+            _ => self.items().len(),
+        }
+    }
+
+    fn at(self, index: usize) -> Option<Self> {
+        match self.borrowed() {
+            LoweredValue::DenseList(items) => Some(Self(match items.get(index)? {
+                LoweredValue::Int(value) => ReadValue::Int(value),
+                LoweredValue::Null => ReadValue::Null,
+                _ => unreachable!("dense lists hold optional integers"),
+            })),
+            _ => self.items().get(index).map(Self::borrow),
+        }
+    }
+
     #[inline]
     fn items(self) -> &'a [LoweredValue] {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::SharedList(items) => items,
             LoweredValue::List(items) => items,
             other => unreachable!("a checked list, not {}", other.type_name()),
@@ -617,25 +682,25 @@ impl<'a> R<'a> {
     }
 
     #[inline]
-    pub fn count(self) -> i64 { self.items().len() as i64 }
+    pub fn count(self) -> i64 { self.len() as i64 }
 
     /// `list.get(index)` whose `Err` a following `??` discards.
     #[inline]
     pub fn get(self, index: i64) -> Option<R<'a>> {
-        usize::try_from(index).ok().and_then(|index| self.items().get(index)).map(R)
+        usize::try_from(index).ok().and_then(|index| self.at(index))
     }
 
     /// `map.get(key)` for a `Str` key.
     #[inline]
-    pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R) }
+    pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R::borrow) }
 
     /// `map.get(key)` for an `Int` key.
     #[inline]
-    pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R) }
+    pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R::borrow) }
 
     #[inline]
     fn entries(self) -> &'a BTreeMap<MapKey, LoweredValue> {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Map(entries) => entries,
             other => unreachable!("a checked map, not {}", other.type_name()),
         }
@@ -644,18 +709,18 @@ impl<'a> R<'a> {
     /// Whether the value is the variant of its enum with that name.
     #[inline]
     pub fn is(self, variant: &str) -> bool {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Tag(tag) => &*tag.name == variant,
             other => unreachable!("a checked enum, not {}", other.type_name()),
         }
     }
 
     #[inline]
-    pub fn is_null(self) -> bool { matches!(self.0, LoweredValue::Null) }
+    pub fn is_null(self) -> bool { matches!(self.0, ReadValue::Null | ReadValue::Borrowed(LoweredValue::Null)) }
 
     #[inline]
     pub fn text(self) -> &'a str {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Str(text) => text,
             LoweredValue::StrView(view) => view.as_str(),
             other => unreachable!("a checked Str, not {}", other.type_name()),
@@ -665,21 +730,22 @@ impl<'a> R<'a> {
     #[inline]
     pub fn int(self) -> i64 {
         match self.0 {
-            LoweredValue::Int(value) => *value,
-            other => unreachable!("a checked Int, not {}", other.type_name()),
+            ReadValue::Int(value) => value,
+            ReadValue::Borrowed(LoweredValue::Int(value)) => *value,
+            _ => unreachable!("expected an Int"),
         }
     }
 
     #[inline]
     pub fn bool(self) -> bool {
-        match self.0 {
+        match self.borrowed() {
             LoweredValue::Bool(value) => *value,
             other => unreachable!("a checked Bool, not {}", other.type_name()),
         }
     }
 
     #[inline]
-    pub fn to_owned(self) -> V { V(self.0.clone()) }
+    pub fn to_owned(self) -> V { V(self.value().into_owned()) }
 }
 
 /// `Err(Family.Variant(field: value, ..))`
@@ -725,7 +791,39 @@ pub fn text_in(needle: &str, text: &str) -> bool {
 }
 
 /// `left == right`
-pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantically_equal(left.0, right.0) }
+pub fn same(left: R<'_>, right: R<'_>) -> bool { super::lowered_values_semantically_equal(&left.value(), &right.value()) }
+
+#[test]
+fn dense_list_reads_and_writes_preserve_snapshots() {
+    let mut program = Program::load("lists.xsh", "pure identity(n: Int) -> Int { n }").unwrap();
+    let at = At(program.source.raw() as u32, 0, 0);
+    program.with_runtime(|runtime| {
+        let mut values = V::empty_list();
+        for n in 0..16 { runtime.list_push(&mut values, V::int(n)); }
+        assert!(matches!(values.0, LoweredValue::DenseList(_)));
+        let original = values.clone();
+        runtime.list_push(&mut values, V::null());
+        runtime.list_store(&mut values, 0, V::int(42), at).unwrap();
+        assert_eq!(original.borrow().count(), 16);
+        assert_eq!(original.borrow().get(0).unwrap().int(), 0);
+        assert_eq!(runtime.list_at(values.borrow(), 0, at).unwrap().int(), 42);
+        let last = runtime.from_end(values.borrow(), 1, at).unwrap();
+        assert!(last.is_null() && same(last, V::null().borrow()));
+        assert!(runtime.member(last, values.borrow(), at).unwrap());
+        assert!(runtime.list_at(values.borrow(), -1, at).is_err());
+        assert!(runtime.list_store(&mut values, 17, V::int(0), at).is_err());
+        runtime.list_extend(&mut values, &original);
+        assert_eq!(values.borrow().count(), 33);
+        assert_eq!(values.borrow().get(32).unwrap().to_owned().borrow().int(), 15);
+        let mut mixed = original.clone();
+        runtime.list_store(&mut mixed, 1, V::str("one"), at).unwrap();
+        assert_eq!(mixed.borrow().get(1).unwrap().text(), "one");
+        assert_eq!(original.borrow().get(1).unwrap().int(), 1);
+        let mut extended = original.clone();
+        runtime.list_push(&mut extended, V::str("end"));
+        assert_eq!(extended.borrow().get(16).unwrap().text(), "end");
+    });
+}
 
 /// `text.byte_at(index)`
 #[inline]

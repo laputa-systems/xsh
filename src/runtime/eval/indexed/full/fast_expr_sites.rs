@@ -74,7 +74,9 @@ impl InlineExpr {
 fn converts_values(op: RuntimeOp) -> bool {
     matches!(op, RuntimeOp::ErrorFailure | RuntimeOp::BytesConcat | RuntimeOp::BytesFromInts | RuntimeOp::BytesFromText
         | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackFloat | RuntimeOp::BytesPackLe | RuntimeOp::BytesPackSigned
-        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned)
+        | RuntimeOp::BytesReadBe | RuntimeOp::BytesReadLe | RuntimeOp::BytesReadSigned
+        | RuntimeOp::BytesUnpackBe | RuntimeOp::BytesUnpackFloat | RuntimeOp::BytesUnpackLe | RuntimeOp::BytesUnpackSigned
+        | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes | RuntimeOp::BytesWithLe)
 }
 
 impl FullExecution<'_> {
@@ -233,6 +235,14 @@ impl FullExecution<'_> {
             ExprView::ResultFallback { left, right } if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() => {
                 child(left.raw())?;
                 child(right.raw())?;
+                false
+            }
+            ExprView::MatchExpr { .. }
+                if self.store().wrapper_site(self.owner, instruction).ok()?.is_none() && !program.has_invocation(instruction) =>
+            {
+                let (value, fallback, _) = self.optional_fallback_parts(tag, payload)?;
+                child(value)?;
+                child(fallback)?;
                 false
             }
             _ if tag == FullTag::ExprDirectPureCall => {

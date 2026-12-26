@@ -6221,21 +6221,23 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     push_build_row!(self, expr, BuildExprRow::RecordUpdate { base, updates: LoweredRecordUpdates(updates), span })
                 } else if matches!(ty, SchemeType::Map(_, _)) {
                     let SchemeType::Map(ref key_type, _) = ty else { unreachable!() };
-                    let key_type = key_type.closed_ground_type()?;
+                    // A key type that depends on a parameter stays open here;
+                    // the application proves it a map key.
+                    let key_type = key_type.closed_ground_type();
                     let mut entries = Vec::new();
                     for field in fields {
                         let (key, value, entry_span) = match field.kind {
                             ArenaRecordFieldKind::Computed { key, value, span } => {
                                 let key_span = self.program.arena.expr_span(key);
                                 let mut key = self.lower_scheme_expression(key, slots, current_function, facts, visited, lowered_types, body)?;
-                                if key_type == Type::UInt { key = self.lower_scheme_registered_argument(key, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, key_span, slots, facts, lowered_types, body); }
+                                if key_type == Some(Type::UInt) { key = self.lower_scheme_registered_argument(key, &crate::sema::schemes::RegisteredArgumentCheck::UIntMapKey, key_span, slots, facts, lowered_types, body); }
                                 (Some(key), self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?, self.program.arena.span(span))
                             }
                             ArenaRecordFieldKind::Named { name, value, span } => {
-                                let key = if key_type == Type::Path {
+                                let key = if key_type == Some(Type::Path) {
                                     push_build_row!(self, expr, BuildExprRow::Path(PathValue::from_text(name.as_str().as_str()).ok()?))
                                 } else { push_build_row!(self, expr, BuildExprRow::Str(Arc::from(name.as_str().as_str()))) };
-                                lowered_types.insert(key, SchemeType::Ground(if key_type == Type::Path { Type::Path } else { Type::Str }));
+                                lowered_types.insert(key, SchemeType::Ground(if key_type == Some(Type::Path) { Type::Path } else { Type::Str }));
                                 (Some(key), self.lower_scheme_expression(value, slots, current_function, facts, visited, lowered_types, body)?, self.program.arena.span(span))
                             }
                             ArenaRecordFieldKind::Shorthand { name, span } => {
@@ -9035,7 +9037,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn stored_expression_type<'t>(&self, id: ExprId, slots: &'t SlotScope) -> Option<&'t Type> {
         use super::indexed::full::{CallableAssignmentPathStep, FullDecoder};
         match self.program.arena.expr_kind(id) {
-            ArenaExprKind::Ident(_) => slots.binding_type(self.expression_binding(id)?),
+            ArenaExprKind::Ident(_) | ArenaExprKind::Item => slots.binding_type(self.expression_binding(id)?),
             ArenaExprKind::Field { base, name } => {
                 let root = self.stored_expression_type(base, slots)?;
                 FullDecoder::assignment_target_from_type(root, &[CallableAssignmentPathStep::Field(name)], |_| Ok(())).ok().flatten()
@@ -9049,7 +9051,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn storage_read_contract<'t>(&self, id: ExprId, slots: &'t SlotScope, checked: Option<&Type>) -> Option<PhysicalReadContract<'t>> {
-        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. }) { return None; }
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. }) { return None; }
         let stored = self.stored_expression_type(id, slots)?;
         let checked = self.canonical_read_type_view(checked?);
         let checked = checked.as_ref();
@@ -9132,13 +9134,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         checked.map(|ty| LoweredContract::Checked(std::borrow::Cow::Borrowed(ty)))
     }
 
+    /// Whether a type test gives a read another type than its storage. A test
+    /// on a field does so for the record that holds it.
     fn type_test_narrows_read(&self, id: ExprId, slots: &SlotScope) -> bool {
-        matches!(self.stored_expression_type(id, slots), Some(stored @ (Type::Any | Type::Union(_)))
-            if self.bodies.expr_types.get(&id).is_some_and(|checked| checked != stored))
+        let (Some(stored), Some(checked)) = (self.stored_expression_type(id, slots), self.bodies.expr_types.get(&id)) else { return false };
+        match stored {
+            Type::Any | Type::Union(_) => checked != stored,
+            Type::Record(_) => matches!(checked, Type::Record(_)) && compact_checked_type_is_concrete(checked) && !checked.contains_recovery()
+                && !only_optional_read_narrowing(stored, checked),
+            _ => false,
+        }
     }
 
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
-        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. })
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. })
             || !matches!(self.stored_expression_type(id, slots)?, Type::Optional(_))
         { return None; }
         let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots, self.bodies.expr_types.get(&id))? else { return None };
@@ -9566,8 +9575,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 expr,
                 BuildExprRow::Bytes(self.program.arena.bytes_literal(value).clone(),)
             )),
-            ArenaExprKind::Ident(name) => {
-                let value = self.lower_bare_ident(id, name, slots)?;
+            kind @ (ArenaExprKind::Ident(_) | ArenaExprKind::Item) => {
+                let value = if let ArenaExprKind::Ident(name) = kind { self.lower_bare_ident(id, name, slots)? }
+                    else { let slot = item_slot?; push_build_row!(self, expr, BuildExprRow::Param(slot)) };
                 if let Some(check) = self.narrowed_optional_payload_check(id, slots) {
                     Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }))
                 } else {
@@ -9576,9 +9586,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     Some(value)
                 }
-            }
-            ArenaExprKind::Item => {
-                item_slot.map(|slot| push_build_row!(self, expr, BuildExprRow::Param(slot)))
             }
             ArenaExprKind::FmtString(parts) => {
                 self.lower_fmt_string(parts, slots, current_function, item_slot)
@@ -11042,6 +11049,42 @@ pub(super) fn lowered_sum_values(acc: LoweredValue, val: LoweredValue, span: Spa
         (LoweredValue::SharedList(acc), LoweredValue::SharedList(value)) => {
             let mut acc = (*acc).clone();
             acc.extend(value.iter().cloned());
+            LoweredValue::List(acc)
+        }
+        (LoweredValue::DenseList(mut acc), value) => {
+            let items: Vec<LoweredValue> = match value {
+                LoweredValue::List(value) => value,
+                LoweredValue::SharedList(value) => value.iter().cloned().collect(),
+                LoweredValue::DenseList(value) => value.to_values(),
+                _ => return Ok(LoweredValue::DenseList(acc)),
+            };
+            let mut source = items.into_iter();
+            let mut failed = None;
+            for item in source.by_ref() {
+                if let Err(item) = acc.push_scalar(item) {
+                    failed = Some(item);
+                    break;
+                }
+            }
+            match failed {
+                None => LoweredValue::DenseList(acc),
+                Some(item) => {
+                    let mut list = acc.to_values();
+                    list.push(item);
+                    list.extend(source);
+                    LoweredValue::List(list)
+                }
+            }
+        }
+        (acc @ LoweredValue::List(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::List(mut acc) = acc else { unreachable!() };
+            acc.extend(value.to_values());
+            LoweredValue::List(acc)
+        }
+        (acc @ LoweredValue::SharedList(_), LoweredValue::DenseList(value)) => {
+            let LoweredValue::SharedList(acc) = acc else { unreachable!() };
+            let mut acc = (*acc).clone();
+            acc.extend(value.to_values());
             LoweredValue::List(acc)
         }
         (LoweredValue::Record(acc_map), LoweredValue::Record(val_map)) => {

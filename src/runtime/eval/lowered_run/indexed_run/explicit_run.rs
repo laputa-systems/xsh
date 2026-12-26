@@ -28,10 +28,10 @@ use super::{
     IndexedFmt, LoweredFunctionKey, CallableKind,
     LoweredReturnKind,
     LoweredStrPredicate, LoweredType,
-    LoweredTypeCheck, LoweredValue, Name, RegisteredDefer, ResolvedAssignStep, RuntimeError, Span,
+    LoweredTypeCheck, LoweredValue, MethodArgs, Name, RegisteredDefer, ResolvedAssignStep, RuntimeError, Span,
     RedirectionKind, RunKind, StmtFlow, StreamValue, TraceArg, TraceKind, TracePayload,
     TracebackFrame, TracebackFrameKind,
-    append_call_argument, append_lowered_list_element, append_lowered_map_literal,
+    append_call_argument, append_lowered_map_literal,
     append_checked_local_record_list, apply_indexed_assignment, apply_indexed_path_assignment,
     assign_lowered_bytes_view,
     assign_lowered_str_view,
@@ -52,7 +52,7 @@ use super::{
     resolve_assign_index,
 };
 use crate::runtime::eval::indexed::full::ProgramOwner;
-use super::{LoweredMapCursor, LoweredScalarCursor};
+use super::{LoweredListItems, LoweredMapCursor, LoweredScalarCursor};
 use crate::map_key::MapKey;
 use crate::runtime::eval::indexed::IrBlockId;
 use crate::runtime::eval::indexed::full::schema::{
@@ -435,7 +435,7 @@ enum CompIterator {
         active: CompIteratorState,
     },
     Items {
-        items: std::vec::IntoIter<LoweredValue>,
+        items: LoweredListItems,
         active: CompIteratorState,
     },
     Stream {
@@ -459,7 +459,7 @@ struct ListCompState {
     position: ListPosition<LoweredCompQualifier>,
     iterators: Vec<CompIterator>,
     streams: CompStreams,
-    values: Vec<LoweredValue>,
+    values: super::super::LoweredListBuilder,
     map_values: BTreeMap<MapKey, LoweredValue>,
     pulls: u32,
     span: Span,
@@ -474,9 +474,7 @@ impl ListCompState {
             match iterator {
                 CompIterator::Scalars { .. } | CompIterator::Stream { .. } => {}
                 CompIterator::Map { cursor, .. } => cursor.visit_retained_values(visitor),
-                CompIterator::Items { items, .. } => {
-                    visit_retained_lowered_values(items.as_slice(), visitor);
-                }
+                CompIterator::Items { items, .. } => items.visit_retained_values(visitor),
             }
         }
         for stream in self
@@ -488,7 +486,7 @@ impl ListCompState {
         {
             visitor(crate::runtime::eval::RetainedValueRef::Stream(&stream.0));
         }
-        visit_retained_lowered_values(&self.values, visitor);
+        self.values.visit_retained(visitor);
         visit_retained_lowered_values(self.map_values.values(), visitor);
     }
 }
@@ -565,7 +563,7 @@ struct ListItemsState {
     position: IndexedListLiteralPosition,
     splice: bool,
     item_span: Span,
-    values: Vec<LoweredValue>,
+    values: super::super::LoweredListBuilder,
     span: Span,
 }
 
@@ -1208,7 +1206,6 @@ struct MethodArgState {
         instruction: u32,
         position: MethodArgumentPosition,
         receiver: LoweredValue,
-        values: Vec<LoweredValue>,
         span: Span,
         tail: Box<MethodArgTail>,
     }
@@ -1216,6 +1213,7 @@ struct MethodArgState {
 struct MethodArgTail {
         name: Arc<str>,
         consume: Option<usize>,
+        values: MethodArgs,
         next: FrameContinuation,
     }
 
@@ -1847,13 +1845,13 @@ impl FrameContinuation {
                 visit_retained_runtime(error, visitor);
                 next.visit_retained_values(visitor);
             } }
-            C::MethodArg(state) => { let MethodArgState { receiver, values, tail, .. } = state; {
+            C::MethodArg(state) => { let MethodArgState { receiver, tail, .. } = state; {
                 visit_retained_lowered_value(receiver, visitor);
-                visit_retained_lowered_values(values, visitor);
+                visit_retained_lowered_values(&tail.values, visitor);
                 tail.next.visit_retained_values(visitor);
             } }
             C::ListItems { state, next } => {
-                visit_retained_lowered_values(&state.values, visitor);
+                state.values.visit_retained(visitor);
                 next.visit_retained_values(visitor);
             }
             C::MapLiteralItems { state, next } => {
@@ -2132,7 +2130,7 @@ enum FrameWork {
     },
     ForItems {
         target: Box<LoweredCompTarget>,
-        items: Vec<LoweredValue>,
+        items: LoweredListItems,
         index: usize,
         body: u32,
         span: Span,
@@ -2854,6 +2852,9 @@ fn take_consumed_receiver(
                 retain_prefix(RootPrefix::List(items));
                 LoweredValue::List(Vec::new())
             }
+            (LoweredValue::DenseList(_), _) => {
+                std::mem::replace(&mut slots[slot], LoweredValue::Unit)
+            }
             (LoweredValue::Map(entries), [key, _]) if same_domain(entries.keys().next(), key) => {
                 retain_prefix(RootPrefix::Map(entries));
                 LoweredValue::Map(Arc::default())
@@ -2888,8 +2889,11 @@ fn take_consumed_list_operand(
     left: LoweredValue,
     right: &LoweredValue,
 ) -> LoweredValue {
-    if matches!(left, LoweredValue::SharedList(_))
-        && matches!(right, LoweredValue::List(_) | LoweredValue::SharedList(_))
+    if matches!(left, LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
+        && matches!(
+            right,
+            LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_)
+        )
     {
         take_consumed_receiver(evaluator, retain_prefix, slots, consume, left, &[])
     } else {
@@ -3136,9 +3140,7 @@ impl ProducerFrameState {
                     next.visit_retained_values(visitor);
                 } }
                 FrameWork::ForMap { cursor, .. } => cursor.visit_retained_values(visitor),
-                FrameWork::ForItems { items, .. } => {
-                    visit_retained_lowered_values(items, visitor);
-                }
+                FrameWork::ForItems { items, .. } => items.visit_retained_values(visitor),
                 FrameWork::ForStream(state) => { let WorkForStreamState { stream, .. } = state; {
                     visitor(crate::runtime::eval::RetainedValueRef::Stream(stream));
                 } }
@@ -4768,7 +4770,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         name: Arc<str>,
         receiver: LoweredValue,
         consume: Option<usize>,
-        mut values: Vec<LoweredValue>,
+        mut values: MethodArgs,
         span: Span,
         mut next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
@@ -4797,9 +4799,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     instruction,
                     position: next_position,
                     receiver,
-                    values,
                     span,
-                    tail: Box::new(MethodArgTail { name, consume, next }),
+                    tail: Box::new(MethodArgTail { name, consume, values, next }),
                 }),
             );
             return Ok(());
@@ -4994,7 +4995,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                     InlineOperand::Pending => unreachable!("checked inline receiver"),
                 };
-                let mut values = Vec::with_capacity(args.len());
+                let mut values = MethodArgs::with_capacity(args.len());
                 for arg in args {
                     let arg = arg.map_err(|error| indexed_error(error, value_span))?;
                     match self.eval_inline_child(index, arg.raw(), value_span)? {
@@ -5156,6 +5157,27 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     InlineOperand::Pending => unreachable!("checked inline index key"),
                 };
                 Ok(InlineOperand::Value(super::lowered_index_value(base_val, key_val, value_span)?))
+            }
+            FullTag::ExprMatch => {
+                let (subject, missing_body, present_body) = execution
+                    .optional_fallback_parts(tag, payload)
+                    .ok_or_else(|| RuntimeError::new("lowered-ir", "inline match is not an optional fallback").with_span(span))?;
+                let value = match self.eval_inline_child(index, subject, span)? {
+                    InlineOperand::Value(value) => value,
+                    InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                    InlineOperand::Pending => unreachable!("checked inline optional fallback subject"),
+                };
+                if matches!(value, LoweredValue::Null) {
+                    if self.evaluator.coverage.is_some() {
+                        self.evaluator.cover_expression_selection(&execution, instruction, missing_body, span)?;
+                    }
+                    self.eval_inline_child(index, missing_body, span)
+                } else {
+                    if self.evaluator.coverage.is_some() {
+                        self.evaluator.cover_expression_selection(&execution, instruction, present_body, span)?;
+                    }
+                    Ok(InlineOperand::Value(value))
+                }
             }
             FullTag::ExprResultFallback => {
                 let ExprView::ResultFallback { left, right } =
@@ -6762,7 +6784,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
                 ImmediateRow::AssignSum { slot, value, right, sum_span, span } => {
                     let slot = slot as usize;
-                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_))
+                    if matches!(self.calls[index].slots[slot], LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
                         && !self.slot_take_blocked(index, slot, span)
                     {
                         super::lowered_freeze_large_slot_list(&mut self.calls[index].slots[slot]);
@@ -7977,6 +7999,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             execution.instruction_id(instruction),
             span,
         )?;
+        if tag == FullTag::ExprParam
+            && let Some((_, value)) = self.take_handed_over_bytes(index, instruction, span)
+        {
+            let value = super::materialize_indexed_callable(self.evaluator, &execution, &self.calls[index].applications, instruction, value, span)?;
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
+        }
         let appends_to_receiver = in_place && tag == FullTag::ExprBinary && matches!(&next,
             FrameContinuation::Assign(state) if state.op == AssignOp::Set && state.check.is_none()
                 && self.list_sum_overwrites_left(index, &execution, instruction, state.slot, span)?.is_some());
@@ -8122,7 +8151,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     ) -> Result<Option<(u32, Span)>, RuntimeError> {
         if !matches!(
             self.calls[index].slots.get(slot),
-            Some(LoweredValue::List(_) | LoweredValue::SharedList(_))
+            Some(LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))
         ) {
             return Ok(None);
         }
@@ -8384,6 +8413,46 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         self.eval_inline_try(index, value.raw(), span, propagation)
     }
 
+    fn handed_bytes_slot(&self, index: usize, instruction: u32, span: Span) -> Option<usize> {
+        let execution = &self.calls[index].execution;
+        let (tag, payload) = indexed_value(execution.instruction_id(instruction), span).ok()?;
+        let ExprView::ModuleCall { mut args, .. } =
+            ExprView::decode(execution, tag, payload).ok()?
+        else {
+            return None;
+        };
+        let receiver = args.next()?.ok()??;
+        if !execution.hands_over(receiver.raw()) {
+            return None;
+        }
+        indexed_slot_read(execution, receiver.raw(), span).ok()?
+    }
+
+    fn take_handed_over_bytes(
+        &mut self,
+        index: usize,
+        instruction: u32,
+        span: Span,
+    ) -> Option<(usize, LoweredValue)> {
+        let execution = &self.calls[index].execution;
+        let slot = indexed_slot_read(execution, instruction, span).ok()??;
+        if !matches!(
+            self.calls[index].slots.get(slot)?,
+            LoweredValue::Bytes(_) | LoweredValue::BytesView(_)
+        ) || !execution.hands_over(instruction)
+            || execution.program().has_scheme_callable_values()
+            || self.evaluator.indexed_root_publication_pending()
+        {
+            return None;
+        }
+        if self.evaluator.indexed_root_binds(&self.calls[index].slots, slot)
+            || self.slot_take_blocked(index, slot, span)
+        {
+            return None;
+        }
+        Some((slot, std::mem::replace(&mut self.calls[index].slots[slot], LoweredValue::Unit)))
+    }
+
     /// Runs an inline module call, all of which only convert values. Gives
     /// nothing when an operand left the expression.
     fn eval_inline_conversion(
@@ -8402,17 +8471,38 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         };
         let count = args.len();
         let mut values = [const { None }; super::super::MAX_CONVERSION_ARGUMENTS];
-        for (slot, arg) in values.iter_mut().zip(args) {
+        let mut handed_over = None;
+        for (position, (slot, arg)) in values.iter_mut().zip(args).enumerate() {
             let Some(arg) = arg.map_err(|error| indexed_error(error, value_span))? else { continue };
+            if position == 0
+                && super::super::is_bytes_with_op(op)
+                && let Some((taken, value)) = self.take_handed_over_bytes(index, arg.raw(), value_span)
+            {
+                handed_over = Some(taken);
+                *slot = Some(value);
+                continue;
+            }
             match self.eval_inline_child(index, arg.raw(), value_span)? {
                 InlineOperand::Value(value) => *slot = Some(value),
                 InlineOperand::Escaped => return Ok(None),
                 InlineOperand::Pending => unreachable!("checked inline module argument"),
             }
         }
-        self.evaluator.observe_indexed_module_call(op, value_span, |_| {
-            super::super::convert_values(op, &values[..count], value_span).map(Some)
-        })
+        let converted = self.evaluator.observe_indexed_module_call(op, value_span, |_| {
+            super::super::convert_values(op, &mut values[..count], value_span).map(Some)
+        });
+        if let Some(slot) = handed_over {
+            let failed = matches!(
+                &converted,
+                Err(_)
+                    | Ok(Some(super::super::Converted::Value(LoweredValue::Null)))
+                    | Ok(Some(super::super::Converted::Result(Err(_))))
+            );
+            if failed && let Some(original) = values.first_mut().and_then(Option::take) {
+                self.calls[index].slots[slot] = original;
+            }
+        }
+        converted
     }
 
     /// `?` on an operand that is known to run inline.
@@ -8998,10 +9088,10 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     span,
                 )?;
                 items.preflight(span)?;
-                let capacity = items.len();
                 if let Some((operand, splice, item_span)) = items.next_operand(span)? {
                     let position = items.position();
-                    let values = Vec::with_capacity(capacity);
+                    let capacity = items.len();
+                    let values = super::super::LoweredListBuilder::with_capacity(capacity);
                     self.push_expr(
                         index,
                         operand,
@@ -9152,7 +9242,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                     position,
                     iterators: Vec::new(),
                     streams,
-                    values: Vec::new(),
+                    values: super::super::LoweredListBuilder::new(),
                     map_values: BTreeMap::new(),
                     pulls: 0,
                     span: value_span,
@@ -9364,7 +9454,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         )? == Some(state.slot)
                         && (if self.evaluator.indexed_root_binds(&self.calls[index].slots, state.slot) {
                             match (name, self.calls[index].slots.get(state.slot)) {
-                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_))) => {
+                                ("push" | "extend", Some(LoweredValue::List(_) | LoweredValue::SharedList(_) | LoweredValue::DenseList(_))) => {
                                     !self.root_write_through_blocked()
                                 }
                                 ("set", Some(LoweredValue::Map(_))) | ("add", Some(LoweredValue::Set(_))) => {
@@ -9397,7 +9487,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             InlineOperand::Escaped => return Ok(()),
                             InlineOperand::Pending => unreachable!("checked inline receiver"),
                         };
-                        let mut values = Vec::with_capacity(args.len());
+                        let mut values = MethodArgs::with_capacity(args.len());
                         for arg in args {
                             let arg = arg.map_err(|error| indexed_error(error, value_span))?;
                             match self.eval_inline_child(index, arg.raw(), value_span)? {
@@ -11044,7 +11134,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         });
                         return Ok(());
                     }
-                    let items = self.evaluator.lowered_list_items(
+                    let items = self.evaluator.lowered_list_iteration_items(
                         value,
                         span,
                         "lowered for expected List",
@@ -11593,7 +11683,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         name,
                         receiver,
                         consume,
-                        Vec::new(),
+                        MethodArgs::new(),
                         span,
                         *next,
                     )?;
@@ -11606,10 +11696,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 instruction,
                 position,
                 receiver,
-                mut values,
                 span,
                 tail,
-            } = state; let MethodArgTail { name, consume, next } = *tail; match value {
+            } = state; let MethodArgTail { name, consume, mut values, next } = *tail; match value {
                 FrameValue::Value(value) => {
                     values.push(value);
                     self.push_method_arguments(
@@ -11660,12 +11749,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             },
             FrameContinuation::ListItems { mut state, next } => match value {
                 FrameValue::Value(value) => {
-                    append_lowered_list_element(
-                        &mut state.values,
-                        value,
-                        state.splice,
-                        state.item_span,
-                    )?;
+                    state.values.append_held(value, state.splice, state.item_span)?;
                     self.step_list_literal(index, state, next)?;
                 }
                 FrameValue::Break(value) => {
@@ -11889,7 +11973,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 "comprehension expected List or Stream",
                             )?;
                             state.iterators.push(CompIterator::Items {
-                                items: items.into_iter(),
+                                items: LoweredListItems::Owned(items.into_iter()),
                                 active,
                             });
                         }
@@ -11899,13 +11983,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                             active,
                         });
                     } else {
-                        let items = self.evaluator.lowered_list_items(
+                        let items = self.evaluator.lowered_list_iteration_items(
                             iterable,
                             active.span,
                             "comprehension expected List or Stream",
                         )?;
                         state.iterators.push(CompIterator::Items {
-                            items: items.into_iter(),
+                            items,
                             active,
                         });
                     }
@@ -12003,12 +12087,13 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 next,
             } => match value {
                 FrameValue::Value(value) => {
+                    let value = super::super::lowered_held_value(value);
                     if state.map {
                         state
                             .map_values
                             .insert(key.expect("map comprehension key was evaluated"), value);
                     } else {
-                        state.values.push(value);
+                        state.values.push_held(value);
                     }
                     self.step_list_comp(index, state, next)?;
                 }
@@ -12593,7 +12678,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         let value = if state.map {
             LoweredValue::Map(Arc::new(state.map_values))
         } else {
-            LoweredValue::List(state.values)
+            state.values.finish()
         };
         self.push_value(index, FrameValue::Value(value), *next);
         Ok(())
@@ -12662,7 +12747,23 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         state: ModuleArgumentsState,
     ) -> Result<(), RuntimeError> {
-        let ModuleArgumentsState { op, call_plan, values, span, next, .. } = state;
+        let ModuleArgumentsState { op, call_plan, instruction, mut values, span, next, .. } = state;
+        if super::super::is_bytes_with_op(op) {
+            let handed_slot = self.handed_bytes_slot(index, instruction, span);
+            let result = self.evaluator.observe_indexed_module_call(op, span, |_| {
+                super::super::convert_values(op, &mut values, span).map(super::super::Converted::into_value)
+            });
+            if let Some(slot) = handed_slot
+                && matches!(&result, Err(_) | Ok(LoweredValue::Null))
+                && matches!(self.calls[index].slots.get(slot), Some(LoweredValue::Unit))
+                && let Some(original) = values.first_mut().and_then(Option::take)
+            {
+                self.calls[index].slots[slot] = original;
+            }
+            let value = result?;
+            self.push_value(index, FrameValue::Value(value), next);
+            return Ok(());
+        }
         let values = super::super::NativeArgumentValues::new(values);
         if op == super::RuntimeOp::UtilsCache {
             return self.step_utils_cache(index, values, span, next);
@@ -12742,7 +12843,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         index: usize,
         receiver: LoweredValue,
         name: &str,
-        values: Vec<LoweredValue>,
+        values: MethodArgs,
         span: Span,
         next: FrameContinuation,
     ) -> Result<(), RuntimeError> {
@@ -12794,7 +12895,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             );
         } else {
             let ListItemsState { values, .. } = *state;
-            self.push_value(index, FrameValue::Value(LoweredValue::List(values)), *next);
+            self.push_value(index, FrameValue::Value(values.finish()), *next);
         }
         Ok(())
     }
@@ -13794,7 +13895,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         &mut self,
         index: usize,
         target: Box<LoweredCompTarget>,
-        items: Vec<LoweredValue>,
+        items: LoweredListItems,
         item_index: usize,
         body: u32,
         span: Span,
@@ -13811,7 +13912,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
         if item_index == items.len() { return Ok(()); }
         bind_lowered_comp_target(
             &target,
-            items[item_index].clone(),
+            items.get_owned(item_index).expect("checked list item index"),
             &mut self.calls[index].slots,
             span,
         )?;
@@ -13900,7 +14001,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             let Some(FrameWork::ForItems { target, items, index: item_index, .. }) = call.work.last_mut() else {
                 unreachable!("list loop work is on top")
             };
-            let item = items.get(*item_index).cloned();
+            let item = items.get_owned(*item_index);
             *item_index += 1;
             if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(call.execution.sources(), span, "loop", item.is_some()); }
             let Some(item) = item else {
@@ -16685,6 +16786,7 @@ proc queued() -> Str {
             pure judged(n: Int) -> Result[Int] { if n < 0 { Err(error.failure(\"below\")) } else { Ok(n) } }\n\
             pure word_at(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + bytes.unpack_le(data, 1, offset: at + 1)? * 256)\n}\n\
             pure raw_at(data: Bytes, at: Int) -> Result[Int] { bytes.unpack_le(data, 1, at) }\n\
+            pure optional_at(data: Bytes, at: Int) -> Result[Int] { Ok(bytes.read_le(data, 8, at) ?? 0) }\n\
             pure counted(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(counted(n - 1)? + 1)\n}\n\
             pure even(n: Int) -> Result[Int] {\n  return Ok(1) when n == 0\n  odd(n - 1)\n}\n\
             pure odd(n: Int) -> Result[Int] {\n  return Ok(0) when n == 0\n  even(n - 1)\n}\n\
@@ -16723,6 +16825,10 @@ proc queued() -> Str {
                 r#"let n = word_at(b"abc", 2)?; f"{n}""#,
                 r#"let n = raw_at(b"abc", 9)?; f"{n}""#,
                 r#"match word_at(b"abc", 2) { Ok(n) => f"{n}", Err(e) => e.message }"#,
+                r#"let n = optional_at(b"abcdefgh", 0)?; f"{n}""#,
+                r#"let n = optional_at(b"abc", 9)?; f"{n}""#,
+                r#"f"{optional_at(b"abcdefgh", 0)?} {optional_at(b"abc", 9)?}""#,
+                r#"match optional_at(b"abcdefgh", 0) { Ok(n) => f"{n}", Err(e) => e.message }"#,
                 r#"f"{counted(5)?} {even(7)?} {odd(7)?}""#,
                 r#"let h = Hook(run: hook); let held = hook; f"{h.run(m)? + held(m)?}""#,
                 r#"let n = unsigned(m, 3); f"{n}""#,
@@ -16759,6 +16865,7 @@ proc queued() -> Str {
             pure loops(m: Map[Int]) -> Int {\n  var n = 0\n  for i in range(m.len()) { n += i }\n  n\n}\n\
             pure guards(n: Int) -> Result[Int] {\n  if n < 0 { return Err(error.failure(\"below\")) }\n  Ok(n)\n}\n\
             pure reads(data: Bytes, at: Int) -> Result[Int] {\n  let low = bytes.unpack_le(data, 1, offset: at)?\n  Ok(low + 1)\n}\n\
+            pure optional_reads(data: Bytes, at: Int) -> Result[Int] { Ok(bytes.read_le(data, 8, at) ?? 0) }\n\
             pure tail(data: Bytes) -> Result[Int] { bytes.unpack_le(data, 1) }\n\
             pure asks(n: Int) -> Result[Int] { Ok(guards(n)? + 1) }\n\
             pure repeats(n: Int) -> Result[Int] {\n  if n == 0 { return Ok(0) }\n  Ok(repeats(n - 1)? + 1)\n}\n\
@@ -16771,6 +16878,7 @@ proc queued() -> Str {
                 ("defers", CallableKind::Proc, false),
                 ("guards", CallableKind::Pure, true),
                 ("reads", CallableKind::Pure, true),
+                ("optional_reads", CallableKind::Pure, true),
                 ("tail", CallableKind::Pure, true),
                 ("asks", CallableKind::Pure, false),
                 ("repeats", CallableKind::Pure, false),

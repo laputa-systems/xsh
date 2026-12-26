@@ -20,6 +20,7 @@ use xsh_registry::errors::ErrorFacet;
 
 static K_PATH: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("path"));
 static K_NAME: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name"));
+static K_NAME_BYTES: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("name_bytes"));
 static K_EXT: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("ext"));
 static K_KIND: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("kind"));
 static K_SIZE: LazyLock<Arc<str>> = LazyLock::new(|| Arc::from("size"));
@@ -57,6 +58,7 @@ static FS_ENTRY_SHAPE: LazyLock<RecordShape> = LazyLock::new(|| {
         K_MODE.clone(),
         K_MODIFIED.clone(),
         K_NAME.clone(),
+        K_NAME_BYTES.clone(),
         K_OTHER_EXECUTABLE.clone(),
         K_OWNER_EXECUTABLE.clone(),
         K_PATH.clone(),
@@ -4136,6 +4138,11 @@ pub(crate) fn fs_entry_record(
                 path.file_name()
                     .map(|name| Arc::<str>::from(name.to_string_lossy().as_ref()))
                     .unwrap_or_else(|| "".into()),
+            ),
+            Value::Bytes(
+                path.file_name()
+                    .map(|name| name.as_bytes().to_vec())
+                    .unwrap_or_default(),
             ),
             Value::Bool(mode_other_executable(mode)),
             Value::Bool(mode_owner_executable(mode)),

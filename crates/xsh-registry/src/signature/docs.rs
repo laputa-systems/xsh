@@ -186,7 +186,7 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "net" => (
             "HTTP request, transfer, and connection-pool helpers.",
-            "Network failures remain typed error data. Every HTTP request timeout (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) and a pool's idle_timeout must be positive. HTTPS clients read the optional administrator policy at /etc/laputa/trust-policy: UTF-8 with LF line endings and a final LF, the first line laputa-trust-policy-v1, then a line generation N where N is a positive canonical decimal u64, then zero or more lines blocked-spki-sha256 followed by 64 lowercase hexadecimal digits. Duplicate hashes, unknown lines, CRLF and files larger than 1 MiB fail. XSH does not authenticate the policy or enforce monotonic generations; Laputa authenticates it before it atomically publishes this root-administered file, and Laputa installations must provide it. A truly absent path allows general XSH use; an installed dangling symlink fails. A blocked SHA-256 SPKI digest rejects every supplied peer certificate with that key, including unused intermediates and alternate cross-signed certificates; a custom CA bundle cannot override a block, and blocked anchors are excluded even when the peer omits them from its chain. With a policy installed, tls_verify: false is rejected, because an unverified peer can omit its issuer and hide that issuer's key; without a policy the option remains. Verified TLS keeps hostname and handshake-signature checks. On Linux SSL_CERT_FILE selects the authoritative bundle; otherwise XSH selects the first existing canonical bundle and never scans implicit certificate directories. Directories named by SSL_CERT_DIR add roots from regular files, following symlinks. An unreadable or malformed selected bundle or configured extra root fails closed. macOS uses the native platform verifier unless a CA bundle is selected; supplied peer certificates still follow the SPKI policy, but native anchors the peer omits stay under macOS policy because the platform verifier does not expose its selected anchor, while explicit bundles follow XSH anchor blocks. Custom CA bundles are read when the client is created. The first HTTPS request snapshots the policy and system root bytes. Before each later admission to the HTTP transport, including redirects and pooled connections, XSH compares the current files with that snapshot, and an observed change, removal or malformed replacement permanently rejects further HTTPS requests from that client: recreate the pool with net.close_pool, net.close_all_pools or net.pool, or restart the process, to load new trust. Operations already admitted to the transport may finish, including internal queues, retries, TLS resumption and response streams; operations submitted but not yet admitted must pass the current snapshot check, so immediate cutover requires draining or restarting the workload. Plain HTTP does not load TLS policy or roots.",
+            "Network failures remain typed error data. Every HTTP request timeout (timeout, dns_timeout, connect_timeout, tls_timeout, headers_timeout, body_idle_timeout) and a pool's idle_timeout must be positive. HTTPS clients read the optional administrator policy at /etc/laputa/trust-policy: UTF-8 with LF line endings and a final LF, the first line laputa-trust-policy-v1, then a line generation N where N is a positive canonical decimal u64, then zero or more lines blocked-spki-sha256 followed by 64 lowercase hexadecimal digits. Duplicate hashes, unknown lines, CRLF and files larger than 1 MiB fail. XSH does not authenticate the policy or enforce monotonic generations; Laputa authenticates it before it atomically publishes this root-administered file, and Laputa installations must provide it. A truly absent path allows general XSH use; an installed dangling symlink fails. A blocked SHA-256 SPKI digest rejects every supplied peer certificate with that key, including unused intermediates and alternate cross-signed certificates; a custom CA bundle cannot override a block, and blocked anchors are excluded even when the peer omits them from its chain. With a policy installed, tls_verify: false is rejected, because an unverified peer can omit its issuer and hide that issuer's key; without a policy the option remains. Verified TLS keeps hostname and handshake-signature checks. On Linux SSL_CERT_FILE selects the authoritative bundle; otherwise XSH selects the first existing canonical bundle and never scans implicit certificate directories. Directories named by SSL_CERT_DIR add roots from regular files, following symlinks. An unreadable or malformed selected bundle or configured extra root fails closed. macOS uses the native platform verifier unless a CA bundle is selected; supplied peer certificates still follow the SPKI policy, but native anchors the peer omits stay under macOS policy because the platform verifier does not expose its selected anchor, while explicit bundles follow XSH anchor blocks. Custom CA bundles are read when the client is created. The first HTTPS request snapshots the policy and system root bytes. Before each later admission to the HTTP transport, including redirects and pooled connections, XSH compares the current files with that snapshot, and an observed change, removal or malformed replacement permanently rejects further HTTPS requests from that client: recreate the pool with net.close_pool, net.close_all_pools or net.pool, or restart the process, to load new trust. Operations already admitted to the transport may finish, including internal queues, retries, TLS resumption and response streams; operations submitted but not yet admitted must pass the current snapshot check, so immediate cutover requires draining or restarting the workload. Plain HTTP does not load TLS policy or roots. Requests, downloads and uploads use the HTTP proxy that the environment of the call names, by curl's rules: https_proxy or HTTPS_PROXY for https URLs, http_proxy for http URLs, and all_proxy or ALL_PROXY where the variable of the scheme is unset. The lowercase name wins and an empty value counts as unset. HTTP_PROXY is ignored, because a CGI server fills it from a client's request header. no_proxy or NO_PROXY lists hosts, domains with their subdomains, addresses and address ranges that connect directly, or is * for every host. Unlike curl, localhost names and loopback addresses always connect directly. An https request opens a CONNECT tunnel, so TLS, certificate checks and the trust policy apply to the server as without a proxy; for a proxy that issues its own certificates, SSL_CERT_FILE or ca_certificate names a bundle with its CA. An http request is sent to the proxy whole. A user and password in the proxy URL are sent to the proxy only and never appear in an error. Only http:// proxies are supported. A proxy that is unusable, unreachable or refuses the tunnel fails the request with NetError.Connect; XSH never falls back to a direct connection. connect_timeout bounds the connection to the proxy and then its answer. A caller's own Proxy-Authorization header replaces the URL's user and password on a forwarded http request; where the environment names a proxy, that header is dropped from a request that the server itself reads, through a tunnel or directly. The TCP and TLS sockets of net.connect, SSH and DNS queries do not use a proxy. Releases before proxy support connected directly whatever these variables said, so a program that already runs with them set starts using the proxy.",
         ),
         "sqlite" => (
             "Embedded SQLite databases and transactions.",
@@ -786,6 +786,21 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads 1, 2, or 4 bytes as unsigned and 8 bytes as signed from offset. Use unpack_signed to sign-extend smaller fields.",
             &["bytes", "decoding", "endian"],
         )),
+        ("bytes", "read_le" | "read_be") => Some((
+            "Reads a fixed-width little- or big-endian integer, returning null when the field cannot be read.",
+            "Uses the same widths and signedness as unpack_le and unpack_be: 1, 2, or 4 bytes are unsigned and 8 bytes are signed from the low 64 bits. Invalid widths, negative or out-of-range offsets, and truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "endian", "optional"],
+        )),
+        ("bytes", "with_le" | "with_be") => Some((
+            "Writes a fixed-width little- or big-endian integer into a byte buffer.",
+            "Accepts the same nonnegative values and widths as pack_le and pack_be. Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. Invalid widths, out-of-range values, negative or out-of-range offsets, and buffers too short for the field return null.",
+            &["bytes", "encoding", "endian", "optional"],
+        )),
+        ("bytes", "with_bytes") => Some((
+            "Writes a byte patch into a byte buffer at an offset.",
+            "Returns the updated buffer unchanged when it is uniquely owned, and otherwise copies it once. An empty patch leaves the buffer content unchanged. Negative or out-of-range offsets, or a patch past the end of the buffer, return null.",
+            &["bytes", "copy", "optional"],
+        )),
         ("bytes", "pack_signed") => Some((
             "Encodes a signed integer as two's complement.",
             "Choose a width of 1, 2, 4, or 8 bytes and little or big endian. Values outside the signed range return an error.",
@@ -795,6 +810,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads a two's complement integer from a byte offset.",
             "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. The whole field must fit within data.",
             &["bytes", "decoding", "integer", "endian"],
+        )),
+        ("bytes", "read_signed") => Some((
+            "Reads a two's complement integer, returning null when the field cannot be read.",
+            "Reads 1, 2, 4, or 8 bytes in little or big endian order and sign-extends to Int. Invalid endian values, widths, offsets, or truncated buffers return null instead of an error.",
+            &["bytes", "decoding", "integer", "endian", "optional"],
         )),
         ("bytes", "pack_float") => Some((
             "Encodes a floating-point value as binary bytes.",
@@ -1843,9 +1863,9 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["linux", "network", "netlink"],
         )),
         ("linux", "ioctl") => Some((
-            "Issues a guarded ioctl whose argument is a fixed-layout structure.",
-            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ and SIOCOUTQ requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
-            &["linux", "network", "ioctl"],
+            "Issues a guarded ioctl on a network, sound or seat device.",
+            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ, SIOCOUTQ, SNDRV_CTL_IOCTL_*, SNDRV_PCM_IOCTL_*, DRM_IOCTL_*_MASTER, EVIOCREVOKE, VT_* and KD* requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. For SNDRV_CTL_IOCTL_TLV_READ and SNDRV_CTL_IOCTL_TLV_WRITE, input starts with the 8-byte snd_ctl_tlv header, whose length must fit the larger of input and out_len, at most 65536 bytes after the header. SNDRV_CTL_IOCTL_ELEM_ADD refuses enumerated elements, whose names the kernel reads through a pointer. VT_ACTIVATE, VT_WAITACTIVE, VT_RELDISP, KDSETMODE and KDSKBMODE take a non-negative integer by value: input is its 4 bytes in native order and out_len is 0. SNDRV_PCM_IOCTL_PREPARE, START, DROP and DRAIN, DRM_IOCTL_SET_MASTER, DRM_IOCTL_DROP_MASTER and EVIOCREVOKE take nothing: input is empty and out_len is 0. SNDRV_PCM_IOCTL_DRAIN on a blocking descriptor and VT_WAITACTIVE wait in the kernel without a deadline. PCM samples move through unix.read_fd and unix.write_fd in whole frames; open the device nonblocking and bound each wait with unix.poll_fd. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
+            &["linux", "network", "ioctl", "sound", "seat"],
         )),
         ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
 
@@ -2571,13 +2591,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "name") => Some((
             "Returns the final path component using native path semantics.",
-            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics.",
+            "The result is text derived from the path spelling and may be empty for a root-like path; use basename for POSIX basename semantics. Invalid UTF-8 is replaced with U+FFFD; name_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "name_bytes") => Some((
+            "Returns the raw bytes of the final path component using native path semantics.",
+            "The result preserves native filename bytes, including bytes that are not valid UTF-8, and is empty for a root-like path; name returns the same component as lossy text.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "basename") => Some((
             "Returns the final component using POSIX basename semantics.",
-            "Trailing slashes are ignored, and a root-only path returns `/`.",
+            "Trailing slashes are ignored, and a root-only path returns `/`. Invalid UTF-8 is replaced with U+FFFD; basename_bytes preserves the raw bytes.",
             &["path", "component", "posix"],
+        )),
+        ("Path", "basename_bytes") => Some((
+            "Returns the raw bytes of the final component using POSIX basename semantics.",
+            "Trailing slashes are ignored, and a root-only path yields `/`. Native filename bytes, including bytes that are not valid UTF-8, are preserved; basename returns the same component as lossy text.",
+            &["path", "component", "posix", "bytes"],
         )),
         ("Path", "dirname") => Some((
             "Returns the directory component using POSIX dirname semantics.",
@@ -2586,13 +2616,23 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "ext") => Some((
             "Returns the path extension.",
-            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension.",
+            "Extension parsing follows native path component rules and returns an empty string when no extension is present; use ext_or to distinguish no extension from an empty trailing-dot extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes") => Some((
+            "Returns the raw bytes of the path extension.",
+            "Extension parsing follows native path component rules and returns empty bytes when no extension is present; ext_bytes_or distinguishes no extension from an empty trailing-dot extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "ext_or") => Some((
             "Returns the path extension, or a fallback when there is no extension.",
-            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension.",
+            "Unlike ext(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Invalid UTF-8 is replaced with U+FFFD; ext_bytes_or preserves the raw bytes.",
             &["path", "component"],
+        )),
+        ("Path", "ext_bytes_or") => Some((
+            "Returns the raw bytes of the path extension, or a fallback when there is no extension.",
+            "Unlike ext_bytes(), this distinguishes a missing extension from an empty extension after a trailing dot; a leading dot alone is not an extension. Native extension bytes are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "normalize") => Some((
             "Normalizes lexical path components.",
@@ -2631,8 +2671,13 @@ fn method_doc(receiver: &str, method: &str) -> Option<DocRow> {
         )),
         ("Path", "with_ext") => Some((
             "Replaces a path extension.",
-            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; the empty string removes the extension. Invalid UTF-8 in the receiver is preserved; with_ext_bytes takes raw extension bytes.",
             &["path", "component"],
+        )),
+        ("Path", "with_ext_bytes") => Some((
+            "Replaces a path extension with raw bytes.",
+            "The operation changes spelling only and does not rename or touch the filesystem path. An extension containing `/` or NUL is rejected with `path-extension`; empty bytes remove the extension. The receiver's native bytes, including bytes that are not valid UTF-8, are preserved.",
+            &["path", "component", "bytes"],
         )),
         ("Path", "exists") => Some((
             "Tests whether a path exists, following symbolic links unless asked not to.",
