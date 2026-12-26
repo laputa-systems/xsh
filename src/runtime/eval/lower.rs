@@ -9037,7 +9037,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     fn stored_expression_type<'t>(&self, id: ExprId, slots: &'t SlotScope) -> Option<&'t Type> {
         use super::indexed::full::{CallableAssignmentPathStep, FullDecoder};
         match self.program.arena.expr_kind(id) {
-            ArenaExprKind::Ident(_) => slots.binding_type(self.expression_binding(id)?),
+            ArenaExprKind::Ident(_) | ArenaExprKind::Item => slots.binding_type(self.expression_binding(id)?),
             ArenaExprKind::Field { base, name } => {
                 let root = self.stored_expression_type(base, slots)?;
                 FullDecoder::assignment_target_from_type(root, &[CallableAssignmentPathStep::Field(name)], |_| Ok(())).ok().flatten()
@@ -9051,7 +9051,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn storage_read_contract<'t>(&self, id: ExprId, slots: &'t SlotScope, checked: Option<&Type>) -> Option<PhysicalReadContract<'t>> {
-        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. }) { return None; }
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. }) { return None; }
         let stored = self.stored_expression_type(id, slots)?;
         let checked = self.canonical_read_type_view(checked?);
         let checked = checked.as_ref();
@@ -9140,7 +9140,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
     }
 
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
-        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Field { .. })
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. })
             || !matches!(self.stored_expression_type(id, slots)?, Type::Optional(_))
         { return None; }
         let PhysicalReadContract::OptionalPayload(payload) = self.storage_read_contract(id, slots, self.bodies.expr_types.get(&id))? else { return None };
@@ -9568,8 +9568,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 expr,
                 BuildExprRow::Bytes(self.program.arena.bytes_literal(value).clone(),)
             )),
-            ArenaExprKind::Ident(name) => {
-                let value = self.lower_bare_ident(id, name, slots)?;
+            kind @ (ArenaExprKind::Ident(_) | ArenaExprKind::Item) => {
+                let value = if let ArenaExprKind::Ident(name) = kind { self.lower_bare_ident(id, name, slots)? }
+                    else { let slot = item_slot?; push_build_row!(self, expr, BuildExprRow::Param(slot)) };
                 if let Some(check) = self.narrowed_optional_payload_check(id, slots) {
                     Some(push_build_row!(self, expr, BuildExprRow::CheckedValue { value, check: LoweredValueCheck::Ground(check), span }))
                 } else {
@@ -9578,9 +9579,6 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     }
                     Some(value)
                 }
-            }
-            ArenaExprKind::Item => {
-                item_slot.map(|slot| push_build_row!(self, expr, BuildExprRow::Param(slot)))
             }
             ArenaExprKind::FmtString(parts) => {
                 self.lower_fmt_string(parts, slots, current_function, item_slot)
