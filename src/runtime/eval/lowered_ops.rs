@@ -3366,7 +3366,7 @@ pub(super) fn lowered_record_update_batch(
         span: Span,
     ) -> Result<(), RuntimeError> {
         if let Some(replacement) = branch.replacement {
-            *value = replacement;
+            *value = lowered_held_value(replacement);
         } else {
             for (field, child) in branch.fields {
                 apply(lowered_record_field_mut(value, field, span)?, child, span)?;
@@ -4294,5 +4294,35 @@ mod record_update_tests {
             panic!("untouched sibling");
         };
         assert!(Arc::ptr_eq(&retained, shared));
+    }
+
+    #[test]
+    fn record_update_freezes_large_list_replacements() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _symbols = symbols.enter();
+        let span = Span::new(SourceId::new(0), 0, 1);
+        let items = Name::intern("items");
+        let base = Arc::new(vec![(items, LoweredValue::List(Vec::new()))]);
+        let large = vec![LoweredValue::Int(1); 16];
+        let updated = lowered_record_update_batch(
+            LoweredValue::RecordVec(Arc::clone(&base)),
+            vec![(vec![items], LoweredValue::List(large), span)],
+            span,
+        )
+        .unwrap();
+        let LoweredValue::RecordVec(fields) = updated else {
+            panic!("record representation");
+        };
+        assert!(matches!(&fields[0].1, LoweredValue::SharedList(values) if values.len() == 16));
+        let small = lowered_record_update_batch(
+            LoweredValue::RecordVec(base),
+            vec![(vec![items], LoweredValue::List(vec![LoweredValue::Int(1); 15]), span)],
+            span,
+        )
+        .unwrap();
+        let LoweredValue::RecordVec(fields) = small else {
+            panic!("record representation");
+        };
+        assert!(matches!(&fields[0].1, LoweredValue::List(values) if values.len() == 15));
     }
 }

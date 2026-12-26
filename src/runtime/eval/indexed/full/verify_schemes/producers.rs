@@ -3759,6 +3759,51 @@ fn integer_literal(store: &FullStore, decoder: &FullDecoder<'_>, view: &schema::
     })
 }
 
+/// Adds each expression that can become the value of the branch or block
+/// expression at `instruction`, and returns whether it is one.
+pub(super) fn push_selected_results(decoder: &FullDecoder<'_>, instruction: usize, pending: &mut Vec<usize>) -> Result<bool, IrVerifyError> {
+    match decoder.expression_view(instruction)? {
+        schema::ExprView::IfExpr { branches, else_value, .. } => {
+            for branch in branches { pending.push(branch?.1.raw() as usize); }
+            pending.push(else_value.raw() as usize);
+        }
+        schema::ExprView::PatternIf { branches, else_value, .. } => {
+            for branch in branches { pending.push(branch?.1.raw() as usize); }
+            pending.push(else_value.raw() as usize);
+        }
+        schema::ExprView::MatchExpr { arms, .. } => for arm in arms { pending.push(arm?.2.raw() as usize); },
+        schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
+            for arm in arms { pending.push(arm?.1.raw() as usize); }
+            if let Some(fallback) = fallback { pending.push(fallback.raw() as usize); }
+        }
+        schema::ExprView::ValueBlock { mut body, .. } | schema::ExprView::ErrorContext { mut body, .. } => {
+            if let Some(tail) = decoder.derive_checked_block_tail_expression(&mut body)? { pending.push(tail); }
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+/// Whether the integer literal `value`, of type `actual`, lies in the bounds of
+/// `required`: a bounded integer type, or an optional or a union of one.
+fn literal_lies_in_bounds(value: i64, actual: &Type, required: &Type) -> bool {
+    match required {
+        Type::Optional(payload) => literal_lies_in_bounds(value, actual, payload),
+        Type::Union(members) => members.iter().any(|member| literal_lies_in_bounds(value, actual, member)),
+        Type::Validated(validated) => required.int_range().is_some_and(|range| range.contains(value)) && actual.matches_expected(validated.base()),
+        _ => false,
+    }
+}
+
+/// Whether this instruction is an integer literal that `required` admits by
+/// its bounds.
+pub(super) fn bounded_integer_literal(store: &FullStore, decoder: &FullDecoder<'_>, instruction: usize, required: &Type) -> Result<bool, IrVerifyError> {
+    if !matches!(store.tags.get(instruction), Some(FullTag::ExprInt | FullTag::ExprUInt | FullTag::ExprBinary)) { return Ok(false); }
+    let view = decoder.expression_view(instruction)?;
+    let base = if matches!(view, schema::ExprView::UInt(_)) { Type::UInt } else { Type::Int };
+    Ok(integer_literal(store, decoder, &view)?.is_some_and(|value| literal_lies_in_bounds(value, &base, required)))
+}
+
 type DriverLetDeclaration<'a> = (Option<super::super::LoweredType>, Option<super::super::decode::TypeCheckView<'a>>, super::super::decode::TypeRef<'a>, bool, usize);
 
 /// The annotated top-level `let` this owner is, with its initializer.
@@ -4113,7 +4158,9 @@ impl<'a> ProducerProof<'a> {
     }
 
     /// Whether the null tests and type tests that hold at an argument prove
-    /// that it is an `expected`. A record literal is proven field by field.
+    /// that it is an `expected`. An integer literal is one by its bounds. A
+    /// record, list or map literal is proven by its parts, and a conditional
+    /// by each of its arms.
     pub(super) fn narrowed_argument(&mut self, owner: u32, instruction: usize, actual: &Type, expected: &Type) -> Result<bool, IrVerifyError> {
         let decoder = self.owner(owner)?;
         self.argument_is_narrowed(&decoder, instruction, actual, expected)
@@ -4127,15 +4174,29 @@ impl<'a> ProducerProof<'a> {
                 && prefix.type_tests_prove_read(decoder, instruction, actual, expected)?
             { return Ok(true); }
         }
-        if let (Type::List(_), Type::List(expected)) = (actual, expected)
-            && let schema::ExprView::List(items) = decoder.expression_view(instruction)?
-        {
-            for item in items {
-                let item = item?.raw() as usize;
-                let Some(actual) = self.need_context(decoder, item)? else { return Ok(false) };
-                if *actual != **expected && !self.argument_is_narrowed(decoder, item, &actual, expected)? { return Ok(false); }
+        if bounded_integer_literal(self.store, decoder, instruction, expected)? { return Ok(true); }
+        match (actual, expected, decoder.expression_view(instruction)?) {
+            (Type::List(_), Type::List(expected), schema::ExprView::List(items)) => {
+                for item in items {
+                    if !self.part_is_narrowed(decoder, item?.raw() as usize, expected)? { return Ok(false); }
+                }
+                return Ok(true);
             }
-            return Ok(true);
+            (Type::Map(actual_key, _), Type::Map(expected_key, expected), schema::ExprView::MapLiteral(entries)) if actual_key == expected_key => {
+                for entry in entries {
+                    let (key, value, _) = entry?;
+                    if key.is_none() || !self.part_is_narrowed(decoder, value.raw() as usize, expected)? { return Ok(false); }
+                }
+                return Ok(true);
+            }
+            _ => {}
+        }
+        let mut results = Vec::new();
+        if push_selected_results(decoder, instruction, &mut results)? {
+            for &result in &results {
+                if !self.part_is_narrowed(decoder, result, expected)? { return Ok(false); }
+            }
+            return Ok(!results.is_empty());
         }
         let (Type::Record(actual_fields), Type::Record(expected_fields)) = (actual, expected) else { return Ok(false); };
         if !matches!(decoder.expression_view(instruction)?, schema::ExprView::Record(_)) { return Ok(false); }
@@ -4152,6 +4213,18 @@ impl<'a> ProducerProof<'a> {
             if !proven { return Ok(false); }
         }
         Ok(true)
+    }
+
+    /// Whether this part of an argument is an `expected`. Nothing converts a
+    /// part, so an `Int` is no `UInt` here.
+    fn part_is_narrowed(&mut self, decoder: &FullDecoder<'a>, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
+        self.budget.charge(1)?;
+        let Some(actual) = self.need_context(decoder, instruction)? else { return Ok(false) };
+        let fits = match expected {
+            Type::Callable(_) => decoder.checked_type_fits(&actual, expected),
+            _ => super::initializer_type_matches_annotation(&actual, expected, &mut self.budget, 0)?,
+        };
+        Ok(fits || self.argument_is_narrowed(decoder, instruction, &actual, expected)?)
     }
 
     pub(super) fn fresh_collection_argument(&mut self, owner: u32, instruction: usize, expected: &Type) -> Result<bool, IrVerifyError> {
@@ -5001,36 +5074,11 @@ impl<'a> ProducerProof<'a> {
         }
     }
 
-    /// Adds each expression that can become the value of the branch or block
-    /// expression at `instruction`, and returns whether it is one.
-    fn push_selected_results(decoder: &FullDecoder<'a>, instruction: usize, pending: &mut Vec<usize>) -> Result<bool, IrVerifyError> {
-        match decoder.expression_view(instruction)? {
-            schema::ExprView::IfExpr { branches, else_value, .. } => {
-                for branch in branches { pending.push(branch?.1.raw() as usize); }
-                pending.push(else_value.raw() as usize);
-            }
-            schema::ExprView::PatternIf { branches, else_value, .. } => {
-                for branch in branches { pending.push(branch?.1.raw() as usize); }
-                pending.push(else_value.raw() as usize);
-            }
-            schema::ExprView::MatchExpr { arms, .. } => for arm in arms { pending.push(arm?.2.raw() as usize); },
-            schema::ExprView::StrMatchExpr { arms, fallback, .. } | schema::ExprView::TagMatchExpr { arms, fallback, .. } => {
-                for arm in arms { pending.push(arm?.1.raw() as usize); }
-                if let Some(fallback) = fallback { pending.push(fallback.raw() as usize); }
-            }
-            schema::ExprView::ValueBlock { mut body, .. } | schema::ExprView::ErrorContext { mut body, .. } => {
-                if let Some(tail) = decoder.derive_checked_block_tail_expression(&mut body)? { pending.push(tail); }
-            }
-            _ => return Ok(false),
-        }
-        Ok(true)
-    }
-
     fn has_underivable_result(&mut self, decoder: &FullDecoder<'a>, root: usize) -> Result<bool, IrVerifyError> {
         let mut pending = vec![root];
         while let Some(instruction) = pending.pop() {
             self.budget.charge(1)?;
-            if Self::push_selected_results(decoder, instruction, &mut pending)? { continue; }
+            if push_selected_results(decoder, instruction, &mut pending)? { continue; }
             match decoder.expression_view(instruction)? {
                 schema::ExprView::List(_) | schema::ExprView::ListBuild(_) | schema::ExprView::MapLiteral(_) | schema::ExprView::EmptyMap =>
                     if self.declared_type(decoder, instruction)?.is_none() { return Ok(true); },
@@ -7166,14 +7214,7 @@ impl<'a> ProducerProof<'a> {
                 && matches!(literal_target, Type::Validated(validated) if validated.validation() == crate::sema::validated::Validation::RelPath)
                 && self.confined_path_format(&decoder, instruction)?;
             let literal = if fits { None } else { integer_literal(self.store, &decoder, &view)? };
-            let literal_in_range = |target: &Type| matches!(target, Type::Validated(validated) if actual.matches_expected(validated.base()) && match (validated.validation(), literal) {
-                (crate::sema::validated::Validation::Range(range), Some(value)) => range.contains(value),
-                _ => false,
-            });
-            let bounded_literal = literal.is_some() && match literal_target {
-                Type::Union(members) => members.iter().any(literal_in_range),
-                other => literal_in_range(other),
-            };
+            let bounded_literal = literal.is_some_and(|value| literal_lies_in_bounds(value, actual, &expected));
             let container = if returned && !actual.is_result() { expected.result_ok().unwrap_or(expected.as_ref()) } else { expected.as_ref() };
             // The terminal map builds this list from its callback values.
             // Match that module at the item boundary; verify_pipeline_result
@@ -8202,7 +8243,10 @@ impl<'a> ProducerProof<'a> {
                         let fresh_collection = matches!(checked.as_ref(), Type::Set(_) | Type::List(_) | Type::Map(_, _))
                             && self.checked_fresh_collection_method_receiver(&decoder, input, &checked)?.is_some();
                         let empty_collection = self.checked_empty_collection_module_call(&decoder, input, &checked)?;
-                        if fresh_collection || empty_collection || matches!((self.store.tags[input], checked.as_ref()),
+                        let wider_list = self.store.tags[input] == FullTag::ExprList
+                            && matches!(checked.as_ref(), Type::Optional(_) | Type::Union(_))
+                            && expected_list_item(&checked, true).is_some();
+                        if fresh_collection || empty_collection || wider_list || matches!((self.store.tags[input], checked.as_ref()),
                             (FullTag::ExprList | FullTag::ExprListBuild | FullTag::ExprListComp, Type::List(_))
                             | (FullTag::ExprMapLiteral | FullTag::ExprEmptyMap | FullTag::ExprMapComp, Type::Map(_, _))
                             | (FullTag::ExprRecord, Type::ErasedRecord)
@@ -8488,7 +8532,7 @@ impl<'a> ProducerProof<'a> {
             self.budget.charge(1)?;
             let source_instruction = input.raw() as usize;
             if decoder.is_empty_list_literal_expression(source_instruction)? { return Ok(()); }
-            let Some(source) = self.need_context(decoder, source_instruction)? else {
+            let Some(source) = self.iterated_source_type(decoder, source_instruction)? else {
                 let missing = || IrVerifyError::new("captured pipeline input has no executable contract");
                 if !self.index.scheme_owners.contains_key(&decoder.owner) { return Err(missing()); }
                 // Generic lowering publishes even a bare input through a
@@ -8572,7 +8616,7 @@ impl<'a> ProducerProof<'a> {
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
             self.budget.charge(1)?;
-            let context = match self.need_context(decoder, value)? {
+            let context = match self.iterated_source_type(decoder, value)? {
                 Some(ty) => {
                     self.budget.charge_clone(&ty)?;
                     Some(super::SchemeType::Ground(ty.as_ref().clone()))
@@ -8586,7 +8630,7 @@ impl<'a> ProducerProof<'a> {
                 joined => if let Some(initializer) = self.only_initializer(decoder, value)? {
                     pending.push(initializer);
                     false
-                } else { !Self::push_selected_results(decoder, value, &mut pending)? && joined.is_some() },
+                } else { !push_selected_results(decoder, value, &mut pending)? && joined.is_some() },
             };
             if fails {
                 errors.push(Type::Error);
@@ -8600,10 +8644,19 @@ impl<'a> ProducerProof<'a> {
     fn captured_zip_errors(&mut self, decoder: &FullDecoder<'a>, other: u32, errors: &mut Vec<Type>) -> Result<(), IrVerifyError> {
         self.budget.charge(1)?;
         let instruction = other as usize;
-        if let Some(source) = self.need_context(decoder, instruction)? {
+        if let Some(source) = self.iterated_source_type(decoder, instruction)? {
             return self.captured_source_errors(decoder, instruction, source, true, errors);
         }
         self.captured_inferred_source_errors(decoder, other, true, errors)
+    }
+
+    /// The type of an iterated source, or `None` where it names a parameter of
+    /// its owner: such a source is judged by its checked iteration contract.
+    fn iterated_source_type(&mut self, decoder: &FullDecoder<'a>, source: usize) -> Result<Option<Arc<Type>>, IrVerifyError> {
+        if self.index.scheme_owners.contains_key(&decoder.owner)
+            && self.scoped_expression_type(decoder, source)?.is_some_and(|ty| ty.closed_ground_type().is_none())
+        { return Ok(None); }
+        self.need_context(decoder, source)
     }
 
     /// The errors of a source whose type names a parameter of its owner.
@@ -8618,7 +8671,7 @@ impl<'a> ProducerProof<'a> {
 
     fn captured_loop_source_errors(&mut self, decoder: &FullDecoder<'a>, iter: usize, events: &mut Vec<(usize, Type)>) -> Result<(), IrVerifyError> {
         let mut errors = Vec::new();
-        match self.need_context(decoder, iter)? {
+        match self.iterated_source_type(decoder, iter)? {
             Some(source) if source.as_ref() == &Type::Any => return Err(IrVerifyError::new("captured propagation source has no Result contract")),
             Some(source) => self.captured_source_errors(decoder, iter, source, true, &mut errors)?,
             None => self.captured_inferred_source_errors(decoder, iter as u32, true, &mut errors)?,

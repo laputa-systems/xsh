@@ -281,7 +281,14 @@ def fits (actual expected : ValueType Declaration) : Bool :=
   | .list source, .list target | .stream source, .stream target | .set source, .set target =>
       stored source target
   | .map sourceKey source, .map targetKey target => invariant sourceKey targetKey && stored source target
-  | .optional source, .optional target => stored source target || fits (.optional source) target
+  -- `T?` fits an optional union as `T` fits the union, except that no member
+  -- converts it: the test for null has no checked boundary for its payload.
+  | .optional source, .optional target =>
+      stored source target || fits (.optional source) target ||
+      ((membersSized target).any fun ⟨wider, _⟩ => stored source wider) ||
+      (!(membersSized source).isEmpty &&
+        (membersSized source).all fun ⟨member, _⟩ =>
+          (membersSized target).any fun ⟨wider, _⟩ => stored member wider)
   | .result sourceValue sourceError, .result targetValue targetError =>
       fits sourceValue targetValue && fits sourceError targetError
   | .record _, .primitive .erasedRecord => true

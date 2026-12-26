@@ -295,6 +295,65 @@ test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
   }
 }
 
+# The report stands at the list, wherever the body needs the type.
+test test_a_loop_that_needs_the_type_of_an_empty_list_literal_is_reported { |ctx|
+  let put = "proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }\n"
+  for {source, body} in [
+    {source: "[]", body: "let _ = put([\"a\", key])?"},
+    {source: "[]", body: "let _ = put([\"a\", key.upper()])?; print $key"},
+    {source: "[]", body: r"print ${[key].len()}"},
+    {source: "[]", body: "let xs = [key]; let _ = put(xs)?"},
+    {source: "[]", body: "for part in key { let _ = put([part])? }"},
+    {source: "([] |> where { |_| true })", body: "let _ = put([key])?"},
+    {source: "[] + []", body: "let _ = put([key])?"},
+    {source: "(if true { [] } else { [] })", body: "let _ = put([key])?"},
+  ] {
+    let loop_text = f"for key in {source} {{ {body} }}"
+    for program in [f"{put}{loop_text}\n", f"{put}proc go() [process, error] {{\n{loop_text}\n}}\ngo()?\n"] {
+      let line = program.split(loop_text)[0].split("\n").len()
+      let refused = test.expect(
+        ctx,
+        program,
+        status: 2,
+        stderr: [
+          "err[check.local-inference]: the item type of this empty list is not known",
+          f":{line}:{(loop_text.find("[]") ?? 0) + 1}\n",
+          "bind it with its type first, such as `let items: List[Int] = []`",
+        ],
+      )?
+      assert refused.stderr.split("err[").len() == 2, refused.stderr
+    }
+  }
+}
+
+# The body never runs, so it is no error by itself.
+test test_a_loop_over_an_empty_list_literal_runs_where_nothing_needs_the_type { |ctx|
+  test.expect(ctx, r"""
+proc one(value: Str) -> Result[Int, Error] { Ok(1) }
+proc loops() [process, error] {
+  for key in [] { let _ = one(key)? }
+  for key in [] { print f"{key.name}" }
+}
+for key in [] { print $key }
+for key in [] { let _ = one(key)? }
+for key in [] { let texts: List[Str] = ["a", key]; let _ = texts }
+for key in [] { print ${key == "a"} }
+loops()?
+print "ok"
+""", status: 0, stdout: ["ok\n"])?
+}
+
+test test_a_loop_over_an_empty_list_with_a_type_reads_its_items { |ctx|
+  test.expect(ctx, r"""
+proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }
+let keys: List[Str] = []
+for key in keys { let _ = put(["a", key])? }
+for _ in [] { print "unreachable" }
+for key in ["b"] + [] { print ${put(["a", key])?} }
+print "ok"
+""", status: 0, stdout: ["2\nok\n"])?
+}
+
 test test_an_empty_list_literal_whose_items_nothing_reads_needs_no_type { |ctx|
   test.expect(ctx, r"""
 let words: List[Str] = ["a", "b"]

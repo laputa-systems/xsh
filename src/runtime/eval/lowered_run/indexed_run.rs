@@ -1974,7 +1974,7 @@ impl Evaluator {
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(LoweredValue::List(result))
+                ControlFlow::Continue(lowered_held_value(LoweredValue::List(result)))
             }
             ExprViewKind::ListBuild => {
                 let view = ExprView::decode(execution, tag, payload)
@@ -1993,7 +1993,7 @@ impl Evaluator {
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(LoweredValue::List(result))
+                ControlFlow::Continue(lowered_held_value(LoweredValue::List(result)))
             }
             ExprViewKind::Field => {
                 let ExprView::Field { base, name, span } =
