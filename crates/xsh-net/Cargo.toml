@@ -10,7 +10,9 @@ async-executor = { package = "laputa-async-executor", version = "=0.4.0", regist
 async-io = { package = "laputa-async-io", version = "=0.4.0", registry = "mycrates" }
 async-net = { package = "laputa-async-net", version = "=0.4.0", registry = "mycrates" }
 crossbeam-channel = "0.5"
+data-encoding = "2"
 futures-lite = { package = "laputa-futures-lite", version = "=0.4.0", registry = "mycrates", default-features = false, features = ["race", "std"] }
+h12tiny-core = { version = "=0.10.0", default-features = false }
 h12tiny-client = { version = "=0.10.0", default-features = false, features = ["http1", "http2", "tls"] }
 graviola = { package = "laputa-graviola", version = "=0.4.5" }
 graviola-cpu = { path = "../graviola-cpu" }

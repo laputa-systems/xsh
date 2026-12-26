@@ -10,7 +10,7 @@ use std::time::Duration;
 pub(crate) use xsh_net::{
     NetAgent, NetAgentKey, NetBody, NetCallOptions, NetDownload, NetHeader, NetOperation,
     NetOperationMetrics, NetPoolOptions, NetProtocol, NetRequest, NetRuntimeOwner, NetUpload,
-    RedirectLimit,
+    ProxyEnvironment, RedirectLimit,
 };
 
 #[cfg(not(feature = "net"))]
@@ -55,8 +55,20 @@ pub(crate) struct NetAgentKey {
     pub(crate) tls_verify: bool,
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
+    pub(crate) proxy: ProxyEnvironment,
     pub(crate) max_idle_per_host: usize,
     pub(crate) idle_timeout: Duration,
+}
+
+#[cfg(not(feature = "net"))]
+#[derive(Clone, Debug, Default, Eq, PartialEq, Hash)]
+pub(crate) struct ProxyEnvironment;
+
+#[cfg(not(feature = "net"))]
+impl ProxyEnvironment {
+    pub(crate) fn read(_variable: impl Fn(&str) -> Option<String>) -> Self {
+        Self
+    }
 }
 
 #[cfg(not(feature = "net"))]
@@ -162,6 +174,7 @@ pub(crate) struct NetCallOptions {
     pub(crate) tls_verify: bool,
     pub(crate) ca_certificate: Option<PathBuf>,
     pub(crate) system_ca_file: Option<PathBuf>,
+    pub(crate) proxy: ProxyEnvironment,
 }
 
 #[cfg(feature = "net")]
@@ -453,7 +466,7 @@ fn net_error_variant(kind: &str) -> &'static str {
         "net-timeout" | "net-headers-timeout" | "net-tls-timeout" | "net-body-idle-timeout" => {
             "Timeout"
         }
-        "net-connect" => "Connect",
+        "net-connect" | "net-proxy" => "Connect",
         "net-tls" => "Tls",
         "net-hardware" => "Hardware",
         "net-certificate" => "Certificate",

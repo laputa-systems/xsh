@@ -159,6 +159,10 @@ const REQUIRED: &[(&str, &[&str])] = &[
             "snapshots the policy and system root bytes",
             "permanently rejects further HTTPS requests from that client",
             "Plain HTTP does not load TLS policy or roots",
+            "HTTP_PROXY is ignored",
+            "localhost names and loopback addresses always connect directly",
+            "never appear in an error",
+            "never falls back to a direct connection",
         ],
     ),
     (
