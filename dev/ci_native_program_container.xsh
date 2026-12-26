@@ -93,7 +93,7 @@ export proc publish_evidence(work: Path) [fs, error] {
   let cases = [
     "TERM-interp", "TERM-native", "INT-interp", "INT-native",
     "escalation-interp", "escalation-native", "short-interp", "short-native",
-    "overflow-interp", "overflow-native", "overflow_scalar-interp", "overflow_scalar-native", "stale-interp", "stale-native",
+    "overflow-interp", "overflow-native", "overflow_scalar-interp", "overflow_scalar-native", "repeat-interp", "repeat-native", "stale-interp", "stale-native",
     "caught-short-interp", "caught-short-native", "caught-term-interp", "caught-term-native",
     "caught-deadline-interp", "caught-deadline-native",
     @[f"round-{round}-{arm}" for round in range(5) for arm in ["interp", "native", "control"]],

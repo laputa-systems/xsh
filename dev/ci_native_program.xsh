@@ -488,6 +488,25 @@ proc stale_import(ctx: Context, sources: Path, plain: Program, native: Program, 
   sources.mkdir()
   fp"{ctx.repo}/{FIXTURES}/interrupt.xsh".copy(to: plain.script)
   let imported = fp"{ctx.repo}/{FIXTURES}/spin.xsh".read_text()?
+  fp"{sources}/spin.xsh".write(imported)
+  let _ = build(ctx, plain.script, binary, fp"{ctx.work}/cache-interrupt-program", fp"{ctx.work}/repeat-native.build.log")?
+  let repeated = package_identity(ctx, plain.script)?
+  guard repeated == old and measure.sha256_file(binary)? == old_sha else {
+    fail "unchanged input did not reproduce the packaged image, sources, code and static executable"
+  }
+  let repeat_left = fp"{ctx.work}/repeat-interp"
+  let repeat_right = fp"{ctx.work}/repeat-native"
+  repeat_left.mkdir()
+  repeat_right.mkdir()
+  let repeat_reference = checked_invocation(ctx, plain, [repeat_left.display(), sleeper, "short"], false)?
+  let repeat_actual = checked_invocation(ctx, native, [repeat_right.display(), sleeper, "short"], true)?
+  parity("same-output unchanged rebuild", repeat_reference, repeat_actual)
+  guard repeat_actual.status == 0 and saw(repeat_actual.dispatch, "spin") and repeat_actual.stdout == b"8\nouter\n" else {
+    fail "same-output unchanged rebuild did not dispatch the original program"
+  }
+  child_gone(repeat_left)
+  child_gone(repeat_right)
+  print "unchanged input rebuild reproduces static executable at the same output"
   let changed = imported.replace("\n  value\n", with: "\n  value + 1\n")
   guard changed != imported else { fail "failed to plant an imported-source change" }
   fp"{sources}/spin.xsh".write(changed)
