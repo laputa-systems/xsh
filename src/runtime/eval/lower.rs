@@ -9134,9 +9134,16 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         checked.map(|ty| LoweredContract::Checked(std::borrow::Cow::Borrowed(ty)))
     }
 
+    /// Whether a type test gives a read another type than its storage. A test
+    /// on a field does so for the record that holds it.
     fn type_test_narrows_read(&self, id: ExprId, slots: &SlotScope) -> bool {
-        matches!(self.stored_expression_type(id, slots), Some(stored @ (Type::Any | Type::Union(_)))
-            if self.bodies.expr_types.get(&id).is_some_and(|checked| checked != stored))
+        let (Some(stored), Some(checked)) = (self.stored_expression_type(id, slots), self.bodies.expr_types.get(&id)) else { return false };
+        match stored {
+            Type::Any | Type::Union(_) => checked != stored,
+            Type::Record(_) => matches!(checked, Type::Record(_)) && compact_checked_type_is_concrete(checked) && !checked.contains_recovery()
+                && !only_optional_read_narrowing(stored, checked),
+            _ => false,
+        }
     }
 
     fn narrowed_optional_payload_check(&self, id: ExprId, slots: &SlotScope) -> Option<LoweredTypeCheck> {
