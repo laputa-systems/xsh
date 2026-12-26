@@ -479,7 +479,7 @@ Write in the notes where each target was built and tested, and name any test
 that failed on a host for a host reason. Compare each uploaded asset's size and
 `sha256` digest with the local file.
 
-The notes of the first release with XSH-717 also say this: "HTTP requests now use
+The notes of the first release with [#1679](https://github.com/laputa-systems/xsh/pull/1679) also say this: "HTTP requests now use
 the proxy that `HTTPS_PROXY`, `http_proxy`, `ALL_PROXY` and `NO_PROXY` name. A
 program that already runs with these variables set starts using the proxy. To
 keep a host direct, list it in `NO_PROXY`."
