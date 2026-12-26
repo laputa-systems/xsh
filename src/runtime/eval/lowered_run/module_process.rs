@@ -5,7 +5,7 @@ use super::{
     lowered_int_arg, lowered_int_list_arg, lowered_optional_int_arg, lowered_process_handle_list_arg, lowered_process_run_error,
     lowered_process_wait_any_record,
     lowered_result_err_value, lowered_result_ok, lowered_str_arg_owned, lowered_timeout_elapsed,
-    path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
+    lowered_path_arg, path_value_from_pathbuf, poll_managed, resolve_executable, run_error_to_runtime, spawn_command_with_policy,
 };
 use crate::runtime::process::{
     CAPTURE_LIMIT, CancellationDecision, DUPLEX_CHUNK, DuplexOutput, LineStep, PipeStep, WAIT_POLL, await_child_exit,
@@ -22,6 +22,14 @@ pub(super) fn parse_child_umask(mask: Option<i64>) -> Result<Option<u16>, RunErr
         RunError::new("spawn", "umask must be in 0..=0o777")
     })?;
     Ok(Some(mask))
+}
+
+pub(super) fn with_cgroup(mut values: NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
+    const OP: &str = "process.with_cgroup";
+    let path = lowered_path_arg(values.remove(1), OP, span)?;
+    let mut plan = lowered_command_arg(values.remove(0), OP, span)?;
+    plan.cgroup = Some(path);
+    Ok(LoweredValue::Command(Box::new(plan)))
 }
 
 pub(super) fn with_credentials(mut values: NativeArgumentValues, span: Span) -> Result<LoweredValue, RuntimeError> {
@@ -115,7 +123,7 @@ impl Evaluator {
                     cpu_max: None,
                     child_umask: None,
                     address_space: None,
-                    credentials: None,
+                    cgroup: None, credentials: None,
                     accepted_exit_codes: None,
                     namespaces: None,
                     confinement: None,

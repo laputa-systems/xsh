@@ -1,3 +1,4 @@
+use std::io;
 use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "linux")]
@@ -29,6 +30,50 @@ impl std::fmt::Display for CgroupError {
 }
 
 impl std::error::Error for CgroupError {}
+
+/// Marks the OS error number a failed join reports to the parent, above the
+/// bits an errno, a namespace step and a credential change use.
+const JOIN_FAILED: i32 = 1 << 25;
+
+/// The host error behind a failed join, or `None` when `error` is any other
+/// spawn failure.
+pub(crate) fn join_failure(error: &io::Error) -> Option<io::Error> {
+    let raw = error.raw_os_error()?;
+    (raw > 0 && raw & JOIN_FAILED != 0).then(|| io::Error::from_raw_os_error(raw & !JOIN_FAILED))
+}
+
+/// The hook that moves the child into the cgroup at `path`. It belongs before
+/// every other step, so that the child joins with the caller's identity and
+/// sees the caller's mounts.
+#[cfg(target_os = "linux")]
+pub(crate) fn join_hook(path: &Path) -> io::Result<impl FnMut() -> io::Result<()> + Send + Sync + 'static> {
+    use std::os::unix::ffi::OsStringExt as _;
+    let procs = std::ffi::CString::new(path.join("cgroup.procs").into_os_string().into_vec())?;
+    Ok(move || {
+        // SAFETY: the calls are async-signal-safe and the path outlives them.
+        let joined = unsafe {
+            let fd = libc::open(procs.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC);
+            fd >= 0 && {
+                let written = libc::write(fd, b"0".as_ptr().cast(), 1);
+                let errno = *libc::__errno_location();
+                libc::close(fd);
+                *libc::__errno_location() = errno;
+                written == 1
+            }
+        };
+        if joined {
+            Ok(())
+        } else {
+            let errno = io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO);
+            Err(io::Error::from_raw_os_error(JOIN_FAILED | errno))
+        }
+    })
+}
+
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn join_hook(_path: &Path) -> io::Result<fn() -> io::Result<()>> {
+    Err(io::Error::from_raw_os_error(JOIN_FAILED | libc::ENOTSUP))
+}
 
 #[derive(Debug)]
 pub(crate) struct CgroupScope {

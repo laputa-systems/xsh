@@ -107,6 +107,7 @@ impl Evaluator {
             cpu_max: plan.cpu_max,
             child_umask: None,
             address_space: None,
+            cgroup: plan.cgroup.as_ref().map(|path| self.host_path(path)),
             credentials: plan.credentials.clone(),
             accepted_exit_codes: plan.accepted_exit_codes,
             namespaces: None,

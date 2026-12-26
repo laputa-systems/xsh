@@ -570,6 +570,7 @@ const REQUIRED: &[(&str, &[&str])] = &[
     ("module.process.io_priority", &["calling thread", "negative or missing pid"]),
     ("module.process.set_signal_action", &["survive unix.exec", "disables the runtime's cancellation"]),
     ("module.process.wait_timeout", &["consumes nothing"]),
+    ("module.process.with_cgroup", &["before the program starts", "Nothing creates or removes the cgroup", "never starts the program outside", "Only Linux"]),
     (
         "module.process.with_credentials",
         &["exactly groups", "never starts the program as the caller", "failure after the change leaves it changed", "Only Linux"],

@@ -140,9 +140,12 @@ pub(crate) fn pid1_setup_native(
 pub(crate) fn wait_pid1_event_native(
     deadline: Option<Instant>,
     wake_fd: Option<i64>,
+    ready_fds: &[i64],
     span: Span,
 ) -> Result<Pid1Event, RuntimeError> {
     let wake_fd = wake_fd.map(|fd| raw_fd_arg(fd, "unix-wait-pid1-event", span)).transpose()?;
+    let ready_fds = ready_fds.iter().map(|fd| raw_fd_arg(*fd, "unix-wait-pid1-event", span)).collect::<Result<Vec<_>, _>>()?;
+    let wait = |timeout| wait_pid1_descriptors(wake_fd, &ready_fds, timeout, span);
     loop {
         let children = drain_child_events_native(span)?;
         if !children.is_empty() {
@@ -154,8 +157,8 @@ pub(crate) fn wait_pid1_event_native(
 
         match deadline {
             None => {
-                if wait_pid1_wake(wake_fd, WAIT_POLL, span)? {
-                    return Ok(Pid1Event::poll());
+                if let Some(event) = wait(WAIT_POLL)? {
+                    return Ok(event);
                 }
                 let children = drain_child_events_native(span)?;
                 if !children.is_empty() {
@@ -169,42 +172,56 @@ pub(crate) fn wait_pid1_event_native(
             Some(deadline) => {
                 let now = Instant::now();
                 if now >= deadline {
-                    if wait_pid1_wake(wake_fd, Duration::ZERO, span)? {
-                        return Ok(Pid1Event::poll());
-                    }
-                    return Ok(Pid1Event::timeout());
+                    return Ok(wait(Duration::ZERO)?.unwrap_or_else(Pid1Event::timeout));
                 }
-                if wait_pid1_wake(wake_fd, std::cmp::min(WAIT_POLL, deadline - now), span)? {
-                    return Ok(Pid1Event::poll());
+                if let Some(event) = wait(std::cmp::min(WAIT_POLL, deadline - now))? {
+                    return Ok(event);
                 }
             }
         }
     }
 }
 
-fn wait_pid1_wake(fd: Option<RawFd>, timeout: Duration, span: Span) -> Result<bool, RuntimeError> {
+fn wait_pid1_descriptors(
+    wake_fd: Option<RawFd>,
+    ready_fds: &[RawFd],
+    timeout: Duration,
+    span: Span,
+) -> Result<Option<Pid1Event>, RuntimeError> {
     use rustix::event::{PollFd, PollFlags};
-    let Some(fd) = fd else {
-        std::thread::sleep(timeout);
-        return Ok(false);
-    };
-    // SAFETY: the descriptor is borrowed for this poll only; poll reports a closed descriptor as NVAL.
-    let borrowed = unsafe { BorrowedFd::borrow_raw(fd) };
-    let mut descriptors = [PollFd::new(&borrowed, PollFlags::IN)];
+    let mut descriptors: Vec<PollFd<'_>> = wake_fd.iter().chain(ready_fds).map(|fd| {
+        // SAFETY: the descriptor is borrowed for this poll only; poll reports a closed descriptor as NVAL.
+        PollFd::from_borrowed_fd(unsafe { BorrowedFd::borrow_raw(*fd) }, PollFlags::IN)
+    }).collect();
     let timeout = rustix::time::Timespec {
         tv_sec: timeout.as_secs() as i64,
         tv_nsec: i64::from(timeout.subsec_nanos()),
     };
     match rustix::event::poll(&mut descriptors, Some(&timeout)) {
         Ok(_) => {}
-        Err(rio::Errno::INTR) => return Ok(false),
+        Err(rio::Errno::INTR) => return Ok(None),
         Err(error) => return Err(RuntimeError::host("unix-wait-pid1-event", &io::Error::from(error)).with_span(span)),
     }
-    let events = descriptors[0].revents();
-    if events.intersects(PollFlags::NVAL | PollFlags::ERR | PollFlags::HUP) {
-        return Err(RuntimeError::new("unix-wait-pid1-event", "wake descriptor is closed or has a terminal condition").with_span(span));
+    let fail = |message| Err(RuntimeError::new("unix-wait-pid1-event", message).with_span(span));
+    let mut observed = descriptors.iter().map(PollFd::revents);
+    let wake = wake_fd.and_then(|_| observed.next()).unwrap_or(PollFlags::empty());
+    if wake.intersects(PollFlags::NVAL | PollFlags::ERR | PollFlags::HUP) {
+        return fail("wake descriptor is closed or has a terminal condition");
     }
-    Ok(events.contains(PollFlags::IN))
+    let mut ready = Vec::new();
+    for (fd, events) in ready_fds.iter().zip(observed) {
+        if events.contains(PollFlags::NVAL) {
+            return fail("a ready descriptor is not open");
+        }
+        if !events.is_empty() {
+            ready.push(i64::from(*fd));
+        }
+    }
+    Ok(match (wake.is_empty(), ready.is_empty()) {
+        (true, true) => None,
+        (true, false) => Some(Pid1Event { ready, ..Pid1Event::of(Pid1EventKind::Ready) }),
+        (false, _) => Some(Pid1Event { ready, ..Pid1Event::poll() }),
+    })
 }
 
 pub(crate) fn reap_child_events(span: Span) -> Result<Value, RuntimeError> {
@@ -504,7 +521,7 @@ pub(crate) fn exec(
         return Ok(Value::err(Value::Error(Box::new(error))));
     }
     keep_script_sigpipe_disposition(&mut command);
-    if let Err(error) = take_credentials(&mut command, invocation) {
+    if let Err(error) = join_and_take_credentials(&mut command, invocation) {
         return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", error, span)))));
     }
     Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec", command.exec(), span)))))
@@ -536,13 +553,20 @@ pub(crate) fn exec_env(
     }
     keep_script_sigpipe_disposition(&mut command);
     block_signals_in_child(&mut command, block_signals);
-    if let Err(error) = take_credentials(&mut command, invocation) {
+    if let Err(error) = join_and_take_credentials(&mut command, invocation) {
         return Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", error, span)))));
     }
     Ok(Value::err(Value::Error(Box::new(launch_error("unix-exec-env", command.exec(), span)))))
 }
 
-fn take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io::Result<()> {
+fn join_and_take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io::Result<()> {
+    if let Some(cgroup) = &invocation.cgroup {
+        let hook = crate::runtime::cgroup::join_hook(cgroup)?;
+        // SAFETY: the hook only calls async-signal-safe functions.
+        unsafe {
+            command.pre_exec(hook);
+        }
+    }
     if let Some(credentials) = &invocation.credentials {
         let hook = crate::runtime::credentials::child_hook(credentials)?;
         // SAFETY: the hook only calls async-signal-safe functions.
@@ -554,6 +578,11 @@ fn take_credentials(command: &mut Command, invocation: &ProcessInvocation) -> io
 }
 
 fn launch_error(kind: &str, error: io::Error, span: Span) -> RuntimeError {
+    if let Some(cause) = crate::runtime::cgroup::join_failure(&error) {
+        return RuntimeError::new("cgroup", format!("cannot join the child's cgroup: {cause}"))
+            .with_host_facet(&cause)
+            .with_span(span);
+    }
     match crate::runtime::credentials::change_failure(&error) {
         Some(cause) => RuntimeError::new("unix-credentials", format!("cannot apply the child credentials: {cause}"))
             .with_host_facet(&cause),
@@ -986,10 +1015,12 @@ pub(crate) struct Pid1Event {
     pub(crate) kind: Pid1EventKind,
     pub(crate) signal: String,
     pub(crate) children: Vec<ChildEvent>,
+    pub(crate) ready: Vec<i64>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Pid1EventKind {
+    Ready,
     Signal,
     Children,
     Poll,
@@ -997,36 +1028,24 @@ pub(crate) enum Pid1EventKind {
 }
 
 impl Pid1Event {
+    fn of(kind: Pid1EventKind) -> Self {
+        Self { kind, signal: String::new(), children: Vec::new(), ready: Vec::new() }
+    }
+
     fn signal(signal: &str) -> Self {
-        Self {
-            kind: Pid1EventKind::Signal,
-            signal: signal.to_string(),
-            children: Vec::new(),
-        }
+        Self { signal: signal.to_string(), ..Self::of(Pid1EventKind::Signal) }
     }
 
     fn children(children: Vec<ChildEvent>) -> Self {
-        Self {
-            kind: Pid1EventKind::Children,
-            signal: String::new(),
-            children,
-        }
+        Self { children, ..Self::of(Pid1EventKind::Children) }
     }
 
     fn poll() -> Self {
-        Self {
-            kind: Pid1EventKind::Poll,
-            signal: String::new(),
-            children: Vec::new(),
-        }
+        Self::of(Pid1EventKind::Poll)
     }
 
     fn timeout() -> Self {
-        Self {
-            kind: Pid1EventKind::Timeout,
-            signal: String::new(),
-            children: Vec::new(),
-        }
+        Self::of(Pid1EventKind::Timeout)
     }
 }
 
@@ -1199,6 +1218,9 @@ fn spawn_command_from_invocation_cwd(
     }
     for (name, value) in &invocation.env {
         command.env(os_string_from_bytes(name), os_string_from_bytes(value));
+    }
+    if let Some(cgroup) = &invocation.cgroup {
+        command.cgroup(cgroup).map_err(|error| launch_error("unix-spawn", error, span))?;
     }
     if let Some(credentials) = &invocation.credentials {
         command.credentials(credentials).map_err(|error| launch_error("unix-spawn", error, span))?;
@@ -2207,7 +2229,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,
@@ -2256,7 +2278,7 @@ mod tests {
             cpu_max: None,
             child_umask: None,
             address_space: None,
-            credentials: None,
+            cgroup: None, credentials: None,
             accepted_exit_codes: None,
             namespaces: None,
             confinement: None,

@@ -3532,6 +3532,7 @@ fn unix_module() -> ModuleSig {
                 vec![
                     default_param("timeout", Type::Duration),
                     default_param("wake_fd", Type::Optional(Box::new(Type::Int))),
+                    default_param("ready_fds", Type::List(Box::new(Type::Int))),
                 ],
                 result(unix_pid1_event_type()),
                 false,
@@ -4302,6 +4303,15 @@ fn process_module() -> ModuleSig {
                 Type::Result(Box::new(process_capture_type()), Box::new(Type::ProcessError)),
                 false,
                 RuntimeOp::ProcessCapture,
+            ),
+        ),
+        (
+            "with_cgroup",
+            sig(
+                vec![param("command", Type::Command), param("path", Type::Path)],
+                Type::Command,
+                true,
+                RuntimeOp::ProcessWithCgroup,
             ),
         ),
         (

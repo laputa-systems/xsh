@@ -2602,6 +2602,7 @@
         "FloatAtan",
         "ModulePath",
         "ProcessCapture",
+        "ProcessWithCgroup",
         "ProcessWithCredentials"
       ]
     },

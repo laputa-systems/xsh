@@ -95,9 +95,10 @@ test test_unix_fake_records_a_separate_stderr_log { |ctx|
   assert "\"log_path\":\"child.out\"" in line and "\"stderr_path\":\"child.err\"" in line, line
 }
 
-test test_unix_fake_records_the_identity_a_command_names { |ctx|
+test test_unix_fake_records_the_cgroup_and_identity_a_command_names { |ctx|
   let log = fp"{test.temp_dir(ctx, name: "unix-identity")?}/unix.jsonl"
-  let command = process.with_credentials(process.command_argv("demo", ["demo"]), uid: 1000, gid: 1001, groups: [1001, 27])?
+  let placed = process.with_cgroup(process.command_argv("demo", ["demo"]), p"/sys/fs/cgroup/demo")
+  let command = process.with_credentials(placed, uid: 1000, gid: 1001, groups: [1001, 27])?
   test.unix_fake(ctx, {log: log})
   let _ = unix.spawn_process_group(command)?
   let _ = unix.spawn_process_group_log(command, p"child.log")?
@@ -106,7 +107,7 @@ test test_unix_fake_records_the_identity_a_command_names { |ctx|
   let lines = log.read_lines()?
   assert lines.len() == 4
   for line in lines {
-    for field in ["\"uid\":\"1000\"", "\"gid\":\"1001\"", "\"groups\":\"1001,27\""] { assert field in line, line }
+    for field in ["\"cgroup\":\"/sys/fs/cgroup/demo\"", "\"uid\":\"1000\"", "\"gid\":\"1001\"", "\"groups\":\"1001,27\""] { assert field in line, line }
   }
 }
 
@@ -377,6 +378,17 @@ test test_wait_pid1_event_timeout_kind { |ctx|
   assert unix.wait_pid1_event(timeout: 5ms, wake_fd: null)?.kind == "timeout"
   assert unix.wait_pid1_event(timeout: 5ms, wake_fd: 9)?.kind == "timeout"
   assert unix.wait_pid1_event()?.kind == "timeout"
+}
+
+test test_fake_pid1_event_reports_the_ready_descriptors { |ctx|
+  test.unix_fake(ctx, {event_kind: "ready"})
+  let event = unix.wait_pid1_event(ready_fds: [7, 8])?
+  assert event.kind == "ready"
+  assert event.ready == [7, 8]
+  test.unix_fake(ctx, {event_kind: "poll", ready: 0})
+  assert unix.wait_pid1_event(ready_fds: [7, 8])?.ready.is_empty()
+  test.unix_fake(ctx, {event_kind: "child", pid: 42})
+  assert unix.wait_pid1_event(ready_fds: [7, 8])?.ready.is_empty()
 }
 
 test test_unix_uptime_seconds_is_real_where_the_platform_has_one {

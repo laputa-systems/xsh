@@ -49,16 +49,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** none
 - **Effort:** M
 
-### XSH-632 · P2 · PID1 event waiting cannot observe readiness descriptors directly
-
-- **Area:** Unix process events · Laputa xinit
-- **Where:** `unix.wait_pid1_event` and the process-group notification-fd spawn path; Laputa `xinit/docs/SUPERVISION.md`.
-- **Problem:** xinit's notify readiness uses a 100 ms polling cadence because the wait primitive cannot return events for a set of readiness descriptors alongside child exits, control wakeups, signals and deadlines.
-- **Recommendation:** Extend the narrow existing event boundary to return readiness/closure for explicitly supplied descriptors, or reuse an existing equivalent if available. Preserve deadline, signal and child-exit semantics; keep service policy in xinit. Do not introduce a second event loop or make arbitrary blocking ready hooks event-driven.
-- **Acceptance:** Native Linux tests cover simultaneous child exit/readiness/control wakeup, pipe closure, timeout, interrupted waits, descriptor removal and idle behavior; existing PID1 tests remain green. Coordinate adoption with LAP-175; unsupported targets must have explicit behavior.
-- **Fix with:** os-boundaries
-- **Effort:** M
-
 ### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
 
 - **Area:** Runtime, IR verifier
@@ -84,6 +74,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Problem:** `proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }` with `for key in [] { let _ = put(["a", key])? }` passes `xsht check` and is refused at load, with a message at line 1 of the file, not at the list. A list of `Str` in place of `[]` runs. The check now reports an operation on such an item, but not one that is only stored in a list. Nobody writes this on purpose, but the check should give the answer.
 - **Recommendation:** Report the empty list without an item type in the check, as for an operation on its item.
 - **Fix with:** none
+- **Effort:** S
+
+### XSH-716 · P3 · A CPU limit misses early children and leaves its cgroup behind
+
+- **Area:** Runtime · cgroups
+- **Where:** `CgroupScope` in `src/runtime/cgroup.rs`; `assign_cgroup_pid` in `src/modules/unix.rs`, `assign_pid` in `src/runtime/process.rs`
+- **Problem:** `--cpumax` moves the child into its cgroup after the spawn, so a process the child started before that runs without the limit. `unix.spawn_process_group` and its variants drop the scope on return, while the child still runs, so the directory cannot be removed and stays for good.
+- **Recommendation:** Let the child join before it executes, with the hook `process.with_cgroup` uses, and give the directory an owner that outlives the call, or refuse the limit on launches that return a running process and point to `process.with_cgroup`.
+- **Acceptance:** A child that forks at once is limited with its children, and no launch leaves a cgroup after its processes ended.
+- **Fix with:** os-boundaries
 - **Effort:** S
 
 ### XSH-690 · P3 · An optional value is refused where an optional union holds its type

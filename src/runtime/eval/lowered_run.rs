@@ -3174,7 +3174,7 @@ fn empty_command_plan() -> CommandPlan {
         ignore_hup: false,
         same_group: false,
         rooted_executable: None,
-        credentials: None,
+        cgroup: None, credentials: None,
     }
 }
 
@@ -3364,6 +3364,7 @@ fn unix_require_arg(
 
 fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
     let kind = match event.kind {
+        unix_module::Pid1EventKind::Ready => "ready",
         unix_module::Pid1EventKind::Signal => "signal",
         unix_module::Pid1EventKind::Children => "children",
         unix_module::Pid1EventKind::Poll => "poll",
@@ -3387,6 +3388,7 @@ fn pid1_event_record(event: unix_module::Pid1Event) -> Value {
                     .collect(),
             ),
         ),
+        (Arc::from("ready"), Value::List(event.ready.into_iter().map(Value::Int).collect())),
     ]))
 }
 
@@ -7617,6 +7619,7 @@ impl Evaluator {
                 invocation.child_umask = mask;
                 self.run_process_invocation(invocation, span)?
             }
+            callable; RuntimeOp::ProcessWithCgroup if values.len() == 2 => module_process::with_cgroup(values, span)?,
             callable; RuntimeOp::ProcessWithCredentials if values.len() == 4 => module_process::with_credentials(values, span)?,
             callable; RuntimeOp::ProcessCapture if matches!(values.len(), 1..=3) => self.eval_process_capture(values, span)?,
             callable; RuntimeOp::LinuxRunInNamespaces | RuntimeOp::LinuxNamespaces | RuntimeOp::LinuxRunConfined

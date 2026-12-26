@@ -407,6 +407,12 @@ impl Command {
         self
     }
 
+    /// Starts the child inside the cgroup at `path`.
+    pub(crate) fn cgroup(&mut self, path: &std::path::Path) -> io::Result<()> {
+        self.hooks.push(Box::new(crate::runtime::cgroup::join_hook(path)?));
+        Ok(())
+    }
+
     /// Starts the child as `credentials`; hooks added later run with them.
     pub(crate) fn credentials(&mut self, credentials: &crate::runtime::credentials::Credentials) -> io::Result<()> {
         self.hooks.push(Box::new(crate::runtime::credentials::child_hook(credentials)?));

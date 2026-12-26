@@ -1329,6 +1329,7 @@ pub fn unix_pid1_event_type() -> Type {
             "children".to_string(),
             Type::List(Box::new(unix_child_event_type())),
         ),
+        ("ready".to_string(), Type::List(Box::new(Type::Int))),
     ]))
 }
 
