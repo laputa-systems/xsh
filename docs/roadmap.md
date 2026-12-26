@@ -34,9 +34,36 @@ structured logging, progress output, a persistent result cache, a binary layout 
 control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
 host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
 
-Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
-Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
-and a compiler rewrite. All of it stays within the feature freeze below.
+After stabilization, consider performance budgets in tests, benchmarks shared with Blood and a
+Blood arm in the authoring comparison. Each needs its own case. Ownership syntax, general macros
+and a compiler rewrite remain out of scope.
+
+**Record composition after stabilization (owner, 2026-12-26).** Revisit
+[Blood #7968](https://github.com/anomalyco/blood/issues/7968) in this order.
+These are research questions. The feature freeze still applies.
+
+1. **Can the checker prove a field absent?** Today `{...{a: 1}, ...{b: 2}}` fails
+   with `check.spread-hides-field` even though both literals are visible. Start with
+   exact literals. A structural schema gives a lower bound, so a missing name
+   alone proves nothing. Keep negative tests for width conversion and branch
+   joins that hide a conflicting field. Preserve source evaluation order,
+   last-writer precedence and the remainder of a leading inferred spread.
+2. **Can two independently inferred rows compose?** Model absence and disjointness
+   alongside [QuantifiedRows](../formal/Xsh/Calls/QuantifiedRows.lean). Keep
+   disjoint shape union separate from ordered value spread. Try existing syntax
+   on a Buildlib or IaC workflow that carries a revision through building and
+   qualification. Reject deployment before qualification and verify the receipt
+   against the actual artifact. A field alone cannot authenticate its origin.
+   Consider explicit row parameters only for a useful case inference cannot express.
+3. **Which facts survive lowering?** Coordinate with [#1655](https://github.com/laputa-systems/xsh/issues/1655)
+   and XSH-558. Require the verifier to check shape evidence independently.
+   A fixed layout must preserve extra fields or decline the conversion. Compare
+   interpreter and native results, preparation cost, specialization count,
+   code size and runtime on the same consumer.
+4. **Would typed traversal of heterogeneous fields remove enough code?** Try
+   a schema encoder, redaction or an XMCP schema on paper first. Revisit typed
+   SQL projections, aliases and joins only with an xsqlite consumer. Assess
+   these separately before adding compile-time machinery or embedded syntax.
 
 **Owner direction, 2026-12-17: stabilization above features.** XSH is the center of the fleet's
 [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
