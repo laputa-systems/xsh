@@ -354,7 +354,7 @@ fn compound_kind(name: &str) -> Option<&'static str> {
     })
 }
 
-fn valid_function_name(name: &str) -> bool {
+fn valid_name(name: &str) -> bool {
     let mut chars = name.chars();
     chars
         .next()
@@ -367,9 +367,9 @@ fn is_function_definition(words: &[ShellWord]) -> bool {
         return false;
     };
     if let Some(name) = first.strip_suffix("()") {
-        return valid_function_name(name);
+        return valid_name(name);
     }
-    valid_function_name(first) && words.get(1).and_then(unquoted_word_text) == Some("()")
+    valid_name(first) && words.get(1).and_then(unquoted_word_text) == Some("()")
 }
 
 fn matching_brace(text: &str) -> Option<usize> {
@@ -403,25 +403,9 @@ fn refused_parameter_operator(text: &str) -> bool {
             return false;
         };
         let body = &body_start[..end];
-        if body.starts_with('#') || body.starts_with(|ch: char| ch.is_ascii_digit()) {
+        // Whatever isn't a plain name would expand to nothing without a word.
+        if !valid_name(body) {
             return true;
-        }
-        let name_end = body
-            .find(|ch: char| !(ch.is_ascii_alphanumeric() || ch == '_'))
-            .unwrap_or(body.len());
-        if let Some(operator) = body[name_end..].chars().next() {
-            match operator {
-                '-' | '=' | '?' | '+' | '%' | '#' => return true,
-                ':'
-                    if body[name_end..]
-                        .chars()
-                        .nth(1)
-                        .is_some_and(|next| matches!(next, '-' | '=' | '?' | '+')) =>
-                {
-                    return true;
-                }
-                _ => {}
-            }
         }
         rest = &body_start[end + 1..];
     }
@@ -4918,6 +4902,11 @@ mod tests {
             ("echo ${HOME:-ran}", "parameter operators are not supported"),
             ("echo ${#HOME}", "parameter operators are not supported"),
             ("echo ${HOME%x}", "parameter operators are not supported"),
+            ("echo ${HOME/r/X}", "parameter operators are not supported"),
+            ("echo ${HOME^^}", "parameter operators are not supported"),
+            ("echo ${HOME:1:2}", "parameter operators are not supported"),
+            ("echo ${!HOME}", "parameter operators are not supported"),
+            ("rm -r /tmp/x/${LIST[1]}", "parameter operators are not supported"),
             ("echo $(( ${HOME:-1} ))", "parameter operators are not supported"),
             ("echo \"${HOME:-ran}\"", "parameter operators are not supported"),
             ("echo $(eval ran)", "`eval` is not supported"),
