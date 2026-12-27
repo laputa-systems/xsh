@@ -766,6 +766,70 @@ test test_curl_compressed_requests_and_decodes_gzip { |ctx|
   assert raw.stdout == "compressed body\n"
 }
 
+test test_curl_keeps_what_arrived_before_a_transfer_broke_off { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let url = f"{fixture.base}/cut/again"
+  let cut = curl(ctx, ["-sS", "-w", "%{size_download} %{exitcode}", "-O", url])?
+  assert cut.status == 18 and cut.stderr == "curl: (18) end of response with 60 bytes missing\n", cut.stderr
+  assert cut.stdout == "40 18" and fp"{cut.dir}/again".read_bytes()?.len() == 40, cut.stdout
+  assert curl(ctx, ["-sS", "-C", "-", "-O", url], dir: cut.dir)?.status == 18
+  assert curl(ctx, ["-sS", "-C", "-", "-O", url], dir: cut.dir)?.status == 0
+  let whole = fp"{cut.dir}/again".read_text()?
+  assert whole.byte_len() == 100 and whole.ends_with("qrstuv"), whole
+  let removed = curl(ctx, ["-sS", "--remove-on-error", "-O", url])?
+  assert removed.status == 18 and ! fp"{removed.dir}/again".exists()?
+
+  let stalled = curl(ctx, ["-sS", "-m", "1", "-o", "part", f"{fixture.base}/stall"])?
+  assert stalled.status == 28 and stalled.stderr.ends_with(" milliseconds with 3 out of 10 bytes received\n"), stalled.stderr
+  assert fp"{stalled.dir}/part".read_text()? == "abc"
+
+  # An error page, or a server without ranges, doesn't take the place of the part that is here.
+  let part = fp"{cut.dir}/part"; part.write("keep")
+  for path in ["/status/404", "/ok"] {
+    let refused = curl(ctx, ["-sS", "-C", "-", "-o", "part", f"{fixture.base}{path}"], dir: cut.dir)?
+    assert refused.status == 33 and part.read_text()? == "keep", refused.stderr
+  }
+}
+
+test test_curl_passes_output_on_as_it_arrives { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  # The limit ends the transfer before the server's last line, so the first was passed on on its own.
+  let early = curl(ctx, ["-sSN", "-m", "1", f"{fixture.base}/drip"])?
+  assert early.status == 28 and early.stdout == "first\n", early.stdout
+  let started = time.now()
+  assert curl(ctx, ["-sS", "--limit-rate", "1k", f"{fixture.base}/bytes/512"])?.stdout.byte_len() == 512
+  assert time.now() - started >= 500
+}
+
+test test_curl_chooses_where_and_when_to_write { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let placed = curl(ctx, ["-sS", "--output-dir", "out", "--create-dirs", "-O", f"{fixture.base}/ok"])?
+  assert placed.status == 0 and fp"{placed.dir}/out/ok".read_text()? == "hello\n", placed.stderr
+  assert curl(ctx, ["-sS", "--no-clobber", "-o", "out/ok", f"{fixture.base}/dir/x"], dir: placed.dir)?.status == 0
+  assert fp"{placed.dir}/out/ok".read_text()? == "hello\n" and fp"{placed.dir}/out/ok.1".read_text()? == "named x\n"
+
+  let dated = curl(ctx, ["-sSR", "-O", f"{fixture.base}/dated"])?
+  let file = fp"{dated.dir}/dated"
+  assert dated.status == 0 and fs.stat(file)?.mtime_ns == 1704448800000000000, dated.stderr
+  let same = curl(ctx, ["-sS", "-z", "dated", "-o", "dated", "-w", "%{http_code}", f"{fixture.base}/dated"], dir: dated.dir)?
+  assert same.status == 0 and same.stdout == "304" and file.read_text()? == "dated\n", same.stderr
+
+  let stopped = curl(ctx, ["-sf", "--fail-early", f"{fixture.base}/status/404", f"{fixture.base}/ok"])?
+  assert stopped.status == 22 and stopped.stdout == ""
+  # The way that install pages write it.
+  let install = curl(ctx, ["--proto", "=http", "--tlsv1.2", "-sSf", f"{fixture.base}/ok"])?
+  assert install.status == 0 and install.stdout == "hello\n", install.stderr
+}
+
 test test_curl_ranges_and_resume { |ctx|
   let server = http_loopback.start(ctx)?
   guard let fixture = server else { test.skip(SKIP); return }

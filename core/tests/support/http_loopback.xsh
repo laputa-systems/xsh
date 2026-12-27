@@ -103,6 +103,35 @@ sub handle {
     } else {
       reply($sock, $method, 200, 'OK', ['Accept-Ranges: bytes'], $all);
     }
+  } elsif ($path =~ m{^/cut/(\w+)$}) {
+    # The first 40 bytes of what is asked for, as when a connection breaks. A range from byte 80 on comes whole.
+    # "whole" knows nothing of ranges and sends everything the second time.
+    my $all = join('', map { chr(ord('a') + $_ % 26) } 0 .. 99);
+    my $from = ($h{range} // '') =~ /^bytes=(\d+)-$/ ? $1 : 0;
+    my $rest = substr($all, $from);
+    my $sent = $from >= 80 ? $rest : substr($rest, 0, 40);
+    if ($path eq '/cut/whole' && $from) {
+      reply($sock, $method, 200, 'OK', [], $all);
+    } elsif ($from) {
+      reply($sock, $method, 206, 'Partial Content', ["Content-Range: bytes $from-99/100", 'Content-Length: ' . length($rest)], $sent);
+    } else {
+      reply($sock, $method, 200, 'OK', ['Content-Length: 100'], $sent);
+    }
+  } elsif ($path eq '/stall') {
+    reply($sock, $method, 200, 'OK', ['Content-Length: 10'], 'abc');
+    $sock->flush;
+    select(undef, undef, undef, 4);
+  } elsif ($path eq '/drip') {
+    print $sock "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\nfirst\n";
+    $sock->flush;
+    select(undef, undef, undef, 3);
+    print $sock "last\n";
+  } elsif ($path eq '/dated') {
+    if (($h{'if-modified-since'} // '') eq 'Fri, 05 Jan 2024 10:00:00 GMT') {
+      reply($sock, $method, 304, 'Not Modified', ['Content-Length: 0'], '');
+    } else {
+      reply($sock, $method, 200, 'OK', ['Last-Modified: Fri, 05 Jan 2024 10:00:00 GMT'], "dated\n");
+    }
   } elsif ($path eq '/cookie') {
     reply($sock, $method, 200, 'OK', ['Set-Cookie: a=b; Path=/', 'Set-Cookie: c=d; Path=/x'], "cookies\n");
   } elsif ($path eq '/chunked') {

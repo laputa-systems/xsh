@@ -21,9 +21,12 @@ type Options = {
   output: Str?,
   quiet: Bool,
   terse: Bool,
+  verbose: Bool,
   resume: Bool,
   tries: Int,
-  timeout: Duration?,
+  dns_timeout: Duration?,
+  connect_timeout: Duration?,
+  read_timeout: Duration?,
   headers: List[Header],
   agent: Str?,
   referer: Str?,
@@ -33,8 +36,23 @@ type Options = {
   server_response: Bool,
   user: Str?,
   password: Str?,
-  post_data: Str?,
+  method: Str?,
+  body: Bytes?,
   no_clobber: Bool,
+  timestamping: Bool,
+  server_times: Bool,
+  content_disposition: Bool,
+  trust_server_names: Bool,
+  show_progress: Bool,
+  progress: Str?,
+  limit_rate: Int,
+  wait: Duration,
+  wait_retry: Int,
+  retry_refused: Bool,
+  retry_statuses: List[Int],
+  log_file: Str?,
+  log_append: Bool,
+  log_fd: Int,
   max_redirect: Int,
   input_file: Str?,
   ca_certificate: Path?,
@@ -50,9 +68,32 @@ const SPECS: List[Spec] = [
   {long: "output-document", short: "O", value: true},
   {long: "quiet", short: "q", value: false},
   {long: "no-verbose", short: "", value: false},
+  {long: "verbose", short: "v", value: false},
+  {long: "output-file", short: "o", value: true},
+  {long: "append-output", short: "a", value: true},
   {long: "continue", short: "c", value: false},
   {long: "tries", short: "t", value: true},
   {long: "timeout", short: "T", value: true},
+  {long: "dns-timeout", short: "", value: true},
+  {long: "connect-timeout", short: "", value: true},
+  {long: "read-timeout", short: "", value: true},
+  {long: "wait", short: "w", value: true},
+  {long: "waitretry", short: "", value: true},
+  {long: "retry-connrefused", short: "", value: false},
+  {long: "retry-on-http-error", short: "", value: true},
+  {long: "limit-rate", short: "", value: true},
+  {long: "timestamping", short: "N", value: false},
+  {long: "no-use-server-timestamps", short: "", value: false},
+  {long: "content-disposition", short: "", value: false},
+  {long: "trust-server-names", short: "", value: false},
+  {long: "no-cache", short: "", value: false},
+  {long: "no-config", short: "", value: false},
+  # Only links that recursion follows are held to HTTPS by --https-only.
+  {long: "https-only", short: "", value: false},
+  {long: "secure-protocol", short: "", value: true},
+  {long: "no-hsts", short: "", value: false},
+  {long: "no-directories", short: "", value: false},
+  {long: "no-host-directories", short: "", value: false},
   {long: "header", short: "", value: true},
   {long: "user-agent", short: "U", value: true},
   {long: "referer", short: "", value: true},
@@ -62,12 +103,19 @@ const SPECS: List[Spec] = [
   {long: "server-response", short: "S", value: false},
   {long: "user", short: "", value: true},
   {long: "password", short: "", value: true},
+  {long: "http-user", short: "", value: true},
+  {long: "http-password", short: "", value: true},
   {long: "post-data", short: "", value: true},
+  {long: "post-file", short: "", value: true},
+  {long: "method", short: "", value: true},
+  {long: "body-data", short: "", value: true},
+  {long: "body-file", short: "", value: true},
   {long: "no-clobber", short: "", value: false},
   {long: "max-redirect", short: "", value: true},
   {long: "input-file", short: "i", value: true},
   {long: "ca-certificate", short: "", value: true},
   {long: "progress", short: "", value: true},
+  {long: "show-progress", short: "", value: false},
   {long: "version", short: "V", value: false},
   {long: "help", short: "h", value: false},
 ]
@@ -76,17 +124,17 @@ const SPECS: List[Spec] = [
 # than accepted and ignored.
 const UNSUPPORTED = [
   "recursive", "r", "mirror", "m", "no-parent", "np", "level", "l", "span-hosts", "H",
-  "timestamping", "N", "background", "b", "execute", "e", "append-output", "a", "output-file", "o",
-  "load-cookies", "save-cookies", "keep-session-cookies", "post-file", "content-disposition",
-  "convert-links", "k", "page-requisites", "p", "limit-rate", "wait", "w", "waitretry", "random-wait",
-  "bind-address", "inet4-only", "4", "inet6-only", "6", "retry-connrefused", "no-proxy", "proxy",
-  "http-user", "http-password", "no-cache", "default-page", "adjust-extension", "E", "force-html",
+  "background", "b", "execute", "e",
+  "load-cookies", "save-cookies", "keep-session-cookies",
+  "convert-links", "k", "page-requisites", "p", "random-wait",
+  "bind-address", "inet4-only", "4", "inet6-only", "6", "no-proxy", "proxy",
+  "default-page", "adjust-extension", "E", "force-html",
   "F", "base", "B", "accept", "A", "reject", "R", "include-directories", "I", "exclude-directories",
-  "X", "no-directories", "nd", "force-directories", "x", "no-host-directories", "nH", "cut-dirs",
-  "certificate", "private-key", "secure-protocol", "https-only", "ignore-length", "debug", "d",
-  "dns-timeout", "connect-timeout", "read-timeout", "start-pos", "compression", "trust-server-names",
-  "method", "body-data", "body-file", "if-modified-since", "quota", "Q", "delete-after", "unlink",
-  "save-headers", "ask-password", "use-askpass", "xattr", "config", "no-config", "hsts-file", "no-hsts",
+  "X", "force-directories", "x", "cut-dirs",
+  "certificate", "private-key", "ignore-length", "debug", "d",
+  "start-pos", "compression",
+  "if-modified-since", "quota", "Q", "delete-after", "unlink",
+  "save-headers", "ask-password", "use-askpass", "xattr", "config", "hsts-file",
   "local-encoding", "remote-encoding", "unlink", "restrict-file-names", "ignore-case", "i",
   "relative", "L", "follow-ftp", "ftp-user", "ftp-password", "no-passive-ftp", "preserve-permissions",
 ]
@@ -96,18 +144,36 @@ Usage: wget [OPTION]... [URL]...
 
   -V,  --version           display the version of Wget and exit
   -h,  --help              print this help
+  -o,  --output-file=FILE    log messages to FILE
+  -a,  --append-output=FILE  append messages to FILE
   -q,  --quiet             quiet (no output)
-       --no-verbose        turn off verboseness, without being quiet
+  -nv, --no-verbose        turn off verboseness, without being quiet
   -O,  --output-document=FILE  write documents to FILE
   -c,  --continue          resume getting a partially-downloaded file
   -t,  --tries=NUMBER      set number of retries to NUMBER (0 unlimits)
+       --retry-connrefused  retry even if connection is refused
+       --retry-on-http-error=ERRORS  comma-separated list of HTTP errors to retry
   -T,  --timeout=SECONDS   set all timeout values to SECONDS
+       --dns-timeout=SECS, --connect-timeout=SECS, --read-timeout=SECS  set one of them
+  -w,  --wait=SECONDS      wait SECONDS between retrievals
+       --waitretry=SECONDS  wait 1..SECONDS between retries of a retrieval
+       --limit-rate=RATE   limit download rate to RATE
+  -N,  --timestamping      don't re-retrieve files unless newer than local
+       --no-use-server-timestamps  don't set the local file's timestamp by the one on the server
+       --content-disposition  honor the Content-Disposition header when choosing local file names
+       --trust-server-names  use the name specified by the redirection URL's last component
+       --progress=TYPE     select progress gauge type
+       --show-progress     display the progress bar in any verbosity mode
   -P,  --directory-prefix=PREFIX  save files to PREFIX/..
   -U,  --user-agent=AGENT  identify as AGENT instead of Wget/VERSION
        --header=STRING     insert STRING among the headers
        --referer=URL       include 'Referer: URL' header in HTTP request
        --user=USER, --password=PASS  set HTTP credentials
        --post-data=STRING  use the POST method; send STRING as the data
+       --post-file=FILE    use the POST method; send contents of FILE
+       --method=HTTPMethod  use method "HTTPMethod" in the request
+       --body-data=STRING, --body-file=FILE  send STRING or the contents of FILE as data
+       --no-cache          disallow server-cached data
        --no-check-certificate  don't validate the server's certificate
        --ca-certificate=FILE  file with the bundle of CA's
        --spider            don't download anything
@@ -126,8 +192,7 @@ proc usage_failure(message: Str, status: Int) [io, error] {
 
 proc log(options: Options, text: Str) [io, error] {
   return when options.quiet
-  let _ = io.write_stderr(text)
-  let _ = io.flush_stderr()
+  let _ = unix.write_all_fd(options.log_fd, bytes.from_text(text))
 }
 
 # Error lines survive --no-verbose but not --quiet.
@@ -138,9 +203,13 @@ proc log_verbose(options: Options, text: Str) [io, error] {
 
 pure initial() -> Options {
   {
-    urls: [], output: null, quiet: false, terse: false, resume: false, tries: 20, timeout: null,
+    urls: [], output: null, quiet: false, terse: false, verbose: false, resume: false, tries: 20,
+    dns_timeout: null, connect_timeout: null, read_timeout: null,
     headers: [], agent: null, referer: null, verify: true, prefix: null, spider: false,
-    server_response: false, user: null, password: null, post_data: null, no_clobber: false,
+    server_response: false, user: null, password: null, method: null, body: null, no_clobber: false,
+    timestamping: false, server_times: true, content_disposition: false, trust_server_names: false,
+    show_progress: false, progress: null, limit_rate: 0, wait: 0ms, wait_retry: 10, retry_refused: false, retry_statuses: [],
+    log_file: null, log_append: false, log_fd: 2,
     max_redirect: 20, input_file: null, ca_certificate: null, help: false, version: false,
   }
 }
@@ -166,14 +235,71 @@ proc seconds(option: Str, text: Str) [io, error] -> Duration {
   exit EXIT_USAGE
 }
 
-proc apply(options: Options, spec: Spec, value: Str) [io, error] -> Options {
+# A download rate: a number with an optional k, m, g or t for powers of 1024.
+proc rate_limit(text: Str) [io, error] -> Int {
+  let found = rx"^([0-9]+(?:[.][0-9]*)?|[.][0-9]+)([kKmMgGtT]?)$".captures(text)
+  if found.is_empty() {
+    io.write_stderr(f"wget: --limit-rate: Invalid byte value '{text}'\n")
+    io.flush_stderr()
+    exit EXIT_USAGE
+  }
+  var value = found[1].parse_float() ?? 0.0
+  for unit in ["k", "m", "g", "t"] {
+    break when found[2] == ""
+    value = value * 1024.0
+    break when unit == found[2].lower()
+  }
+  value.round() ?? 0
+}
+
+proc file_body(name: Str) [fs, io, error] -> Bytes {
+  match fp"{name}".read_bytes() {
+    Ok(content) => content
+    Err(failure) => {
+      io.write_stderr(f"BODY data file '{name}' missing: {gnu.strerror(failure)}\n")
+      io.flush_stderr()
+      exit EXIT_IO
+    }
+  }
+}
+
+proc apply(options: Options, spec: Spec, value: Str) [fs, io, error] -> Options {
   match spec.long {
     "output-document" => {...options, output: value}
     "quiet" => {...options, quiet: true}
     "no-verbose" => {...options, terse: true}
     "continue" => {...options, resume: true}
     "tries" => {...options, tries: number("--tries", value)}
-    "timeout" => {...options, timeout: seconds("--timeout", value)}
+    "timeout" => {
+      let limit = seconds("--timeout", value)
+      {...options, dns_timeout: limit, connect_timeout: limit, read_timeout: limit}
+    }
+    "dns-timeout" => {...options, dns_timeout: seconds("--dns-timeout", value)}
+    "connect-timeout" => {...options, connect_timeout: seconds("--connect-timeout", value)}
+    "read-timeout" => {...options, read_timeout: seconds("--read-timeout", value)}
+    "wait" => {...options, wait: seconds("--wait", value)}
+    "waitretry" => {...options, wait_retry: number("--waitretry", value)}
+    "retry-connrefused" => {...options, retry_refused: true}
+    "retry-on-http-error" => {...options, retry_statuses: [number("--retry-on-http-error", code) for code in value.split(",")]}
+    "limit-rate" => {...options, limit_rate: rate_limit(value)}
+    "timestamping" => {...options, timestamping: true}
+    "no-use-server-timestamps" => {...options, server_times: false}
+    "content-disposition" => {...options, content_disposition: true}
+    "trust-server-names" => {...options, trust_server_names: true}
+    "no-cache" => {...options, headers: options.headers.extend([{name: "Cache-Control", value: "no-cache"}, {name: "Pragma", value: "no-cache"}])}
+    "verbose" => {...options, verbose: true, terse: false}
+    "output-file" => {...options, log_file: value, log_append: false}
+    "append-output" => {...options, log_file: value, log_append: true}
+    "secure-protocol" => {
+      # TLS 1.2 and 1.3 are what is spoken, so only a floor of 1.2 or less can be kept.
+      if value not in ["auto", "PFS", "TLSv1", "TLSv1_1", "TLSv1_2"] {
+        io.write_stderr(f"wget: --secure-protocol: Invalid value '{value}'.\n")
+        io.flush_stderr()
+        exit EXIT_USAGE
+      }
+      options
+    }
+    "show-progress" => {...options, show_progress: true}
     "header" => {
       let colon = value.find(":")
       if colon == null {
@@ -192,18 +318,24 @@ proc apply(options: Options, spec: Spec, value: Str) [io, error] -> Options {
     "server-response" => {...options, server_response: true}
     "user" => {...options, user: value}
     "password" => {...options, password: value}
-    "post-data" => {...options, post_data: value}
+    "http-user" => {...options, user: value}
+    "http-password" => {...options, password: value}
+    "post-data" => {...options, method: "POST", body: bytes.from_text(value)}
+    "post-file" => {...options, method: "POST", body: file_body(value)}
+    "method" => {...options, method: value.upper()}
+    "body-data" => {...options, body: bytes.from_text(value)}
+    "body-file" => {...options, body: file_body(value)}
     "no-clobber" => {...options, no_clobber: true}
     "max-redirect" => {...options, max_redirect: number("--max-redirect", value)}
     "input-file" => {...options, input_file: value}
     "ca-certificate" => {...options, ca_certificate: fp"{value}"}
     "progress" => {
-      if value not in ["dot", "bar", "dot:default", "bar:force"] {
+      if value.split(":")[0] not in ["dot", "bar"] {
         io.write_stderr(f"wget: --progress: Invalid progress type '{value}'.\n")
         io.flush_stderr()
         exit EXIT_USAGE
       }
-      options
+      {...options, progress: value}
     }
     "version" => {...options, version: true}
     "help" => {...options, help: true}
@@ -240,7 +372,7 @@ proc refuse(name: Str, display: Str) [io, error] {
   }
 }
 
-proc parse(argv: List[Str]) [io, error] -> Options {
+proc parse(argv: List[Str]) [fs, io, error] -> Options {
   var options = initial()
   var index = 0
   var operands_only = false
@@ -259,6 +391,8 @@ proc parse(argv: List[Str]) [io, error] -> Options {
       options = {...options, terse: true}
       continue
     }
+    # Without recursion there are no directories to leave out.
+    continue when word in ["-nd", "-nH"]
     if word == "-nc" {
       options = {...options, no_clobber: true}
       continue
@@ -336,7 +470,7 @@ pure rate_of(total: Int, millis: Int) -> Float {
 # The letter-suffixed 5-column speed of a dot progress row.
 pure dot_rate(rate: Float) -> Str {
   var value = rate
-  var unit = ""
+  var unit = " "
   for next in ["K", "M", "G", "T"] {
     if value >= 1024.0 {
       value = value / 1024.0
@@ -377,6 +511,8 @@ pure elapsed_text(millis: Int) -> Str {
 # speed on each row and the elapsed time on the last.
 pure progress_rows(total: Int?, counted: Int, fetched: Int, skipped: Int, millis: Int) -> Str {
   let dots = counted / 1024
+  # A row that holds nothing yet has no speed.
+  let ends_full = counted % 51200 == 0
   let rate = rate_of(fetched, millis)
   var rows = if skipped > 0 and skipped < 1024 { f"{0:>6}K\n" } else { "" }
   var row = 0
@@ -394,11 +530,9 @@ pure progress_rows(total: Int?, counted: Int, fetched: Int, skipped: Int, millis
     while padded.byte_len() < 54 { padded = f"{padded} " }
     var tail = ""
     if last {
-      if total == null {
-        tail = f" {dot_rate(rate):>5}={elapsed_text(millis)}"
-      } else {
-        tail = f"{100:>3}% {dot_rate(rate):>5}={elapsed_text(millis)}"
-      }
+      let size = total ?? 0
+      let share = if size > 0 { f"{counted * 100 / size:>3}%" } else { "" }
+      tail = f"{share} {dot_rate(if ends_full { 0.0 } else { rate }):>5}={elapsed_text(millis)}"
     } else {
       let size = total ?? counted
       let done = (row + 1) * 50 * 1024
@@ -409,6 +543,73 @@ pure progress_rows(total: Int?, counted: Int, fetched: Int, skipped: Int, millis
     row += 1
   }
   rows
+}
+
+# Sizes and rates of the bar, with three significant digits.
+pure scaled(amount: Float, exact: Bool) -> Str {
+  return amount.format(0) when amount < 1024.0 and exact
+  var value = amount / 1024.0
+  var unit = "K"
+  for next in ["M", "G", "T"] {
+    if value >= 1024.0 {
+      value = value / 1024.0
+      unit = next
+    }
+  }
+  let precision = if exact or value < 9.995 { 2 } else if value < 99.95 { 1 } else { 0 }
+  f"{value.format(precision)}{unit}"
+}
+
+pure first_chars(text: Str, count: Int) -> Str {
+  var out = ""
+  var taken = 0
+  for character in text {
+    break when taken == count
+    out = f"{out}{character}"
+    taken += 1
+  }
+  out
+}
+
+pure repeated(mark: Str, count: Int) -> Str {
+  if count > 0 { mark.repeat(count) ?? "" } else { "" }
+}
+
+# One state of the bar that a terminal gets, `columns` wide: the name, how much
+# of the whole is here (`+` for what an earlier attempt fetched), the size, the
+# speed, and the time left or, when `done`, the time it took.
+pure bar_line(name: Str, columns: Int, total: Int?, counted: Int, skipped: Int, millis: Int, done: Bool, turn: Int) -> Str {
+  let width = columns - 1
+  let name_width = width / 4
+  let room = width - name_width - 40
+  let label = if name.count_chars() > name_width { first_chars(name, name_width) } else { name }
+  let named = f"{label}{repeated(" ", name_width - label.count_chars())}"
+  var gauge = ""
+  var share = "    "
+  let size = total ?? 0
+  if size > 0 {
+    let here = if counted > size { size } else { counted }
+    share = f"{here * 100 / size:>3}%"
+    let filled = here * room / size
+    let kept = skipped * room / size
+    let head = if filled > kept { f"{repeated("=", filled - kept - 1)}>" } else { "" }
+    gauge = f"{repeated("+", kept)}{head}{repeated(" ", room - filled)}"
+  } else {
+    let span = room - 3
+    let swing = if span > 0 { turn % (2 * span) } else { 0 }
+    let at = if swing > span { 2 * span - swing } else { swing }
+    gauge = f"{repeated(" ", at)}<=>{repeated(" ", span - at)}"
+  }
+  let rate = rate_of(counted - skipped, millis)
+  let speed = if millis < 150 or rate < 1.0 { "--.-K" } else if rate < 1024.0 { f"{rate.format(0)} " } else { scaled(rate, false) }
+  var tail = ""
+  if done {
+    tail = f"    in {elapsed_text(millis)}"
+  } else if size > 0 and millis >= 3000 and counted > skipped {
+    let left = (size - counted) * millis / (counted - skipped) / 1000
+    tail = if left >= 3600 { f"    eta {left / 3600}h {left % 3600 / 60}m" } else if left >= 60 { f"    eta {left / 60}m {left % 60}s" } else { f"    eta {left}s" }
+  }
+  f"\r{named} {share}[{gauge}] {scaled(counted.float(), true):>7}  {speed:>5}B/s{tail:<15}"
 }
 
 proc stamp() [time, error] -> Str {
@@ -444,8 +645,56 @@ proc unique_name(directory: Path?, base: Str, reuse: Bool) [fs] -> Path {
   first
 }
 
-# One URL start to finish. Returns wget's exit status for it.
-proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error, time] -> Retrieved {
+# The name a URL is saved under: its last part with the query, `%XX` read as
+# the byte it stands for unless that is a slash or a control character.
+pure local_name(url: Str) -> Str {
+  let route = url.split("#")[0]
+  let parts = route.split("?", 1)
+  let base = parts[0].split("/")[-1]
+  let query = if parts.len() > 1 { f"?{parts[1]}" } else { "" }
+  let kept = rx"%(2[fF]|[01][0-9a-fA-F]|7[fF])".replace(query.replace("/", with: "%2F"), with: "%25$1")
+  let name = rx"%(2[fF]|[01][0-9a-fA-F]|7[fF])".replace(if base == "" or parts[0].split("/").len() < 4 { "index.html" } else { base }, with: "%25$1")
+  http_transfer.percent_decode(f"{name}{kept}")
+}
+
+# A URL with the characters that may not stand in a request written as `%XX`.
+pure escaped(url: Str) -> Str {
+  let marked = rx"%(?![0-9A-Fa-f]{2})".replace(url, with: "%25")
+  return marked unless rx"""[^!#-;=?-Z_a-z~\[\]]""".matches(marked)
+  let made = collect {
+    for character in marked {
+      yield if rx"""[!#-;=?-Z_a-z~\[\]]""".matches(character) { character } else { http_transfer.percent_encode(bytes.from_text(character), false) }
+    }
+  }
+  made.join("")
+}
+
+# What wget says when the body of a response ends too soon.
+pure cut_short(failure: http_transfer.TransferFailure, at: Int, total: Int?) -> Str {
+  if failure is http_transfer.TransferFailure.Timeout {
+    return if let size = total { f"Read error at byte {at}/{size} (Operation timed out). " } else { f"Read error at byte {at} (Operation timed out)." }
+  }
+  if total == null { f"Read error at byte {at} (Success)." } else { f"Connection closed at byte {at}. " }
+}
+
+# The file name that a Content-Disposition header gives, without any directory, or null.
+pure disposition_name(header: Str) -> Str? {
+  let encoded = rx"""(?i);\s*filename\*=\s*"?UTF-8'[^']*'([^;"\s]+)""".captures(header)
+  let plain = rx"""(?i);\s*filename=\s*(?:"((?:[^"\\]|\\.)*)"|([^;\s]+))""".captures(header)
+  var name = ""
+  if ! encoded.is_empty() {
+    name = http_transfer.percent_decode(encoded[1])
+  } else if ! plain.is_empty() {
+    name = f"{plain[1]}{plain[2]}"
+    name = rx"""\\(["\\])""".replace(name, with: "$1")
+  }
+  name = name.replace("\\", with: "/").split("/")[-1]
+  if name in ["", ".", ".."] or name.find("\0") != null { null } else { name }
+}
+
+# One URL start to finish. Returns wget's exit status for it. Every document
+# goes to the same file under -O, and `first` says that this is the first.
+proc retrieve(options: Options, raw_url: Str, first: Bool) [net, fs, process, env, io, error, time] -> Retrieved {
   var url = raw_url
   let scheme = http_transfer.url_scheme(url)
   if scheme == null {
@@ -455,10 +704,13 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     return {status: EXIT_GENERIC, bytes: 0, millis: 0, saved: false}
   }
   let located = http_transfer.without_credentials(url)
-  url = located.url
+  url = escaped(located.url)
   var host = http_transfer.url_host(url)
   var port = http_transfer.url_port(url)
 
+  var directory = null
+  if let prefix = options.prefix { directory = fp"{prefix}" }
+  let reuse = options.no_clobber or options.resume or options.timestamping
   var target: Target = Target(path: null, label: "", stdout: false)
   if let named = options.output {
     if named == "-" {
@@ -467,11 +719,7 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
       target = {path: fp"{named}", label: named, stdout: false}
     }
   } else if !options.spider {
-    var base = http_transfer.url_file_name(url)
-    if base == "" { base = "index.html" }
-    var directory = null
-    if let prefix = options.prefix { directory = fp"{prefix}" }
-    let chosen = unique_name(directory, base, options.no_clobber or options.resume)
+    let chosen = local_name(url) |> unique_name(directory, _, reuse)
     if options.no_clobber and name_taken(chosen) {
       log(options, f"File '{chosen}' already there; not retrieving.\n\n")
       return {status: 0, bytes: 0, millis: 0, saved: false}
@@ -479,15 +727,20 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     target = {path: chosen, label: f"{chosen}", stdout: false}
   }
 
-  var resume_from = 0
-  if options.resume {
-    if let target_path = target.path {
-      let known = target_path.metadata()
-      if let Ok(info) = known {
-        resume_from = info.size
-      } else {
-        resume_from = 0
+  # `have` is how much of the document is here already, from an earlier run or
+  # from an attempt that broke off, and `origin` where the document starts in
+  # its file.
+  var have = 0
+  var origin = 0
+  var local_time = 0
+  if let target_path = target.path {
+    if let Ok(info) = target_path.metadata() {
+      if options.output != null and !first {
+        origin = info.size
+      } else if options.resume {
+        have = info.size
       }
+      if options.timestamping { local_time = fs.stat(target_path)?.mtime_ns / 1000000000 }
     }
   }
 
@@ -502,12 +755,11 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
   } else if let credentials = located.credentials {
     headers += [http_transfer.basic_authorization(credentials)]
   }
-  if resume_from > 0 { headers += [{name: "Range", value: f"bytes={resume_from}-"}] }
+  if local_time > 0 { headers += [{name: "If-Modified-Since", value: http_transfer.http_date_text(local_time)}] }
   var body = b""
-  var method = "GET"
-  if let data = options.post_data {
-    body = bytes.from_text(data)
-    method = "POST"
+  var method = options.method ?? "GET"
+  if let data = options.body {
+    body = data
     headers += [{name: "Content-Type", value: "application/x-www-form-urlencoded"}]
     headers += [{name: "Content-Length", value: f"{body.len()}"}]
   }
@@ -515,12 +767,12 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     headers = http_transfer.without_header(headers, custom.name)
     headers += [custom]
   }
-  if options.spider { method = "HEAD" }
+  if options.spider and options.method == null { method = "HEAD" }
 
   # Creating the destination up front reports an unwritable path before any
   # request is made, the way wget opens its -O file first.
   if let named = options.output {
-    if named != "-" and resume_from == 0 {
+    if named != "-" and first and have == 0 {
       match fp"{named}".write(b"") {
         Ok(_) => {}
         Err(failure) => {
@@ -529,16 +781,26 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
         }
       }
     }
-  } else if let directory = options.prefix {
-    let _ = fp"{directory}".mkdir()
+  } else if let prefix = directory {
+    let _ = prefix.mkdir()
   }
 
   # Redirects are followed here, one hop at a time, so each hop is announced
   # the way wget does and a failure on a later hop is reported against it.
   var attempt = 1
   var hops = 0
+  var fetched = 0
+  var spent = 0
+  let kind_of_progress = (options.progress ?? "").split(":")
+  let bar = options.progress == "bar:force" or (kind_of_progress[0] != "dot" and options.log_file == null and unix.isatty(options.log_fd))
+  let shows_progress = options.show_progress or ! (options.quiet or options.terse)
+  let progress_options = if options.show_progress { {...options, quiet: false, terse: false} } else { options }
   while true {
-    let started = monotonic.now()?
+    if attempt > 1 {
+      let pause = if attempt - 1 > options.wait_retry { options.wait_retry } else { attempt - 1 }
+      if pause > 0 { time.sleep(time.seconds(pause)) }
+    }
+    let last = options.tries != 0 and attempt >= options.tries
     let tag = if attempt > 1 { f"(try:{attempt:>2})  " } else { "" }
     if options.spider and attempt == 1 {
       log_verbose(options, "Spider mode enabled. Check if remote file exists.\n")
@@ -561,128 +823,211 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
       }
     }
     log_verbose(options, announce)
-    let request: http_transfer.Request = http_transfer.Request(method:, url:, headers:, body:, timeout: null, connect_timeout: options.timeout, idle_timeout: options.timeout, redirects: 0, return_redirects: true, verify: options.verify, cacert: options.ca_certificate, fail_status: false)
-    let buffered = target.stdout or options.spider or resume_from > 0 or options.server_response
-    let result = if buffered {
-      http_transfer.fetch(request)
-    } else {
-      http_transfer.fetch_to(request, target.path ?? p"/dev/null")
+    var sent = headers
+    if have > 0 { sent = http_transfer.without_header(sent, "Range").extend([{name: "Range", value: f"bytes={have}-"}]) }
+    let request: http_transfer.Request = http_transfer.Request(method:, url:, headers: sent, body:, timeout: null, connect_timeout: options.connect_timeout, idle_timeout: options.read_timeout, redirects: 0, return_redirects: true, verify: options.verify, cacert: options.ca_certificate, fail_status: false)
+    guard let incoming = http_transfer.open(request) else { |failure|
+      let plan = failure_plan(failure, host, options.retry_refused)
+      log_verbose(options, plan.line)
+      if !plan.retry or last {
+        if plan.retry { log_verbose(options, "Giving up.\n\n") }
+        return {status: plan.status, bytes: 0, millis: 0, saved: false}
+      }
+      log_verbose(options, "Retrying.\n\n")
+      attempt += 1
+      continue
     }
-    let elapsed = monotonic.since_ms(started, monotonic.now()?)
-    match result {
-      Err(failure) => {
-        let plan = failure_plan(failure, host)
-        log_verbose(options, plan.line)
-        if !plan.retry or (options.tries != 0 and attempt >= options.tries) {
-          if plan.retry { log_verbose(options, "Giving up.\n\n") }
-          return {status: plan.status, bytes: 0, millis: 0, saved: false}
-        }
-        log_verbose(options, "Retrying.\n\n")
-        let wait_for = if attempt > 10 { 10 } else { attempt }
-        time.sleep(time.seconds(wait_for))
+    let reply = http_transfer.head_of(incoming)
+    log_verbose(options, "connected.\n")
+    if options.server_response {
+      log_verbose(options, "HTTP request sent, awaiting response... \n")
+      log_verbose(options, f"  HTTP/1.1 {reply.status} {reply.reason}\n")
+      for header in reply.headers { log_verbose(options, f"  {header.name}: {header.value}\n") }
+    } else {
+      log_verbose(options, f"HTTP request sent, awaiting response... {reply.status} {reply.reason}\n")
+    }
+    if let next = http_transfer.redirect_request(request, reply) {
+      let _ = incoming.close()
+      log_verbose(options, f"Location: {http_transfer.header_value(reply.headers, "location") ?? ""} [following]\n")
+      if hops >= options.max_redirect {
+        log_verbose(options, f"{options.max_redirect} redirections exceeded.\n")
+        return {status: EXIT_SERVER, bytes: 0, millis: 0, saved: false}
+      }
+      hops += 1
+      attempt = 1
+      url = next.url
+      method = next.method
+      headers = next.headers
+      body = next.body
+      host = http_transfer.url_host(url)
+      port = http_transfer.url_port(url)
+      continue
+    }
+    let length = content_length(reply.headers)
+    if reply.status == 401 and options.user == null {
+      log_verbose(options, "\nUsername/Password Authentication Failed.\n")
+      return {status: EXIT_AUTH, bytes: 0, millis: 0, saved: false}
+    }
+    if have > 0 and (reply.status == 416 or (reply.status == 200 and length != null and have >= length)) {
+      log_verbose(options, "\n    The file is already fully retrieved; nothing to do.\n\n")
+      return {status: 0, bytes: 0, millis: 0, saved: false}
+    }
+    if reply.status == 304 and options.timestamping {
+      log_verbose(options, f"File '{target.label}' not modified on server. Omitting download.\n\n")
+      return {status: 0, bytes: 0, millis: 0, saved: false}
+    }
+    if reply.status >= 400 {
+      if options.terse { log(options, f"{url}:\n") }
+      if options.spider {
+        log(options, "Remote file does not exist -- broken link!!!\n")
+        log_verbose(options, "\n")
+        return {status: EXIT_SERVER, bytes: 0, millis: 0, saved: false}
+      }
+      log(options, f"{stamp()} ERROR {reply.status}: {reply.reason}.\n{if options.terse { "" } else { "\n" }}")
+      if reply.status in options.retry_statuses and !last {
+        let _ = incoming.close()
         attempt += 1
         continue
       }
-      Ok(reply) => {
-        log_verbose(options, "connected.\n")
-        if options.server_response {
-          log_verbose(options, "HTTP request sent, awaiting response... \n")
-          log_verbose(options, f"  HTTP/1.1 {reply.status} {reply.reason}\n")
-          for header in reply.headers { log_verbose(options, f"  {header.name}: {header.value}\n") }
-        } else {
-          log_verbose(options, f"HTTP request sent, awaiting response... {reply.status} {reply.reason}\n")
-        }
-        if let next = http_transfer.redirect_request(request, reply) {
-          log_verbose(options, f"Location: {http_transfer.header_value(reply.headers, "location") ?? ""} [following]\n")
-          if hops >= options.max_redirect {
-            log_verbose(options, f"{options.max_redirect} redirections exceeded.\n")
-            return {status: EXIT_SERVER, bytes: 0, millis: 0, saved: false}
-          }
-          hops += 1
-          attempt = 1
-          url = next.url
-          method = next.method
-          headers = next.headers
-          body = next.body
-          host = http_transfer.url_host(url)
-          port = http_transfer.url_port(url)
-          continue
-        }
-        if reply.status == 401 and options.user == null {
-          log_verbose(options, "\nUsername/Password Authentication Failed.\n")
-          return {status: EXIT_AUTH, bytes: 0, millis: 0, saved: false}
-        }
-        let ranged = resume_from > 0
-        if ranged and reply.status == 416 {
-          log_verbose(options, "\n    The file is already fully retrieved; nothing to do.\n\n")
+      return {status: EXIT_SERVER, bytes: 0, millis: 0, saved: false}
+    }
+    let kind = http_transfer.header_value(reply.headers, "content-type")
+    if options.spider {
+      if options.terse { log(options, f"{stamp()} URL: {url} {reply.status} {reply.reason}\n") }
+      log_verbose(options, spider_summary(length, kind))
+      return {status: 0, bytes: 0, millis: 0, saved: false}
+    }
+
+    # A server that knows nothing of ranges sends the document from its start,
+    # and what is here already is passed over.
+    let partial = have > 0 and reply.status == 206
+    if partial and range_start(reply.headers) != have {
+      log_verbose(options, "\nThe server answered with another part than the one asked for.\n\n")
+      return {status: EXIT_GENERIC, bytes: 0, millis: 0, saved: false}
+    }
+    var total = length
+    if partial {
+      total = range_total(reply.headers)
+      if total == null and length != null { total = length + have }
+    }
+    let changed = http_transfer.http_date(http_transfer.header_value(reply.headers, "last-modified") ?? "")
+    if local_time > 0 and changed > 0 and changed <= local_time {
+      if let target_path = target.path {
+        let here = target_path.metadata()?.size
+        if total == null or total == here {
+          log_verbose(options, f"Server ignored If-Modified-Since header for file '{target.label}'.\nYou might want to add --no-if-modified-since option.\n\n")
           return {status: 0, bytes: 0, millis: 0, saved: false}
         }
-        if reply.status >= 400 {
-          if let target_path = target.path {
-            if options.output == null { let _ = target_path.remove() }
-          }
-          if options.terse {
-            log(options, f"{stamp()} ERROR {reply.status}: {reply.reason}.\n")
-          } else {
-            log(options, f"{stamp()} ERROR {reply.status}: {reply.reason}.\n\n")
-          }
-          return {status: EXIT_SERVER, bytes: 0, millis: 0, saved: false}
-        }
-        let length = content_length(reply.headers)
-        let kind = http_transfer.header_value(reply.headers, "content-type")
-        var total = length
-        if ranged and reply.status == 206 {
-          total = range_total(reply.headers)
-          if total == null and length != null { total = length + resume_from }
-        }
-        if options.spider {
-          log_verbose(options, spider_summary(length, kind))
-          return {status: 0, bytes: 0, millis: 0, saved: false}
-        }
-        var payload = reply.body
-        let received = if buffered { payload.len() } else { reply.bytes }
-        if target.stdout {
-          var written = io.write_stdout_bytes(payload)
-          if written is Ok(_) { written = io.flush_stdout() }
-          if let Err(failure) = written {
-            log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
-            return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
-          }
-        } else if buffered {
-          if let target_path = target.path {
-            var written = Ok(0)
-            if ranged and reply.status == 206 {
-              written = bytes.write_at(target_path, resume_from, payload, true)
-            } else {
-              written = match target_path.write(payload) {
-                Ok(_) => Ok(0)
-                Err(failure) => Err(failure)
-              }
-            }
-            if let Err(failure) = written {
-              log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
-              return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
-            }
-          }
-        }
-        log_verbose(options, length_line(total, kind, resume_from, ranged and reply.status == 206))
-        log_verbose(options, f"Saving to: '{target.label}'\n\n")
-        let shown_total = if ranged and reply.status == 206 { total } else { length }
-        let counted = if ranged and reply.status == 206 { received + resume_from } else { received }
-        log_verbose(options, progress_rows(shown_total, counted, received, if ranged and reply.status == 206 { resume_from } else { 0 }, elapsed))
-        let rate = rate_of(received, elapsed) |> unit_rate(_)
-        let verb = if target.stdout { "written to stdout" } else { f"'{target.label}' saved" }
-        let sizes = if let size = shown_total { f"[{counted}/{size}]" } else { f"[{counted}]" }
-        if options.terse {
-          log(options, f"{stamp()} URL:{url} {sizes} -> \"{target.label}\" [1]\n")
-        } else {
-          log(options, f"\n{stamp()} ({rate}) - {verb} {sizes}\n\n")
-        }
-        return {status: 0, bytes: received, millis: elapsed, saved: true}
       }
     }
+    if options.output == null and attempt == 1 {
+      var given = null
+      if options.trust_server_names and hops > 0 {
+        given = local_name(url)
+      }
+      if options.content_disposition {
+        if let named = disposition_name(http_transfer.header_value(reply.headers, "content-disposition") ?? "") { given = named }
+      }
+      if let name = given {
+        let chosen = unique_name(directory, name, reuse)
+        if options.no_clobber and name_taken(chosen) {
+          log(options, f"File '{chosen}' already there; not retrieving.\n\n")
+          return {status: 0, bytes: 0, millis: 0, saved: false}
+        }
+        target = {path: chosen, label: f"{chosen}", stdout: false}
+      }
+    }
+
+    log_verbose(options, length_line(total, kind, have, partial))
+    log_verbose(options, f"Saving to: '{target.label}'\n")
+    guard let sink = http_transfer.open_sink(target.path, origin + have) else { |failure|
+      log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
+      return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
+    }
+    let before = if partial { have } else { 0 }
+    var passed_over = if partial { 0 } else { have }
+    var received = 0
+    var broken: http_transfer.TransferFailure? = null
+    var unwritten = null
+    var drawn = -1000
+    var turn = 0
+    let columns = if bar { screen_columns(options.log_fd) } else { 80 }
+    let name = target.label.split("/")[-1]
+    let started = monotonic.now()?
+    if shows_progress { log(progress_options, "\n") }
+    while true {
+      let elapsed = monotonic.since_ms(started, monotonic.now()?)
+      if bar and shows_progress and elapsed - drawn >= 200 {
+        log(progress_options, bar_line(name, columns, total, before + received, before, elapsed, false, turn))
+        drawn = elapsed
+        turn += 1
+      }
+      if options.limit_rate > 0 {
+        let due = received * 1000 / options.limit_rate
+        if due > elapsed { time.sleep(time.millis(due - elapsed)) }
+      }
+      guard let got = http_transfer.next_part(incoming) else { |failure|
+        broken = failure
+        break
+      }
+      guard let part = got else { break }
+      received += part.len()
+      let skip = if passed_over > part.len() { part.len() } else { passed_over }
+      passed_over -= skip
+      let written = unix.write_all_fd(sink, if skip > 0 { part.slice(skip, part.len()) } else { part })
+      if let Err(failure) = written {
+        unwritten = failure
+        break
+      }
+      if before + received > have { have = before + received }
+    }
+    let _ = incoming.close()
+    http_transfer.close_sink(sink)
+    let elapsed = monotonic.since_ms(started, monotonic.now()?)
+    fetched += received
+    spent += elapsed
+    if let failure = unwritten {
+      log(options, f"\nCannot write to '{target.label}' ({gnu.strerror(failure)}).\n")
+      return {status: EXIT_IO, bytes: 0, millis: 0, saved: false}
+    }
+    let counted = before + received
+    if shows_progress {
+      if bar {
+        log(progress_options, f"{bar_line(name, columns, total, counted, before, elapsed, true, turn)}\n\n")
+      } else {
+        log(progress_options, f"{progress_rows(total, counted, received, before, elapsed)}\n")
+      }
+    }
+    let rate = rate_of(received, elapsed) |> unit_rate(_)
+    if let failure = broken {
+      log_verbose(options, f"{stamp()} ({rate}) - {cut_short(failure, counted, total)}")
+      if last {
+        log_verbose(options, "Giving up.\n\n")
+        return {status: EXIT_NETWORK, bytes: 0, millis: 0, saved: false}
+      }
+      log_verbose(options, "Retrying.\n\n")
+      attempt += 1
+      continue
+    }
+    if options.timestamping and changed == 0 { log_verbose(options, "Last-modified header missing -- time-stamps turned off.\n") }
+    if let target_path = target.path {
+      if options.server_times and changed > 0 { http_transfer.take_server_time(target_path, reply.headers) }
+    }
+    let verb = if target.stdout { "written to stdout" } else { f"'{target.label}' saved" }
+    let sizes = if let size = total { f"[{counted}/{size}]" } else { f"[{counted}]" }
+    if options.terse {
+      log(options, f"{stamp()} URL:{url} {sizes} -> \"{target.label}\" [{attempt}]\n")
+    } else {
+      log(options, f"{stamp()} ({rate}) - {verb} {sizes}\n\n")
+    }
+    return {status: 0, bytes: fetched, millis: spent, saved: true}
   }
   {status: 0, bytes: 0, millis: 0, saved: false}
+}
+
+proc screen_columns(fd: Int) [io, error] -> Int {
+  let columns = if unix.isatty(fd) { unix.window_size(fd)?.cols } else { 80 }
+  if columns < 45 { 80 } else { columns }
 }
 
 pure looks_numeric(host: Str) -> Bool {
@@ -711,6 +1056,12 @@ pure range_total(headers: List[Header]) -> Int? {
   null
 }
 
+# Where the part in `Content-Range: bytes FROM-TO/TOTAL` starts.
+pure range_start(headers: List[Header]) -> Int? {
+  let found = rx"^ *bytes +([0-9]+)-".captures(http_transfer.header_value(headers, "content-range") ?? "")
+  if found.is_empty() { null } else { found[1].parse_int() ?? null }
+}
+
 pure sized(count: Int) -> Str {
   if count >= 1024 { f"{count} ({human_size(count)})" } else { f"{count}" }
 }
@@ -731,10 +1082,10 @@ pure spider_summary(total: Int?, kind: Str?) -> Str {
 }
 
 # What completes the connect and response line for each cause of failure.
-pure failure_plan(failure: http_transfer.TransferFailure, host: Str) -> Plan {
+pure failure_plan(failure: http_transfer.TransferFailure, host: Str, refused: Bool) -> Plan {
   match failure {
     http_transfer.TransferFailure.Dns => {status: EXIT_NETWORK, line: f"failed: Name does not resolve.\nwget: unable to resolve host address '{host}'\n", retry: false}
-    http_transfer.TransferFailure.Connect => {status: EXIT_NETWORK, line: "failed: Connection refused.\n", retry: false}
+    http_transfer.TransferFailure.Connect => {status: EXIT_NETWORK, line: "failed: Connection refused.\n", retry: refused}
     http_transfer.TransferFailure.ConnectTimeout => {status: EXIT_NETWORK, line: "failed: Operation timed out.\n", retry: true}
     http_transfer.TransferFailure.Timeout => {status: EXIT_NETWORK, line: "connected.\nHTTP request sent, awaiting response... Read error (Operation timed out) in headers.\n", retry: true}
     http_transfer.TransferFailure.EmptyReply => {status: EXIT_NETWORK, line: "connected.\nHTTP request sent, awaiting response... No data received.\n", retry: true}
@@ -754,8 +1105,14 @@ pure failure_plan(failure: http_transfer.TransferFailure, host: Str) -> Plan {
   }
 }
 
+proc open_log(name: Str, append: Bool) [fs, io, error] -> Result[Int, Error] {
+  let path = fp"{name}"
+  if ! append or ! path.exists() { path.write(b"") }
+  unix.open_fd(path, write: true, nonblock: false, flags: ["append"])
+}
+
 proc main(...argv: List[Str]) [net, fs, process, env, io, error, time] {
-  let options = parse(argv)
+  var options = parse(argv)
   if options.version {
     gnu.write_text(f"GNU Wget {VERSION} (XSH core, net module)\n")
     return
@@ -779,14 +1136,39 @@ proc main(...argv: List[Str]) [net, fs, process, env, io, error, time] {
       }
     }
   }
-  if urls.is_empty() { usage_failure("missing URL", EXIT_GENERIC) }
+  if options.verbose and options.quiet { usage_failure("Can't be verbose and quiet at the same time.", EXIT_GENERIC) }
+  if options.timestamping and options.no_clobber { usage_failure("Can't timestamp and not clobber old files at the same time.", EXIT_GENERIC) }
+  if urls.is_empty() {
+    if let list = options.input_file {
+      log(options, f"No URLs found in {list}.\n")
+      return
+    }
+    usage_failure("missing URL", EXIT_GENERIC)
+  }
+  if let name = options.log_file {
+    match open_log(name, options.log_append) {
+      Ok(fd) => { options = {...options, log_fd: fd} }
+      Err(failure) => {
+        io.write_stderr(f"{name}: {gnu.strerror(failure)}\n")
+        io.flush_stderr()
+        exit EXIT_GENERIC
+      }
+    }
+  }
+  if options.timestamping and options.output != null {
+    log(options, "WARNING: timestamping does nothing in combination with -O. See the manual\nfor details.\n\n")
+    options = {...options, timestamping: false}
+  }
   let began = monotonic.now()?
   var status = 0
   var files = 0
   var total = 0
   var spent = 0
+  var first = true
   for url in urls {
-    let outcome = retrieve(options, url)
+    if ! first and options.wait > 0ms { time.sleep(options.wait) }
+    let outcome = retrieve(options, url, first)
+    first = false
     if outcome.status != 0 and status == 0 { status = outcome.status }
     if outcome.saved {
       files += 1
@@ -794,9 +1176,9 @@ proc main(...argv: List[Str]) [net, fs, process, env, io, error, time] {
       spent += outcome.millis
     }
   }
-  if urls.len() > 1 {
+  if urls.len() > 1 and files > 0 {
     let wall = monotonic.since_ms(began, monotonic.now()?)
-    log_verbose(options, f"FINISHED --{stamp()}--\nTotal wall clock time: {elapsed_text(wall)}\nDownloaded: {files} files, {human_size(total)} in {elapsed_text(spent)} ({unit_rate(rate_of(total, spent))})\n")
+    log(options, f"FINISHED --{stamp()}--\nTotal wall clock time: {elapsed_text(wall)}\nDownloaded: {files} files, {human_size(total)} in {elapsed_text(spent)} ({unit_rate(rate_of(total, spent))})\n")
   }
   exit status
 }

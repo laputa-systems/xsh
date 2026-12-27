@@ -48,18 +48,39 @@ export type Request = {
   fail_status: Bool,
 }
 
-## The final response of a transfer. `body` is empty for a download to a file.
+## The response of a transfer without its body.
 ## `url` is the URL the response came from after redirects and `redirects` how
 ## many the engine followed to reach it.
-export type Reply = {status: Int, reason: Str, headers: List[Header], bytes: Int, body: Bytes, url: Str, redirects: Int}
-
-# Responses are held in memory when they are not downloaded to a file, so the
-# cap only has to exceed anything a script would pipe through stdout.
-const BUFFERED_LIMIT = 1099511627776
+export type Reply = {status: Int, reason: Str, headers: List[Header], url: Str, redirects: Int}
 
 # The net record cannot carry a null duration and a record cannot be built a
 # field at a time, so an unset limit is a limit no transfer reaches.
 const NO_LIMIT = 8760h
+const DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+proc streamed(request: Request) [net, error] -> Result[HttpStream, NetError] {
+  let headers = header_records(request.headers)
+  let total = request.timeout ?? NO_LIMIT
+  let connect = request.connect_timeout ?? NO_LIMIT
+  let idle = request.idle_timeout ?? NO_LIMIT
+  if let anchor = request.cacert {
+    return net.open({
+      method: request.method, url: request.url, headers: headers, body: request.body,
+      timeout: total, connect_timeout: connect, dns_timeout: connect,
+      headers_timeout: idle, body_idle_timeout: idle,
+      redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
+      tls_verify: request.verify, ca_certificate: anchor,
+    })
+  }
+  net.open({
+    method: request.method, url: request.url, headers: headers, body: request.body,
+    timeout: total, connect_timeout: connect, dns_timeout: connect,
+    headers_timeout: idle, body_idle_timeout: idle,
+    redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
+    tls_verify: request.verify,
+  })
+}
 
 ## Map a net failure to its cause from its `NetError` variant. The message only
 ## carries the wording of the failure.
@@ -90,82 +111,81 @@ pure header_records(headers: List[Header]) -> List[Record] {
   [{name: header.name, value: header.value} for header in headers]
 }
 
-pure reply_from(raw: Record, body: Bytes) -> Reply {
+## Run a request up to the end of its response head and leave the body to be
+## read with `next_part`, so that what arrived before a broken transfer is kept
+## and a body of any size passes through without being held in memory.
+export proc open(request: Request) [net, error] -> Result[HttpStream, TransferFailure] {
+  match streamed(request) {
+    Ok(incoming) => Ok(incoming)
+    Err(failure) => Err(classify(failure))
+  }
+}
+
+## The response of an opened stream, with no body.
+export pure head_of(incoming: HttpStream) -> Reply {
   {
-    status: raw.status.require(Int) ?? 0,
-    reason: raw.reason.require(Str) ?? "",
-    url: raw.effective_url.require(Str) ?? "",
-    redirects: raw.redirect_count.require(Int) ?? 0,
-    headers: [
-      {name: header.name.require(Str) ?? "", value: header.value.require(Str) ?? ""}
-      for header in raw.headers.require(List[Record]) ?? []
-    ],
-    bytes: raw.bytes.require(Int) ?? 0,
-    body: body,
+    status: incoming.status,
+    reason: incoming.reason,
+    url: incoming.effective_url,
+    redirects: incoming.redirect_count,
+    headers: [{name: header.name, value: header.value} for header in incoming.headers],
   }
 }
 
-proc buffered(request: Request) [net, error] -> Result[Record, Error] {
-  let headers = header_records(request.headers)
-  let total = request.timeout ?? NO_LIMIT
-  let connect = request.connect_timeout ?? NO_LIMIT
-  let idle = request.idle_timeout ?? NO_LIMIT
-  if let anchor = request.cacert {
-    return net.request({
-      method: request.method, url: request.url, headers: headers, body: request.body,
-      timeout: total, connect_timeout: connect, dns_timeout: connect,
-      headers_timeout: idle, body_idle_timeout: idle,
-      redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
-      tls_verify: request.verify, ca_certificate: anchor, max_body_bytes: BUFFERED_LIMIT,
-    })
-  }
-  net.request({
-    method: request.method, url: request.url, headers: headers, body: request.body,
-    timeout: total, connect_timeout: connect, dns_timeout: connect,
-      headers_timeout: idle, body_idle_timeout: idle,
-    redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
-    tls_verify: request.verify, max_body_bytes: BUFFERED_LIMIT,
-  })
-}
-
-proc to_file(request: Request, dest: Path) [net, error] -> Result[Record, Error] {
-  let headers = header_records(request.headers)
-  let total = request.timeout ?? NO_LIMIT
-  let connect = request.connect_timeout ?? NO_LIMIT
-  let idle = request.idle_timeout ?? NO_LIMIT
-  if let anchor = request.cacert {
-    return net.download({
-      url: request.url, headers: headers, dest: dest, overwrite: true, atomic: false,
-      timeout: total, connect_timeout: connect, dns_timeout: connect,
-      headers_timeout: idle, body_idle_timeout: idle,
-      redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
-      tls_verify: request.verify, ca_certificate: anchor,
-    })
-  }
-  net.download({
-    url: request.url, headers: headers, dest: dest, overwrite: true, atomic: false,
-    timeout: total, connect_timeout: connect, dns_timeout: connect,
-      headers_timeout: idle, body_idle_timeout: idle,
-    redirects: request.redirects, redirect_limit: redirect_limit(request), fail_status: request.fail_status,
-    tls_verify: request.verify,
-  })
-}
-
-## Run a request and buffer the response body.
-export proc fetch(request: Request) [net, error] -> Result[Reply, TransferFailure] {
-  match buffered(request) {
-    Ok(raw) => Ok(reply_from(raw, raw.body.require(Bytes) ?? b""))
+## The next bytes of an opened stream's body, or null at its end.
+export proc next_part(incoming: HttpStream) [net, error] -> Result[Bytes?, TransferFailure] {
+  match incoming.read(1048576) {
+    Ok(part) => Ok(part)
     Err(failure) => Err(classify(failure))
   }
 }
 
-## Run a request and stream the response body into `dest`, replacing it. The
-## engine writes as chunks arrive and removes a partial file on failure.
-export proc fetch_to(request: Request, dest: Path) [net, error] -> Result[Reply, TransferFailure] {
-  match to_file(request, dest) {
-    Ok(raw) => Ok(reply_from(raw, b""))
-    Err(failure) => Err(classify(failure))
+## Opens what a body is written to and returns its descriptor: standard output
+## for null, and otherwise `dest`, cut to its first `keep` bytes when it is a
+## regular file. A pipe or a device is written as it is.
+export proc open_sink(dest: Path?, keep: Int) [fs, io, error] -> Result[Int, Error] {
+  guard let target = dest else { return Ok(1) }
+  if ! target.exists() { target.write(b"") }
+  let fd = unix.open_fd(target, write: true, nonblock: false)?
+  if target.metadata()?.mode / 4096 % 16 == 8 {
+    let cut = target.truncate(keep)
+    if let Err(failure) = cut { let _ = unix.close_fd(fd); return Err(failure) }
+    let _ = unix.seek_fd(fd, keep)?
   }
+  Ok(fd)
+}
+
+## Closes what `open_sink` opened.
+export proc close_sink(fd: Int) [io, error] {
+  if fd != 1 { let _ = unix.close_fd(fd) }
+}
+
+## `Wed, 21 Oct 2026 07:28:00 GMT` as epoch seconds, or 0 when the date does
+## not follow the RFC 1123 shape.
+export proc http_date(text: Str) [time] -> Int {
+  let words = text.replace(",", with: "").words()
+  return 0 when words.len() < 5
+  var month = 0
+  for number in range(12) {
+    if MONTHS[number].lower() == words[2].lower().byte_slice(0, 3) { month = number + 1 }
+  }
+  let clock = words[4].split(":")
+  return 0 when month == 0 or clock.len() != 3
+  let stamp = time.from_calendar(words[3].parse_int() ?? 1970, month, words[1].parse_int() ?? 1, clock[0].parse_int() ?? 0, clock[1].parse_int() ?? 0, clock[2].parse_int() ?? 0, true) ?? 0
+  stamp / 1000000000
+}
+
+## Epoch seconds the way HTTP headers write a date, in English in any locale.
+export proc http_date_text(epoch: Int) [time] -> Str {
+  let words = (time.format_ms(epoch * 1000, "%w %d %m %Y %H:%M:%S", utc: true) ?? "0 01 01 1970 00:00:00").split(" ")
+  f"{DAYS[words[0].parse_int() ?? 0]}, {words[1]} {MONTHS[(words[2].parse_int() ?? 1) - 1]} {words[3]} {words[4]} GMT"
+}
+
+## Gives `path` the modification time that a response's Last-Modified header
+## names, if it names one.
+export proc take_server_time(path: Path, headers: List[Header]) [fs, time] {
+  let changed = http_date(header_value(headers, "last-modified") ?? "")
+  if changed > 0 { let _ = fs.set_times(path, mtime_ns: changed * 1000000000) }
 }
 
 ## The value of a response header, case-insensitively, or null.
@@ -236,8 +256,8 @@ export pure without_credentials(url: Str) -> Location {
   {url: f"{url.byte_slice(0, start)}{url.byte_slice(start + front.byte_len() + 1)}", credentials: if ":" in user { user } else { f"{user}:" }}
 }
 
-# TEXT with each `%XX` as its byte. An escape that isn't one stays as it is.
-pure percent_decode(text: Str) -> Str {
+## TEXT with each `%XX` as its byte. An escape that isn't one stays as it is.
+export pure percent_decode(text: Str) -> Str {
   let parts = text.split("%")
   let decoded = collect {
     yield bytes.from_text(parts[0])
@@ -392,12 +412,14 @@ export pure redirect_request(request: Request, reply: Reply) -> Request? {
   {...request, method: method, url: target, headers: headers, body: body}
 }
 
-## Run a request and follow its redirects hop by hop, refusing one that leads to
-## a scheme outside `schemes`. The engine follows a redirect to either HTTP
+## An opened stream and how many redirects led to it.
+export type Followed = {incoming: HttpStream, redirects: Int}
+
+## Follows redirects to the named schemes only. The net module follows any
 ## scheme, so a caller that restricts them follows here instead. `request` says
-## how many redirects may be followed, its timeout bounds all hops together
-## from `started`, and the body is buffered.
-export proc fetch_within(request: Request, schemes: List[Str], started: monotonic.Reading) [net, time, error] -> Result[Reply, TransferFailure] {
+## how many redirects may be followed, and its timeout bounds all hops together
+## from `started`.
+export proc open_within(request: Request, schemes: List[Str], started: monotonic.Reading) [net, time, error] -> Result[Followed, TransferFailure] {
   var hop: Request = {...request, redirects: 0, return_redirects: true}
   var followed = 0
   while true {
@@ -406,11 +428,11 @@ export proc fetch_within(request: Request, schemes: List[Str], started: monotoni
       fail .Timeout("the redirects used up the time limit") when left <= 0ms
       hop = {...hop, timeout: left}
     }
-    let result = fetch(hop)
-    guard let reply = result else { return result }
-    guard let next = redirect_request(hop, reply) else {
-      return Ok({...reply, redirects: followed})
+    guard let incoming = open(hop) else { |failure| return Err(failure) }
+    guard let next = redirect_request(hop, head_of(incoming)) else {
+      return Ok({incoming: incoming, redirects: followed})
     }
+    let _ = incoming.close()
     fail .Redirects("too many redirects") when followed >= request.redirects
     let scheme = url_scheme(next.url) ?? ""
     fail .RefusedRedirect(scheme:) when scheme not in schemes

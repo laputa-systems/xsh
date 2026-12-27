@@ -197,6 +197,112 @@ test test_wget_continue_resumes_a_partial_file { |ctx|
   assert fp"{root}/range".read_bytes()?.len() == 100
 }
 
+test test_wget_goes_on_where_a_transfer_broke_off { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let alphabet = [bytes.from_ints([97 + at % 26])?.utf8()? for at in range(100)].join("")
+  for name in ["again", "whole"] {
+    let result = wget(ctx, [f"{fixture.base}/cut/{name}"])?
+    assert result.status == 0, result.stderr
+    assert fp"{result.dir}/{name}".read_text()? == alphabet
+    assert "Connection closed at byte 40. Retrying.\n\n" in result.stderr, result.stderr
+    if name == "again" {
+      assert "206 Partial Content\nLength: 100, 60 remaining [text/plain]\n" in result.stderr
+      assert "Connection closed at byte 80. Retrying.\n\n" in result.stderr
+    }
+  }
+
+  # What arrived stays when the tries are used up, and -c takes it up again.
+  let cut = wget(ctx, ["-t", "1", f"{fixture.base}/cut/again"])?
+  assert cut.status == 4 and cut.stderr.ends_with("Connection closed at byte 40. Giving up.\n\n"), cut.stderr
+  assert fp"{cut.dir}/again".read_text()? == alphabet.byte_slice(0, 40)
+  assert wget(ctx, ["-q", "-c", f"{fixture.base}/cut/again"], dir: cut.dir)?.status == 0
+  assert fp"{cut.dir}/again".read_text()? == alphabet
+
+  # An error page, or a refused connection, leaves the part that is here alone.
+  let kept = fp"{cut.dir}/404"; kept.write("part")
+  assert wget(ctx, ["-q", "-c", f"{fixture.base}/status/404"], dir: cut.dir)?.status == 8
+  assert kept.read_text()? == "part"
+
+  let stalled = wget(ctx, ["-t", "1", "--read-timeout", "0.5", f"{fixture.base}/stall"])?
+  assert stalled.status == 4 and "Read error at byte 3/10 (Operation timed out). Giving up." in stalled.stderr, stalled.stderr
+}
+
+test test_wget_takes_the_time_of_the_server_and_asks_for_newer_files { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let url = f"{fixture.base}/dated"
+  let first = wget(ctx, ["-N", url])?
+  assert first.status == 0, first.stderr
+  let file = fp"{first.dir}/dated"
+  assert fs.stat(file)?.mtime_ns == 1704448800000000000
+  let again = wget(ctx, ["-N", url], dir: first.dir)?
+  assert again.status == 0 and again.stderr.ends_with("304 Not Modified\nFile 'dated' not modified on server. Omitting download.\n\n"), again.stderr
+  assert file.read_text()? == "dated\n" and ! fp"{first.dir}/dated.1".exists()?
+  let plain = wget(ctx, ["-q", "--no-use-server-timestamps", url])?
+  assert fs.stat(fp"{plain.dir}/dated")?.mtime_ns > 1704448800000000000
+  let both = wget(ctx, ["-N", "-nc", url])?
+  assert both.status == 1 and "Can't timestamp and not clobber old files at the same time." in both.stderr
+}
+
+test test_wget_names_files_by_the_query_and_the_server { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  for case in [
+    {args: [f"{fixture.base}/ok?a=1&b=2"], name: "ok?a=1&b=2"},
+    {args: [f"{fixture.base}/dir/a%20b%2Fc"], name: "a b%2Fc"},
+    {args: [f"{fixture.base}/dir/two words"], name: "two words"},
+    {args: ["--content-disposition", f"{fixture.base}/named"], name: "given name.txt"},
+    {args: ["--trust-server-names", f"{fixture.base}/moved/302"], name: "echo"},
+    {args: [f"{fixture.base}/moved/302"], name: "302"},
+  ] {
+    let result = wget(ctx, ["-q", @case.args])?
+    assert result.status == 0 and [entry.name for entry in fs.children(result.dir)?] == [case.name], case.name
+  }
+}
+
+test test_wget_writes_all_documents_to_one_file_and_messages_to_another { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let all = wget(ctx, ["-q", "-O", "all", f"{fixture.base}/ok", f"{fixture.base}/dir/x"])?
+  assert all.status == 0 and fp"{all.dir}/all".read_text()? == "hello\nnamed x\n", all.stderr
+
+  let logged = wget(ctx, ["-nv", "-o", "log", f"{fixture.base}/ok"])?
+  assert logged.status == 0 and logged.stderr == ""
+  assert wget(ctx, ["-nv", "-a", "log", f"{fixture.base}/ok"], dir: logged.dir)?.status == 0
+  let lines = fp"{logged.dir}/log".read_lines()?
+  assert lines.len() == 2 and lines[1].ends_with("-> \"ok.1\" [1]"), lines.join("\n")
+
+  let shown = wget(ctx, ["-q", "--show-progress", "--progress=bar:force", f"{fixture.base}/ok"])?
+  assert shown.stderr.starts_with("\n\rok                    0%[                    ]       0  --.-KB/s"), shown.stderr
+  assert "\rok                  100%[===================>]       6  --.-KB/s    in " in shown.stderr, shown.stderr
+}
+
+test test_wget_sends_files_and_methods_and_keeps_to_a_rate { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let form = test.temp_file(ctx, name: "wget-form", contents: b"a=1")?
+  let posted = wget(ctx, ["-qO-", "--post-file", f"{form}", f"{fixture.base}/echo"])?
+  assert posted.stdout.starts_with("POST /echo\n") and posted.stdout.ends_with("--\na=1"), posted.stdout
+  let deleted = wget(ctx, ["-qO-", "--no-cache", "--method=delete", f"{fixture.base}/echo"])?
+  assert deleted.stdout.starts_with("DELETE /echo\n") and "Cache-Control: no-cache\n" in deleted.stdout, deleted.stdout
+  let started = time.now()
+  assert wget(ctx, ["-q", "--limit-rate=1k", f"{fixture.base}/bytes/512"])?.status == 0
+  assert time.now() - started >= 500
+  assert wget(ctx, ["-q", "--https-only", "--secure-protocol=TLSv1_2", f"{fixture.base}/ok"])?.status == 0
+  assert wget(ctx, ["--secure-protocol=TLSv1_3", f"{fixture.base}/ok"])?.status == 2
+}
+
 test test_wget_request_options_reach_the_server { |ctx|
   let server = http_loopback.start(ctx)?
   guard let fixture = server else { test.skip(SKIP); return }

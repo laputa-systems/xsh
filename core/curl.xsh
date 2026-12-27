@@ -27,11 +27,23 @@ const OPTIONS: List[Spec] = [
   {long: "globoff", short: "g", value: false, key: "globoff"},
   {long: "remote-name", short: "O", value: false, key: "remote_name"},
   {long: "remote-header-name", short: "J", value: false, key: "remote_header_name"},
+  {long: "limit-rate", short: "", value: true, key: "limit_rate"},
   {long: "remote-time", short: "R", value: false, key: "remote_time"},
   {long: "create-dirs", short: "", value: false, key: "create_dirs"},
   {long: "progress-bar", short: "#", value: false, key: "progress_bar"},
   {long: "no-progress-meter", short: "", value: false, key: "no_progress"},
   {long: "http1.1", short: "", value: false, key: "already_default"},
+  # Nothing below TLS 1.2 is spoken, output is passed on as it comes, and there is no configuration file.
+  {long: "tlsv1", short: "", value: false, key: "already_default"},
+  {long: "tlsv1.2", short: "", value: false, key: "already_default"},
+  {long: "no-buffer", short: "N", value: false, key: "already_default"},
+  {long: "disable", short: "q", value: false, key: "already_default"},
+  {long: "output-dir", short: "", value: true, key: "output_dir"},
+  {long: "no-clobber", short: "", value: false, key: "no_clobber"},
+  {long: "remove-on-error", short: "", value: false, key: "remove_on_error"},
+  {long: "fail-early", short: "", value: false, key: "fail_early"},
+  {long: "retry-max-time", short: "", value: true, key: "retry_max_time"},
+  {long: "time-cond", short: "z", value: true, key: "time_cond"},
   {long: "basic", short: "", value: false, key: "already_default"},
   {long: "version", short: "V", value: false, key: "version"},
   {long: "help", short: "h", value: false, key: "help"},
@@ -74,14 +86,14 @@ const OPTIONS: List[Spec] = [
 # being accepted and ignored; anything else unknown is curl's "is unknown".
 const UNSUPPORTED = [
   "proxy", "x", "config", "K", "parallel", "Z", "http1.0", "0", "http2", "http3",
-  "ipv4", "4", "ipv6", "6", "limit-rate", "netrc", "n", "digest", "ntlm", "negotiate", "anyauth",
-  "oauth2-bearer", "output-dir", "next", "retry-max-time", "cert", "E",
+  "ipv4", "4", "ipv6", "6", "netrc", "n", "digest", "ntlm", "negotiate", "anyauth",
+  "oauth2-bearer", "next", "cert", "E",
   "key", "interface", "resolve", "connect-to", "unix-socket", "noproxy", "proxy-user", "U", "trace",
-  "trace-ascii", "trace-time", "quote", "Q", "append", "a", "tlsv1.2", "tlsv1.3", "ciphers",
-  "capath", "path-as-is", "request-target", "time-cond", "z", "speed-limit", "Y",
-  "speed-time", "y", "alt-svc", "hsts", "doh-url", "xattr", "remove-on-error",
-  "fail-early", "no-clobber", "ssl", "ssl-reqd", "tlsv1", "libcurl",
-  "no-buffer", "N", "disable", "q", "list-only", "l", "crlf", "ignore-content-length",
+  "trace-ascii", "trace-time", "quote", "Q", "append", "a", "tlsv1.3", "ciphers",
+  "capath", "path-as-is", "request-target", "speed-limit", "Y",
+  "speed-time", "y", "alt-svc", "hsts", "doh-url", "xattr",
+  "ssl", "ssl-reqd", "libcurl",
+  "list-only", "l", "crlf", "ignore-content-length",
   "etag-save", "etag-compare", "variable", "aws-sigv4", "post301", "post302", "post303",
 ]
 
@@ -106,6 +118,13 @@ type Settings = {
   get: Bool,
   globoff: Bool,
   create_dirs: Bool,
+  limit_rate: Int,
+  output_dir: Str?,
+  no_clobber: Bool,
+  remove_on_error: Bool,
+  fail_early: Bool,
+  retry_max_time: Int,
+  time_cond: Str?,
   progress_bar: Bool,
   no_progress: Bool,
   method: Str?,
@@ -160,11 +179,15 @@ const HELP = """Usage: curl [options...] <url>
  -u, --user <user:password>   Server user and password
  -A, --user-agent <name>      Send User-Agent <name> to server
  -v, --verbose                Make the operation more talkative
+ -z, --time-cond <time>       Transfer based on a time condition
+     --limit-rate <speed>     Limit transfer speed to RATE
+     --output-dir <dir>       Directory to save files in
+     --no-clobber             Do not overwrite files that already exist
+     --remove-on-error        Remove output file on errors
  -V, --version                Show version number and quit
 """
 
 const METER_HEADER = "  % Total    % Received % Xferd  Average Speed  Time    Time    Time   Current\n                                 Dload  Upload  Total   Spent   Left   Speed\n"
-const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
 const ALLOWED_METHODS = ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]
 # The protocols this implementation speaks, which `--proto` and `--proto-redir` choose from.
 const PROTOCOLS = ["http", "https"]
@@ -184,7 +207,8 @@ pure initial() -> Settings {
     urls: [], outputs: [], silent: false, show_error: false, fail: false, fail_with_body: false,
     include: false, head: false, verbose: false, location: false, insecure: false,
     protocols: PROTOCOLS, redirect_protocols: PROTOCOLS,
-    compressed: false, get: false, globoff: false, create_dirs: false, progress_bar: false,
+    compressed: false, get: false, globoff: false, create_dirs: false, limit_rate: 0, output_dir: null, no_clobber: false,
+    remove_on_error: false, fail_early: false, retry_max_time: 0, time_cond: null, progress_bar: false,
     no_progress: false, method: null, headers: [], data: [], form: [], json: false, remote_header_name: false, remote_time: false, user: null, user_agent: null,
     referer: null, cookies: [], cookie_jar: null, dump_header: null, write_out: null,
     connect_timeout: null, max_time: null, retries: 0, retry_delay: null,
@@ -385,6 +409,19 @@ proc urlencoded_part(value: Str) [io, fs, error] -> Bytes {
   bytes.from_text(http_transfer.percent_encode(bytes.from_text(value), true))
 }
 
+# A speed in bytes per second, with an optional k, m or g for powers of 1024.
+proc rate_limit(text: Str) [io, error] -> Int {
+  let found = rx"^([0-9]+(?:[.][0-9]*)?)([kKmMgG]?)[bB]?$".captures(text)
+  if found.is_empty() { fail_usage("unsupported rate unit. Use G, M, K or B") }
+  var value = found[1].parse_float() ?? 0.0
+  for unit in ["k", "m", "g"] {
+    break when found[2] == ""
+    value = value * 1024.0
+    break when unit == found[2].lower()
+  }
+  value.round() ?? 0
+}
+
 proc apply(settings: Settings, spec: Spec, option: Str, value: Str) [io, fs, error] -> Settings {
   match spec.key {
     "silent" => {...settings, silent: true}
@@ -402,6 +439,13 @@ proc apply(settings: Settings, spec: Spec, option: Str, value: Str) [io, fs, err
     "get" => {...settings, get: true}
     "globoff" => {...settings, globoff: true}
     "create_dirs" => {...settings, create_dirs: true}
+    "output_dir" => {...settings, output_dir: value}
+    "no_clobber" => {...settings, no_clobber: true}
+    "remove_on_error" => {...settings, remove_on_error: true}
+    "fail_early" => {...settings, fail_early: true}
+    "retry_max_time" => {...settings, retry_max_time: seconds_ms(option, value)}
+    "time_cond" => {...settings, time_cond: value}
+    "limit_rate" => {...settings, limit_rate: rate_limit(value)}
     "progress_bar" => {...settings, progress_bar: true}
     "no_progress" => {...settings, no_progress: true}
     "already_default" => settings
@@ -615,11 +659,28 @@ pure clock_column(elapsed_ms: Int) -> Str {
 const BAR = "########################################################################"
 
 
-pure meter_line(percent: Int, received: Int, speed: Int, elapsed_ms: Int) -> Str {
+# One row of the meter. `total` is null while the size is unknown, and
+# `current` is the speed of the last second.
+pure meter_line(total: Int?, received: Int, elapsed_ms: Int, current: Int) -> Str {
+  let speed = if elapsed_ms < 1 { received * 1000 } else { received * 1000 / elapsed_ms }
+  let size = total ?? received
+  var percent = 0
+  var whole = 0
+  if size > 0 and speed > 0 {
+    percent = if size > 10000 { received / (size / 100) } else { received * 100 / size }
+    if total != null { whole = size / speed }
+  }
+  let got = if total == null { 0 } else { percent }
+  let left = whole - elapsed_ms / 1000
   let rx = size_column(received)
-  let dl = size_column(speed)
-  let spent = clock_column(elapsed_ms)
-  f"{percent:>3} {rx:>6} {percent:>3} {rx:>6}   0      0 {dl:>6}      0         {spent:>7}              0"
+  f"{percent:>3} {size_column(size):>6} {got:>3} {rx:>6}   0      0 {size_column(speed):>6}      0 {clock_column(whole * 1000):>7} {clock_column(elapsed_ms):>7} {clock_column(left * 1000):>7} {size_column(current):>6}"
+}
+
+# One state of the bar that `-#` draws.
+pure bar_text(total: Int, counted: Int) -> Str {
+  let here = if counted > total { total } else { counted }
+  let share = here.float() * 100.0 / total.float()
+  f"{BAR.byte_slice(0, 72 * here / total):<72} {share.format(1):>5}%"
 }
 
 # Diagnostics and progress go to stderr and a failure to write them is
@@ -674,21 +735,6 @@ proc load_jar(name: Str) [fs] -> List[Cookie] {
   jar
 }
 
-# `Expires=Wed, 21 Oct 2026 07:28:00 GMT` as epoch seconds, or 0 when the date
-# does !follow the RFC 1123 shape.
-proc parse_expires(text: Str) [time] -> Int {
-  let words = text.replace(",", with: "").words()
-  return 0 when words.len() < 5
-  var month = 0
-  for number in range(12) {
-    if MONTHS[number] == words[2].lower().byte_slice(0, 3) { month = number + 1 }
-  }
-  let clock = words[4].split(":")
-  return 0 when month == 0 or clock.len() != 3
-  let stamp = time.from_calendar(words[3].parse_int() ?? 1970, month, words[1].parse_int() ?? 1, clock[0].parse_int() ?? 0, clock[1].parse_int() ?? 0, clock[2].parse_int() ?? 0, true) ?? 0
-  stamp / 1000000000
-}
-
 proc cookie_from(header: Str, host: Str, route: Str) [time] -> Cookie? {
   let parts = header.split(";")
   let pair = parts[0].split("=", 1)
@@ -712,7 +758,7 @@ proc cookie_from(header: Str, host: Str, route: Str) [time] -> Cookie? {
     } else if key == "secure" {
       secure = true
     } else if key == "expires" {
-      expires = parse_expires(val)
+      expires = http_transfer.http_date(val)
     } else if key == "max-age" {
       if let Ok(seconds_valid) = val.parse_int() {
         max_age = seconds_valid
@@ -926,6 +972,22 @@ proc request_headers_for(settings: Settings, url: Str, body: Bytes, body_type: S
   headers
 }
 
+# The header for `-z`: the time of a file, or a date as HTTP writes it. A `-`
+# in front asks for the document only if it has not changed since.
+proc time_condition(settings: Settings, condition: Str) [fs, io, error, time] -> List[Header] {
+  let turned = condition.starts_with("-")
+  let text = if turned { condition.byte_slice(1) } else { condition }
+  var since = http_transfer.http_date(text)
+  if since == 0 {
+    if let Ok(info) = fs.stat(fp"{text}") { since = info.mtime_ns / 1000000000 }
+  }
+  if since == 0 {
+    warn(settings, "Illegal date format for -z, --time-cond (and not a file name). Disabling time condition. See curl_getdate(3) for valid date syntax.")
+    return []
+  }
+  [{name: if turned { "If-Unmodified-Since" } else { "If-Modified-Since" }, value: http_transfer.http_date_text(since)}]
+}
+
 # The file name that a Content-Disposition header gives, without any directory, or null.
 pure disposition_name(header: Str) -> Str? {
   let found = rx"""(?i);\s*filename=(?:"([^"]*)"|([^;\s]+))""".captures(header)
@@ -1014,6 +1076,18 @@ proc transfer(options: Settings, raw_url: Str, output: Str) [net, fs, process, e
   } else if output != "" and output != "-" {
     dest = fp"{output}"
   }
+  if let directory = settings.output_dir {
+    if let target = dest { dest = fp"{directory}/{target}" }
+  }
+  if settings.no_clobber {
+    if let target = dest {
+      var suffix = 1
+      while fs.stat(dest ?? target, follow_symlinks: false) is Ok(_) and suffix <= 100 {
+        dest = fp"{target}.{suffix}"
+        suffix += 1
+      }
+    }
+  }
   if let target = dest {
     let parent = target.parent()
     match parent.exists() {
@@ -1052,20 +1126,22 @@ proc transfer(options: Settings, raw_url: Str, output: Str) [net, fs, process, e
     }
   }
 
-  let headers = request_headers_for(settings, url, body, body_type, resume_from, jar)
+  var headers = request_headers_for(settings, url, body, body_type, resume_from, jar)
+  if let condition = settings.time_cond { headers += time_condition(settings, condition) }
   let followed_protocols = [protocol for protocol in settings.redirect_protocols if protocol in settings.protocols]
   let restricted = settings.location and followed_protocols != PROTOCOLS
   let names_itself = settings.remote_header_name and output == "\0remote"
-  let reply_needs_buffer = names_itself or restricted or settings.include or settings.head or resume_from > 0 or settings.compressed or settings.max_filesize != null or settings.dump_header == "-" or settings.cookie_jar != null or settings.write_out != null
+  let began = monotonic.now()?
   var left = settings.retries
   var wait_ms = settings.retry_delay ?? 1000
   while true {
-    let request: Request = Request(method:, url:, headers:, body:, timeout: settings.max_time, connect_timeout: settings.connect_timeout, idle_timeout: null, redirects: if settings.location { settings.max_redirs } else { 0 }, return_redirects: !settings.location, verify: !settings.insecure, cacert: settings.cacert, fail_status: settings.fail and !settings.fail_with_body and dest != null and !reply_needs_buffer)
-    let result = attempt(settings, request, dest, resume_from, method, jar, reply_needs_buffer, if restricted { followed_protocols } else { null }, names_itself)
+    let request: Request = Request(method:, url:, headers:, body:, timeout: settings.max_time, connect_timeout: settings.connect_timeout, idle_timeout: null, redirects: if settings.location { settings.max_redirs } else { 0 }, return_redirects: !settings.location, verify: !settings.insecure, cacert: settings.cacert, fail_status: false)
+    let result = attempt(settings, request, dest, resume_from, method, jar, if restricted { followed_protocols } else { null }, names_itself)
     return result.code when result.again == null or left == 0
     let reason = result.again
     let eligible = reason in ["HTTP error", "timeout"] or (reason == "connection refused" and settings.retry_connrefused) or settings.retry_all_errors
     return result.code unless eligible
+    return result.code when settings.retry_max_time > 0 and monotonic.since_ms(began, monotonic.now()?) >= settings.retry_max_time
     warn(settings, f"Problem : {reason}. Retrying in {plural(wait_ms / 1000, "second", "seconds")}. {plural(left, "retry", "retries")} left.")
     time.sleep(time.millis(wait_ms))
     left -= 1
@@ -1095,9 +1171,26 @@ proc gunzip(data: Bytes) [fs, error] -> Result[Bytes] {
   Ok(fp"{dir}/out".read_bytes()?)
 }
 
-# Run one request and deliver its output. The returned retry class is set for
-# failures and statuses curl's --retry treats as transient.
-proc attempt(settings: Settings, request: Request, planned: Path?, resume_from: Int, method: Str, jar: List[Cookie], buffered: Bool, redirect_protocols: List[Str]?, names_itself: Bool) [net, fs, process, io, error, time] -> Attempt {
+# What a transfer that broke off after `received` bytes of its body says.
+pure cut_short(failure: http_transfer.TransferFailure, received: Int, total: Int?, millis: Int) -> Failure {
+  match failure {
+    http_transfer.TransferFailure.Timeout => {
+      let of_all = if let size = total { f" out of {size}" } else { "" }
+      {code: 28, message: f"Operation timed out after {millis} milliseconds with {received}{of_all} bytes received", again: "timeout"}
+    }
+    else => {
+      if let size = total {
+        {code: 18, message: f"end of response with {size - received} bytes missing", again: "partial file"}
+      } else {
+        {code: 18, message: "transfer closed with outstanding read data remaining", again: "partial file"}
+      }
+    }
+  }
+}
+
+# Run one request and deliver its output as it arrives. The returned retry
+# class is set for failures and statuses curl's --retry treats as transient.
+proc attempt(settings: Settings, request: Request, planned: Path?, resume_from: Int, method: Str, jar: List[Cookie], redirect_protocols: List[Str]?, names_itself: Bool) [net, fs, process, io, error, time] -> Attempt {
   var dest = planned
   let host = http_transfer.url_host(request.url)
   let to_terminal = dest == null and unix.isatty(1)
@@ -1117,160 +1210,228 @@ proc attempt(settings: Settings, request: Request, planned: Path?, resume_from: 
       emit(f"}} [{request.body.len()} bytes data]\n* upload completely sent off: {request.body.len()} bytes\n", settings.stderr_to_stdout)
     }
   }
-  if meter { emit(f"{METER_HEADER}\r{meter_line(0, 0, 0, 0)}", settings.stderr_to_stdout) }
+  if meter { emit(f"{METER_HEADER}\r{meter_line(null, 0, 0, 0)}", settings.stderr_to_stdout) }
 
-  let streamed = dest != null and !buffered
-  let result = if let schemes = redirect_protocols {
-    http_transfer.fetch_within(request, schemes, started)
-  } else if streamed {
-    http_transfer.fetch_to(request, dest)
+  let opened = if let schemes = redirect_protocols {
+    http_transfer.open_within(request, schemes, started)
   } else {
-    http_transfer.fetch(request)
+    match http_transfer.open(request) {
+      Ok(incoming) => Ok(http_transfer.Followed(incoming:, redirects: incoming.redirect_count))
+      Err(failure) => Err(failure)
+    }
   }
-  let elapsed = monotonic.since_ms(started, monotonic.now()?)
+  guard let response = opened else { |failure|
+    let elapsed = monotonic.since_ms(started, monotonic.now()?)
+    let described = describe_failure(failure, request, host, elapsed)
+    if meter or bar { emit("\n", settings.stderr_to_stdout) }
+    show_error(settings, described.code, described.message)
+    if settings.write_out != null {
+      let outcome: Outcome = Outcome(status: 0, reason: "", headers: [], bytes: 0, url: request.url, redirects: 0, millis: elapsed, code: described.code)
+      finish_write_out(settings, outcome, method)
+    }
+    return {code: described.code, again: described.again}
+  }
+  let incoming = response.incoming
+  let reply = http_transfer.head_of(incoming)
+  if settings.verbose {
+    emit(f"< {status_line(reply.status, reply.reason)}\n", settings.stderr_to_stdout)
+    for header in reply.headers { emit(f"< {header.name}: {header.value}\n", settings.stderr_to_stdout) }
+    emit("< \n", settings.stderr_to_stdout)
+  }
+  if let name = settings.dump_header {
+    let block = header_block(reply.status, reply.reason, reply.headers)
+    if name == "-" {
+      emit(block, true)
+    } else {
+      if let Err(_) = fp"{name}".write(block) {
+        show_error(settings, 23, "Failed writing header")
+        return {code: 23, again: null}
+      }
+    }
+  }
 
-  match result {
-    Err(failure) => {
-      let described = describe_failure(failure, request, host, elapsed)
-      if meter or bar { emit("\n", settings.stderr_to_stdout) }
-      show_error(settings, described.code, described.message)
-      if settings.write_out != null {
-        let outcome: Outcome = Outcome(status: 0, reason: "", headers: [], bytes: 0, url: request.url, redirects: 0, millis: elapsed, code: described.code)
-        finish_write_out(settings, outcome, method)
-      }
-      {code: described.code, again: described.again}
-    }
-    Ok(reply) => {
-      var code = 0
-      var body = reply.body
-      if settings.verbose {
-        emit(f"< {status_line(reply.status, reply.reason)}\n", settings.stderr_to_stdout)
-        for header in reply.headers { emit(f"< {header.name}: {header.value}\n", settings.stderr_to_stdout) }
-        emit("< \n", settings.stderr_to_stdout)
-        if reply.bytes > 0 { emit(f"{{ [{reply.bytes} bytes data]\n", settings.stderr_to_stdout) }
-        emit("* shutting down connection #0\n", settings.stderr_to_stdout)
-      }
-      if let name = settings.dump_header {
-        let block = header_block(reply.status, reply.reason, reply.headers)
-        if name == "-" {
-          emit(block, true)
-        } else {
-          if let Err(_) = fp"{name}".write(block) {
-            show_error(settings, 23, "Failed writing header")
-            return {code: 23, again: null}
-          }
-        }
-      }
-      if resume_from > 0 and reply.status == 200 {
-        show_error(settings, 33, "HTTP server doesn't seem to support byte ranges. Cannot resume.")
-        return {code: 33, again: null}
-      }
-      if settings.compressed and http_transfer.header_value(reply.headers, "content-encoding") == "gzip" and !streamed {
-        if let Ok(plain) = gunzip(body) {
-          body = plain
-        } else {
-          show_error(settings, 61, "Unrecognized content encoding type")
-          return {code: 61, again: null}
-        }
-      }
-      if let limit = settings.max_filesize {
-        if body.len() > limit {
-          show_error(settings, 63, "Maximum file size exceeded")
-          return {code: 63, again: null}
-        }
-      }
-      var again = null
-      if reply.status in TRANSIENT_STATUS { again = "HTTP error" }
-      let failed = settings.fail and reply.status >= 400 and !(resume_from > 0 and reply.status == 416)
-      if failed and !settings.fail_with_body {
-        if meter or bar { emit("\n", settings.stderr_to_stdout) }
-        if settings.head or settings.include {
-          let block = header_block(reply.status, reply.reason, reply.headers)
-          emit(block, true)
-        }
-        show_error(settings, 22, f"The requested URL returned error: {reply.status}")
-        return {code: 22, again: again}
-      }
-      if failed { code = 22 }
-      var out = b""
-      if settings.include or settings.head {
-        out = bytes.from_text(header_block(reply.status, reply.reason, reply.headers))
-      }
-      if !settings.head and !(resume_from > 0 and reply.status == 416) { out = bytes.concat([out, body]) }
-      var server_name = null
-      if names_itself {
-        if let given = disposition_name(http_transfer.header_value(reply.headers, "content-disposition") ?? "") {
-          dest = fp"{given}"
-          server_name = given
-        }
-      }
-      if !streamed {
-        if let target = dest {
-          var written = Ok(0)
-          if let given = server_name {
-            # The server chose this name, so nothing that has it may change: not a file, and not what a link there leads to.
-            if let Err(_) = target.write_new(out) {
-              show_error(settings, 23, f"client returned ERROR on write: {given} is there already or can't be created")
-              return {code: 23, again: null}
-            }
-          } else if resume_from > 0 and reply.status == 206 {
-            written = bytes.write_at(target, resume_from, out, true)
-          } else if resume_from == 0 or reply.status != 416 {
-            written = match target.write(out) {
-              Ok(_) => Ok(0)
-              Err(failure) => Err(failure)
-            }
-          }
-          if let Err(_) = written {
-            show_error(settings, 23, f"client returned ERROR on write of {out.len()} bytes")
-            return {code: 23, again: null}
-          }
-        } else {
-          emit_bytes(out)
-        }
-      }
-      if settings.remote_time and code == 0 {
-        let changed = parse_expires(http_transfer.header_value(reply.headers, "last-modified") ?? "")
-        if let saved = dest {
-          if changed > 0 { let _ = fs.set_times(saved, mtime_ns: changed * 1000000000) }
-        }
-      }
-      if let jar_name = settings.cookie_jar {
-        let now = time.now() / 1000
-        var all: List[Cookie] = [cookie for cookie in jar if cookie.expires == 0 or cookie.expires >= now]
-        for header in reply.headers {
-          if header.name.lower() == "set-cookie" {
-            if let made = cookie_from(header.value, host, cookie_dir(http_transfer.url_path(request.url))) {
-              let kept: List[Cookie] = collect {
-                for old in all {
-                  if ! (old.domain == made.domain and old.path == made.path and old.name == made.name) { yield old }
-                }
-              }
-              all = kept.extend([made])
-            }
-          }
-        }
-        if jar_name == "-" {
-          emit(jar_text(all), true)
-        } else if let Err(_) = fp"{jar_name}".write(jar_text(all)) {
-          show_error(settings, 23, "Failed writing cookie jar")
-          return {code: 23, again: null}
-        }
-      }
-      let shown = if streamed { reply.bytes } else { body.len() }
-      if meter {
-        let speed = if elapsed < 1 { shown * 1000 } else { shown * 1000 / elapsed }
-        emit(f"\r{meter_line(100, shown, speed, elapsed)}\n", settings.stderr_to_stdout)
-      }
-      if bar { emit(f"\r{BAR} 100.0%\n", settings.stderr_to_stdout) }
-      if settings.write_out != null {
-        let outcome: Outcome = Outcome(status: reply.status, reason: reply.reason, headers: reply.headers, bytes: shown, url: reply.url, redirects: reply.redirects, millis: elapsed, code:)
-        finish_write_out(settings, outcome, method)
-      }
-      if failed { show_error(settings, 22, f"The requested URL returned error: {reply.status}") }
-      {code: code, again: again}
+  var code = 0
+  var again = null
+  if reply.status in TRANSIENT_STATUS { again = "HTTP error" }
+  # A 416 says that the file is here in full, and its body is about that.
+  let complete = resume_from > 0 and reply.status == 416
+  let failed = settings.fail and reply.status >= 400 and !complete
+  if failed and !settings.fail_with_body {
+    if meter or bar { emit("\n", settings.stderr_to_stdout) }
+    if settings.head or settings.include { emit(header_block(reply.status, reply.reason, reply.headers), true) }
+    show_error(settings, 22, f"The requested URL returned error: {reply.status}")
+    return {code: 22, again: again}
+  }
+  if failed { code = 22 }
+  var total = null
+  if let length = http_transfer.header_value(reply.headers, "content-length") {
+    let size = length.trim().parse_int() ?? -1
+    if size >= 0 and !settings.head { total = size }
+  }
+  if resume_from > 0 and !complete and reply.status != 206 and !settings.head and method == "GET" and total != resume_from {
+    show_error(settings, 33, "HTTP server doesn't seem to support byte ranges. Cannot resume.")
+    return {code: 33, again: null}
+  }
+  let present = complete or reply.status == 304 or (resume_from > 0 and reply.status != 206)
+  if let limit = settings.max_filesize {
+    if (total ?? 0) > limit {
+      show_error(settings, 63, "Maximum file size exceeded")
+      return {code: 63, again: null}
     }
   }
+
+  if names_itself {
+    if let given = disposition_name(http_transfer.header_value(reply.headers, "content-disposition") ?? "") {
+      # The server chose this name, so nothing that has it may change: not a file, and not what a link there leads to.
+      let chosen = if let directory = settings.output_dir { fp"{directory}/{given}" } else { fp"{given}" }
+      dest = chosen
+      if let Err(_) = chosen.write_new(b"") {
+        show_error(settings, 23, f"client returned ERROR on write: {given} is there already or can't be created")
+        return {code: 23, again: null}
+      }
+    }
+  }
+  var sink = 1
+  if !present {
+    guard let fd = http_transfer.open_sink(dest, resume_from) else {
+      show_error(settings, 23, "client returned ERROR on write")
+      return {code: 23, again: null}
+    }
+    sink = fd
+  }
+  var unwritten = -1
+  if settings.include or settings.head {
+    let block = bytes.from_text(header_block(reply.status, reply.reason, reply.headers))
+    if dest == null {
+      emit_bytes(block)
+    } else if !present and unix.write_all_fd(sink, block) is Err(_) {
+      unwritten = block.len()
+    }
+  }
+
+  # A gzip coding is taken off a whole body, and anything else goes on as it comes.
+  let packed = settings.compressed and http_transfer.header_value(reply.headers, "content-encoding") == "gzip"
+  var received = 0
+  var broken: Failure? = null
+  var shown_at = 0
+  var shown_bytes = 0
+  var current = 0
+  let reads = ! settings.head and ! present
+  let held: List[Bytes] = collect {
+    while reads and unwritten < 0 {
+      let elapsed = monotonic.since_ms(started, monotonic.now()?)
+      if meter and elapsed - shown_at >= 1000 {
+        current = (received - shown_bytes) * 1000 / (elapsed - shown_at)
+        shown_at = elapsed
+        shown_bytes = received
+        emit(f"\r{meter_line(total, received, elapsed, current)}", settings.stderr_to_stdout)
+      }
+
+      if bar and elapsed - shown_at >= 100 {
+        shown_at = elapsed
+        if let size = total {
+          if size + resume_from > 0 {
+            emit(f"\r{bar_text(size + resume_from, received + resume_from)}", settings.stderr_to_stdout)
+          }
+        }
+      }
+
+      if settings.limit_rate > 0 {
+        let due = received * 1000 / settings.limit_rate
+        if due > elapsed { time.sleep(time.millis(due - elapsed)) }
+      }
+
+      guard let got = http_transfer.next_part(incoming) else { |failure|
+        broken = cut_short(failure, received, total, monotonic.since_ms(started, monotonic.now()?))
+        break
+      }
+      guard let part = got else { break }
+      received += part.len()
+      if let limit = settings.max_filesize {
+        if received > limit {
+          broken = {code: 63, message: "Maximum file size exceeded", again: null}
+          break
+        }
+      }
+
+      if packed {
+        yield part
+      } else if dest == null {
+        emit_bytes(part)
+      } else if unix.write_all_fd(sink, part) is Err(_) {
+        unwritten = part.len()
+      }
+    }
+  }
+  let _ = incoming.close()
+  if packed and broken == null and unwritten < 0 {
+    if let Ok(plain) = gunzip(bytes.concat(held)) {
+      if dest == null {
+        emit_bytes(plain)
+      } else if unix.write_all_fd(sink, plain) is Err(_) {
+        unwritten = plain.len()
+      }
+    } else {
+      broken = {code: 61, message: "Unrecognized content encoding type", again: null}
+    }
+  }
+  if !present { http_transfer.close_sink(sink) }
+  let elapsed = monotonic.since_ms(started, monotonic.now()?)
+  if settings.verbose {
+    if received > 0 { emit(f"{{ [{received} bytes data]\n", settings.stderr_to_stdout) }
+    emit("* shutting down connection #0\n", settings.stderr_to_stdout)
+  }
+  if unwritten >= 0 {
+    show_error(settings, 23, f"client returned ERROR on write of {unwritten} bytes")
+    return {code: 23, again: null}
+  }
+
+  if settings.remote_time and code == 0 and broken == null {
+    if let saved = dest { http_transfer.take_server_time(saved, reply.headers) }
+  }
+  if let jar_name = settings.cookie_jar {
+    let now = time.now() / 1000
+    var all: List[Cookie] = [cookie for cookie in jar if cookie.expires == 0 or cookie.expires >= now]
+    for header in reply.headers {
+      if header.name.lower() == "set-cookie" {
+        if let made = cookie_from(header.value, host, cookie_dir(http_transfer.url_path(request.url))) {
+          let kept: List[Cookie] = collect {
+            for old in all {
+              if ! (old.domain == made.domain and old.path == made.path and old.name == made.name) { yield old }
+            }
+          }
+          all = kept.extend([made])
+        }
+      }
+    }
+    if jar_name == "-" {
+      emit(jar_text(all), true)
+    } else if let Err(_) = fp"{jar_name}".write(jar_text(all)) {
+      show_error(settings, 23, "Failed writing cookie jar")
+      return {code: 23, again: null}
+    }
+  }
+  if meter { emit(f"\r{meter_line(total, received, elapsed, current)}\n", settings.stderr_to_stdout) }
+  if bar {
+    let size = (total ?? received) + resume_from
+    emit(if broken == null or size == 0 { f"\r{BAR} 100.0%\n" } else { f"\r{bar_text(size, received + resume_from)}\n" }, settings.stderr_to_stdout)
+  }
+  if let failure = broken {
+    code = failure.code
+    again = failure.again
+    show_error(settings, failure.code, failure.message)
+    if settings.remove_on_error and resume_from == 0 {
+      if let saved = dest {
+        if saved.is_file() { let _ = saved.remove() }
+      }
+    }
+  }
+  if settings.write_out != null {
+    let outcome: Outcome = Outcome(status: reply.status, reason: reply.reason, headers: reply.headers, bytes: received, url: reply.url, redirects: response.redirects, millis: elapsed, code:)
+    finish_write_out(settings, outcome, method)
+  }
+  if failed and broken == null { show_error(settings, 22, f"The requested URL returned error: {reply.status}") }
+  {code: code, again: again}
 }
 
 # The directory part of a request path, which RFC 6265 uses as the default
@@ -1326,6 +1487,7 @@ proc main(...argv: List[Str]) [net, fs, process, env, io, error, time] {
     let output = if number < settings.outputs.len() { settings.outputs[number] } else { "" }
     number += 1
     code = transfer(settings, url, output)
+    break when code != 0 and settings.fail_early
   }
   exit code
 }
