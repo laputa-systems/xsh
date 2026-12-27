@@ -61,6 +61,8 @@ pub enum Expr {
     /// `left ?? right`
     Fallback { left: Box<Expr>, right: Box<Expr> },
     Record(Vec<(String, Expr)>),
+    /// `{...base, name: value, ...}`: the base's fields, then the named fields over them.
+    RecordSpread { base: Box<Expr>, fields: Vec<(String, Expr)> },
     Index { base: Box<Expr>, index: Box<Expr>, at: At },
     Field { base: Box<Expr>, name: String, at: At },
     Method { receiver: Box<Expr>, name: String, args: Vec<Expr>, at: At },
@@ -370,13 +372,21 @@ impl Reader<'_, '_> {
             },
             ExprView::Record(entries) => {
                 let mut fields = Vec::new();
+                let mut base: Option<Expr> = None;
                 for entry in entries {
                     match entry? {
                         RecordEntryView::Field(name, value) => fields.push((name.to_string(), self.expr(value.raw())?)),
-                        RecordEntryView::Spread(_) => return Ok(Expr::Refused("record spread".into())),
+                        RecordEntryView::Spread(value) => {
+                            if base.is_some() { return Ok(Expr::Refused("a second record spread".into())); }
+                            if !fields.is_empty() { return Ok(Expr::Refused("a record spread after a field".into())); }
+                            base = Some(self.expr(value.raw())?);
+                        }
                     }
                 }
-                Expr::Record(fields)
+                match base {
+                    Some(base) => Expr::RecordSpread { base: Box::new(base), fields },
+                    None => Expr::Record(fields),
+                }
             }
             ExprView::MapLiteral(entries) if entries.len() == 0 => Expr::EmptyMap,
             ExprView::EmptyMap => Expr::EmptyMap,
