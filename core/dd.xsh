@@ -164,8 +164,8 @@ proc parse(argv: List[Bytes]) [process, env, io, error] -> Options {
 
 # Keep dd's path operands byte-native while matching textio's source classification.
 proc open_dd_source(source_path: Path) [fs, error] -> Result[tio.Source] {
-  let target = source_path.resolve()?
-  let entry = target.metadata()?
+  let target = tio.followed(source_path)?
+  let entry = fs.stat(target, follow_symlinks: true)?
   let kind = entry.mode / 4096 % 16
   let mode = if kind == 8 and entry.size > 0 { "file" } else if kind == 2 or kind == 6 { "device" } else { "whole" }
   Ok({name: target.display(), path: target, mode: mode, kind: kind, size: entry.size})

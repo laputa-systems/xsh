@@ -27,6 +27,8 @@ typedef struct {
 
 #define REG_NOTBOL      1
 #define REG_NOTEOL      2
+/* XSH: the byte before the string is there to read, for a search that goes on. */
+#define REG_AFTER       4
 
 #define REG_OK          0
 #define REG_NOMATCH     1

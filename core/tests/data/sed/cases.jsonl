@@ -1219,10 +1219,10 @@
 {"name": "sub-044", "args": ["s/^a/X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "sub-045", "args": ["s/a$/X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "sub-046", "args": ["s/a\\|e/X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
-{"name": "sub-047", "args": ["s/\\<./X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
-{"name": "sub-048", "args": ["s/.\\>/X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
-{"name": "sub-049", "args": ["s/\\b/|/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
-{"name": "sub-050", "args": ["s/\\B/|/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
+{"name": "sub-047", "args": ["s/\\<./X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
+{"name": "sub-048", "args": ["s/.\\>/X/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
+{"name": "sub-049", "args": ["s/\\b/|/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
+{"name": "sub-050", "args": ["s/\\B/|/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "sub-051", "args": ["s/\\w\\+/[&]/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "sub-052", "args": ["s/\\W/_/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "sub-053", "args": ["s/\\s/_/g", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
@@ -1567,12 +1567,12 @@
 {"name": "ere-080", "args": ["-E", "-n", "s/\\(/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-081", "args": ["-E", "s/\\)/X/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-082", "args": ["-E", "-n", "s/\\)/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
-{"name": "ere-083", "args": ["-E", "s/a\\b/X/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
-{"name": "ere-084", "args": ["-E", "-n", "s/a\\b/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
+{"name": "ere-083", "args": ["-E", "s/a\\b/X/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
+{"name": "ere-084", "args": ["-E", "-n", "s/a\\b/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-085", "args": ["-E", "s/\\w+/W/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-086", "args": ["-E", "-n", "s/\\w+/W/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
-{"name": "ere-087", "args": ["-E", "s/\\<a/X/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
-{"name": "ere-088", "args": ["-E", "-n", "s/\\<a/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
+{"name": "ere-087", "args": ["-E", "s/\\<a/X/g", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
+{"name": "ere-088", "args": ["-E", "-n", "s/\\<a/X/g", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-089", "args": ["-E", "s/.*/\\U&/", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-090", "args": ["-E", "-n", "s/.*/\\U&/", "dup.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "ere-091", "args": ["-E", "s/(.)(.*)/\\u\\1\\2/", "re.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
@@ -2022,7 +2022,7 @@
 {"name": "mix-086", "args": ["s/\\(.\\)\\(.*\\)/\\U\\1\\L\\2/", "words.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "mix-087", "args": ["s/\\w\\+/\\u&/g", "words.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "mix-088", "args": ["s/\\(\\w\\)\\(\\w*\\)/\\U\\1\\E\\2/g", "words.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
-{"name": "mix-089", "args": ["s/\\b./\\u&/g", "words.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": "word-boundary escapes are rejected by the regex module"}
+{"name": "mix-089", "args": ["s/\\b./\\u&/g", "words.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "cli-001", "args": ["-n", "-n", "p", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "cli-002", "args": ["-E", "-E", "s/(a)/<\\1>/", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}
 {"name": "cli-003", "args": ["--expression=", "a.txt"], "stdin": "", "show": [], "env": [], "setup": [], "skip": ""}

@@ -1432,7 +1432,7 @@ pure rx_translate(pattern: Str, alphabet: Alphabet) -> Result[Str] {
       } else if next == "'" {
         out += ["$"]
       } else if next in ["<", ">", "y", "B"] {
-        return Err(unsupported(f"regular expression operator \\{next} (word boundaries) is not available"))
+        out += [if next == "y" { r"\b" } else { "\\" + next }]
       } else if next in ["w", "W", "s", "S"] {
         out += ["\\" + next]
       } else if next in ["1", "2", "3", "4", "5", "6", "7", "8", "9"] {
@@ -1639,14 +1639,15 @@ pure make_alphabet(pattern: Str, subject: Str) -> Alphabet {
 
 const NO_ALPHABET: Alphabet = Alphabet({}, [], "")
 
-# GNU word-boundary operators (\\<, \\>, \\y, \\B) cannot be expressed to the
-# host engine; one at the very start or end of a pattern is supported by
-# filtering its matches instead.
+# The engine's word-boundary operators (\\<, \\>, \\y, \\B) know only ASCII word
+# characters, as its \\w does. Beside other characters, one at the very start or
+# end of a pattern without alternatives is answered by filtering its matches.
 type Bounds = {lead: Str, body: Str, trail: Str}
 pure split_boundaries(pattern: Str) -> Bounds {
   var body = pattern
   var lead = ""
   var trail = ""
+  return {lead: lead, body: body, trail: trail} when "|" in pattern
   for operator in ["<", "y", "B"] {
     if lead.is_empty() and body.starts_with("\\" + operator) { lead = operator; body = body.byte_slice(2) }
   }
@@ -1727,12 +1728,12 @@ pure engine_matches(translated: Str, subject: Bytes, bounds: Bounds, marked: Lis
 # Non-overlapping leftmost-longest matches as byte offsets into the original
 # text. Record splitting requests only the first nonempty match.
 pure rx_matches(pattern: Str, content: Str, ignore_case: Bool, first_nonempty = false) -> Result[List[Match]] {
+  if is_ascii_text(content) and is_ascii_text(pattern) {
+    let translated = rx_translate(pattern, NO_ALPHABET)?
+    return engine_matches(translated, bytes.from_text(content), {lead: "", body: translated, trail: ""}, [], ignore_case, first_nonempty)
+  }
   let bounds = split_boundaries(pattern)
   var no_marks = [false for _ in range(128)]
-  if is_ascii_text(content) and is_ascii_text(pattern) {
-    let translated = rx_translate(bounds.body, NO_ALPHABET)?
-    return engine_matches(translated, bytes.from_text(content), bounds, no_marks, ignore_case, first_nonempty)
-  }
   let alphabet = make_alphabet(pattern, content)
   let translated = rx_translate(bounds.body, alphabet)?
   let characters = content.split("")

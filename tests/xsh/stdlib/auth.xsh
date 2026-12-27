@@ -96,3 +96,23 @@ exit 19
   assert applet.su_session(session_user, false, false, null, "", [])? == 17
   test.error_kind(applet.hash_password("secret", "bogus"), "applet-hash-password")
 }
+
+test test_long_passwords_match_other_programs_and_older_hashes_still_count {
+  let words = ["correct horse battery staple " for _ in range(9)].join("")
+  # From `openssl passwd -6`, and the last two from XSH before it followed the standard beyond 64 bytes.
+  for case in [
+    {length: 64, stored: "$6$saltstring$EUIiVd4ZZ4GO37Xmmigu3Y1CQSeZdNj0PmvLF4ZcHXoYmMdc1q8CbfXvQhpxpVRb9IUBaMkhW9PFWEnjIqfLI."},
+    {length: 65, stored: "$6$saltstring$IPD58JCncWdxPUVEEz/.mmm2poyQz6oC.1TGx.BSYH/rxbXvh5xJ2ENCoAvPt0hmDlORDkUejQKk2QSOsfh760"},
+    {length: 128, stored: "$6$saltstring$B7HF37z6MCTMea0gF/4nCiE0XmxeMzOcX4lfSVZymvmKdCoeFo8SwoNfqMebR04fsT0tvvZhYZpJpOdej/urQ0"},
+    {length: 200, stored: "$6$saltstring$1pTnOweG/OStRhM4DCYCE.DypX2o3hYsEMngvuJE/8JNXeuJiQe/NPoLbzyCeLmTD48PyF1aBIeq3oPSOQ71h/"},
+    {length: 65, stored: "$6$vZleFNiWL0T9P1Md$uDqBjSOHAv1Hvs6x/WsU91oTK4zg/zfUcabuZ9LN.Xlhbequjt6HISPxCdVgbGHL.cqtMhsT/kbTUhLtrAQns/"},
+    {length: 200, stored: "$6$wlxYO2gSCATWAsR8$AdqZ2ZRN6cOIz/R2IEmRQO8ylJ3evHTLy7GFfm46bhVdVfPA9gg1zFphBp0r3QcLj9f85PItBNY1cRITvZGLW1"},
+  ] {
+    let password = words.byte_slice(0, length: case.length)
+    assert applet.verify_password(password, case.stored), f"{case.length} bytes"
+    assert ! applet.verify_password(f"{password}x", case.stored), f"{case.length} bytes and one more"
+    assert ! applet.verify_password(password.byte_slice(1), case.stored), f"{case.length} bytes without the first"
+    let made = applet.hash_password(password, "sha512")?
+    assert applet.verify_password(password, made), f"{case.length} bytes, own hash"
+  }
+}

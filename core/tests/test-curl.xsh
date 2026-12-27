@@ -106,6 +106,13 @@ test test_curl_url_helpers {
   assert http_transfer.url_path("http://example.test") == "/"
   assert http_transfer.url_file_name("http://example.test/a/b.txt?x=1#f") == "b.txt"
   assert http_transfer.url_file_name("http://example.test/a/") == ""
+  let plain = http_transfer.without_credentials("http://example.test/a@b")
+  assert plain.url == "http://example.test/a@b"
+  assert plain.credentials == null
+  let named = http_transfer.without_credentials("http://us%40er:p%3aw%zz@example.test:8080/a?b=c@d")
+  assert named.url == "http://example.test:8080/a?b=c@d"
+  assert named.credentials == "us@er:p:w%zz"
+  assert http_transfer.without_credentials("http://user@example.test").credentials == "user:"
   assert http_transfer.percent_encode(b"a b&c", true) == "a+b%26c"
   assert http_transfer.percent_encode(b"a b", false) == "a%20b"
 }
@@ -327,6 +334,90 @@ test test_curl_basic_credentials_prompt_for_a_missing_password { |ctx|
   let result = curl(ctx, ["-s", "-u", "user", f"{fixture.base}/auth"], input: b"pw\n")?
   assert result.stdout == "authorized\n", result.stdout
   assert result.stderr == "Enter host password for user 'user':"
+}
+
+test test_curl_takes_the_credentials_out_of_the_url { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let named = fixture.base.replace("http://", with: "http://user:pw@")
+  let result = curl(ctx, ["-sS", f"{named}/auth"])?
+  assert result.stdout == "authorized\n", result.stderr
+  let echoed = curl(ctx, ["-sS", f"{named}/echo"])?
+  assert f"\nHost: {fixture.base.byte_slice(7)}\n" in echoed.stdout, echoed.stdout
+
+  let option = curl(ctx, ["-sS", "-u", "user:pw", f"{fixture.base.replace("http://", with: "http://other:x@")}/auth"])?
+  assert option.stdout == "authorized\n", option.stderr
+}
+
+test test_curl_rejects_a_space_in_the_url { |ctx|
+  let result = curl(ctx, ["-sS", "http://127.0.0.1:1/a b"])?
+  assert result.status == 3
+  assert result.stderr == "curl: (3) URL rejected: Malformed input to a URL function\n"
+}
+
+test test_curl_form_sends_fields_and_files { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let root = test.temp_dir(ctx, name: "curl-form")?
+  fp"{root}/note.txt".write("line one\n")
+  fp"{root}/raw".write(b"\x00\r\nraw")
+  let result = curl(ctx, [
+    "-sS", "-F", "field=a;b", "-F", "quoted=\"a;b\"", "-F", "text=<note.txt", "-F", "note=@note.txt",
+    "-F", "raw=@raw;type=text/plain; charset=utf-8;filename=\"o\\\"k\"", "--form-string", "plain=@x;y", f"{fixture.base}/echo",
+  ], dir: root)?
+  assert result.status == 0, result.stderr
+  assert result.stdout.starts_with("POST /echo\n"), result.stdout
+  let mark = rx"Content-Type: multipart/form-data; boundary=(\S+)\n".captures(result.stdout)
+  assert ! mark.is_empty(), result.stdout
+  let body = result.stdout.split("\n--\n", 1)[1]
+  let head = f"--{mark[1]}\r\nContent-Disposition: form-data; name="
+  let expected = f"{head}\"field\"\r\n\r\na\r\n{head}\"quoted\"\r\n\r\na;b\r\n{head}\"text\"\r\n\r\nline one\n\r\n{head}\"note\"; filename=\"note.txt\"\r\nContent-Type: text/plain\r\n\r\nline one\n\r\n{head}\"raw\"; filename=\"o%22k\"\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n\0\r\nraw\r\n{head}\"plain\"\r\n\r\n@x;y\r\n--{mark[1]}--\r\n"
+  assert body == expected, body
+
+  let missing = curl(ctx, ["-s", "-F", "f=@nope", f"{fixture.base}/echo"], dir: root)?
+  assert missing.status == 26
+  let mixed = curl(ctx, ["-s", "-F", "a=b", "-d", "c=d", f"{fixture.base}/echo"], dir: root)?
+  assert mixed.status == 2
+}
+
+test test_curl_json_sets_both_types { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let result = curl(ctx, ["-sS", "--json", "{\"a\":", "--json", "1}", f"{fixture.base}/echo"])?
+  assert result.stdout.starts_with("POST /echo\n"), result.stdout
+  assert "\nContent-Type: application/json\n" in result.stdout
+  assert "\nAccept: application/json\n" in result.stdout
+  assert result.stdout.ends_with("\n--\n{\"a\":1}"), result.stdout
+}
+
+test test_curl_saves_under_the_servers_name_and_time { |ctx|
+  let server = http_loopback.start(ctx)?
+  guard let fixture = server else { test.skip(SKIP); return }
+  defer fixture.handle.cancel(kill_after: 100ms)
+
+  let result = curl(ctx, ["-sS", "-R", "-J", "-O", f"{fixture.base}/named"])?
+  assert result.status == 0, result.stderr
+  let saved = fp"{result.dir}/given name.txt"
+  assert saved.read_text()? == "given\n"
+  assert fs.stat(saved)?.mtime_ns == 1704448800000000000
+
+  saved.write("mine\n")
+  let again = curl(ctx, ["-sS", "-JO", f"{fixture.base}/named"], dir: result.dir)?
+  assert again.status == 23
+  assert saved.read_text()? == "mine\n"
+
+  # A link of that name that leads nowhere is not followed either.
+  saved.remove()
+  saved.symlink(to: p"elsewhere")
+  let linked = curl(ctx, ["-sS", "-JO", f"{fixture.base}/named"], dir: result.dir)?
+  assert linked.status == 23, linked.stderr
+  assert ! fp"{result.dir}/elsewhere".exists()?
 }
 
 test test_curl_redirects_are_followed_only_with_location { |ctx|

@@ -42,3 +42,23 @@ test test_file_archive_and_binary_magic { |ctx|
   assert invoke(ctx, ["-b", "-"], b"hello\0binary")?.stdout == "data\n"
   assert invoke(ctx, ["-b", "-"], b"{\"field\":1}\n")?.stdout == "JSON text data\n"
 }
+
+test test_file_text_longer_than_the_sample_stays_text { |ctx|
+  let root = test.temp_dir(ctx, name: "file-long")?
+  for index, line in ["aé", "日", "a😀"] {
+    let name = f"text{index}"
+    fp"{root}/{name}".write(line.repeat(9000)?)
+    assert invoke(ctx, ["-b", name], cwd: root)?.stdout == "Unicode text, UTF-8 text\n", name
+  }
+  # A character that never ends isn't text, wherever the file stops.
+  assert invoke(ctx, ["-b", "-"], b"text\xff")?.stdout == "data\n"
+}
+
+test test_file_lines_up_the_results { |ctx|
+  let root = test.temp_dir(ctx, name: "file-columns")?
+  fp"{root}/a".write("x\n")
+  fp"{root}/long".symlink(to: p"nowhere")
+  let args = ["a", "long"]
+  assert invoke(ctx, args, cwd: root)?.stdout == "a:    ASCII text\nlong: broken symbolic link to nowhere\n"
+  assert invoke(ctx, ["-N", @args], cwd: root)?.stdout == "a: ASCII text\nlong: broken symbolic link to nowhere\n"
+}

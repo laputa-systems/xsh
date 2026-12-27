@@ -43,16 +43,19 @@ test test_regex_bytes_capture_empty_matches_and_errors {
   test.error_kind(regex.captures_bytes("a", b"ab", offset: 3), "regex-match")
 }
 
-test test_regex_host_byte_captures_use_host_dialect {
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("GNU word-boundary syntax is Linux libc-specific")
-    return
+test test_regex_word_boundaries_look_at_the_byte_before_the_offset {
+  for extended in [false, true] {
+    let captures = regex.captures_bytes(r"\bdev0\b", b"dev0", extended:)?
+    assert captures.len() == 10
+    assert captures[0] == {start: 0, end: 4}
+    assert regex.captures_host_bytes(r"\bdev0\b", b"dev0", extended:)? == captures
   }
 
-  let captures = regex.captures_host_bytes(r"\bdev0\b", b"dev0", extended: true)?
-  assert captures.len() == 10
-  assert captures[0] == {start: 0, end: 4}
-  test.error_kind(regex.captures_bytes(r"\bdev0\b", b"dev0", extended: true), "regex-match")
+  assert regex.captures_bytes(r"\bv", b"dev v", offset: 2)?[0] == {start: 4, end: 5}
+  assert regex.captures_bytes(r"\Bv", b"dev v", offset: 2)?[0] == {start: 2, end: 3}
+  assert regex.captures_bytes(r"\<e", b"dev", offset: 1)?.is_empty()
+  assert regex.captures_bytes(r"\>", b"dev v", offset: 1)?[0] == {start: 3, end: 3}
+  assert regex.find_bytes(r"\b", b" a_b")? == [{start: 1, end: 1}, {start: 4, end: 4}]
 }
 
 test test_regex_find_bytes_preserves_match_progress_and_anchors {

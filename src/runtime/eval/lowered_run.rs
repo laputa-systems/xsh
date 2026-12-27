@@ -8139,7 +8139,7 @@ impl Evaluator {
                 let offset = lowered_int_arg_or(values.get(2).cloned(), 0, "regex.captures_host_bytes", span)?;
                 let extended = lowered_bool_arg_or(values.get(3).cloned(), false, "regex.captures_host_bytes", span)?;
                 let ignore_case = lowered_bool_arg_or(values.get(4).cloned(), false, "regex.captures_host_bytes", span)?;
-                match regex_module::captures_host_bytes(&pattern, &input, offset, extended, ignore_case, span) {
+                match regex_module::captures_bytes(&pattern, &input, offset, extended, ignore_case, span) {
                     Ok(value) => lowered_result_ok(lowered_runtime_value(value, span)?), Err(error) => lowered_result_err_value(error),
                 }
             }
