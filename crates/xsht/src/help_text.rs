@@ -729,7 +729,7 @@ exist.
 retired switches, are errors. `true` turns on a rule that is off by default
 and `false` turns off one that is on. Off by default:
 `prefer-inferred-pure-returns`, `prefer-inferred-proc-returns`, `prefer-set`,
-`prefer-text-pattern`. On by default: `prefer-inferred-private-effects`,
+`prefer-text-pattern`, `enum-test-chain`. On by default: `prefer-inferred-private-effects`,
 `prefer-env-string`, `prefer-item-shorthand`, `prefer-tempdir-scope`.
 - `[lint] runless-except`: commands that `xsht lint --runless` permits.
 - `[lint.RULE] exclude`: globs where one rule does not apply; RULE must be a
