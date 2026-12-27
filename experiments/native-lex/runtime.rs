@@ -549,6 +549,11 @@ impl<'e> Runtime<'e> {
         crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
     }
 
+    /// The `(key, value)` pairs of a map, in key order, for `for {key, value} in map`.
+    pub fn map_entries(&self, map: R<'_>) -> Vec<(V, V)> {
+        map.entries().iter().map(|(key, value)| (V(lowered_ops::lowered_map_key_value(key)), V(value.clone()))).collect()
+    }
+
     #[inline]
     fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
         u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))

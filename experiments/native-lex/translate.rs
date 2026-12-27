@@ -104,6 +104,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             if let PackEndian::Signed(endian) = endian { values.push(endian); }
             values
         }
+        Expr::Enumerate { input } => vec![input],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
         Expr::If { branches, otherwise } => {
@@ -163,6 +164,10 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
             }
             Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
                 walk_expr(value, visit);
+                walk(body, visit);
+            }
+            Stmt::ForEnumerate { iter, body, .. } | Stmt::ForMap { iter, body, .. } => {
+                walk_expr(iter, visit);
                 walk(body, visit);
             }
             Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
@@ -477,6 +482,7 @@ impl Translator<'_> {
                 Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
                 _ => Ty::Unit,
             },
+            Expr::Enumerate { .. } => return refuse("enumerate outside a loop"),
             Expr::Failure(_) => return refuse("an error outside Err"),
             Expr::Refused(construct) => return refuse(construct),
         })
@@ -611,6 +617,27 @@ impl Translator<'_> {
                 Stmt::For { slot, iter, body, .. } => {
                     changed |= self.infer_expr(iter)?;
                     changed |= self.learn_item(*slot, iter)?;
+                    changed |= self.infer(body)?;
+                }
+                Stmt::ForEnumerate { index, value, iter, body, .. } => {
+                    changed |= self.infer_expr(iter)?;
+                    if let Some(slot) = index {
+                        changed |= self.learn(*slot, &Ty::Int)?;
+                    }
+                    if let Some(slot) = value {
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    changed |= self.infer(body)?;
+                }
+                Stmt::ForMap { key, value, iter, body, .. } => {
+                    changed |= self.infer_expr(iter)?;
+                    let Ty::Map(key_ty, value_ty) = self.ty(iter)? else { return refuse(format!("a record loop over {:?}", self.ty(iter)?)) };
+                    if let Some(slot) = key {
+                        changed |= self.learn(*slot, &key_ty)?;
+                    }
+                    if let Some(slot) = value {
+                        changed |= self.learn(*slot, &value_ty)?;
+                    }
                     changed |= self.infer(body)?;
                 }
                 Stmt::Break | Stmt::Continue | Stmt::Default { .. } => {}
@@ -1339,6 +1366,79 @@ impl Translator<'_> {
         ))
     }
 
+    /// The start of a counted loop `for index, value in iter` over a list, range or bytes. Two
+    /// braces close it.
+    fn enumerate_head(&mut self, index: Option<usize>, value: Option<usize>, iter: &Expr, body: &[Stmt], span: At) -> Emit {
+        let index_bind = |slot: Option<usize>, counter: &str| match slot {
+            Some(slot) => format!("let mut s{slot} = {counter};"),
+            None => String::new(),
+        };
+        if let Expr::Range { start, end, at: bounds } = iter {
+            let counter = index.is_some().then_some("let mut count = 0_i64; ").unwrap_or("");
+            let bind = index_bind(index, "count");
+            let bump = if index.is_some() { "count += 1; " } else { "" };
+            let value_bind = match value {
+                Some(slot) => format!("let mut s{slot} = value;"),
+                None => String::new(),
+            };
+            if value.is_some_and(|slot| self.slots[slot] != Ty::Int) { return refuse("a counted range loop into a value that is not Int"); }
+            return Ok(format!(
+                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; {bind} {bump}{value_bind} ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            let counter = index.is_some().then_some("let mut count = 0_i64; ").unwrap_or("");
+            let bind = index_bind(index, "count");
+            let bump = if index.is_some() { "count += 1; " } else { "" };
+            let value_bind = match value {
+                Some(slot) => {
+                    if self.slots[slot] != Ty::Int { return refuse("a counted loop over bytes into a value that is not Int"); }
+                    format!("let mut s{slot} = *byte as i64;")
+                }
+                None => String::new(),
+            };
+            return Ok(format!(
+                "{{ {counter}let bytes = {}; for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
+                self.read(iter)?, at(span),
+            ));
+        }
+        let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
+        let bind = index_bind(index, "position");
+        let value_bind = match value {
+            Some(slot) => {
+                let ty = self.slots[slot].clone();
+                format!("let mut s{slot} = {};", Self::found(Found::Borrowed, &item, &ty)?)
+            }
+            None => String::new(),
+        };
+        let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
+            true => (self.borrow_place(iter, "")?, ""),
+            false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
+        };
+        Ok(format!(
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
+            at(span),
+        ))
+    }
+
+    /// The start of `for {key, value} in map`. Two braces close it.
+    fn map_head(&mut self, key: Option<usize>, value: Option<usize>, iter: &Expr, span: At) -> Emit {
+        let Ty::Map(key_ty, value_ty) = self.ty(iter)? else { return refuse(format!("a map loop over {:?}", self.ty(iter)?)) };
+        let bind = |slot: Option<usize>, ty: &Ty, name: &str| match slot {
+            Some(slot) => {
+                if scalar(ty) { format!("let mut s{slot} = {name}.borrow(){};", part(ty)) } else { format!("let mut s{slot} = {name};") }
+            }
+            None => String::new(),
+        };
+        let key_bind = bind(key, &key_ty, "key");
+        let value_bind = bind(value, &value_ty, "value");
+        Ok(format!(
+            "{{ let entries = rt.map_entries({}); for (key, value) in entries {{ rt.poll({})?; {key_bind} {value_bind} ",
+            self.whole(iter)?, at(span),
+        ))
+    }
+
     /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
     fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
         if let Expr::Range { start, end, at: bounds } = iter {
@@ -1502,6 +1602,12 @@ impl Translator<'_> {
             }
             Stmt::For { slot, iter, body, at: span } => {
                 format!("{}{} }} }}", self.loop_head(*slot, iter, body, *span)?, self.block(body)?)
+            }
+            Stmt::ForEnumerate { index, value, iter, body, at: span } => {
+                format!("{}{} }} }}", self.enumerate_head(*index, *value, iter, body, *span)?, self.block(body)?)
+            }
+            Stmt::ForMap { key, value, iter, body, at: span } => {
+                format!("{}{} }} }}", self.map_head(*key, *value, iter, *span)?, self.block(body)?)
             }
             Stmt::Return(value) => {
                 let outer = std::mem::replace(&mut self.last, used_once(value));
