@@ -1,6 +1,7 @@
 type Token = {text: Str, at: List[Int], next: Int?}
 
 const names: Map[Str] = {a: "first", ab: "second"}
+const bytes_digits = b"abcdefghijklmnopqrstuvwxyz0123456789"
 const FIRST = Token("first", [3, 4], null)
 
 error Case = Failed(message: Str, code: Int)
@@ -443,13 +444,13 @@ pure case_long_checks_defaults(n: Int, text: Str) -> Result[List[Str]] {
   Ok([long_word(), long_word(n), long_word(n, label: text), names.get("a") ?? "", decoded, text])
 }
 
-const bytes_digits: Bytes = b"abcdefghijklmnopqrstuvwxyz0123456789"
-
 pure case_bytes_reads(n: Int, text: Str) -> List[Int] {
+  let mark = text.byte_len()
   var found = [bytes_digits.len(), bytes_digits.byte_at(n) ?? -1, bytes_digits.byte_at(-1) ?? -2, bytes_digits.byte_at(40) ?? -3]
   found += [bytes.read_le(bytes_digits, 4, n) ?? -4, bytes.read_be(bytes_digits, 4, n) ?? -5]
   found += [bytes.read_le(bytes_digits, 8, 1) ?? -6, bytes.read_be(bytes_digits, 8, 1) ?? -7]
   found += [bytes.read_le(bytes_digits, 2, 2) ?? -8, bytes.read_le(bytes_digits, 3, 2) ?? -9, bytes.read_le(bytes_digits, 1, 40) ?? -10]
+  found += [bytes.read_le(bytes_digits, 4, n + mark) ?? -11, bytes.read_be(bytes_digits, 2, mark) ?? -12]
   if (bytes.read_le(bytes_digits, 4, 0) ?? 0) > 0 { found += [1] }
   if bytes_digits.byte_at(1) == 98 { found += [2] }
   if bytes_digits.is_empty() { found += [3] }
@@ -458,7 +459,7 @@ pure case_bytes_reads(n: Int, text: Str) -> List[Int] {
 
 pure case_bytes_sum(n: Int, text: Str) -> Int {
   let limit = if n < 0 { 0 } else if n > bytes_digits.len() { bytes_digits.len() } else { n }
-  var total = 0
+  var total = text.byte_len()
   var count = 0
   for byte in bytes_digits {
     if count < limit { total += byte * (count + 1) }
@@ -468,10 +469,11 @@ pure case_bytes_sum(n: Int, text: Str) -> Int {
 }
 
 pure case_bytes_pack(n: Int, text: Str) -> Result[List[Int]] {
+  let order = if text == "" { "little" } else { "big" }
   let wide = bytes.pack_le(n, 8)?
   let big = bytes.pack_be(n, 4)?
-  let signed = bytes.pack_signed(n, 8, "le")?
-  let signed_big = bytes.pack_signed(n, 4, "be")?
+  let signed = bytes.pack_signed(n, 8, order)?
+  let signed_big = bytes.pack_signed(n, 4, "big")?
   Ok([wide.len(), big.len(), signed.len(), signed_big.len(), wide.byte_at(0) ?? -1, big.byte_at(0) ?? -1,
       wide.byte_at(7) ?? -2, signed.byte_at(7) ?? -3, signed_big.byte_at(3) ?? -4, bytes.read_le(wide, 8, 0) ?? -5])
 }
@@ -479,7 +481,9 @@ pure case_bytes_pack(n: Int, text: Str) -> Result[List[Int]] {
 pure case_bytes_pack_errors(n: Int, text: Str) -> List[Int] {
   let invalid = bytes.pack_le(n, 3) ?? b"none"
   let fallen = bytes.pack_be(n, 4) ?? b"fallback"
-  [invalid.len(), fallen.len(), fallen.byte_at(0) ?? -1, fallen.byte_at(7) ?? -2]
+  let order = if text == "" { "middle" } else { text }
+  let endian = bytes.pack_signed(n, 4, order) ?? b"odd"
+  [invalid.len(), fallen.len(), fallen.byte_at(0) ?? -1, fallen.byte_at(7) ?? -2, endian.len(), endian.byte_at(0) ?? -3]
 }
 
 test test_cases_keep_their_results {
@@ -562,4 +566,11 @@ test test_long_list_emission_semantic_controls {
   assert [row.name for row in snapshots] == ["a", "4a2", "24a23", "4a9", "24a210", "324a2311"]
   assert case_list_shapes(8, "ab") == [[], [8, 2, 0, 1], [1, 2, 3, 4, 5, 6]]
   assert case_long_checks_defaults(1, "ab")? == ["2default", "1default", "1ab", "first", "text", "ab"]
+  assert case_bytes_reads(0, "ab") == [36, 97, -2, -3, 1684234849, 1633837924, 7595434461045744482, 7089620625083820137, 25699, -9, -10, 1717920867, 25444, 1, 2]
+  assert case_bytes_reads(40, "ab") == [36, -1, -2, -3, -4, -5, 7595434461045744482, 7089620625083820137, 25699, -9, -10, -11, 25444, 1, 2]
+  assert case_bytes_sum(3, "ab") == 628 and case_bytes_sum(100, "a,b,,é") == 56560
+  assert case_bytes_pack(1, "ab")? == [8, 4, 8, 4, 1, 0, 0, 1, 1, 1]
+  assert case_bytes_pack(1, "")? == [8, 4, 8, 4, 1, 0, 0, 0, 1, 1]
+  assert case_bytes_pack_errors(0, "") == [4, 4, 0, -2, 3, 111]
+  assert case_bytes_pack_errors(-5, "ab") == [4, 8, 102, 107, 3, 111]
 }
