@@ -3560,7 +3560,7 @@ fn allocation_slot_spreads_page_aligned_addresses() {
     assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3706,7 +3706,7 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
     }
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
