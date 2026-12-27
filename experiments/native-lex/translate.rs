@@ -480,13 +480,14 @@ impl Translator<'_> {
                 (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
                 (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower", 0) => Ty::Str,
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
-                (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
+                (Ty::Str, "find", 1 | 2) | (Ty::Str, "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
                 (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
                 (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
-                (Ty::Bytes, "is_empty", 0) => Ty::Bool,
-                (Ty::Bytes, "byte_at", 1) => optional(Ty::Int),
+                (Ty::Bytes, "is_empty", 0) | (Ty::Bytes, "starts_with" | "ends_with", 1) => Ty::Bool,
+                (Ty::Bytes, "byte_at", 1) | (Ty::Bytes, "find", 1 | 2) => optional(Ty::Int),
                 (Ty::Bytes, "slice", 1 | 2) => Ty::Bytes,
+                (Ty::Bytes, "hex", 0) | (Ty::Str, "replace", 2) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -924,11 +925,22 @@ impl Translator<'_> {
                     };
                     return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
                 }
+                (Ty::Str, "find", [needle, start]) => {
+                    let start = self.value(start, &Ty::Int)?;
+                    return Ok((format!("rt.text_find({}, {}, {start})", self.read(receiver)?, self.read(needle)?), Found::Int));
+                }
                 (Ty::Str, "find" | "byte_at", [arg]) => {
                     return Ok((format!("{name}({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
                 }
                 (Ty::Bytes, "byte_at", [arg]) => {
                     return Ok((format!("rt.byte_at({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
+                }
+                (Ty::Bytes, "find", [needle]) => {
+                    return Ok((format!("rt.bytes_find({}, {}, 0)", self.read(receiver)?, self.read(needle)?), Found::Int));
+                }
+                (Ty::Bytes, "find", [needle, start]) => {
+                    let start = self.value(start, &Ty::Int)?;
+                    return Ok((format!("rt.bytes_find({}, {}, {start})", self.read(receiver)?, self.read(needle)?), Found::Int));
                 }
                 (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
                 _ => {}
@@ -1230,6 +1242,9 @@ impl Translator<'_> {
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
                     format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
                 }
+                ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
+                    format!("rt.bytes_{name}({}, {})", self.read(receiver)?, self.read(needle)?)
+                }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
                 ("word_and" | "word_or" | "word_xor", [other]) => {
                     let symbol = match name.as_str() { "word_and" => "&", "word_or" => "|", _ => "^" };
@@ -1411,6 +1426,13 @@ impl Translator<'_> {
                     format!("rt.bytes_slice({}, {}, Some({}), {})?", self.read(receiver)?, self.operand(offset)?, self.operand(length)?, at(*span))
                 }
                 ("parse_int", []) => format!("rt.parse_int_result({}, {})", self.read(receiver)?, at(*span)),
+                ("get", [_]) if matches!(self.ty(receiver)?, Ty::List(_) | Ty::Map(..)) => {
+                    format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
+                }
+                ("hex", []) => format!("rt.bytes_hex({})", self.read(receiver)?),
+                ("replace", [from, to]) => {
+                    format!("rt.text_replace({}, {}, {})", self.read(receiver)?, self.read(from)?, self.read(to)?)
+                }
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
@@ -1529,6 +1551,15 @@ impl Translator<'_> {
                             format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
                         }
                     }
+                    Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => match self.ty(receiver)? {
+                        Ty::List(_) => format!("rt.list_get({}, {})", self.read(receiver)?, self.value(&args[0], &Ty::Int)?),
+                        Ty::Map(..) => match self.ty(&args[0])? {
+                            Ty::Str => format!("rt.text_map_get({}, {})", self.read(receiver)?, self.read(&args[0])?),
+                            Ty::Int => format!("rt.int_map_get({}, {})", self.read(receiver)?, self.value(&args[0], &Ty::Int)?),
+                            other => return refuse(format!("a map key of {other:?}")),
+                        },
+                        other => return refuse(format!("a get on {other:?}")),
+                    },
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
