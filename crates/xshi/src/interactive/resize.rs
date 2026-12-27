@@ -18,7 +18,10 @@ pub struct Place {
 
 impl From<RenderedRegion> for Place {
     fn from(region: RenderedRegion) -> Self {
-        Self { row: region.cursor_row, col: region.cursor_col }
+        Self {
+            row: region.cursor_row,
+            col: region.cursor_col,
+        }
     }
 }
 
@@ -26,7 +29,10 @@ impl From<RenderedRegion> for Place {
 pub fn rewrapped(old: Place, old_cols: u16, new_cols: u16) -> Place {
     let offset = u32::from(old.row) * u32::from(old_cols) + u32::from(old.col);
     let cols = u32::from(new_cols.max(1));
-    Place { row: (offset / cols) as u16, col: (offset % cols) as u16 }
+    Place {
+        row: (offset / cols) as u16,
+        col: (offset % cols) as u16,
+    }
 }
 
 /// How far above the cursor the region begins now.
@@ -51,7 +57,13 @@ pub fn rows_above(
         let is_wrapped = column == wrapped.col || waits;
         if is_wrapped != (column == cut) {
             *wraps = Some(is_wrapped);
-            return if waits && is_wrapped { wrapped.row - 1 } else if is_wrapped { wrapped.row } else { kept.row };
+            return if waits && is_wrapped {
+                wrapped.row - 1
+            } else if is_wrapped {
+                wrapped.row
+            } else {
+                kept.row
+            };
         }
         // A terminal that knows the prompt by its marks wipes it for the shell
         // to draw again, and leaves the cursor at the start of its row.
@@ -77,9 +89,22 @@ pub fn known_to_wrap(var: impl Fn(&str) -> Option<String>) -> Option<bool> {
     if term.starts_with("screen") || term == "linux" || var("XTERM_VERSION").is_some() {
         return Some(false);
     }
-    let names = ["alacritty", "foot", "xterm-ghostty", "xterm-kitty", "wezterm", "contour"];
-    let marks = ["VTE_VERSION", "KONSOLE_VERSION", "TERM_PROGRAM", "WT_SESSION"];
-    let wraps = names.iter().any(|name| term.starts_with(name)) || marks.iter().any(|name| var(name).is_some());
+    let names = [
+        "alacritty",
+        "foot",
+        "xterm-ghostty",
+        "xterm-kitty",
+        "wezterm",
+        "contour",
+    ];
+    let marks = [
+        "VTE_VERSION",
+        "KONSOLE_VERSION",
+        "TERM_PROGRAM",
+        "WT_SESSION",
+    ];
+    let wraps = names.iter().any(|name| term.starts_with(name))
+        || marks.iter().any(|name| var(name).is_some());
     wraps.then_some(true)
 }
 
@@ -137,13 +162,29 @@ mod tests {
     #[test]
     fn known_terminals_are_told_by_their_environment() {
         let known = |vars: &[(&str, &str)]| {
-            known_to_wrap(|name| vars.iter().find(|(key, _)| *key == name).map(|(_, value)| value.to_string()))
+            known_to_wrap(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.to_string())
+            })
         };
         assert_eq!(known(&[("TERM", "xterm-ghostty")]), Some(true));
         assert_eq!(known(&[("TERM", "foot-extra")]), Some(true));
-        assert_eq!(known(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7600")]), Some(true));
-        assert_eq!(known(&[("TERM", "screen-256color"), ("TMUX", "/tmp/tmux-0/default,1,0")]), Some(true));
-        assert_eq!(known(&[("TERM", "screen"), ("VTE_VERSION", "7600")]), Some(false));
+        assert_eq!(
+            known(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7600")]),
+            Some(true)
+        );
+        assert_eq!(
+            known(&[
+                ("TERM", "screen-256color"),
+                ("TMUX", "/tmp/tmux-0/default,1,0")
+            ]),
+            Some(true)
+        );
+        assert_eq!(
+            known(&[("TERM", "screen"), ("VTE_VERSION", "7600")]),
+            Some(false)
+        );
         assert_eq!(known(&[("TERM", "linux")]), Some(false));
         assert_eq!(known(&[("TERM", "xterm-256color")]), None);
         assert_eq!(known(&[]), None);

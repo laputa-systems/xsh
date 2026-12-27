@@ -242,9 +242,6 @@ impl InputReader {
     /// order; Enter ends the waiting, because what follows it can be input of
     /// the command and has to stay in the terminal.
     pub fn read_cursor_column(&mut self, wait: Duration) -> Option<u16> {
-        if self.in_paste || self.has_buffered() {
-            return None;
-        }
         let deadline = Instant::now() + wait;
         self.asked = true;
         self.cursor_column = None;
@@ -400,6 +397,12 @@ impl InputReader {
             }
             return PollResult::StdinHup;
         }
+    }
+
+    /// Whether an answer from the terminal can be told from what is typed: a
+    /// paste takes everything as text, and keys already read come first.
+    pub fn can_ask(&self) -> bool {
+        !self.in_paste && !self.has_buffered()
     }
 
     /// Keys came in while the terminal was asked for its cursor.

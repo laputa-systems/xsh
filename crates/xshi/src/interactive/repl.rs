@@ -404,9 +404,9 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                     return ReadResult::Empty;
                 }
                 if sig == rustix::process::Signal::WINCH.as_raw() {
-                    if (ui.rows, ui.cols) == term::term_size() {
-                        continue;
-                    }
+                    // Also with the size that is known: it can have changed and
+                    // changed back, and a terminal that cuts its rows has cut
+                    // the prompt meanwhile.
                     grid_column = None;
                     let above = rows_above_after_resize(
                         &mut tw,
@@ -1010,7 +1010,7 @@ fn rows_above_after_resize(
             _ => resize::rewrapped(kept, old_cols, ui.cols),
         };
         // Without a wrap in either width there is nothing to find out.
-        let column = if wrapped.row == kept.row || ui.cursor_unanswered || reader.in_paste() {
+        let column = if wrapped.row == kept.row || ui.cursor_unanswered || !reader.can_ask() {
             None
         } else {
             tw.ask_cursor();

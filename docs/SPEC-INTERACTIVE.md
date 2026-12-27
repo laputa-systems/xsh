@@ -150,8 +150,7 @@ Lines are tokenized as a POSIX-like interactive subset:
 - words with `'…'`, `"…"`, and `\` quoting; `#` starts a comment at a word
   start; an unterminated quote, trailing `\`, or trailing `|`, `&&`, `||`
   continues the line on a new prompt;
-- lists with `;`, `&&`, `||`, whose output has the order of the commands,
-  builtins and programs alike; pipelines with `|` and `|&`;
+- lists with `;`, `&&`, `||`, output in order; pipelines with `|` and `|&`;
 - redirections `<`, `0<`, `<&-`, `0<&-`, `>`, `>>`, `2>`, `2>>`, `>&2`, `2>&1`, `&>`, `&>>`,
   applied left to right (`> f 2>&1` and `2>&1 > f` differ, as in a POSIX
   shell), relative to the session directory. `<&-` and `0<&-` close the child's
@@ -340,16 +339,8 @@ line, and the cursor is at its end; Right, End, or Ctrl-E accepts it, while
 Ctrl-Right accepts only the next word.
 
 Repainting returns to the top of the previous region and clears the larger of
-the old and new row counts, so output never stacks across resizes or wrapped
-lines. SIGWINCH reaches the read loop through a self-pipe.
-
-A change of the terminal's size draws only the prompt and the line being typed
-again, and leaves everything above them as it stands. Some terminals cut rows
-at the new width and others wrap them again, so when the two would leave the
-prompt in different rows the shell asks for the cursor (`CSI 6 n`) and tells
-them apart by its column. A terminal that doesn't answer within 250 ms isn't
-asked again. Keys that arrive meanwhile keep their order. A size that changes
-while a command runs takes effect at the next prompt, which draws nothing else.
+the old and new row counts, so output never stacks across wrapped lines. SIGWINCH
+repaints only the prompt; a cursor query (`CSI 6 n`) tells whether rows were cut.
 
 History search (Ctrl-R) is a pager: a `search:` header, matches below it with
 matched characters highlighted, Up/Down to move, Enter to accept into the

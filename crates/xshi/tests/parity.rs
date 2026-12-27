@@ -1973,6 +1973,18 @@ fn a_size_change_draws_only_the_prompt_again() {
             assert_eq!(shown.concat().matches("last").count(), 1, "{height}x{cols}: {shown:#?}");
         }
         sh.keys_to_prompt(key::CTRL_C);
+        // The size changes and changes back before the shell can look.
+        sh.text("echo a line that is longer than the narrow width, to its very end");
+        sh.signal(libc::SIGSTOP);
+        for cols in [40, 80] {
+            sh.term.resize(Size::new(cols, 24).expect("non-zero terminal size")).expect("resize");
+        }
+        sh.signal(libc::SIGCONT);
+        sh.settle();
+        let shown = rows(sh);
+        assert!(shown.concat().contains("width, to its very end"), "{shown:#?}");
+        assert_eq!(count(sh, "echo a line"), 1, "{shown:#?}");
+        sh.keys_to_prompt(key::CTRL_C);
         // A line of several rows, with the cursor in the middle one.
         sh.text("echo \"row one is a rather long row of text");
         sh.keys(key::ENTER);
