@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 724
+Next: 725
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -183,7 +183,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** upgrade-the-world
 - **Effort:** S
 
-### XSH-719 · P4 · A list or if-expression of a null-tested record is refused at load
+### XSH-724 · P4 · A list or if-expression of a null-tested record is refused at load
 
 - **Area:** Lowering, IR verifier
 - **Where:** `lower_record_copy` in `src/runtime/eval/lower.rs`; the list and `if` arms of `lower_expr_untyped`
