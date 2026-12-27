@@ -366,3 +366,16 @@ test test_unshare_command_arguments_stay_separate { |ctx|
   assert ran.status == 0, ran.stderr
   assert ran.stdout == "-r\na b\n", ran.stdout
 }
+
+test test_unshare_long_namespace_options_take_no_file { |ctx|
+  requires.linux_kernel("namespaces are Linux-only")
+  return when !require_user_namespaces(ctx)
+  let dir = test.temp_dir(ctx, name: "unshare-wd")?
+  let probe = program(ctx, "where.xsh", "print process.current_pid()?\nprint fs.cwd()?\n")?
+  let ran = invoke(ctx, ["--user", "--map-root-user", "--fork", "--pid", "--wd", dir.display(), ctx.xsh_bin.display(), probe.display()])?
+  assert ran.status == 0, ran.stderr
+  assert ran.stdout == f"1\n{dir}\n"
+  let missing = invoke(ctx, ["-r", "--wd", f"{dir}/absent", "true"])?
+  assert missing.status == 1
+  assert missing.stderr == f"unshare: cannot chdir to '{dir}/absent': No such file or directory\n"
+}
