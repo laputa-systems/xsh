@@ -9155,6 +9155,25 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None })
     }
 
+    /// A record whose optional fields a null test narrowed, on its way into a
+    /// copy. The copy carries the narrowed type away from the test, where no
+    /// condition on the source can prove it, so the read states that type here.
+    pub(super) fn lower_record_copy(&mut self, id: ExprId, lowered: BuildExprId, slots: &SlotScope) -> BuildExprId {
+        let Some(ty) = self.narrowed_record_copy_type(id, slots) else { return lowered };
+        let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None };
+        push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span: self.program.arena.expr_span(id) })
+    }
+
+    fn narrowed_record_copy_type(&self, id: ExprId, slots: &SlotScope) -> Option<Type> {
+        let stored = self.stored_expression_type(id, slots).filter(|ty| matches!(ty, Type::Record(_)))?;
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. }) { return None; }
+        let checked = self.canonical_read_type_view(self.bodies.expr_types.get(&id)?);
+        let narrowed = matches!(checked.as_ref(), Type::Record(_)) && stored != checked.as_ref()
+            && compact_checked_type_is_concrete(&checked) && !checked.contains_recovery() && !checked.contains_typed_callable()
+            && only_optional_read_narrowing(stored, &checked);
+        narrowed.then(|| checked.into_owned())
+    }
+
     fn checked_invocation(&self, site: &crate::sema::schemes::InstantiationSite<ExprId>) -> Option<&crate::sema::schemes::CallInstantiation> {
         self.bodies.call_instantiations.get(site)?.invocation()
     }

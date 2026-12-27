@@ -204,6 +204,40 @@ pure present(value: Any, name: Str) -> Bool {
   name in value
 }
 
+type Lease = {address: Int?, renewals: Int}
+
+type Session = {lease: Lease, name: Str}
+
+error LeaseError = Missing
+
+proc copied_lease(lease: Lease) [error] -> Result[Lease] {
+  if lease.address != null {
+    let held = lease
+    return Ok(held)
+  }
+  Ok(lease)
+}
+
+proc copied_address(session: Session) [error] -> Result[Int, LeaseError] {
+  guard let _ = session.lease.address else { return Err(LeaseError.Missing()) }
+  let held = session.lease
+  Ok(held.address)
+}
+
+proc renewed(session: Session) [error] -> Result[Session] {
+  if session.lease.address == null { return Ok(session) }
+  let whole = {...session, lease.renewals: session.lease.renewals + 1}
+  let parts = {lease: whole.lease, name: whole.name}
+  Ok(parts)
+}
+
+proc renewed_twice(lease: Lease) [error] -> Result[Lease] {
+  guard lease.address != null else { return Ok(lease) }
+  var held = {...lease, renewals: lease.renewals + 1}
+  held = {...held, renewals: held.renewals + 1}
+  Ok(held)
+}
+
 test test_a_type_test_narrows_the_rest_of_its_condition {
   assert lookup({a: 1}, "a").require(Int)? == 1
   assert lookup({a: 1}, "b") == null
@@ -223,6 +257,19 @@ test test_a_record_read_after_an_early_return_is_narrowed {
   assert early_return(false).n == 0
   assert assigned_in_a_block(true)?.n == 1
   assert assigned_in_a_block(false)?.n == 0
+}
+
+test test_a_copy_of_a_narrowed_record_keeps_the_narrowed_type {
+  let held: Lease = {address: 7, renewals: 1}
+  let empty: Lease = {address: null, renewals: 1}
+  assert copied_lease(held)?.address == 7
+  assert copied_lease(empty)?.address == null
+  assert copied_address({lease: held, name: "a"}) == Ok(7)
+  assert copied_address({lease: empty, name: "a"}) is Err(.Missing)
+  assert renewed({lease: held, name: "a"})? == {lease: {address: 7, renewals: 2}, name: "a"}
+  assert renewed({lease: empty, name: "a"})?.lease.renewals == 1
+  assert renewed_twice(held)?.renewals == 3
+  assert renewed_twice(empty)?.renewals == 1
 }
 
 test test_a_narrowed_value_from_a_branch_or_block_has_the_payload_type {

@@ -414,6 +414,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             };
             let span = self.program.arena.span(span);
             let base = self.lower_expr(expr, slots, current_function, item_slot)?;
+            let base = self.lower_record_copy(expr, base, slots);
             let mut updates = Vec::new();
             for field in fields.into_iter().skip(1) {
                 let (path, value, span) = match field.kind {
@@ -454,10 +455,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ArenaRecordFieldKind::Computed { .. } => return None,
                 ArenaRecordFieldKind::Path { .. } => return None,
                 ArenaRecordFieldKind::Named { name, value, .. } => {
-                    lowered.push(LoweredRecordEntry::Field(
-                        name,
-                        self.lower_expr(value, slots, current_function, item_slot)?,
-                    ));
+                    let field = self.lower_expr(value, slots, current_function, item_slot)?;
+                    lowered.push(LoweredRecordEntry::Field(name, self.lower_record_copy(value, field, slots)));
                 }
                 ArenaRecordFieldKind::Shorthand { name, span } => {
                     lowered.push(LoweredRecordEntry::Field(
@@ -466,12 +465,8 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     ));
                 }
                 ArenaRecordFieldKind::Spread { expr, .. } => {
-                    lowered.push(LoweredRecordEntry::Spread(self.lower_expr(
-                        expr,
-                        slots,
-                        current_function,
-                        item_slot,
-                    )?));
+                    let source = self.lower_expr(expr, slots, current_function, item_slot)?;
+                    lowered.push(LoweredRecordEntry::Spread(self.lower_record_copy(expr, source, slots)));
                 }
             }
         }
