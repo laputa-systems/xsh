@@ -479,12 +479,12 @@ fn coverage(script: &str, profile_path: &str, top: usize, json: bool) -> Result<
 
 /// Checks the coverage ranking on a small program with a synthetic profile.
 fn check_coverage() -> Result<(), String> {
-    let source = "pure leaf(n: Int) -> Int { n + 1 }\npure caller(n: Int) -> Int { leaf(n) }\npure bytes_param(b: Bytes) -> Int { 0 }\npure unsigned_param(n: UInt) -> Int { 0 }\n";
+    let source = "pure leaf(n: Int) -> Int { n + 1 }\npure caller(n: Int) -> Int { leaf(n) }\npure bytes_param(b: Bytes) -> Int { 0 }\npure unsigned_param(n: UInt) -> Int { 0 }\npure bad_body(n: Int) -> Int { n.bit_and(3) }\npure uses_bad(n: Int) -> Int { bad_body(n) }\n";
     let functions = Program::load("coverage.xsh", source)?.read()?;
     let every: Vec<usize> = (0..functions.len()).collect();
     let translation = translate::translate(&functions, &every)?;
-    if translation.covered != 2 {
-        return Err(format!("coverage check: {} functions covered, expected 2: {:?}", translation.covered, translation.refusals));
+    if translation.covered != 3 {
+        return Err(format!("coverage check: {} functions covered, expected 3: {:?}", translation.covered, translation.refusals));
     }
     let mut blockers: Vec<Option<Vec<String>>> = vec![None; functions.len()];
     for (index, constructs) in translation.required {
@@ -500,27 +500,37 @@ fn check_coverage() -> Result<(), String> {
         let (file, start, _) = function.definition.clone().ok_or_else(|| format!("coverage check: {name} has no definition"))?;
         Ok(SiteRecord { name: name.into(), file, start, exclusive_ns, calls: 1 })
     };
-    let mut sites = vec![site("leaf", 1_000)?, site("caller", 4_000)?, site("bytes_param", 20_000)?, site("unsigned_param", 9_000)?];
+    let mut sites = vec![
+        site("leaf", 1_000)?,
+        site("caller", 4_000)?,
+        site("bytes_param", 20_000)?,
+        site("unsigned_param", 9_000)?,
+        site("bad_body", 30_000)?,
+        site("uses_bad", 2_000)?,
+    ];
     sites.push(SiteRecord { name: "ghost".into(), file: "ghost.xsh".into(), start: usize::MAX, exclusive_ns: 500, calls: 1 });
     let analysis = analyze(&functions, blockers, translation.covered, &sites, 10);
     let fail = |message: String| Err(format!("coverage check: {message}"));
-    if analysis.total_exclusive != 34_500 || analysis.covered_exclusive != 5_000 {
-        return fail(format!("exclusive time {} of {}, expected 5,000 of 34,500", analysis.covered_exclusive, analysis.total_exclusive));
+    if analysis.total_exclusive != 66_500 || analysis.covered_exclusive != 25_000 {
+        return fail(format!("exclusive time {} of {}, expected 25,000 of 66,500", analysis.covered_exclusive, analysis.total_exclusive));
     }
     if analysis.unmatched_sites != 1 || analysis.unmatched_exclusive != 500 {
         return fail(format!("unmatched {} sites with {} ns, expected 1 with 500 ns", analysis.unmatched_sites, analysis.unmatched_exclusive));
     }
-    if analysis.hotspots != vec![position("bytes_param")?, position("unsigned_param")?] {
-        return fail(format!("hotspots {:?}, expected bytes_param then unsigned_param", analysis.hotspots.iter().map(|index| &analysis.names[*index]).collect::<Vec<_>>()));
+    if analysis.hotspots != vec![position("bad_body")?, position("unsigned_param")?, position("uses_bad")?] {
+        return fail(format!("hotspots {:?}, expected bad_body, unsigned_param, uses_bad", analysis.hotspots.iter().map(|index| &analysis.names[*index]).collect::<Vec<_>>()));
     }
     let names: Vec<&str> = analysis.steps.iter().map(|step| step.0.as_str()).collect();
-    if names != ["a parameter of Bytes", "a parameter of UInt"] {
+    let bit_and = "method bit_and with 1 arguments on Int";
+    if names != [bit_and, "a parameter of UInt"] {
         return fail(format!("unlock order {names:?}"));
     }
-    if analysis.steps[0].1 != 20_000 || analysis.steps[0].3 != 20_000 || analysis.steps[1].1 != 9_000 || analysis.steps[1].3 != 29_000 {
+    if analysis.steps[0].1 != 32_000 || analysis.steps[0].2 != 2 || analysis.steps[0].3 != 32_000
+        || analysis.steps[1].1 != 9_000 || analysis.steps[1].2 != 1 || analysis.steps[1].3 != 41_000
+    {
         return fail(format!("unlock time {:?}", analysis.steps));
     }
-    if analysis.weights.first().map(|known| (known.0.as_str(), known.1, known.2)) != Some(("a parameter of Bytes", 20_000, 1)) {
+    if analysis.weights.first().map(|known| (known.0.as_str(), known.1, known.2)) != Some((bit_and, 32_000, 2)) {
         return fail(format!("construct weights {:?}", analysis.weights));
     }
     if !render_json(&analysis).starts_with("{\n  \"format\": \"xsh-native-coverage/1\"") {
