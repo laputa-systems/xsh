@@ -4,8 +4,10 @@
 //! line being typed are drawn again. They have to be found first: the cursor is
 //! still in them, but how many rows they begin above it depends on the
 //! terminal. Some keep every row and cut it at the new width, others wrap the
-//! text again. The two differ in the column that the cursor ends up in, which
-//! the terminal tells when asked.
+//! text again. A third kind knows the prompt by its marks, and empties its rows
+//! for the shell to draw again: they stay as many as they were. The kinds
+//! differ in the column that the cursor ends up in, which the terminal tells
+//! when asked.
 
 use super::render::RenderedRegion;
 
@@ -39,9 +41,9 @@ pub fn rewrapped(old: Place, old_cols: u16, new_cols: u16) -> Place {
 ///
 /// `kept` is the cursor as it was drawn and `wrapped` where a terminal that
 /// wraps the text again has moved it. `column` is what the terminal reports,
-/// and `wraps` what earlier size changes have shown of it. In doubt the smaller
-/// distance counts: a row of the old prompt that stays is less harm than a row
-/// of output that goes.
+/// and `wraps` what is known of it: whether it wraps the prompt again, or
+/// leaves it as many rows as it had. In doubt the smaller distance counts: a row
+/// of the old prompt that stays is less harm than a row of output that goes.
 pub fn rows_above(
     kept: Place,
     wrapped: Place,
@@ -51,35 +53,27 @@ pub fn rows_above(
 ) -> u16 {
     let last = new_cols.saturating_sub(1);
     let cut = kept.col.min(last);
+    // An emptied prompt has the cursor at the start of its row.
+    let as_many_rows = |column: u16| column == cut || column == 0;
+    // At the end of a full row the cursor waits in the last column.
+    let waits = wrapped.col == 0 && wrapped.row > 0 && column == Some(last);
+    let wrapped_row = wrapped.row - u16::from(waits);
     if let Some(column) = column {
-        // At the end of a full row the cursor waits in the last column.
-        let waits = wrapped.col == 0 && wrapped.row > 0 && column == last;
         let is_wrapped = column == wrapped.col || waits;
-        if is_wrapped != (column == cut) {
+        if is_wrapped != as_many_rows(column) {
             *wraps = Some(is_wrapped);
-            return if waits && is_wrapped {
-                wrapped.row - 1
-            } else if is_wrapped {
-                wrapped.row
-            } else {
-                kept.row
-            };
-        }
-        // A terminal that knows the prompt by its marks wipes it for the shell
-        // to draw again, and leaves the cursor at the start of its row.
-        if column == 0 && !is_wrapped {
-            return kept.row;
         }
     }
     match wraps {
-        Some(true) => wrapped.row,
+        Some(true) => wrapped_row,
         Some(false) => kept.row,
-        None => kept.row.min(wrapped.row),
+        None => kept.row.min(wrapped_row),
     }
 }
 
-/// What is known of a terminal before its size has changed once. Only for a
-/// cursor that ends up in the same column either way does this decide.
+/// Whether a terminal wraps the prompt again, as far as that is known before its
+/// size has changed once. Only for a cursor that ends up in the same column
+/// either way does this decide.
 pub fn known_to_wrap(var: impl Fn(&str) -> Option<String>) -> Option<bool> {
     let term = var("TERM").unwrap_or_default();
     if var("TMUX").is_some() {
@@ -89,11 +83,17 @@ pub fn known_to_wrap(var: impl Fn(&str) -> Option<String>) -> Option<bool> {
     if term.starts_with("screen") || term == "linux" || var("XTERM_VERSION").is_some() {
         return Some(false);
     }
+    // Ghostty and kitty wrap text again, but empty a prompt that has marks.
+    if term.starts_with("xterm-ghostty")
+        || term.starts_with("xterm-kitty")
+        || var("KITTY_WINDOW_ID").is_some()
+        || var("TERM_PROGRAM").is_some_and(|name| name == "ghostty")
+    {
+        return Some(false);
+    }
     let names = [
         "alacritty",
         "foot",
-        "xterm-ghostty",
-        "xterm-kitty",
         "wezterm",
         "contour",
     ];
@@ -156,7 +156,29 @@ mod tests {
         assert_eq!(wrapped, place(0, 73));
         let mut wraps = Some(true);
         assert_eq!(rows_above(kept, wrapped, 90, Some(0), &mut wraps), 2);
-        assert_eq!(wraps, Some(true));
+        assert_eq!(wraps, Some(false));
+    }
+
+    #[test]
+    fn the_first_column_can_mean_an_emptied_prompt_or_a_wrapped_one() {
+        // Character 96 begins a row in 32 columns, and one in 48.
+        for (kept, old, new) in [(place(1, 16), 80, 32), (place(3, 0), 32, 48), (place(2, 0), 48, 160)] {
+            let wrapped = rewrapped(kept, old, new);
+            for (known, rows) in [
+                (Some(false), kept.row),
+                (Some(true), wrapped.row),
+                (None, kept.row.min(wrapped.row)),
+            ] {
+                let mut wraps = known;
+                if wrapped.col == 0 {
+                    assert_eq!(rows_above(kept, wrapped, new, Some(0), &mut wraps), rows, "{kept:?} {known:?}");
+                    assert_eq!(wraps, known);
+                } else {
+                    assert_eq!(rows_above(kept, wrapped, new, Some(0), &mut wraps), kept.row);
+                    assert_eq!(wraps, Some(false));
+                }
+            }
+        }
     }
 
     #[test]
@@ -168,7 +190,16 @@ mod tests {
                     .map(|(_, value)| value.to_string())
             })
         };
-        assert_eq!(known(&[("TERM", "xterm-ghostty")]), Some(true));
+        assert_eq!(known(&[("TERM", "xterm-ghostty")]), Some(false));
+        assert_eq!(
+            known(&[("TERM", "xterm-256color"), ("TERM_PROGRAM", "ghostty")]),
+            Some(false)
+        );
+        assert_eq!(known(&[("TERM", "xterm-kitty")]), Some(false));
+        assert_eq!(
+            known(&[("TERM", "xterm-kitty"), ("TMUX", "/tmp/tmux-0/default,1,0")]),
+            Some(true)
+        );
         assert_eq!(known(&[("TERM", "foot-extra")]), Some(true));
         assert_eq!(
             known(&[("TERM", "xterm-256color"), ("VTE_VERSION", "7600")]),
@@ -198,7 +229,9 @@ mod tests {
         assert_eq!(wrapped, place(2, 0));
         // Column 39 is also where a cut row leaves the cursor, so nothing is settled.
         assert_eq!(rows_above(kept, wrapped, 40, Some(39), &mut wraps), 0);
-        assert_eq!(rows_above(kept, wrapped, 40, Some(0), &mut wraps), 2);
+        let mut known = Some(true);
+        assert_eq!(rows_above(kept, wrapped, 40, Some(0), &mut known), 2);
+        assert_eq!(rows_above(kept, wrapped, 40, Some(39), &mut known), 1);
         let kept = place(1, 20);
         let wrapped = rewrapped(kept, 60, 40);
         assert_eq!(wrapped, place(2, 0));
