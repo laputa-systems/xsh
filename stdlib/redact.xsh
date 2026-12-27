@@ -14,13 +14,18 @@ const SHAPES = [
   rx"([A-Za-z][A-Za-z0-9+.-]*://)([^\s/]*)@",
   rx"""(?i)(\bbearer\s+|authorization["']?\s*[:=]\s*["']?(?:(?:basic|bearer|token)\s+)?)(\S+)""",
   rx"()\b((?:sk|pk|gh[oprsu]|github_pat|xox[abp])[-_][A-Za-z0-9_-]{12,}|A[KS]IA[0-9A-Z]{16}|AGE-SECRET-KEY-1[0-9A-Z]+)",
+  # npm, GitLab, Tailscale, Google and Cloudflare.
+  rx"()\b(npm_[A-Za-z0-9]{20,}|gl(?:pat|dt|rt|rtr|cbt|ptt|ft|soat|agent|oas|imt|ffct)-[A-Za-z0-9_-]{20,}(?:\.[0-9a-z]+){0,2}|tskey-[A-Za-z0-9-]{20,}|AIza[0-9A-Za-z_-]{30,}|cf(?:ut|at|k)_[A-Za-z0-9_-]{30,})",
+  # A JSON web token, signed or encrypted.
+  rx"()\b(eyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]*){0,3}\.[A-Za-z0-9_-]+)",
   rx"""(?i)((?:passwd|password|passphrase|secret(?:[_-]?access)?(?:[_-]?key)?|token|api[_-]?key|private[_-]?key|master[_-]?key|authorized[_-]?keys?|tskey|credentials?)["']?\s*[:=]\s*)("(?:[^"\\]|\\.)*"\S*|'[^']*'\S*|\S+)""",
 ]
 const URL = rx"""(?u)([A-Za-z][A-Za-z0-9+.-]*://)(?:[^\s"'<>/?#]*@)?([^\s"'<>?#]*)(?:[?#][^\s"'<>]*)?"""
 
 ## The text with `[redacted]` in place of every exact occurrence of `secrets`, the user information of
 ## URLs, bearer and other authorization credentials, the values of assignments whose name says
-## password, secret, token, key or credential, tokens with a well-known prefix, and SSH and private keys.
+## password, secret, token, key or credential, tokens with a well-known prefix, JSON web tokens, and SSH and private
+## keys.
 export pure text(value: Str, secrets: List[Str] = []) -> Str {
   var shown = value
   for secret in secrets |> where { . != "" } |> sort-by(desc: true) { .byte_len() } {
