@@ -134,7 +134,8 @@ proc finish(child: ProcessHandle, work: Path?) [fs, process, error] -> Result[En
 
 ## Runs `command` to its end and reports what it and its descendants used.
 ## `argv` is what the report names. The command's own streams are untouched. A
-## command that cannot start fails, and there is no report.
+## command that cannot start fails, and there is no report. Arguments may contain
+## secrets; use `measure_private` to omit them from the report.
 export proc measure(command: Command, argv: List[Str]) [fs, process, env, time, error] -> Result[Workload, Error] {
   let opened = open_scope()
   let plan = if let Ok(scope) = opened { process.with_cgroup(command, scope.work) } else { command }
@@ -176,4 +177,9 @@ export proc measure(command: Command, argv: List[Str]) [fs, process, env, time, 
       })
     }
   }
+}
+
+## Measures `command` without including its arguments in the report.
+export proc measure_private(command: Command) [fs, process, env, time, error] -> Result[Workload, Error] {
+  measure(command, [])
 }
