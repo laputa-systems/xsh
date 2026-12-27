@@ -549,6 +549,35 @@ impl<'e> Runtime<'e> {
         crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
     }
 
+    /// `bytes.zero(length)`
+    pub fn bytes_zero(&self, length: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::zero(length, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.from_ints(values)`: every value must be 0 to 255.
+    pub fn bytes_from_ints(&self, values: R<'_>, at: At) -> Result<V, Exit> {
+        let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at))?;
+        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.concat(chunks)`
+    pub fn bytes_concat(&self, chunks: R<'_>, at: At) -> Result<V, Exit> {
+        let mut joined: Vec<u8> = Vec::new();
+        for index in 0..chunks.count() {
+            let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at))?;
+            joined.extend_from_slice(chunk.bytes());
+        }
+        Ok(V::bytes(&joined))
+    }
+
+    /// `bytes.with_bytes(data, offset, patch)`: the patched data, or nothing when the range does not fit.
+    pub fn bytes_with(&self, data: R<'_>, offset: i64, patch: R<'_>, _at: At) -> Option<V> {
+        match crate::modules::bytes::with_bytes_arc(Arc::from(data.bytes()), offset, patch.bytes()) {
+            Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
+            Err(_) => None,
+        }
+    }
+
     #[inline]
     fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
         u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))
@@ -777,6 +806,23 @@ impl<'a> R<'a> {
     #[inline]
     pub fn byte_at(self, index: i64) -> Option<i64> {
         self.bytes().get(usize::try_from(index).ok()?).copied().map(i64::from)
+    }
+
+    /// The integers of a `List[Int]` in order, or nothing when it holds another value.
+    pub fn int_items(self) -> Option<Vec<i64>> {
+        match self.borrowed() {
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(values)) => Some(values.as_ref().clone()),
+            LoweredValue::DenseList(_) => None,
+            LoweredValue::List(_) | LoweredValue::SharedList(_) => {
+                let mut ints = Vec::with_capacity(self.items().len());
+                for item in self.items() {
+                    let LoweredValue::Int(value) = item else { return None };
+                    ints.push(*value);
+                }
+                Some(ints)
+            }
+            _ => None,
+        }
     }
 
     /// `list.get(index)` whose `Err` a following `??` discards.
