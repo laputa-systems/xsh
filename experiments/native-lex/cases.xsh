@@ -535,4 +535,13 @@ test test_long_list_emission_semantic_controls {
   assert [row.name for row in snapshots] == ["a", "4a2", "24a23", "4a9", "24a210", "324a2311"]
   assert case_list_shapes(8, "ab") == [[], [8, 2, 0, 1], [1, 2, 3, 4, 5, 6]]
   assert case_long_checks_defaults(1, "ab")? == ["2default", "1default", "1ab", "first", "text", "ab"]
+  assert case_word_ops(-3, "") == 11
+  assert case_word_ops(0, "abc") == 9223372036854775795
+  assert case_word_ops(1, "ab") == -1
+  assert case_word_ops(2, "ab") == 11
+  assert case_word_ops(7, "a,b,,\u{e9}") == 20
+  assert case_word_shift_count(0, "ab") == 0
+  assert case_word_shift_count(1, "ab") == 12
+  assert case_word_shift_count(3, "") == 72
+  assert case_word_shift_count(7, "ab") == 86
 }
