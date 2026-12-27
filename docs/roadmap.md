@@ -7,6 +7,39 @@ This is the single plan for this repository: all current and future work, and th
 Finished work is not kept here; Git holds it. The version before the December 23 trim is
 `git show 059e43450:docs/roadmap.md`.
 
+### Continuous qualified evolution
+
+The owner lifted the general feature freeze on 2026-12-27. Stabilization closed
+on 2026-12-25 with the [published release and consumer results](#stabilization-results).
+Stability remains a requirement for every change. Track later defects as ordinary
+tickets and hold affected changes until they pass. Language work can start before
+a downstream project is blocked.
+
+| Change | How it reaches production |
+| --- | --- |
+| Correctness fix | Reproduce the failure, keep a regression test and deliver as soon as the applicable checks pass. |
+| Runtime or compiler optimization | Prove equivalence against the reference, including failures and visible effects. Measure the benefit and check for regressions on real fleet workloads. |
+| Additive API or capability | Exercise the public contract and failure paths in a real consumer. |
+| Compatible language improvement | Review an RFC, define the semantics in the [formal model](../formal/SPEC-PLAN.md), and qualify the implementation against existing programs and representative new uses. |
+| Breaking language change | Also obtain explicit owner approval and test the fleet migration before merging. |
+| Radical change to language semantics | Explore independently in [Lab](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research). Require independent qualification before applying the relevant production criteria above. |
+
+Keep the existing correctness, formal, differential, performance, release and
+downstream checks for each change. Test and Lint must pass on the integration
+candidate. Record experimental evidence, qualification, publication and adoption
+separately. A release alone says nothing about which consumers use it.
+
+**Era V priorities.** Bring inferred ownership, compact representations and
+effect analysis together in [native compilation](#campaign-native-compilation).
+For XLD, check which relocation records can reuse storage without losing fields
+or changing evaluation order. Measure allocation and end-to-end cost separately.
+Promote fusion and specialization one proven transformation at a time.
+In parallel, measure incremental preparation across XTS worktrees. Recheck
+source identity, import resolution and invalidation before reusing prepared work.
+Compare against clean preparation on both unchanged and edited sources.
+
+### Language and library proposals
+
 **Owner direction, 2026-12-22: what XSH takes from Blood.** Blood is a young language with
 effect handlers, generational references and a query-based compiler. Approved, in this order:
 
@@ -34,16 +67,42 @@ structured logging, progress output, a persistent result cache, a binary layout 
 control or WebSocket. A `Secret` type is a language change and waits too. Recording and replaying
 host effects stays rejected, for the reasons in [XSH-530](DESIGN.md#leave-these-out).
 
-Later, each with its own case: performance budgets in tests, benchmarks shared with Blood, and a
-Blood arm in the authoring comparison. Not taken: ownership syntax, compile-time metaprogramming
-and a compiler rewrite. All of it stays within the feature freeze below.
+Consider performance budgets in tests, benchmarks shared with Blood and a
+Blood arm in the authoring comparison. Each needs its own case. Ownership syntax, general macros
+and a compiler rewrite remain out of scope.
 
-**Owner direction, 2026-12-17: stabilization above features.** XSH is the center of the fleet's
+**Record composition (owner, 2026-12-26).** Revisit
+[Blood #7968](https://github.com/anomalyco/blood/issues/7968) in this order.
+These are research questions. Apply the [language gates](#continuous-qualified-evolution) before promotion.
+
+1. **Can the checker prove a field absent?** Today `{...{a: 1}, ...{b: 2}}` fails
+   with `check.spread-hides-field` even though both literals are visible. Start with
+   exact literals. A structural schema gives a lower bound, so a missing name
+   alone proves nothing. Keep negative tests for width conversion and branch
+   joins that hide a conflicting field. Preserve source evaluation order,
+   last-writer precedence and the remainder of a leading inferred spread.
+2. **Can two independently inferred rows compose?** Model absence and disjointness
+   alongside [QuantifiedRows](../formal/Xsh/Calls/QuantifiedRows.lean). Keep
+   disjoint shape union separate from ordered value spread. Try existing syntax
+   on a Buildlib or IaC workflow that carries a revision through building and
+   qualification. Reject deployment before qualification and verify the receipt
+   against the actual artifact. A field alone cannot authenticate its origin.
+   Consider explicit row parameters only for a useful case inference cannot express.
+3. **Which facts survive lowering?** Coordinate with [#1655](https://github.com/laputa-systems/xsh/issues/1655)
+   and XSH-558. Require the verifier to check shape evidence independently.
+   A fixed layout must preserve extra fields or decline the conversion. Compare
+   interpreter and native results, preparation cost, specialization count,
+   code size and runtime on the same consumer.
+4. **Would typed traversal of heterogeneous fields remove enough code?** Try
+   a schema encoder, redaction or an XMCP schema on paper first. Revisit typed
+   SQL projections, aliases and joins only with an xsqlite consumer. Assess
+   these separately before adding compile-time machinery or embedded syntax.
+
+### Stabilization results
+
+XSH is the center of the fleet's
 [consolidation campaign](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-consolidation-around-xsh-approved-2026-12-17)
-and takes its largest share of engineering. A temporary feature freeze holds. The exceptions are
-capabilities that Stuff, Buildlib or Laputa need, deficiencies that any approved fleet migration
-demonstrates, and fixes those consumers find, which proceed immediately. The owner also lifted it on
-2026-12-25 for [native compilation](#campaign-native-compilation), and for nothing else. XSH is to become the
+and takes its largest share of engineering. XSH is to become the
 fleet's sole first-party scripting, automation and orchestration language
 ([XSH-native fleet](https://github.com/laputa-systems/stuff/blob/main/docs/roadmap.md#campaign-xsh-native-fleet-approved-2026-12-17));
 the Python, TypeScript, shell and Makefile ports report the deficiencies they find here. The
@@ -68,8 +127,7 @@ The acceptance tests ran on the published x86-64 files, on a native Linux host:
 | Buildlib `c01da19d` | 543 | 0 | 0 |
 | Laputa `067e119f` | 1,290 | 0 | 7, which need Tailscale's source, a Debian image or Firecracker |
 
-Defects found later are ordinary tickets and don't reopen the phase. The feature freeze above stays
-until the owner lifts it. What happens to each deferred platform issue:
+The following platform issues had separate dispositions at the checkpoint.
 
 | Issue | Disposition |
 | --- | --- |
@@ -81,6 +139,8 @@ until the owner lifts it. What happens to each deferred platform issue:
 | Native Asterinas qualification and Crabc-linked XSH | Stay under **Pending gates**; they qualify other systems, not Linux |
 
 XSH-632 is a missing Linux capability, not a defect. Laputa's service manager needs it.
+
+### Delivery and engineering priorities
 
 **Owner direction, 2026-12-17: XSH leads the shell track and delivery latency.** Port XSH's own
 development, release and qualification tooling first, then Stuff, Buildlib and usr, while the
@@ -102,7 +162,7 @@ actually affected. Leave macOS-dependent fixes parked, and do not turn this into
 or a language redesign. Land the small [redesign preflight](#performance-redesign-preflight) before
 integrating invasive performance work; then refresh the shipping baseline and start the
 [performance checkpoint](#next-performance-checkpoint). The
-[binary-size work](#reduce-shipping-code-size) waits for stabilization. No new release gate.
+[binary-size work](#reduce-shipping-code-size) remains secondary. No new release gate.
 
 **Language definition in Lean (owner, 2026-12-12).** Nothing in XSH is defined in prose: every
 normative rule moves into Lean or into a table in code that a test ties to the implementation, and
@@ -731,7 +791,7 @@ Start only after the [Linux allocator cutover](#bun-derived-allocator-experiment
 Refresh the shipping baseline on the replacement allocator, then run the
 [redesign preflight](#performance-redesign-preflight) before integrating invasive
 changes. Keep shipping settings speed-optimized; the
-[binary-size work](#reduce-shipping-code-size) waits for stabilization.
+[binary-size work](#reduce-shipping-code-size) remains secondary.
 
 1. **Repeated module preparation.** Five shipping catalog profiles observed 105 dynamic preparations per invocation. Median parsing, checking and lowering took about 23, 103 and 110 ms. Preparation accounted for about 242 ms of 307 ms attributed to catalog execution. [Dynamic import resolution](#dynamic-import-cache-identity) is now revalidated before reuse; re-attribute preparation on that tree first, since lookup now replays candidate searches and rereads regular sources. Then compare the parked data-inspection and shared-preparation experiments. Retain eager `xsht check`, sound callable requirements, ordered effectful initialization and an explicit diagnostic contract. Measure checking and lowering independently.
 2. **Ordinary functions and callbacks.** In the matched shipping window, 200,000 iterations took 68 ms direct, 260 ms with a local binding and return, 257 ms with nested helpers, and 478 ms through a typed higher-order helper. Test shared statement and call machinery against the full [abstraction matrix](../dev/performance/README.md#abstraction-costs). Report the execution route and the absolute direct time. Check guard scope, errors, overflow, cleanup and tracing on the actual execution paths.
@@ -749,7 +809,7 @@ Run checkpoint timings in one serialized window on identified shipping products,
 
 **Owner direction, 2026-12-24:** `xshi` is folded into `xsh` first; that is done, also in
 Laputa, and XSH-639 holds what is left to remove. The
-rest of this section is side work for after stabilization, not part of the next
+rest of this section is separate from the next
 performance checkpoint. It has no size target.
 
 **Done on 2026-12-26: folding and unwind tables.** Safe folding saves 0.41 MB of x86-64 `xsh`, and leaving out
@@ -1686,14 +1746,13 @@ ordinary XSH libraries over narrow host operations.
 Compile XSH ahead of time into specialized native code, so that expressive
 XSH runs close to handwritten loops and fleet policy and algorithms can stay in
 XSH instead of moving to Rust for speed. Approved by the owner on 2026-12-17
-as a major architectural research priority. It starts after the
-[stabilization phase](#status) meets its acceptance. The [baseline](#baseline) measures
+as a major architectural research priority. The [baseline](#baseline) measures
 how much time native code could remove from real programs. How much of that a compiler
-would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner lifted the feature
-freeze for this campaign and approved its basis: translate verified IR to Rust and compile that with
+would reach is measured for [two functions](#native-lex). On 2026-12-25 the owner approved
+translating verified IR to Rust and compiling it with
 Forge when a program is built or released. The interpreter gets no compiler: no JIT, and no embedded
 Cranelift or LLVM. [The first native program](#the-first-native-program) is the current step.
-[XSH in XSH](#xsh-in-xsh) stays parked.
+[Replacing the production frontend](#xsh-in-xsh) has separate prerequisites.
 
 XSH already has most of a compiler frontend: parser, checker (types, effects,
 inference, overload resolution) and a verified indexed IR with layouts,
@@ -1735,7 +1794,7 @@ and fast-path exceptions, which native inlining solves more generally. XSH-191's
 1.25× helper-to-inline target stands, but meet it with reusable work. The
 interpreter stays fast; it no longer has to reach near-native speed by itself.
 
-When stabilization work touches the relevant code, record what the effect
+When work touches the relevant code, record what the effect
 system does not express. An empty effect bound does not imply purity: `print`
 and `eprint` stay observable without an effect. Note failure, divergence,
 allocation, output, cancellation, resource release and mutation in internal
@@ -2449,7 +2508,9 @@ become the successor to ish; retiring ish needs a separate decision.
 
 An XSH frontend (lexer, parser, checker and lowering) written in XSH, compiled by
 XSH's own native backend. The owner wants the idea kept but not started until nearly
-everything it stands on has matured (2026-12-22). No work is authorized here.
+everything it stands on has matured (2026-12-22). These prerequisites apply to
+production replacement. [Lab self-hosting research](https://github.com/joshuarli/lab/blob/master/docs/roadmap.md#breakthrough-research)
+continues independently.
 
 The appeal is a demanding consumer with strong oracles, and a language that carries its
 own implementation. Rust would keep the runtime, the Lean definitions would stay
