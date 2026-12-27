@@ -43,14 +43,6 @@ const UEVENT_GROUP_KERNEL: u32 = 1;
 const UEVENT_BUFFER_SIZE: usize = 64 * 1024;
 
 #[derive(Clone, Debug)]
-struct FstabEntry {
-    spec: String,
-    file: String,
-    vfstype: String,
-    mntops: Vec<String>,
-}
-
-#[derive(Clone, Debug)]
 struct MountEntry {
     source: String,
     target: String,
@@ -163,6 +155,7 @@ mod boot;
 mod common;
 mod device;
 mod fs;
+mod fstab;
 mod kernel;
 mod mount;
 mod net;
@@ -183,7 +176,8 @@ pub(crate) use fs::{
     sysctl_get, sysctl_load_dirs, sysctl_set,
 };
 pub(crate) use kernel::{dmesg, meminfo, modules, parse_meminfo};
-pub(crate) use mount::{mount, mount_all, root_device, swapoff_all, swapon_all, umount_all};
+pub(crate) use fstab::{mount_all, swapon_all};
+pub(crate) use mount::{mount, root_device, swapoff_all, umount_all};
 pub(crate) use net::{
     add_default_ipv4_route, del_default_ipv4_route, flush_ipv4_addresses, link_down, link_up,
     set_ipv4_address,
