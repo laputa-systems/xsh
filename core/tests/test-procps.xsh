@@ -720,3 +720,33 @@ test test_watch_rejects_unusable_invocations_with_status_one { |ctx|
   assert bad_interval.status.exited_with(1) and "failed to parse argument: 'soon'" in bad_interval.stderr
   assert watch(ctx, ["--no-such-option", "true"])?.status.exited_with(1)
 }
+
+test test_ps_takes_the_words_of_its_old_form { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  for words in [["axo", "pid,comm"], ["ax"], ["aux"], ["-aux"], ["auxww"], ["-ef"], ["x"]] {
+    let lines = (run.text ${ctx.xsh_bin} $script -- @words).lines()
+    assert "PID" in lines[0], words.join(" ")
+    let shown = lines |> where f"{own}" in .words()
+    assert ! shown.is_empty(), words.join(" ")
+  }
+  assert (run.text ${ctx.xsh_bin} $script -- $own).lines().len() == 2
+  let refused = run.capture --text ${ctx.xsh_bin} $script -- axz
+  assert refused.status.exited_with(2)
+  assert refused.stderr == "ps: unsupported option 'axz'\n"
+}
+
+test test_ps_selects_by_user_and_name_and_aligns_its_columns { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let name = [entry.command for entry in linux.sample()?.processes if entry.pid == own][0]
+  for words in [["-C", name], ["-u", f"{applet.current_euid()}"]] {
+    let found = run.text ${ctx.xsh_bin} $script -- @words -o pid=
+    assert f"{own}" in found.words(), words.join(" ")
+  }
+  let lines = (run.text ${ctx.xsh_bin} $script -- -eo user,pid,stat,comm).lines()
+  let end = (lines[0].find("PID") ?? 0) + 3
+  for line in lines { assert line.byte_at(end) == 32 and line.byte_at(end - 1) != 32, line }
+}

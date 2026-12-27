@@ -1,4 +1,5 @@
 ##! Conventional storage command presentation over typed Linux APIs and collectors.
+use columns as column_text
 use gnu
 use sys_block as block
 use sys_mount as mounts
@@ -503,11 +504,13 @@ proc mount_json_row(entries: List[mounts.MountEntry], index: Int, cols: List[Str
   row.byte_slice(0, row.byte_len() - 1) + ",\"children\":[" + children.join(",") + "]}"
 }
 
-proc mount_text_row(entries: List[mounts.MountEntry], index: Int, cols: List[Str], ancestors: List[Int], prefix: Str) {
+proc mount_text_rows(entries: List[mounts.MountEntry], index: Int, cols: List[Str], ancestors: List[Int], prefix: Str) -> List[List[Str]] {
   var values = [mount_value(entries[index], column) for column in cols]
   for at in range(cols.len()) { if cols[at] == "TARGET" { values[at] = prefix + values[at] } }
-  gnu.write_text(values.join(" ") + "\n")
-  for child in mount_children(entries, index) { if child not in ancestors { mount_text_row(entries, child, cols, [@ancestors, index], prefix + "  ") } }
+  collect {
+    yield values
+    for child in mount_children(entries, index) { if child not in ancestors { yield @mount_text_rows(entries, child, cols, [@ancestors, index], prefix + "  ") } }
+  }
 }
 
 ## Render a rooted mount table using decoded targets and mount identities.
@@ -544,13 +547,24 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
     gnu.write_text("{\"filesystems\":[" + rows.join(",") + "]}\n")
     return
   }
-  if "-n" not in args.flags { gnu.write_text(cols.join(" ") + "\n") }
-  if tree { for index in roots { mount_text_row(entries, index, cols, [], "") } } else {
-    for entry in entries {
-      let values = [mount_value(entry, column) for column in cols]
-      gnu.write_text((if "-r" in args.flags { [raw_field(value) for value in values] } else { values }).join(" ") + "\n")
+  let rows = collect {
+    yield cols when "-n" not in args.flags
+    if tree { for index in roots { yield @mount_text_rows(entries, index, cols, [], "") } } else {
+      for entry in entries { yield [mount_value(entry, column) for column in cols] }
     }
   }
+  write_rows(rows, cols, "-r" in args.flags)
+}
+
+# The rows of a report: raw fields with one space between, or aligned columns.
+proc write_rows(rows: List[List[Str]], cols: List[Str], raw: Bool) {
+  let numbers = ["RM", "SIZE", "RO", "LOG-SEC", "PHY-SEC", "ID", "PARENT"]
+  let lines = if raw {
+    [[raw_field(cell) for cell in row].join(" ") for row in rows]
+  } else {
+    column_text.aligned(rows, [at for at in range(cols.len()) if cols[at] not in numbers])
+  }
+  gnu.write_text([f"{line}\n" for line in lines].join(""))
 }
 
 proc findmnt(argv: List[Str]) {
@@ -572,7 +586,8 @@ proc block_values(device: block.BlockDevice, table: mounts.MountTable, cols: Lis
   let mounted = [entry.target for entry in table.mounts if entry.major == device.major and entry.minor == device.minor]
   var metadata = {type: "", uuid: "", label: "", part_table_type: "", part_entry_uuid: ""}
   if "FSTYPE" in cols or "UUID" in cols or "LABEL" in cols {
-    metadata = linux.blkid(fp"/dev/{device.name}")?
+    # Only those who may read the disk learn what is on it. The other columns stay true without.
+    metadata = linux.blkid(fp"/dev/{device.name}") ?? metadata
   }
   let size = device.size_bytes
   let kind = if device.kind == "partition" { "part" } else if device.name.starts_with("loop") { "loop" } else if ! device.slave_indices.is_empty() { "dm" } else { "disk" }
@@ -618,15 +633,18 @@ proc block_json_row(devices: List[block.BlockDevice], index: Int, table: mounts.
   "{" + fields.join(",") + "}"
 }
 
-proc block_text_row(devices: List[block.BlockDevice], index: Int, table: mounts.MountTable, cols: List[Str], args: Arguments, ancestors: List[Int], prefix: Str) {
+# The cells of a device and, unless the options leave them out, of what is on it.
+proc block_text_rows(devices: List[block.BlockDevice], index: Int, table: mounts.MountTable, cols: List[Str], args: Arguments, ancestors: List[Int], prefix: Str) -> List[List[Str]] {
   var values = block_values(devices[index], table, cols, "-b" in args.flags, "-p" in args.flags)
   if "NAME" in cols and prefix != "" {
     for at in range(cols.len()) { if cols[at] == "NAME" { values[at] = prefix + values[at] } }
   }
-  gnu.write_text((if "-r" in args.flags { [raw_field(value) for value in values] } else { values }).join(" ") + "\n")
-  if "-d" not in args.flags and "-l" not in args.flags and "-r" not in args.flags {
-    for child in block_children(devices, index) {
-      if child not in ancestors and child != index { block_text_row(devices, child, table, cols, args, [@ancestors, index], prefix + "  ") }
+  collect {
+    yield values
+    if "-d" not in args.flags and "-l" not in args.flags and "-r" not in args.flags {
+      for child in block_children(devices, index) {
+        if child not in ancestors and child != index { yield @block_text_rows(devices, child, table, cols, args, [@ancestors, index], prefix + "  ") }
+      }
     }
   }
 }
@@ -654,8 +672,11 @@ export proc lsblk_from_root(root: FsRoot, argv: List[Str]) [fs, process, env, er
   }
   for operand in args.operands { if operand not in [f"/dev/{devices[index].name}" for index in selected] { gnu.error(f"{operand}: not a block device"); exit 1 } }
   if "-J" in args.flags { gnu.write_text("{\"blockdevices\":[" + [block_json_row(devices, index, table, cols, args, []) for index in selected].join(",") + "]}\n"); return }
-  if "-n" not in args.flags { gnu.write_text(cols.join(" ") + "\n") }
-  for index in selected { block_text_row(devices, index, table, cols, args, [], "") }
+  let rows = collect {
+    yield cols when "-n" not in args.flags
+    for index in selected { yield @block_text_rows(devices, index, table, cols, args, [], "") }
+  }
+  write_rows(rows, cols, "-r" in args.flags)
 }
 
 proc lsblk(argv: List[Str]) {
