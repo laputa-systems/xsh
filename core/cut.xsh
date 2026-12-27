@@ -6,6 +6,10 @@ use lib.textio_a1 as tio
 type Options = {bytes: List[Str], characters: List[Str], fields: List[Str], merged: List[Str], whitespace: Str?, delimiter: Str?, output: Str?, complement: Bool, separated: Bool, no_split: Bool, zero: Bool, help: Bool, version: Bool, paths: List[Str]}
 type Span = {first: Int, last: Int}
 
+# Where a range without an end stops.
+const LAST = 9223372036854775807
+const ASCII = rx"^[\x00-\x7f]*$"
+
 proc bound(raw: Str, spec: Str, start: Int, fields: Bool) -> Int {
   if ! rx"^[0-9]+$".matches(raw) {
     let data = bytes.from_text(raw)
@@ -40,7 +44,7 @@ proc ranges(spec: Str, fields: Bool) -> List[Span] {
       let first = if parts[0] == "" { 1 } else { bound(parts[0], spec, begin, fields) }
       # Only the start of a range (or a lone number) is numbered from 1; a zero end is a decreasing range instead.
       if first == 0 { gnu.usage_error(numbered) }
-      let last = if parts.len() == 1 { first } else if parts[1] == "" { 9223372036854775807 } else { bound(parts[1], spec, begin + parts[0].byte_len() + 1, fields) }
+      let last = if parts.len() == 1 { first } else if parts[1] == "" { LAST } else { bound(parts[1], spec, begin + parts[0].byte_len() + 1, fields) }
       if first > last { gnu.usage_error("invalid decreasing range") }
       yield {first: first, last: last}
     }
@@ -96,6 +100,18 @@ pure selected(index: Int, spans: List[Span], complement: Bool) -> Bool {
   var found = false
   for span in spans { if index >= span.first and index <= span.last { found = true; break } }
   if complement { ! found } else { found }
+}
+
+# What the ranges, which are in order and don't overlap, leave out.
+pure gaps(spans: List[Span]) -> List[Span] {
+  collect {
+    var next = 1
+    for span in spans {
+      yield Span(first: next, last: span.first - 1) when span.first > next
+      if span.last >= next { next = if span.last == LAST { span.last } else { span.last + 1 } }
+    }
+    yield Span(first: next, last: LAST) when next < LAST
+  }
 }
 
 pure starts_selected_span(index: Int, spans: List[Span], complement: Bool) -> Bool {
@@ -155,6 +171,7 @@ proc main(...argv: List[Bytes]) {
   let byte_fields = fields and ! whitespace and (encoding == SingleByte or (encoding == Utf8 and delimiter < 128))
   let character_positions = ! opts.characters.is_empty() and unicode
   let multibyte = (opts.no_split or character_positions) and unicode
+  let direct = if opts.complement { gaps(spans) } else { spans }
   var failed = false
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
   for name in paths {
@@ -185,6 +202,7 @@ proc main(...argv: List[Bytes]) {
       }
       let final_delimiter = fields and ! data.is_empty() and data[data.len() - 1..] == mark and delimiter == end_byte
       let records = if whole { if data.is_empty() { [] } else { [if data[data.len() - 1..] == mark { data[..data.len() - 1] } else { data }] } } else { text.records(data, end_byte) }
+      let ascii = ! fields and multibyte and ASCII.matches(data.utf8() ?? "\u{80}")
       var out = []
       for raw_line in records {
         var line = raw_line
@@ -230,11 +248,19 @@ proc main(...argv: List[Bytes]) {
             if ! opts.separated { out += [line, mark] }
             continue
           }
-          for item in parts |> enumerate() {
-            if selected(item.index + 1, spans, opts.complement) {
+          for span in direct {
+            break when span.first > parts.len()
+            for value in parts[span.first - 1..if span.last < parts.len() { span.last } else { parts.len() }] {
               if ! chunks.is_empty() { chunks += [joiner] }
-              chunks += [item.value]
+              chunks += [value]
             }
+          }
+        } else if ! multibyte or ascii or ASCII.matches(line.utf8() ?? "\u{80}") {
+          # Every position is one byte, so the ranges can be taken as they are.
+          for span in direct {
+            break when span.first > line.len()
+            if opts.output != null and ! chunks.is_empty() { chunks += [joiner] }
+            chunks += [line[span.first - 1..if span.last < line.len() { span.last } else { line.len() }]]
           }
         } else {
           var at = 0

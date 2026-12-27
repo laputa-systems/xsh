@@ -41,6 +41,9 @@ type HeadOptions = {
 type RawArgument = {marker: Str, value: Bytes}
 type PreparedArguments = {text: List[Str], raw: List[RawArgument]}
 
+# How much of a pipe is read byte by byte, so that the next reader finds the rest.
+const EXACT = 4096
+
 # Keep raw operands for paths while giving the text option parser safe markers.
 pure prepare_arguments(argv: List[Bytes]) -> PreparedArguments {
   var text = []
@@ -258,14 +261,18 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
     var left = total
     var held = b""
     var shown = false
+    let rewinds = source.mode == "stdin" and ! by_bytes and ! elide and operand_io.standard_file(0) != ""
 
     loop {
-      # Standard input is read only as far as the output needs, so the bytes after
-      # the printed part stay unread for the next reader of the same descriptor.
-      # Elided output must read to the end, and is rewound afterwards instead.
+      # The bytes after the printed part belong to the next reader of standard input.
+      # A file is rewound to them afterwards. A pipe can't be, so its first lines are
+      # read byte by byte; beyond EXACT bytes that would take longer than it is worth,
+      # and what comes with the last block is lost, as it is with other heads.
       let count = if source.mode == "stdin" and ! elide {
         if by_bytes {
           if left < operand_io.CHUNK { left } else { operand_io.CHUNK }
+        } else if rewinds or offset >= EXACT {
+          operand_io.CHUNK
         } else {
           1
         }
@@ -338,6 +345,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io] {
 
         if left <= ends.len() {
           pending = write_output(pending, chunk[..ends[left - 1]])
+          if rewinds { let _ = unix.seek_fd(0, tio.stdin_offset()? - (chunk.len() - ends[left - 1]))? }
           break
         }
 

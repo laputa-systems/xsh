@@ -10,6 +10,9 @@ type FoldState = {held: Bytes, column: Int, last_width: Int, at: Int, blank: Int
 # prefix preserves its column and gives the remaining bytes a fresh blank search.
 const LINE_BUFFER_BYTES = 262144
 
+# A line in which every byte takes one column.
+const PLAIN = rx"^[ -~]*$"
+
 pure advance(column: Int, byte: Int, by_bytes: Bool, width: Int, last_width: Int) -> Int {
   return column + width when by_bytes
   return if column != 0 { column - last_width } else { 0 } when byte == 8
@@ -21,6 +24,25 @@ pure advance(column: Int, byte: Int, by_bytes: Bool, width: Int, last_width: Int
   column + width
 }
 
+# Wraps such a line, given with its end, without looking at each byte.
+pure fold_plain(line: Bytes, width: Int, spaces: Bool) -> List[Bytes] {
+  let end = line.len() - 1
+  collect {
+    var start = 0
+    while end - start > width {
+      var cut = start + width
+      if spaces {
+        while cut > start and line.byte_at(cut - 1) != 32 { cut -= 1 }
+        if cut == start { cut = start + width }
+      }
+      yield line[start..cut]
+      yield b"\n"
+      start = cut
+    }
+    yield line[start..]
+  }
+}
+
 proc fold_chunk(data: Bytes, opts: Options, width: Int, eof: Bool, byte_columns: Bool, state: FoldState) -> FoldState {
   var start = 0
   var at = state.at
@@ -29,10 +51,24 @@ proc fold_chunk(data: Bytes, opts: Options, width: Int, eof: Bool, byte_columns:
   var blank = state.blank
   var pending = state.pending
   var replay_until = 0
+  var out = []
   while at < data.len() {
+    if out.len() >= 1024 { gnu.write_bytes(bytes.concat(out)); out = [] }
+    if column == 0 and pending == 0 and start == at {
+      if let end = data.find(b"\n", start: at) {
+        if PLAIN.matches(data[at..end].utf8() ?? "\n") {
+          out += fold_plain(data[at..end + 1], width, opts.spaces)
+          if end > at { last_width = 1 }
+          at = end + 1
+          start = at
+          blank = -1
+          continue
+        }
+      }
+    }
     let byte = data.byte_at(at) ?? 0
     if byte == 10 {
-      gnu.write_bytes(data[start..at + 1]); start = at + 1; column = 0; blank = -1; pending = 0; at += 1; continue
+      out += [data[start..at + 1]]; start = at + 1; column = 0; blank = -1; pending = 0; at += 1; continue
     }
     let lead = data.byte_at(at) ?? 0
     let need = if lead >= 194 and lead <= 223 { 2 } else if lead >= 224 and lead <= 239 { 3 } else if lead >= 240 and lead <= 244 { 4 } else { 1 }
@@ -56,23 +92,24 @@ proc fold_chunk(data: Bytes, opts: Options, width: Int, eof: Bool, byte_columns:
     # word is recounted without output before the overflowing unit is retried.
     if (next > width or next < 0) and pending > 0 and at >= replay_until {
       let end = if opts.spaces and blank >= start { blank + 1 } else { at }
-      gnu.write_bytes(data[start..end]); gnu.write_text("\n")
+      out += [data[start..end], b"\n"]
       replay_until = at
       start = end; at = end; column = 0; blank = -1; pending = 0; continue
     }
     if pending + unit.size >= LINE_BUFFER_BYTES {
-      gnu.write_bytes(data[start..at]); start = at; blank = -1; pending = 0
+      out += [data[start..at]]; start = at; blank = -1; pending = 0
     }
     column = next
     if byte == 32 or byte == 9 or (! byte_columns and text.blank_size(data, at) > 0) { blank = at + unit.size - 1 }
     at += unit.size
     pending += unit.size
   }
-  if eof { gnu.write_bytes(data[start..]); return {held: b"", column: 0, last_width: last_width, at: 0, blank: -1, pending: 0} }
+  if eof { gnu.write_bytes(bytes.concat([@out, data[start..]])); return {held: b"", column: 0, last_width: last_width, at: 0, blank: -1, pending: 0} }
   # Only space wrapping can move an earlier blank to the next line. Without
   # it, processed bytes are final; retain the logical buffer length and column
   # while releasing their storage before the next read.
-  if ! opts.spaces { gnu.write_bytes(data[start..at]); start = at }
+  if ! opts.spaces { out += [data[start..at]]; start = at }
+  gnu.write_bytes(bytes.concat(out))
   {held: data[start..], column: column, last_width: last_width, at: at - start, pending: pending, blank: if blank >= start { blank - start } else { -1 }}
 }
 

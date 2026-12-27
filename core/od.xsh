@@ -219,6 +219,51 @@ pure item(data: Bytes, fmt: Format, big: Bool) -> Result[Str] {
   Ok(unsigned(data, big, base, if base == 10 { 0 } else { fmt.chars }))
 }
 
+# What one byte, or three octal digits, look like, so that each is worked out once.
+type Tables = {single: List[Str], hex: List[Str], octal: List[Str]}
+
+proc tables_of(fmt: Format, width: Int, block_width: Int) -> Result[Tables] {
+  # Filled up to the width of a column, where all columns are as wide.
+  let fields = width / fmt.size
+  let pad = block_width - fmt.chars * fields
+  let column = if pad % fields == 0 { fmt.chars + pad / fields } else { 0 }
+  let single = if fmt.size == 1 { [item(bytes.from_ints([value])?, fmt, false)? for value in range(256)] } else { [] }
+  Ok({
+    single: [spaces(column - text.byte_len()) + text for text in single],
+    hex: if fmt.kind == "x" and fmt.size > 1 { [number(value, 16, 2) for value in range(256)] } else { [] },
+    octal: if fmt.kind == "o" and fmt.size in [2, 4] { [number(value, 8, 3) for value in range(512)] } else { [] },
+  })
+}
+
+pure value_of(part: Bytes, fmt: Format, tables: Tables, big: Bool) -> Result[Str] {
+  return Ok(tables.single[part.byte_at(0) ?? 0]) unless tables.single.is_empty()
+
+  if ! tables.hex.is_empty() {
+    var out = ""
+    for byte in part { out = if big { out + tables.hex[byte] } else { tables.hex[byte] + out } }
+    return Ok(out)
+  }
+
+  return item(part, fmt, big) when fmt.size > 4 or ! (fmt.kind in ["o", "u", "d"])
+  var value = 0
+  if big {
+    for byte in part { value = value * 256 + byte }
+  } else {
+    var weight = 1
+    for byte in part { value += byte * weight; weight *= 256 }
+  }
+  if fmt.kind == "o" {
+    var out = ""
+    while out.byte_len() < fmt.chars {
+      out = tables.octal[value % 512] + out
+      value /= 512
+    }
+    return Ok(out.byte_slice(out.byte_len() - fmt.chars))
+  }
+  let half = if fmt.size == 2 { 32768 } else { 2147483648 }
+  Ok(f"{if fmt.kind == "d" and value >= half { value - half * 2 } else { value }}")
+}
+
 pure address(offset: Int, base: Str, label: Int?, origin: Int) -> Str {
   let text = if base == "n" { "" } else { number(offset, if base == "x" { 16 } else if base == "d" { 10 } else { 8 }, if base == "x" { 6 } else { 7 }) }
   if let value = label {
@@ -326,6 +371,74 @@ proc invalid_number(option: Str, value: Str, raw: List[gnu.RawArgument]) [env] -
   }
   let problem = if digits > 0 and digits < typed.len() { "invalid suffix in" } else { "invalid" }
   f"{problem} {option} argument {quote_argument(value, raw)}"
+}
+
+# How the rows look, and what the rows so far leave for the next ones.
+type Layout = {
+  formats: List[Format], tables: List[Tables], width: Int, block_width: Int, big: Bool,
+  duplicates: Bool, address: Str, label: Int?, origin: Int,
+}
+type Rows = {held: Bytes, previous: Bytes, compressed: Bool, offset: Int}
+
+# Writes every whole row of the data, and with `last` also what is left of one.
+proc put_rows(before: Rows, data: Bytes, last: Bool, layout: Layout) [process, env, io, error] -> Result[Rows] {
+  let all = bytes.concat([before.held, data])
+  let ready = if last { all.len() } else { all.len() - all.len() % layout.width }
+  var previous = before.previous
+  var compressed = before.compressed
+  var offset = before.offset
+  var out = ""
+  for block in all[..ready].chunks(layout.width) {
+    if ! layout.duplicates and block == previous and offset > 0 {
+      if ! compressed { out += "*\n"; compressed = true }
+      offset += block.len()
+      continue
+    }
+    compressed = false
+    previous = block
+    for index in range(layout.formats.len()) {
+      let fmt = layout.formats[index]
+      let tables = layout.tables[index]
+      out += if index == 0 { address(layout.origin + offset, layout.address, layout.label, layout.origin) } else { spaces(if layout.address == "x" { 6 } else if layout.address != "n" or layout.label != null { 7 } else { 0 }) }
+      let fields = layout.width / fmt.size
+      let pad = layout.block_width - fmt.chars * fields
+      var printed = 0
+      var column = 0
+      # A single byte looks the same in every column, unless the columns differ.
+      let even = fmt.size == 1 and pad % fields == 0
+      if even {
+        out += [tables.single[byte] for byte in block].join("")
+        column = (fmt.chars + pad / fields) * block.len()
+      }
+      let values = collect {
+        for part in if even { [] } else { block.chunks(fmt.size) } {
+          let value = value_of(if part.len() < fmt.size { bytes.concat([part, bytes.zero(fmt.size - part.len())?]) } else { part }, fmt, tables, layout.big)?
+          let field = fmt.chars + (if pad == 0 { 0 } else { field_pad_at(fields, fields - printed, pad) - field_pad_at(fields, fields - printed - 1, pad) })
+          yield if value.byte_len() == field { value } else { spaces(field - value.byte_len()) + value }
+          column += field
+          printed += 1
+        }
+      }
+      out += values.join("")
+      if fmt.ascii {
+        let text = bytes.from_ints([if byte >= 32 and byte <= 126 { byte } else { 46 } for byte in block])?.utf8()?
+        let padding = layout.block_width - column
+
+        if padding > 1048576 {
+          gnu.write_text(out)
+          write_spaces(padding)
+          out = "  >" + text + "<"
+        } else {
+          out += spaces(padding) + "  >" + text + "<"
+        }
+      }
+      out += "\n"
+    }
+    offset += block.len()
+    if out.byte_len() > 65536 { gnu.write_text(out); out = "" }
+  }
+  if out != "" { gnu.write_text(out) }
+  Ok({held: all[ready..], previous: previous, compressed: compressed, offset: offset})
 }
 
 proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
@@ -493,48 +606,41 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   var failed = false
   var remaining = if count > 9223372036854775807 - skip { 9223372036854775807 } else { count + skip }
   var seekable_device = null
-  let chunks = collect {
-    for operand in files {
-      let name = gnu.argument_bytes(operand, prepared.raw)
-      if name == b"-" {
-        while remaining > 0 {
-          let want = if remaining < 65536 { remaining } else { 65536 }
-          guard let block = io.stdin_read(want) else { |failure|
-            name_error(name, failure)
-            failed = true
-            break
-          }
-          break when block.is_empty()
-          yield block
-          remaining -= block.len()
-        }
-      } else {
-        guard let source = source_for(name) else { |failure|
-          name_error(name, failure)
-          failed = true
-          continue
-        }
-        if files.len() == 1 and source.mode == "device" { seekable_device = source.path }
-        var at = 0
-        while remaining > 0 {
-          let want = if remaining < 65536 { remaining } else { 65536 }
-          guard let block = tio.read_chunk(source, at, want) else { |failure|
-            name_error(name, failure)
-            failed = true
-            break
-          }
-          break when block.is_empty()
-          let part = block[..remaining]
-          yield part
-          remaining -= part.len()
-          at += part.len()
-        }
+  let layout: Layout = {
+    formats: selected, tables: [tables_of(fmt, width, block_width)? for fmt in selected], width: width, block_width: block_width, big: big,
+    duplicates: opts.duplicates, address: opts.address, label: label, origin: skip,
+  }
+  var got = 0
+  var rows: Rows = {held: b"", previous: b"", compressed: false, offset: 0}
+  var texts = []
+  for operand in files {
+    let name = gnu.argument_bytes(operand, prepared.raw)
+    guard let source = if name == b"-" { tio.open_source("-") } else { source_for(name) } else { |failure|
+      name_error(name, failure)
+      failed = true
+      continue
+    }
+    if files.len() == 1 and source.mode == "device" { seekable_device = source.path }
+    var at = 0
+    while remaining > 0 {
+      let want = if remaining < 65536 { remaining } else { 65536 }
+      guard let block = tio.read_chunk(source, at, want) else { |failure|
+        name_error(name, failure)
+        failed = true
+        break
       }
+      break when block.is_empty()
+      let part = block[..remaining]
+      remaining -= part.len()
+      at += part.len()
+      let before = if got < skip { skip - got } else { 0 }
+      got += part.len()
+      continue when before >= part.len()
+      if opts.strings != "" { texts += [part[before..]] } else { rows = put_rows(rows, part[before..], false, layout)? }
     }
   }
-  if failed and chunks.is_empty() { exit 1 }
-  let all = bytes.concat(chunks)
-  if skip > all.len() {
+  if failed and got == 0 { exit 1 }
+  if skip > got {
     if let device = seekable_device {
       if let Ok(_) = bytes.read_at(device, skip, 0) {
         if opts.address != "n" and opts.strings == "" { gnu.write_text(address(skip, opts.address, label, skip) + "\n") }
@@ -544,10 +650,8 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
     gnu.error("cannot skip past end of combined input")
     exit 1
   }
-  let available = all.len() - skip
-  let end = if count >= available { all.len() } else { skip + count }
-  let data = all[skip..end]
   if opts.strings != "" {
+    let data = bytes.concat(texts)
     let minimum = opts.strings
     let min = minimum.parse_int() ?? -1
     if min < 0 { gnu.usage_error(f"invalid minimum string length: {quote_argument(minimum, prepared.raw)}") }
@@ -559,54 +663,12 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
       }
       if byte < 32 or byte > 126 { start = at + 1 }
     }
-    if count <= all.len() - skip and data.len() - start >= min {
+    if count <= got - skip and data.len() - start >= min {
       gnu.write_text(address(skip + start, opts.address, label, skip) + (if opts.address == "n" { "" } else { " " }) + (data[start..].utf8() ?? "") + "\n")
     }
   } else {
-    var previous = b""
-    var compressed = false
-    var offset = 0
-    for block in data.chunks(width) {
-      if ! opts.duplicates and block == previous and offset > 0 {
-        if ! compressed { gnu.write_text("*\n"); compressed = true }
-        offset += block.len()
-        continue
-      }
-      compressed = false
-      previous = block
-      for index in range(selected.len()) {
-        let fmt = selected[index]
-        var line = if index == 0 { address(skip + offset, opts.address, label, skip) } else { spaces(if opts.address == "x" { 6 } else if opts.address != "n" or label != null { 7 } else { 0 }) }
-        let fields = width / fmt.size
-        let pad = block_width - fmt.chars * fields
-        var printed = 0
-        var column = 0
-        for part in block.chunks(fmt.size) {
-          let padded = bytes.concat([part, bytes.zero(fmt.size - part.len())?])
-          let value = item(padded, fmt, big)?
-          let field = fmt.chars + field_pad_at(fields, fields - printed, pad) - field_pad_at(fields, fields - printed - 1, pad)
-          line += spaces(field - value.byte_len()) + value
-          column += field
-          printed += 1
-        }
-        if fmt.ascii {
-          let text = bytes.from_ints([if byte >= 32 and byte <= 126 { byte } else { 46 } for byte in block])?.utf8()?
-          let padding = block_width - column
-
-          if padding > 1048576 {
-            gnu.write_text(line)
-            write_spaces(padding)
-            gnu.write_text("  >" + text + "<\n")
-            line = ""
-          } else {
-            line += spaces(padding) + "  >" + text + "<"
-          }
-        }
-        if ! line.is_empty() { gnu.write_text(line + "\n") }
-      }
-      offset += block.len()
-    }
-    if opts.address != "n" or label != null { gnu.write_text(address(skip + data.len(), opts.address, label, skip) + "\n") }
+    rows = put_rows(rows, b"", true, layout)?
+    if opts.address != "n" or label != null { gnu.write_text(address(skip + rows.offset, opts.address, label, skip) + "\n") }
   }
   if let Err(failure) = io.flush_stdout() { gnu.write_failed(failure) }
   if failed { exit 1 }
