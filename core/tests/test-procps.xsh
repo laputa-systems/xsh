@@ -771,9 +771,13 @@ test test_ps_selects_by_user_and_name_and_aligns_its_columns { |ctx|
 
 # A new pseudo-terminal has 0 rows and 0 columns, as a serial line does.
 test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
+  # The host and the time, which take the more room the longer the host's name is.
+  let least = (system.hostname() ?? "").count_chars() + 26
   for case in [
     {env: {LINES: "", COLUMNS: ""}, shown: 21, width: 80},
-    {env: {LINES: "6", COLUMNS: "40"}, shown: 4, width: 40},
+    {env: {LINES: "6", COLUMNS: f"{least}"}, shown: 4, width: least},
+    {env: {LINES: "6", COLUMNS: f"{least + 2}"}, shown: 4, width: least + 2},
+    {env: {LINES: "6", COLUMNS: f"{least + 9}"}, shown: 4, width: least + 9},
     {env: {LINES: "none", COLUMNS: "-3"}, shown: 21, width: 80},
   ] {
     let pty = unix.open_pty()?
@@ -787,8 +791,8 @@ test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
     let text = unix.read_fd(pty.master, 65536)?.decode_lossy().replace("\r\n", with: "\n")
     assert f"row{case.shown}" in text, text
     assert f"row{case.shown + 1}\x1b" not in text, text
-    # The title is as wide as the screen.
+    # The title is as wide as the screen, or left out where it has no room.
     let title = rx"\x1b\[[0-9;?]*[A-Za-z]".replace(text.lines()[0], with: "")
-    assert title.count_chars() == case.width, title
+    assert title.count_chars() == (if case.width < least { 0 } else { case.width }), title
   }
 }

@@ -87,11 +87,11 @@ proc dimension(told: Int, name: Str, usual: Int) [env] -> Int {
 proc title(heading: Str, columns: Int) [env, time, error] -> Str {
   let right = f"{system.hostname() ?? ""}: {time.format(time.now() * 1000000, "%a %b %e %H:%M:%S %Y")?}"
   let room = columns - right.count_chars() - 1
-  return "" when room < 1
+  return "" when room < -1
+  # With no room for a part of the command, the host and the time stand alone.
   let letters = heading.split("")
-  let left = if letters.len() > room { f"{letters[..if room > 3 { room - 3 } else { 0 }].join("")}..." } else { heading }
-  let gap = columns - left.count_chars() - right.count_chars()
-  f"{left}{if gap > 0 { " ".repeat(gap) ?? "" } else { " " }}{right}"
+  let left = if letters.len() <= room { heading } else if room > 3 { f"{letters[..room - 3].join("")}..." } else { "" }
+  tui.right_pad(left, columns - right.count_chars()) + right
 }
 
 proc main(...argv: List[Str]) [process, env, time, error, io] {
