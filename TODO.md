@@ -89,16 +89,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-717 · P2 · Dense scalar lists keep the plain List image alias and pay a materialization on every warm hit
-
-- **Area:** Runtime · prepared images, dense lists
-- **Where:** `src/runtime/eval/indexed/full.rs` (`lowered_value_schema!` alias `Self::DenseList(value) => List { fields { value.to_values() } }`), `src/runtime/eval/indexed/full/program_image.rs`, `tests/xsh/dense-list-values.xsh`
-- **Problem:** Dense scalar lists (`LoweredValue::DenseList`, `List[Int]` and `List[Int?]` of 16 or more elements) encode their prepared-image value through the plain `List` alias, so a warm hit decodes a dense constant as a `List` of 32-byte `LoweredValue`s and pays one full materialization. The alias is correct and round-trips (covered by `dense_lists_encode_through_the_plain_list_image_alias` and `test_dense_list_prepared_cache_round_trip`), but malformed dense payloads cannot be rejected by tag and warm-hit decode cost and image size still count the wide form.
-- **Recommendation:** Add a tagged dense-list image value with widths and presence-bitmap length validated by the verifier, refuse malformed widths or bitmap lengths and old-reader mismatch cleanly, and measure image size and warm-hit decode cost on the row fixture before making it the default.
-- **Acceptance:** A prepared image carrying a dense list decodes to dense storage on a warm hit with equal values; malformed width or bitmap payloads are rejected at verify time; images produced before the change still decode as plain lists; and the row-fixture warm-hit decode allocation drops from a `List` materialization to the dense buffer size.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
 ### XSH-313 · P3 · A forged slot type fact hides a handle from the block scope that would release it
 
 - **Area:** Runtime, IR verifier

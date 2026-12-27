@@ -14434,6 +14434,12 @@ impl<'a> FullDecoder<'a> {
                         || (*value < 0 && matches!(evidence, PreparedValueEvidence::DefaultContract)) => {}
                     (V::List(values), Type::List(item)) => pending.extend(values.iter().enumerate().map(|(index, value)| Task::Value(value, Arc::new((**item).clone()), evidence.item(index)))),
                     (V::SharedList(values), Type::List(item)) => pending.extend(values.iter().enumerate().map(|(index, value)| Task::Value(value, Arc::new((**item).clone()), evidence.item(index)))),
+                    (V::DenseList(values), Type::List(item)) => {
+                        for index in 0..values.len() {
+                            let value = values.get(index).expect("dense list index in range");
+                            self.verify_prepared_value_evidence(&value, item, evidence.item(index), charge)?;
+                        }
+                    }
                     (V::Record(values), Type::Record(fields)) => {
                         for (name, ty) in fields.iter() {
                             let value = values.get(name.as_str().as_str()).ok_or_else(|| IrVerifyError::new("prepared producer record omits a required field"))?;
@@ -25193,6 +25199,90 @@ fn decode_set_payload(
     Ok(elements)
 }
 
+/// Bytes per element of a dense image list. The dense codecs carry it so a
+/// payload written at another width is refused instead of misread.
+pub(in crate::runtime::eval) const DENSE_LIST_WIDTH_BYTES: u32 = 8;
+
+fn dense_list_length(len: usize) -> Result<u32, IrBuildError> {
+    u32::try_from(len).map_err(|_| IrBuildError::format("dense_list_overflow", None, 0, 0))
+}
+
+fn dense_list_width(width: u32) -> Result<(), IrVerifyError> {
+    if width == DENSE_LIST_WIDTH_BYTES {
+        Ok(())
+    } else {
+        Err(IrVerifyError::new(format!(
+            "dense list width is {width} bytes where eight is required"
+        )))
+    }
+}
+
+/// The payload of a dense scalar list value row: a kind word, the element
+/// width in bytes, the element count, and the elements. An optional list adds
+/// the presence bitmap word count and two words per bitmap word. A width
+/// other than eight bytes or a bitmap that does not cover the elements is
+/// refused.
+pub(in crate::runtime::eval) enum DenseListPayload {
+    Ints(Arc<Vec<i64>>),
+    OptInts(Arc<crate::runtime::eval::DenseOptInts>),
+}
+
+impl FullCodec for DenseListPayload {
+    fn encode(&self, builder: &mut FullBuilder, output: &mut Vec<u32>) -> Result<(), IrBuildError> {
+        match self {
+            Self::Ints(values) => {
+                output.push(0);
+                output.push(DENSE_LIST_WIDTH_BYTES);
+                output.push(dense_list_length(values.len())?);
+                for value in values.iter() {
+                    value.encode(builder, output)?;
+                }
+            }
+            Self::OptInts(values) => {
+                let values = values.as_ref();
+                output.push(1);
+                output.push(DENSE_LIST_WIDTH_BYTES);
+                output.push(dense_list_length(values.values.len())?);
+                for value in values.values.iter() {
+                    value.encode(builder, output)?;
+                }
+                output.push(dense_list_length(values.present.len())?);
+                for word in values.present.iter() {
+                    word.encode(builder, output)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn decode(decoder: &FullDecoder<'_>, input: &mut FullCursor<'_>) -> Result<Self, IrVerifyError> {
+        let kind = input.raw()?;
+        if kind != 0 && kind != 1 {
+            return Err(IrVerifyError::new(format!("dense list kind {kind} is not declared")));
+        }
+        dense_list_width(input.raw()?)?;
+        let len = input.raw()? as usize;
+        let mut values = Vec::with_capacity(len.min(4096));
+        for _ in 0..len {
+            values.push(i64::decode(decoder, input)?);
+        }
+        if kind == 0 {
+            return Ok(Self::Ints(Arc::new(values)));
+        }
+        let words = input.raw()? as usize;
+        if words != len.div_ceil(64) {
+            return Err(IrVerifyError::new(format!(
+                "dense optional list has {words} presence words for {len} elements"
+            )));
+        }
+        let mut present = Vec::with_capacity(words.min(4096));
+        for _ in 0..words {
+            present.push(u64::decode(decoder, input)?);
+        }
+        Ok(Self::OptInts(Arc::new(crate::runtime::eval::DenseOptInts { values, present })))
+    }
+}
+
 lowered_value_schema! {
     context { builder, decoder, payload }
     rows {
@@ -25312,12 +25402,16 @@ lowered_value_schema! {
             encode { Self::ResultOk(value) => { let value = value.as_ref(); } }
             decode Self::ResultOk(Box::new(value))
         }
+        DenseList = 20 {
+            fields { value: DenseListPayload }
+            encode { Self::DenseList(value) => { let value = match value { crate::runtime::eval::DenseList::Ints(values) => DenseListPayload::Ints(Arc::clone(values)), crate::runtime::eval::DenseList::OptInts(values) => DenseListPayload::OptInts(Arc::clone(values)) }; } }
+            decode Self::DenseList(match value { DenseListPayload::Ints(values) => crate::runtime::eval::DenseList::Ints(values), DenseListPayload::OptInts(values) => crate::runtime::eval::DenseList::OptInts(values) })
+        }
     }
     aliases {
         Self::StrView(value) => Str { fields { Arc::<str>::from(value.as_str()) } }
         Self::BytesView(value) => Bytes { fields { Arc::<[u8]>::from(value.as_slice()) } }
         Self::SharedList(value) => List { fields { value.as_ref() } }
-        Self::DenseList(value) => List { fields { value.to_values() } }
     }
     custom {
         Set = 19 {
@@ -45200,24 +45294,182 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
         });
     }
 
+    fn forged_value_row(builder: &mut FullBuilder, tag: FullValueTag, words: &[u32]) -> u32 {
+        let start = builder.store.extra.len() as u32;
+        builder.store.extra.extend_from_slice(words);
+        builder.store.values.push(tag);
+        builder.store.value_data.push(IrData { lhs: start, rhs: words.len() as u32 });
+        u32::try_from(builder.store.values.len() - 1).unwrap()
+    }
+
     #[test]
-    fn dense_lists_encode_through_the_plain_list_image_alias() {
+    fn dense_lists_encode_as_tagged_dense_image_values() {
         run_with_large_stack(|| {
             let symbols = crate::symbol::SymbolOwner::new();
             let _symbols = symbols.enter();
+            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
+            let ints = crate::runtime::eval::DenseList::Ints(Arc::new((0..20).map(i64::from).collect()));
+            let ints_id = builder.encode_value_id(&LoweredValue::DenseList(ints.clone())).unwrap();
+            assert_eq!(builder.store.values[ints_id as usize], FullValueTag::DenseList);
             let items: Vec<LoweredValue> = (0..20)
                 .map(|index| if index % 3 == 0 { LoweredValue::Null } else { LoweredValue::Int(index) })
                 .collect();
             let expected = items.clone();
             let dense = crate::runtime::eval::DenseList::from_list_items(items)
                 .expect("mixed Int and null list is dense");
-            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
-            let id = builder.encode_value_id(&LoweredValue::DenseList(dense)).unwrap();
+            let dense_id = builder.encode_value_id(&LoweredValue::DenseList(dense.clone())).unwrap();
+            assert_eq!(builder.store.values[dense_id as usize], FullValueTag::DenseList);
+            let plain_id = builder.encode_value_id(&LoweredValue::List(expected.clone())).unwrap();
+            assert_eq!(builder.store.values[plain_id as usize], FullValueTag::List);
             let decoder = stage_view_decoder(&builder.store);
-            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[id])).unwrap();
-            let LoweredValue::List(items) = decoded else { panic!("dense values encode through the List alias") };
-            assert_eq!(items, expected);
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[ints_id])).unwrap();
+            assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(_))));
+            assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::DenseList(ints)));
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[dense_id])).unwrap();
+            assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
+            assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::DenseList(dense)));
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[plain_id])).unwrap();
+            assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &LoweredValue::List(expected)));
         });
+    }
+
+    #[test]
+    fn dense_image_values_refuse_a_foreign_width() {
+        run_with_large_stack(|| {
+            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
+            let id = forged_value_row(&mut builder, FullValueTag::DenseList, &[0, 4, 1, 42, 0]);
+            let decoder = stage_view_decoder(&builder.store);
+            let error = LoweredValue::decode(&decoder, &mut FullCursor::new(&[id])).unwrap_err();
+            assert!(error.message.contains("dense list width"), "{}", error.message);
+            let error = LoweredValue::verify(&decoder, &mut FullCursor::new(&[id])).unwrap_err();
+            assert!(error.message.contains("dense list width"), "{}", error.message);
+        });
+    }
+
+    #[test]
+    fn dense_image_values_refuse_a_short_presence_bitmap() {
+        run_with_large_stack(|| {
+            let mut builder = FullBuilder::new(crate::source::SourceId::new(0));
+            let mut words = vec![1u32, 8, 65];
+            words.extend(std::iter::repeat_n(0u32, 130));
+            words.extend([1u32, 0]);
+            let id = forged_value_row(&mut builder, FullValueTag::DenseList, &words);
+            let decoder = stage_view_decoder(&builder.store);
+            let error = LoweredValue::decode(&decoder, &mut FullCursor::new(&[id])).unwrap_err();
+            assert!(error.message.contains("presence words"), "{}", error.message);
+            let error = LoweredValue::verify(&decoder, &mut FullCursor::new(&[id])).unwrap_err();
+            assert!(error.message.contains("presence words"), "{}", error.message);
+            let mut valid = vec![1u32, 8, 65];
+            valid.extend(std::iter::repeat_n(0u32, 130));
+            valid.extend([2u32, 1, 0, 0, 0]);
+            let valid = forged_value_row(&mut builder, FullValueTag::DenseList, &valid);
+            let decoder = stage_view_decoder(&builder.store);
+            let decoded = LoweredValue::decode(&decoder, &mut FullCursor::new(&[valid])).unwrap();
+            assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
+            let decoded = LoweredValue::verify(&decoder, &mut FullCursor::new(&[valid]));
+            assert!(decoded.is_ok());
+        });
+    }
+
+    #[test]
+    fn dense_constant_image_values_decode_into_the_dense_buffer() {
+        use crate::mem_track::{begin_stage, enable_tracking, end_stage};
+        use super::program_image::{ImageCodec, ImageReader, ImageWriter};
+        run_with_large_stack(|| {
+            let symbols = crate::symbol::SymbolOwner::new();
+            let _symbols = symbols.enter();
+            let rows = 500usize;
+            let width = 40usize;
+            let cells = rows * width;
+            let mut dense_rows = Vec::with_capacity(rows);
+            let mut plain_rows = Vec::with_capacity(rows);
+            for row in 0..rows {
+                let mut values = Vec::with_capacity(width);
+                let mut present = vec![0u64; 1];
+                let mut plain = Vec::with_capacity(width);
+                for column in 0..width {
+                    if (row + column) % 3 == 0 {
+                        values.push(0);
+                        plain.push(LoweredValue::Null);
+                    } else {
+                        values.push(column as i64);
+                        present[0] |= 1u64 << column;
+                        plain.push(LoweredValue::Int(column as i64));
+                    }
+                }
+                dense_rows.push(LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(Arc::new(
+                    crate::runtime::eval::DenseOptInts { values, present },
+                ))));
+                plain_rows.push(LoweredValue::SharedList(Arc::new(plain)));
+            }
+            let dense_rows = LoweredValue::SharedList(Arc::new(dense_rows));
+            let plain_rows = LoweredValue::SharedList(Arc::new(plain_rows));
+            let integers: Vec<i64> = (0..cells as i64).collect();
+            let dense_ints = LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(Arc::new(integers.clone())));
+            let plain_ints = LoweredValue::SharedList(Arc::new(integers.iter().map(|value| LoweredValue::Int(*value)).collect()));
+            let measure = |value: &LoweredValue| {
+                let mut image = ImageWriter::default();
+                value.put(&mut image).unwrap();
+                enable_tracking();
+                begin_stage();
+                let decoded = LoweredValue::take(&mut ImageReader::new(&image.bytes)).unwrap();
+                let traffic = end_stage();
+                assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, value));
+                (image.bytes.len(), traffic)
+            };
+            let (_dense_rows_bytes, dense_rows_traffic) = measure(&dense_rows);
+            let (_plain_rows_bytes, plain_rows_traffic) = measure(&plain_rows);
+            let (dense_ints_bytes, dense_ints_traffic) = measure(&dense_ints);
+            let (_plain_ints_bytes, plain_ints_traffic) = measure(&plain_ints);
+            for traffic in [dense_rows_traffic, plain_rows_traffic, dense_ints_traffic, plain_ints_traffic] {
+                assert!(traffic.tracking_active);
+            }
+            assert!(
+                dense_ints_bytes <= cells * 8 + 64,
+                "dense Int image used {dense_ints_bytes} bytes for {cells} cells",
+            );
+            for (label, traffic) in [
+                ("dense Int? rows", dense_rows_traffic),
+                ("dense Int list", dense_ints_traffic),
+            ] {
+                assert!(
+                    traffic.alloc_bytes < cells * 12,
+                    "{label} decode allocated {} bytes for {cells} cells",
+                    traffic.alloc_bytes,
+                );
+            }
+            for (label, traffic) in [
+                ("plain Int? rows", plain_rows_traffic),
+                ("plain Int list", plain_ints_traffic),
+            ] {
+                assert!(
+                    traffic.alloc_bytes > cells * std::mem::size_of::<LoweredValue>(),
+                    "{label} decode allocated {} bytes for {cells} cells",
+                    traffic.alloc_bytes,
+                );
+            }
+        });
+    }
+
+    #[test]
+    fn prepared_literal_list_constants_are_dense_at_the_threshold() {
+        use crate::sema::constants::LiteralConstant;
+        let ints = LiteralConstant::List(Arc::new((0..20).map(LiteralConstant::Int).collect()));
+        let value = crate::runtime::eval::lower::lower_literal_constant(&ints, None).unwrap();
+        assert!(matches!(value, LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(values)) if values.len() == 20));
+        let optionals = LiteralConstant::List(Arc::new(
+            (0..20)
+                .map(|index| if index % 3 == 0 { LiteralConstant::Null } else { LiteralConstant::Int(index) })
+                .collect(),
+        ));
+        let value = crate::runtime::eval::lower::lower_literal_constant(&optionals, None).unwrap();
+        assert!(matches!(value, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(values)) if values.len() == 20));
+        let names = LiteralConstant::List(Arc::new((0..20).map(|_| LiteralConstant::Str(Arc::from("x"))).collect()));
+        let value = crate::runtime::eval::lower::lower_literal_constant(&names, None).unwrap();
+        assert!(matches!(value, LoweredValue::SharedList(items) if items.len() == 20));
+        let small = LiteralConstant::List(Arc::new((0..15).map(LiteralConstant::Int).collect()));
+        let value = crate::runtime::eval::lower::lower_literal_constant(&small, None).unwrap();
+        assert!(matches!(value, LoweredValue::SharedList(items) if items.len() == 15));
     }
 
     #[test]
@@ -47627,8 +47879,9 @@ pure foreign(payload, count: Int) {
                 FullValueTag::Tag as u8,
                 FullValueTag::ResultOk as u8,
                 FullValueTag::Set as u8,
+                FullValueTag::DenseList as u8,
             ],
-            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
         );
     }
 

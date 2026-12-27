@@ -801,6 +801,19 @@ fn lowered_freeze_large_slot_list(slot: &mut LoweredValue) {
     };
 }
 
+/// The value a prepared constant list holds. A scalar integer list at the
+/// shared-list threshold takes dense storage, which the prepared image
+/// carries by tag; any other list shares its elements.
+pub(super) fn lowered_constant_list(items: Vec<LoweredValue>) -> LoweredValue {
+    if items.len() >= LOWERED_SHARED_LIST_THRESHOLD {
+        match super::DenseList::from_list_items(items) {
+            Ok(dense) => return LoweredValue::DenseList(dense),
+            Err(items) => return LoweredValue::SharedList(Arc::new(items)),
+        }
+    }
+    LoweredValue::SharedList(Arc::new(items))
+}
+
 pub(super) enum LoweredListBuilder {
     Ints(Vec<i64>),
     OptInts { values: Vec<i64>, present: Vec<u64> },
@@ -975,6 +988,23 @@ mod held_value_tests {
         assert!(matches!(held_again, LoweredValue::SharedList(same) if Arc::ptr_eq(&same, &items)));
         let scalar = lowered_held_value(LoweredValue::Int(1));
         assert!(matches!(scalar, LoweredValue::Int(1)));
+    }
+
+    #[test]
+    fn a_constant_list_is_dense_at_the_threshold_regardless_of_length() {
+        let empty = lowered_constant_list(Vec::new());
+        assert!(matches!(empty, LoweredValue::SharedList(items) if items.is_empty()));
+        let fifteen = lowered_constant_list(vec![LoweredValue::Int(1); 15]);
+        assert!(matches!(fifteen, LoweredValue::SharedList(items) if items.len() == 15));
+        let sixteen = lowered_constant_list(vec![LoweredValue::Int(1); 16]);
+        assert!(matches!(sixteen, LoweredValue::DenseList(super::super::DenseList::Ints(values)) if values.len() == 16));
+        let optional = (0..20)
+            .map(|index| if index % 2 == 0 { LoweredValue::Null } else { LoweredValue::Int(index) })
+            .collect();
+        let optional = lowered_constant_list(optional);
+        assert!(matches!(optional, LoweredValue::DenseList(super::super::DenseList::OptInts(values)) if values.len() == 20));
+        let names = lowered_constant_list(vec![LoweredValue::Str("x".into()); 16]);
+        assert!(matches!(names, LoweredValue::SharedList(items) if items.len() == 16));
     }
 
     #[test]
