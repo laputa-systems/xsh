@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 725
+Next: 726
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -192,3 +192,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** `tests/xsh/narrowed-reads.xsh` reads the tested field from a list and from an if-expression of the record.
 - **Fix with:** none
 - **Effort:** S
+
+### XSH-725 · P2 · The interactive shell clears the screen when the terminal changes size
+
+- **Area:** xshi, line editor
+- **Where:** the `WINCH` arm of the event loop in `crates/xshi/src/interactive/repl.rs`; `RenderedRegion` in `render.rs`
+- **Problem:** A size change clears the visible screen and draws the prompt at the top, so what the last command printed is gone from sight. It happens each time a tiling compositor puts another window beside the terminal. The code does it because terminals reflow the cursor in different ways, which leaves the saved position of the prompt wrong. BusyBox ash keeps the output in the same terminal.
+- **Recommendation:** Redraw only the prompt and the line being typed, and leave what stands above. Find where the region begins from the cursor and the new width rather than from the saved position.
+- **Acceptance:** In a terminal emulator that reflows and in one that doesn't, earlier output stays after a size change with a prompt that wraps, with an edited line of several rows, and when the size changed while a command ran.
+- **Fix with:** none
+- **Effort:** M
