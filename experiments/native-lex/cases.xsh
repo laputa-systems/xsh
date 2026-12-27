@@ -547,6 +547,20 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
   [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
 }
 
+pure case_record_spread(n: Int, text: Str) -> List[Cursor] {
+  let base = Cursor(.Empty, 1, text, [])
+  let changed = {...base, start: n, seen: [n]}
+  let renamed = {...changed, name: text + "!"}
+  let twice = {...base, start: 7, start: n + 2}
+  [base, changed, renamed, twice]
+}
+
+pure case_const_spread(n: Int, text: Str) -> List[Token] {
+  let base = {...FIRST, text: text}
+  let with_next = {...base, next: n}
+  [base, with_next]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -735,4 +749,10 @@ test test_long_list_emission_semantic_controls {
   assert case_const_tags(-1, "a") == ["short", "long", "diff"]
   assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
+  assert [row.start for row in case_record_spread(3, "ab")] == [1, 3, 3, 5]
+  assert [row.name for row in case_record_spread(3, "ab")] == ["ab", "ab", "ab!", "ab"]
+  assert case_record_spread(3, "ab")[2].seen == [3]
+  assert [row.text for row in case_const_spread(7, "z")] == ["z", "z"]
+  assert case_const_spread(7, "z")[0].next == null
+  assert case_const_spread(7, "z")[1].next == 7
 }
