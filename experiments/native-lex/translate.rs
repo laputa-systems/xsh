@@ -816,17 +816,36 @@ impl Translator<'_> {
             if self.ty(data)? != Ty::Bytes || self.ty(offset)? != Ty::Int || self.ty(patch)? != Ty::Bytes {
                 return refuse("bytes.with_bytes of arguments that are not Bytes, Int and Bytes");
             }
+            if calls(data) || calls(offset) || calls(patch) {
+                let data = self.value(data, &Ty::Any)?;
+                let offset = self.value(offset, &Ty::Int)?;
+                let patch = self.value(patch, &Ty::Any)?;
+                return Ok((
+                    format!("{{ let a0 = {data}; let a1 = {offset}; let a2 = {patch}; rt.bytes_with(a0.borrow(), a1, a2.borrow(), {}) }}", at(*span)),
+                    Found::Owned,
+                ));
+            }
             let offset = self.value(offset, &Ty::Int)?;
             return Ok((format!("rt.bytes_with({}, {offset}, {}, {})", self.read(data)?, self.read(patch)?, at(*span)), Found::Owned));
         }
         if let Expr::ReadBytes { data, width, offset, big, .. } = expr {
             if self.ty(data)? != Ty::Bytes || self.ty(width)? != Ty::Int { return refuse("bytes.read of arguments that are not Bytes and Int"); }
             let offset = match offset {
-                Some(offset) if self.ty(offset)? == Ty::Int => self.value(offset, &Ty::Int)?,
+                Some(offset) if self.ty(offset)? == Ty::Int => Some(offset),
                 Some(_) => return refuse("bytes.read with an offset that is not Int"),
-                None => "(0_i64)".into(),
+                None => None,
             };
             let call = if *big { "bytes_read_be" } else { "bytes_read_le" };
+            if calls(data) || calls(width) || offset.is_some_and(|offset| calls(offset)) {
+                let data = self.value(data, &Ty::Any)?;
+                let width = self.value(width, &Ty::Int)?;
+                let offset = match offset { Some(offset) => self.value(offset, &Ty::Int)?, None => "(0_i64)".into() };
+                return Ok((
+                    format!("{{ let a0 = {data}; let a1 = {width}; let a2 = {offset}; rt.{call}(a0.borrow(), a1, a2) }}"),
+                    Found::Int,
+                ));
+            }
+            let offset = match offset { Some(offset) => self.value(offset, &Ty::Int)?, None => "(0_i64)".into() };
             let width = self.value(width, &Ty::Int)?;
             return Ok((format!("rt.{call}({}, {width}, {offset})", self.read(data)?), Found::Int));
         }
@@ -1188,7 +1207,11 @@ impl Translator<'_> {
             Expr::BytesConcat { chunks, at: span } => {
                 let Ty::List(item) = self.ty(chunks)? else { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); };
                 if !fits(&item, &Ty::Bytes) { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); }
-                format!("rt.bytes_concat({}, {})?", self.whole(chunks)?, at(*span))
+                if calls(chunks) {
+                    format!("{{ let a0 = {}; rt.bytes_concat(a0.borrow(), {})? }}", self.value(chunks, &Ty::Any)?, at(*span))
+                } else {
+                    format!("rt.bytes_concat({}, {})?", self.whole(chunks)?, at(*span))
+                }
             }
             Expr::Record(fields) => {
                 let (shape, names) = self.shape(&ty)?;
@@ -1295,25 +1318,47 @@ impl Translator<'_> {
                     }
                     Expr::PackBytes { value, width, endian, at: span } => {
                         if self.ty(value)? != Ty::Int || self.ty(width)? != Ty::Int { return refuse("bytes.pack of a value that is not Int"); }
-                        let width = self.value(width, &Ty::Int)?;
-                        let value = self.value(value, &Ty::Int)?;
-                        match endian {
-                            PackEndian::Little => format!("rt.bytes_pack_le({value}, {width}, {})", at(*span)),
-                            PackEndian::Big => format!("rt.bytes_pack_be({value}, {width}, {})", at(*span)),
+                        let computed = calls(value) || calls(width) || matches!(endian, PackEndian::Signed(endian) if calls(endian));
+                        let width_code = self.value(width, &Ty::Int)?;
+                        let value_code = self.value(value, &Ty::Int)?;
+                        let signed = match endian {
                             PackEndian::Signed(endian) => {
                                 if self.ty(endian)? != Ty::Str { return refuse("bytes.pack_signed with an endian that is not Str"); }
-                                format!("{{ let endian = {}; rt.bytes_pack_signed({value}, {width}, endian.text(), {}) }}", self.value(endian, &Ty::Str)?, at(*span))
+                                Some(self.value(endian, &Ty::Str)?)
                             }
+                            _ => None,
+                        };
+                        match (computed, endian) {
+                            (true, PackEndian::Little) => format!("{{ let a0 = {value_code}; let a1 = {width_code}; rt.bytes_pack_le(a0, a1, {}) }}", at(*span)),
+                            (true, PackEndian::Big) => format!("{{ let a0 = {value_code}; let a1 = {width_code}; rt.bytes_pack_be(a0, a1, {}) }}", at(*span)),
+                            (true, PackEndian::Signed(_)) => format!(
+                                "{{ let a0 = {value_code}; let a1 = {width_code}; let a2 = {}; rt.bytes_pack_signed(a0, a1, a2.text(), {}) }}",
+                                signed.unwrap_or_default(), at(*span),
+                            ),
+                            (false, PackEndian::Little) => format!("rt.bytes_pack_le({value_code}, {width_code}, {})", at(*span)),
+                            (false, PackEndian::Big) => format!("rt.bytes_pack_be({value_code}, {width_code}, {})", at(*span)),
+                            (false, PackEndian::Signed(_)) => format!(
+                                "{{ let endian = {}; rt.bytes_pack_signed({value_code}, {width_code}, endian.text(), {}) }}",
+                                signed.unwrap_or_default(), at(*span),
+                            ),
                         }
                     }
                     Expr::ZeroBytes { length, at: span } => {
                         if self.ty(length)? != Ty::Int { return refuse("bytes.zero of a value that is not Int"); }
-                        format!("rt.bytes_zero({}, {})", self.value(length, &Ty::Int)?, at(*span))
+                        if calls(length) {
+                            format!("{{ let a0 = {}; rt.bytes_zero(a0, {}) }}", self.value(length, &Ty::Int)?, at(*span))
+                        } else {
+                            format!("rt.bytes_zero({}, {})", self.value(length, &Ty::Int)?, at(*span))
+                        }
                     }
                     Expr::BytesFromInts { values, at: span } => {
                         let Ty::List(item) = self.ty(values)? else { return refuse("bytes.from_ints of a value that is not List[Int]"); };
                         if !fits(&item, &Ty::Int) { return refuse("bytes.from_ints of a value that is not List[Int]"); }
-                        format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
+                        if calls(values) {
+                            format!("{{ let a0 = {}; rt.bytes_from_ints(a0.borrow(), {}) }}", self.value(values, &Ty::Any)?, at(*span))
+                        } else {
+                            format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
+                        }
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
