@@ -1288,6 +1288,7 @@ mod tests {
                 tls_verify: false,
                 ca_certificate: None,
                 system_ca_file: None,
+                proxy: crate::ProxyEnvironment::default(),
                 max_idle_per_host: 1,
                 idle_timeout: Duration::from_secs(1),
             },
@@ -1377,6 +1378,7 @@ mod tests {
                 tls_verify: false,
                 ca_certificate: None,
                 system_ca_file: None,
+                proxy: crate::ProxyEnvironment::default(),
                 max_idle_per_host: 1,
                 idle_timeout: Duration::from_secs(1),
             },
@@ -1468,7 +1470,7 @@ mod tests {
             let mut owner = NetRuntimeOwner::new().unwrap();
             let agent = crate::make_agent(&NetAgentKey {
                 pool: "fifo-shutdown".to_string(), tls_verify: false,
-                ca_certificate: None, system_ca_file: None, max_idle_per_host: 1,
+                ca_certificate: None, system_ca_file: None, proxy: crate::ProxyEnvironment::default(), max_idle_per_host: 1,
                 idle_timeout: Duration::from_secs(1),
             }, owner.executor()).unwrap();
             let operation = owner.submit_request(agent, NetRequest {
@@ -1557,7 +1559,7 @@ mod tests {
             let mut owner = NetRuntimeOwner::new().unwrap();
             let agent = crate::make_agent(&NetAgentKey {
                 pool: "cancel-settles".to_string(), tls_verify: false, ca_certificate: None,
-                system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(1),
+                system_ca_file: None, proxy: crate::ProxyEnvironment::default(), max_idle_per_host: 1, idle_timeout: Duration::from_secs(1),
             }, owner.executor()).unwrap();
             let operation = owner.submit_download(agent, NetDownload {
                 url, dest: dest.clone(), headers: Vec::new(), timeout: None, dns_timeout: None,
@@ -1601,7 +1603,7 @@ mod tests {
         let mut owner = NetRuntimeOwner::new().unwrap();
         let agent = crate::make_agent(&NetAgentKey {
             pool: "regular-timeout".to_string(), tls_verify: false, ca_certificate: None,
-            system_ca_file: None, max_idle_per_host: 1, idle_timeout: Duration::from_secs(1),
+            system_ca_file: None, proxy: crate::ProxyEnvironment::default(), max_idle_per_host: 1, idle_timeout: Duration::from_secs(1),
         }, owner.executor()).unwrap();
         let operation = owner.submit_request(agent, NetRequest {
             method: "POST".to_string(), url: format!("http://{address}/"), headers: Vec::new(),
@@ -1637,6 +1639,7 @@ mod tests {
                 tls_verify: false,
                 ca_certificate: None,
                 system_ca_file: None,
+                proxy: crate::ProxyEnvironment::default(),
                 max_idle_per_host: 1,
                 idle_timeout: Duration::from_secs(1),
             },
@@ -1728,6 +1731,7 @@ mod tests {
                 tls_verify: false,
                 ca_certificate: None,
                 system_ca_file: None,
+                proxy: crate::ProxyEnvironment::default(),
                 max_idle_per_host: 1,
                 idle_timeout: Duration::from_secs(1),
             },

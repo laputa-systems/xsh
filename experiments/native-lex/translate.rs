@@ -1173,7 +1173,7 @@ impl Translator<'_> {
             let _ = write!(code, "let a{index} = {value}; ");
             let _ = write!(names, ", a{index}{part}");
         }
-        Ok(format!("{code}{}(rt, image{names}){left} }}", symbol(callee)))
+        Ok(format!("{code}let prior = rt.enter_call({function}, {}); let result = {}(rt, image{names}); rt.leave_call(prior); result{left} }}", at(span), symbol(callee)))
     }
 
     /// The Exit that returning an Err stands for.
@@ -1365,7 +1365,7 @@ impl Translator<'_> {
                 code
             }
             Stmt::While { condition, body, at: span } => {
-                format!("while {} {{ rt.poll({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
+                format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;
