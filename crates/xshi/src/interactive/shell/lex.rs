@@ -201,7 +201,12 @@ fn read_word(
                     if inner == '\\' {
                         if let Some((_, escaped)) = chars.next() {
                             push_shell_text(&mut parts, &mut quoted, true, false);
-                            let mut literal = escaped.to_string();
+                            // Between double quotes it stands for itself before any other character.
+                            let mut literal = match escaped {
+                                '$' | '`' | '"' | '\\' => escaped.to_string(),
+                                '\n' => String::new(),
+                                _ => format!("\\{escaped}"),
+                            };
                             push_shell_text(&mut parts, &mut literal, false, false);
                         }
                     } else if inner == '$' && chars.peek().is_some_and(|(_, ch)| *ch == '(') {
@@ -222,7 +227,7 @@ fn read_word(
                     } else if inner == '`' {
                         push_shell_text(&mut parts, &mut quoted, true, false);
                         parts.push(ShellWordPart::CommandSubstitution {
-                            source: read_backtick_command_substitution(chars)?,
+                            source: read_backtick_command_substitution(chars, true)?,
                             glob: false,
                         });
                     } else {
@@ -251,7 +256,7 @@ fn read_word(
                 push_shell_text(&mut parts, &mut unquoted, true, true);
                 chars.next();
                 parts.push(ShellWordPart::CommandSubstitution {
-                    source: read_backtick_command_substitution(chars)?,
+                    source: read_backtick_command_substitution(chars, false)?,
                     glob: true,
                 });
             }
@@ -358,6 +363,7 @@ fn read_command_substitution(
 
 fn read_backtick_command_substitution(
     chars: &mut std::iter::Peekable<std::str::CharIndices<'_>>,
+    in_double_quotes: bool,
 ) -> Result<String, String> {
     let mut output = String::new();
     while let Some((_, ch)) = chars.next() {
@@ -366,6 +372,9 @@ fn read_backtick_command_substitution(
         }
         if ch == '\\' {
             if let Some((_, escaped)) = chars.next() {
+                if !matches!(escaped, '$' | '`' | '\\') && !(in_double_quotes && escaped == '"') {
+                    output.push(ch);
+                }
                 output.push(escaped);
             }
         } else {

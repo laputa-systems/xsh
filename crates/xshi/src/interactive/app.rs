@@ -1069,7 +1069,8 @@ pub(super) fn execute_line(session: &mut Session, source: &str) -> CommandOutput
     // reference shell does before dispatch.
     let expanded = expand_line_aliases(session, source);
     let source = expanded.as_ref();
-    let (negated, source) = strip_negation(source);
+    let whole = source;
+    let (mut negated, mut source) = strip_negation(source);
     if let Some(rejection) = plan_rejection(source) {
         return negate(
             CommandOutput {
@@ -1085,7 +1086,13 @@ pub(super) fn execute_line(session: &mut Session, source: &str) -> CommandOutput
         );
     }
 
-    match ShellParser::new(source).parse_line() {
+    let mut parsed = ShellParser::new(source).parse_line();
+    // In a list, `!` belongs to the first pipeline alone.
+    if negated && parsed.as_ref().is_ok_and(|line| line.chains.len() > 1) {
+        (negated, source) = (false, whole);
+        parsed = ShellParser::new(source).parse_line();
+    }
+    match parsed {
         Ok(line) => {
             let output = execute_shell_line(session, line, source);
             negate(output, negated, source)
@@ -1354,7 +1361,7 @@ fn run_chains(
 /// Removes a leading `!` chain the parser kept separate from the command it
 /// negates.
 fn strip_chain_negation(chains: &mut Vec<Chain>) -> bool {
-    let Some(first) = chains.first() else {
+    let [first] = chains.as_slice() else {
         return false;
     };
     if first.op != ChainOp::Start || first.pipeline.commands.len() != 1 {
@@ -4477,6 +4484,45 @@ mod tests {
         let output = execute_line(&mut session, r"USER=$(printf '\200')");
         assert_eq!(output.status, 0);
         assert_eq!(session.var(b"USER"), Some(&b"\\200"[..]));
+    }
+
+    #[test]
+    fn a_backslash_between_double_quotes_stays_before_an_ordinary_character() {
+        let mut session = Session::for_test();
+        set_env_bytes(&mut session.env, b"N", b"5");
+        for (source, stdout) in [
+            (r#"echo "a\nb \d+ C:\new \.""#, "a\\nb \\d+ C:\\new \\.\n"),
+            (r#"echo "\$N \"q\" \\ \`x\` $N""#, "$N \"q\" \\ `x` 5\n"),
+            ("echo \"one \\\ntwo\"", "one two\n"),
+            (r#"printf "%s-%d\n" a 5"#, "a-5\n"),
+            (r#"echo "$(echo "a\.b" "\$N")""#, "a\\.b $N\n"),
+            (r"echo `echo 'a\.b' \$N`", "a\\.b 5\n"),
+            (r#"echo "`echo \"a  b\"`""#, "a  b\n"),
+            (r"echo a\nb", "anb\n"),
+        ] {
+            let output = execute_line(&mut session, source);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_leading_negation_covers_the_first_pipeline_of_a_list() {
+        let mut session = Session::for_test();
+        for (source, stdout, status) in [
+            ("! true; echo $?", "1\n", 0),
+            ("! false; echo $?", "0\n", 0),
+            ("! true && echo no", "", 1),
+            ("! false && echo yes", "yes\n", 0),
+            ("! true || echo yes", "yes\n", 0),
+            ("! false | true; echo $?", "1\n", 0),
+            ("true; ! true", "", 1),
+            ("! true", "", 1),
+            ("! false", "", 0),
+            ("! $NOTHING true; echo $?", "1\n", 0),
+        ] {
+            let output = execute_line(&mut session, source);
+            assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status), (stdout, status), "{source}");
+        }
     }
 
     #[test]
