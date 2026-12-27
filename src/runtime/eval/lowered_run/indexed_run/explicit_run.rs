@@ -4979,7 +4979,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 unreachable!("checked inline record field");
                             };
                             match self.eval_inline_child(index, value.raw(), span)? {
-                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_value(value))),
+                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_record_field_value(value))),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
                             }

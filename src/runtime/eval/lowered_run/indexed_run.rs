@@ -27,7 +27,7 @@ use super::{
     lowered_path_arg, lowered_path_from_value, lowered_path_like_arg,
     lowered_path_method_value, lowered_pipeline_input,
     lowered_pipeline_item_count, lowered_pipeline_record_list, lowered_process_run_error,
-    lowered_record_field_value, lowered_record_vec_append_or_replace_unsorted,
+    lowered_record_field_value, lowered_record_vec_append_or_replace_unsorted, lowered_held_record_field_value,
     lowered_record_vec_or_stats, lowered_reduce_fields_owned,
     lowered_reduce_group_insert, lowered_reduce_key_value_owned, lowered_result_err_value,
     lowered_result_ok, lowered_slice_value, lowered_sort_key_orderable, lowered_splice_arg_items,
@@ -210,7 +210,7 @@ fn append_indexed_record_entry(
     span: Span,
 ) -> Result<(), RuntimeError> {
     if let RecordEntryView::Field(name, _) = entry {
-        lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_value(value));
+        lowered_record_vec_append_or_replace_unsorted(fields, name, lowered_held_record_field_value(value));
         return Ok(());
     }
     match value {
