@@ -605,7 +605,10 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
   let source: Str? = if args.operands.len() == 2 { args.operands[0] } else { args.values.get("-S") ?? null }
   if source != null { entries = [entry for entry in entries if entry.source == source] }
   let point: Str? = if args.operands.len() == 2 { args.operands[1] } else { args.values.get("-M") ?? null }
-  if point != null { entries = [entry for entry in entries if entry.target == mount_path(point)] }
+  if point != null {
+    let point_path = known_target(all, point)
+    entries = [entry for entry in entries if entry.target == point_path]
+  }
   let target: Str? = args.values.get("-T") ?? null
   if target != null {
     let absolute = fp"{target}".resolve()?
@@ -614,7 +617,8 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
   }
   if args.operands.len() == 1 {
     let name = args.operands[0]
-    entries = [entry for entry in entries if entry.source == name or entry.target == mount_path(name)]
+    let path = known_target(all, name)
+    entries = [entry for entry in entries if entry.source == name or entry.target == path]
   }
   entries = [entry for entry in entries if type_matches(entry.filesystem, args.values.get("-t") ?? "")]
   if free { entries = [entry for entry in entries if (mount_space(entry)?.size ?? 0) > 0] }
@@ -645,6 +649,13 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
     }
   }
   write_rows(rows, cols, "-r" in args.flags)
+}
+
+# The mount point that NAME stands for. A name that is in the table is taken as
+# it is, because a look at it waits for ever when its server doesn't answer.
+proc known_target(table: List[mounts.MountEntry], name: Str) -> Str {
+  let plain = without_last_slash(name)
+  if table |> any .target == plain { plain } else { mount_path(name) }
 }
 
 # A mount point as the kernel names it, or the words as they are where nothing
@@ -1349,7 +1360,7 @@ proc umount(argv: List[Str]) {
 # with BELOW first what is mounted under it.
 proc mounted_targets(name: Str, all_targets: Bool, below: Bool) -> List[mounts.MountEntry] {
   let table = mount_table().mounts
-  let path = mount_path(name)
+  let path = known_target(table, name)
   let here = [entry for entry in table if entry.target == path]
   let device = if here.is_empty() { device_of(name) ?? "" } else { here[-1].source }
   let real = mount_path(device)
