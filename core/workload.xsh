@@ -18,7 +18,7 @@ on TERM [process] {
 ## file. Each figure says whether it is complete, partial or unavailable, and
 ## why. Use --private to omit command arguments from the report. Put `--`
 ## before COMMAND, so that its options stay its own.
-cli main(output = "", private: Bool = false, ...command: List[Str]) {
+cli main(output = "", private = false, ...command: List[Str]) {
   if command.is_empty() {
     eprint "workload: no command given"
     exit 125

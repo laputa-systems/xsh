@@ -30,7 +30,7 @@ test test_workload_private_flag_omits_command_arguments { |ctx|
   let secret = "workload-secret-argument"
   let ran = run_workload(ctx, ["--private", "--", "sh", "-c", "test \"$1\" = workload-secret-argument", "sh", secret])?
   assert ran.status.exited_with(0)
-  let text = ran.stderr.utf8()?
+  let text = ran.stderr as Str
   let report = json.decode(text)?.require(Report)?
   assert report.argv == [] and secret not in text
 }
