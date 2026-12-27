@@ -168,6 +168,8 @@ pure case_spin(n: Int, text: Str) -> Int {
 
 enum Size { Empty, Short, Long }
 
+enum Frame { Idle, Payload(Int), Note(Int, Str) }
+
 type Cursor = {size: Size, start: Int, name: Str, seen: List[Int], note: Str? = null}
 
 pure size_of(text: Str, limit = 3, longest: Size = .Long) -> Size {
@@ -547,6 +549,16 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
   [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
 }
 
+# Enum variants with fields: construction and equality compare the payload.
+pure case_variant_fields(n: Int, text: Str) -> List[Bool] {
+  let payload = Payload(n + 1)
+  let twin = Payload(n + 1)
+  let other = Payload(n)
+  let note = Note(n, text)
+  let idle: Frame = Idle
+  [payload == twin, payload == other, payload == idle, idle == Idle, note == Note(n, text), note == Note(n, text + "!")]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -735,4 +747,5 @@ test test_long_list_emission_semantic_controls {
   assert case_const_tags(-1, "a") == ["short", "long", "diff"]
   assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
+  assert case_variant_fields(3, "ab") == [true, false, false, true, true, false]
 }

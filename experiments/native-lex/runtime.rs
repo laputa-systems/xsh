@@ -12,7 +12,7 @@ use super::lowered_run;
 use super::require;
 use super::type_view::ValueView;
 use super::prepared_image::PreparedImageSelection;
-use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
+use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTagValue, LoweredTypeCheck, LoweredValue};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
@@ -552,6 +552,17 @@ impl<'e> Runtime<'e> {
     /// The `(key, value)` pairs of a map, in key order, for `for {key, value} in map`.
     pub fn map_entries(&self, map: R<'_>) -> Vec<(V, V)> {
         map.entries().iter().map(|(key, value)| (V(lowered_ops::lowered_map_key_value(key)), V(value.clone()))).collect()
+    }
+
+    /// `Family.Variant(a, b)`: a variant of an enum with fields.
+    pub fn tag(&self, family: &str, variant: &str, fields: Vec<V>) -> V {
+        let fields = fields.into_iter().map(|field| lowered_run::lowered_held_value(field.0)).collect();
+        V(LoweredValue::Tag(Arc::new(LoweredTagValue {
+            type_name: Name::intern(family),
+            name: Arc::from(variant),
+            fields,
+            wire: None,
+        })))
     }
 
     /// `bytes.zero(length)`
