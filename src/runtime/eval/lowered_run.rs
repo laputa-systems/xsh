@@ -10366,9 +10366,20 @@ mod record_binding_tests {
     fn an_accepted_list_stays_remembered_while_another_list_parameter_is_checked() {
         let positive = Type::List(Box::new(Type::UInt));
         let cache = CheckedRecordArguments::default();
+        let slot = |items: &Arc<Vec<LoweredValue>>| {
+            super::super::allocation_slot(Arc::as_ptr(items) as usize, super::ACCEPTED_CONTAINERS)
+        };
+        let mut lists: Vec<Arc<Vec<LoweredValue>>> = (0..8)
+            .map(|value| Arc::new(vec![LoweredValue::Int(value); super::ACCEPTED_CONTAINER_MIN_LEN]))
+            .collect();
+        // Two lists that share a slot rightly evict each other, so pick a pair
+        // that the table can hold at once.
+        let other = (1..lists.len())
+            .find(|&index| slot(&lists[index]) != slot(&lists[0]))
+            .expect("two of eight lists land in different slots");
+        let second = lists.swap_remove(other);
+        let first = lists.swap_remove(0);
         let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
-        let first = Arc::new(vec![LoweredValue::Int(1); super::ACCEPTED_CONTAINER_MIN_LEN]);
-        let second = Arc::new(vec![LoweredValue::Int(2); super::ACCEPTED_CONTAINER_MIN_LEN]);
         assert!(call(&first));
         assert!(call(&second));
         assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
