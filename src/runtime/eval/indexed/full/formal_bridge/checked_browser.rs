@@ -122,4 +122,13 @@ fn fleet_filter() {
     assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
     let actual: Vec<bool> = deser_json::from_str(std::str::from_utf8(&output.stdout).unwrap()).unwrap();
     assert_eq!(actual, expected);
+
+    if let Some(path) = std::env::var_os("XSH_FLEET_PREDICATE_JS") {
+        use std::io::Write;
+
+        let destination = std::path::Path::new(&path);
+        let mut file = tempfile::NamedTempFile::new_in(destination.parent().unwrap()).unwrap();
+        file.write_all(js.as_bytes()).unwrap();
+        file.persist_noclobber(destination).unwrap();
+    }
 }
