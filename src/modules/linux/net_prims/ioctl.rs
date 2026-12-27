@@ -4,6 +4,7 @@
 //! follows is left out, or refused when that part of it is used.
 
 use super::{Args, ok};
+use crate::modules::linux::kvm;
 use crate::runtime::value::{RuntimeError, Value};
 use xsh_registry::records::NET_CONSTANTS;
 
@@ -38,10 +39,23 @@ enum Shape {
     Tlv,
     /// No structure: a non-negative C int passed by value, or nothing.
     Immediate { takes_int: bool, returns_int: bool },
+    /// No structure: an unsigned C int passed by value.
+    Unsigned,
+    /// A structure that starts with the number of entries after its header.
+    Counted { header: usize, entry: usize },
+    /// A `struct kvm_msrs`. The kernel stops at the first register it refuses
+    /// and reports only how many it handled.
+    Registers,
 }
 
 const NO_ARGUMENT: Shape = Shape::Immediate { takes_int: false, returns_int: false };
 const INT_ARGUMENT: Shape = Shape::Immediate { takes_int: true, returns_int: false };
+/// The most entries the kernel takes in one counted structure: a GSI routing
+/// table. Its other tables are shorter.
+const MAX_ENTRIES: usize = 4096;
+/// The type byte in the number of every KVM request. A running vCPU blocks any
+/// of them, before the kernel looks at the rest of the number.
+const KVM_REQUESTS: i64 = 0xae;
 
 /// Request names by argument shape. Numbers come from the shared constant
 /// table so the names a script reads and the requests the guard admits agree.
@@ -106,6 +120,54 @@ const CATALOGUE: &[(&str, Shape)] = &[
     ("KVM_GET_API_VERSION", Shape::Immediate { takes_int: false, returns_int: true }),
     ("KVM_CHECK_EXTENSION", Shape::Immediate { takes_int: true, returns_int: true }),
     ("KVM_GET_VCPU_MMAP_SIZE", Shape::Immediate { takes_int: false, returns_int: true }),
+    ("KVM_CREATE_VM", Shape::Immediate { takes_int: true, returns_int: true }),
+    ("KVM_GET_MSR_INDEX_LIST", Shape::Counted { header: 4, entry: 4 }),
+    ("KVM_GET_SUPPORTED_CPUID", Shape::Counted { header: 8, entry: 40 }),
+    ("KVM_CREATE_VCPU", Shape::Immediate { takes_int: true, returns_int: true }),
+    ("KVM_SET_TSS_ADDR", Shape::Unsigned),
+    ("KVM_SET_IDENTITY_MAP_ADDR", Shape::Fixed(8)),
+    ("KVM_CREATE_IRQCHIP", NO_ARGUMENT),
+    ("KVM_IRQ_LINE", Shape::Fixed(8)),
+    ("KVM_GET_IRQCHIP", Shape::Fixed(520)),
+    ("KVM_SET_IRQCHIP", Shape::Fixed(520)),
+    ("KVM_SET_GSI_ROUTING", Shape::Counted { header: 8, entry: 48 }),
+    ("KVM_IRQFD", Shape::Fixed(32)),
+    ("KVM_CREATE_PIT2", Shape::Fixed(64)),
+    ("KVM_IOEVENTFD", Shape::Fixed(64)),
+    ("KVM_SET_CLOCK", Shape::Fixed(48)),
+    ("KVM_GET_CLOCK", Shape::Fixed(48)),
+    ("KVM_SIGNAL_MSI", Shape::Fixed(32)),
+    ("KVM_GET_PIT2", Shape::Fixed(112)),
+    ("KVM_SET_PIT2", Shape::Fixed(112)),
+    ("KVM_GET_REGS", Shape::Fixed(144)),
+    ("KVM_SET_REGS", Shape::Fixed(144)),
+    ("KVM_GET_SREGS", Shape::Fixed(312)),
+    ("KVM_SET_SREGS", Shape::Fixed(312)),
+    ("KVM_GET_MSRS", Shape::Registers),
+    ("KVM_SET_MSRS", Shape::Registers),
+    ("KVM_GET_FPU", Shape::Fixed(416)),
+    ("KVM_SET_FPU", Shape::Fixed(416)),
+    ("KVM_GET_LAPIC", Shape::Fixed(1024)),
+    ("KVM_SET_LAPIC", Shape::Fixed(1024)),
+    ("KVM_SET_CPUID2", Shape::Counted { header: 8, entry: 40 }),
+    ("KVM_GET_CPUID2", Shape::Counted { header: 8, entry: 40 }),
+    ("KVM_GET_MP_STATE", Shape::Fixed(4)),
+    ("KVM_SET_MP_STATE", Shape::Fixed(4)),
+    ("KVM_NMI", NO_ARGUMENT),
+    ("KVM_GET_VCPU_EVENTS", Shape::Fixed(64)),
+    ("KVM_SET_VCPU_EVENTS", Shape::Fixed(64)),
+    ("KVM_GET_DEBUGREGS", Shape::Fixed(128)),
+    ("KVM_SET_DEBUGREGS", Shape::Fixed(128)),
+    ("KVM_SET_TSC_KHZ", INT_ARGUMENT),
+    ("KVM_GET_TSC_KHZ", Shape::Immediate { takes_int: false, returns_int: true }),
+    ("KVM_GET_XSAVE", Shape::Fixed(4096)),
+    ("KVM_SET_XSAVE", Shape::Fixed(4096)),
+    ("KVM_GET_XCRS", Shape::Fixed(392)),
+    ("KVM_SET_XCRS", Shape::Fixed(392)),
+    ("KVM_KVMCLOCK_CTRL", NO_ARGUMENT),
+    ("TUNSETIFF", Shape::Fixed(IFREQ_SIZE)),
+    ("TUNSETOFFLOAD", Shape::Unsigned),
+    ("TUNSETVNETHDRSZ", Shape::Fixed(INT_SIZE)),
     ("VT_ACTIVATE", INT_ARGUMENT),
     ("VT_WAITACTIVE", INT_ARGUMENT),
     ("VT_RELDISP", INT_ARGUMENT),
@@ -132,6 +194,23 @@ pub(super) fn ioctl(args: &Args<'_>) -> Result<Value, RuntimeError> {
     let shape = shape_of(request).ok_or_else(|| {
         args.invalid(format!("ioctl request {request:#x} is not in the guarded catalogue"))
     })?;
+    let issue = || issue(args, fd, request, shape, input, out_len);
+    if (request >> 8) & 0xff == KVM_REQUESTS {
+        return kvm::while_stopped(fd, issue).unwrap_or_else(|| {
+            Err(args.invalid("the vCPU is running; stop it with linux.kvm_stop or take its exit first"))
+        });
+    }
+    issue()
+}
+
+fn issue(
+    args: &Args<'_>,
+    fd: libc::c_int,
+    request: i64,
+    shape: Shape,
+    input: &[u8],
+    out_len: usize,
+) -> Result<Value, RuntimeError> {
     match shape {
         Shape::Fixed(size) => in_place(args, fd, request, input, size, out_len),
         Shape::ElementAdd => {
@@ -186,6 +265,27 @@ pub(super) fn ioctl(args: &Args<'_>) -> Result<Value, RuntimeError> {
             }
             ok(Value::Bytes(if returns_int { result.to_ne_bytes().to_vec() } else { Vec::new() }))
         }
+        Shape::Unsigned => {
+            let (INT_SIZE, 0, Some(value)) = (input.len(), out_len, word_at(input, 0)) else {
+                return Err(args.invalid("this request takes 4 input bytes and returns none"));
+            };
+            // SAFETY: the kernel takes this request's argument as a number.
+            if unsafe { libc::ioctl(fd, request as _, libc::c_ulong::from(value)) } < 0 {
+                return Err(args.errno(std::io::Error::last_os_error()));
+            }
+            ok(Value::Bytes(Vec::new()))
+        }
+        Shape::Counted { header, entry } => {
+            in_place(args, fd, request, input, header + entry_count(args, input)? * entry, out_len)
+        }
+        Shape::Registers => {
+            let registers = entry_count(args, input)?;
+            let (handled, output) = exchange(args, fd, request, input, 8 + registers * 16, out_len)?;
+            match usize::try_from(handled) {
+                Ok(handled) if handled < registers => Err(args.invalid(format!("the kernel refuses register {handled} of the list"))),
+                _ => ok(Value::Bytes(output)),
+            }
+        }
         Shape::NamedPayload => {
             if input.len() <= IFNAMSIZ || input.len() - IFNAMSIZ > MAX_PAYLOAD {
                 return Err(args.invalid(format!(
@@ -214,8 +314,13 @@ pub(super) fn ioctl(args: &Args<'_>) -> Result<Value, RuntimeError> {
     }
 }
 
-/// Issues a request on a zeroed structure of `size` bytes that starts with
-/// `input`, and returns its first `out_len` bytes.
+fn entry_count(args: &Args<'_>, input: &[u8]) -> Result<usize, RuntimeError> {
+    word_at(input, 0)
+        .and_then(|count| usize::try_from(count).ok())
+        .filter(|count| *count <= MAX_ENTRIES)
+        .ok_or_else(|| args.invalid(format!("input starts with an entry count of at most {MAX_ENTRIES}")))
+}
+
 fn in_place(
     args: &Args<'_>,
     fd: libc::c_int,
@@ -224,6 +329,19 @@ fn in_place(
     size: usize,
     out_len: usize,
 ) -> Result<Value, RuntimeError> {
+    exchange(args, fd, request, input, size, out_len).and_then(|(_, output)| ok(Value::Bytes(output)))
+}
+
+/// Issues a request on a zeroed structure of `size` bytes that starts with
+/// `input`, and returns the result with the structure's first `out_len` bytes.
+fn exchange(
+    args: &Args<'_>,
+    fd: libc::c_int,
+    request: i64,
+    input: &[u8],
+    size: usize,
+    out_len: usize,
+) -> Result<(libc::c_int, Vec<u8>), RuntimeError> {
     if input.len() > size || out_len > size {
         return Err(args.invalid(format!(
             "this request's structure is {size} bytes; input and out_len must not exceed it"
@@ -234,10 +352,11 @@ fn in_place(
     let buffer = bytes_of(&mut words);
     buffer[..input.len()].copy_from_slice(input);
     // SAFETY: the buffer is at least the size the request reads and writes.
-    if unsafe { libc::ioctl(fd, request as _, buffer.as_mut_ptr()) } < 0 {
+    let result = unsafe { libc::ioctl(fd, request as _, buffer.as_mut_ptr()) };
+    if result < 0 {
         return Err(args.errno(std::io::Error::last_os_error()));
     }
-    ok(Value::Bytes(buffer[..out_len].to_vec()))
+    Ok((result, buffer[..out_len].to_vec()))
 }
 
 /// The native-endian C int at `offset`, when `input` holds all of it.

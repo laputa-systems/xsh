@@ -3358,8 +3358,15 @@ pub(crate) fn truncate_checked(
 pub(crate) struct SharedMapping {
     address: usize,
     length: usize,
-    key: LiveMapKey,
+    /// The mapped file, or None for a device, which cannot be truncated.
+    key: Option<LiveMapKey>,
     live: bool,
+    /// Whether the kernel holds the addresses of the pages, which then stay
+    /// mapped when the script closes the mapping.
+    pinned: std::cell::Cell<bool>,
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    vcpu: Option<crate::modules::linux::kvm::Vcpu>,
 }
 
 impl SharedMapping {
@@ -3381,6 +3388,31 @@ impl SharedMapping {
 
     pub(crate) fn len(&self) -> u64 {
         self.length as u64
+    }
+
+    /// Registers a range as guest memory. The kernel then uses the addresses, so
+    /// the mapping stays until the process ends.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn register(
+        &self, vm: std::os::fd::RawFd, slot: &crate::modules::linux::kvm::Slot, offset: u64, span: Span,
+    ) -> Result<(), RuntimeError> {
+        if self.vcpu.is_some() {
+            return Err(map_error("the run page of a vCPU cannot be guest memory", span));
+        }
+        let (start, length) = self.range(offset, slot.length, span)?;
+        // SAFETY: the range is mapped now, and the pin below keeps it mapped once a slot names it.
+        unsafe { crate::modules::linux::kvm::set_memory(vm, slot, self.address + start) }
+            .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+        if length > 0 {
+            self.pinned.set(true);
+        }
+        Ok(())
+    }
+
+    /// The vCPU whose run page this is.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn vcpu(&self, span: Span) -> Result<&crate::modules::linux::kvm::Vcpu, RuntimeError> {
+        self.vcpu.as_ref().ok_or_else(|| map_error("the map is not the run page of a vCPU", span))
     }
 
     pub(crate) fn read_bytes(&self, offset: u64, length: u64, span: Span) -> Result<Vec<u8>, RuntimeError> {
@@ -3446,15 +3478,19 @@ impl SharedMapping {
     }
 
     fn release(&mut self, span: Span) -> Result<(), RuntimeError> {
-        if !self.live {
+        if !self.live || self.pinned.get() {
             return Ok(());
         }
+        #[cfg(target_os = "linux")]
+        drop(self.vcpu.take());
         // SAFETY: address and length are the ones returned by mmap and are
         // unmapped once, after which `live` is cleared.
         match unsafe { rustix::mm::munmap(self.address as *mut c_void, self.length) } {
             Ok(()) => {
                 self.live = false;
-                unregister_live_map(self.key, self.length as u64);
+                if let Some(key) = self.key {
+                    unregister_live_map(key, self.length as u64);
+                }
                 Ok(())
             }
             Err(error) => Err(RuntimeError::host("fs-map", &std::io::Error::from(error)).with_span(span)),
@@ -3527,8 +3563,26 @@ pub(crate) fn map_shared(
     Ok(SharedMapping {
         address: address as usize,
         length: len,
-        key,
+        key: Some(key),
         live: true,
+        pinned: std::cell::Cell::new(false),
+        #[cfg(target_os = "linux")]
+        vcpu: None,
+    })
+}
+
+/// Maps the run page of a vCPU.
+#[cfg(target_os = "linux")]
+pub(crate) fn map_vcpu(kvm: std::os::fd::RawFd, vcpu: std::os::fd::RawFd, span: Span) -> Result<SharedMapping, RuntimeError> {
+    let page = crate::modules::linux::kvm::map_run_page(kvm, vcpu)
+        .map_err(|error| RuntimeError::host("linux-kvm", &error).with_span(span))?;
+    Ok(SharedMapping {
+        address: page.address,
+        length: page.length,
+        key: None,
+        live: true,
+        pinned: std::cell::Cell::new(false),
+        vcpu: Some(page.vcpu),
     })
 }
 
