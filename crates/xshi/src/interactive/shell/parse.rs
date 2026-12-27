@@ -128,13 +128,16 @@ impl<'a> ShellParser<'a> {
             }
         }
         if words.is_empty() {
-            Err("expected command".to_string())
-        } else {
-            Ok(SimpleCommand {
-                words,
-                redirections,
-            })
+            if redirections.is_empty() {
+                return Err("expected command".to_string());
+            }
+            // Redirections alone open their files, as `:` with them does.
+            words.push(literal_descriptor(":"));
         }
+        Ok(SimpleCommand {
+            words,
+            redirections,
+        })
     }
 }
 

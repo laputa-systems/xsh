@@ -3407,10 +3407,27 @@ fn expand_tilde(session: &Session, word: &str) -> String {
     }
 }
 
+/// Reads a number as it is written in an expression: decimal, `0x1f` or `017`.
+fn arithmetic_integer(digits: &str) -> Option<i64> {
+    let (radix, digits) = if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+        (16, hex)
+    } else if digits.len() > 1 && digits.starts_with('0') {
+        (8, digits)
+    } else {
+        (10, digits)
+    };
+    if digits.starts_with(['+', '-']) {
+        return None;
+    }
+    i64::from_str_radix(digits, radix).ok()
+}
+
 struct ArithmeticParser<'a> {
     session: &'a Session,
     source: &'a str,
     pos: usize,
+    /// In a branch that `&&`, `||` or `?` leaves out, where no operation fails.
+    skipped: bool,
 }
 
 impl<'a> ArithmeticParser<'a> {
@@ -3419,6 +3436,7 @@ impl<'a> ArithmeticParser<'a> {
             session,
             source,
             pos: 0,
+            skipped: false,
         }
     }
 
@@ -3432,50 +3450,89 @@ impl<'a> ArithmeticParser<'a> {
     }
 
     fn parse_expr(&mut self) -> Result<i64, ExpansionError> {
-        let mut value = self.parse_term()?;
-        loop {
-            self.skip_ws();
-            if self.take('+') {
-                value = value
-                    .checked_add(self.parse_term()?)
-                    .ok_or_else(|| self.error("arithmetic overflow"))?;
-            } else if self.take('-') {
-                value = value
-                    .checked_sub(self.parse_term()?)
-                    .ok_or_else(|| self.error("arithmetic overflow"))?;
-            } else {
-                return Ok(value);
-            }
+        let condition = self.parse_binary(0)?;
+        self.skip_ws();
+        if !self.take('?') {
+            return Ok(condition);
         }
+        let chosen = self.parse_branch(condition != 0, Self::parse_expr)?;
+        self.skip_ws();
+        if !self.take(':') {
+            return Err(self.error("expected ':' in arithmetic expansion"));
+        }
+        let other = self.parse_branch(condition == 0, Self::parse_expr)?;
+        Ok(if condition != 0 { chosen } else { other })
     }
 
-    fn parse_term(&mut self) -> Result<i64, ExpansionError> {
-        let mut value = self.parse_unary()?;
-        loop {
-            self.skip_ws();
-            if self.take('*') {
-                value = value
-                    .checked_mul(self.parse_unary()?)
-                    .ok_or_else(|| self.error("arithmetic overflow"))?;
-            } else if self.take('/') {
-                let rhs = self.parse_unary()?;
-                if rhs == 0 {
-                    return Err(self.error("division by zero"));
-                }
-                value = value
-                    .checked_div(rhs)
-                    .ok_or_else(|| self.error("arithmetic overflow"))?;
-            } else if self.take('%') {
-                let rhs = self.parse_unary()?;
-                if rhs == 0 {
-                    return Err(self.error("division by zero"));
-                }
-                value = value
-                    .checked_rem(rhs)
-                    .ok_or_else(|| self.error("arithmetic overflow"))?;
-            } else {
-                return Ok(value);
+    fn parse_branch(&mut self, wanted: bool, parse: impl FnOnce(&mut Self) -> Result<i64, ExpansionError>) -> Result<i64, ExpansionError> {
+        let outer = self.skipped;
+        self.skipped |= !wanted;
+        let value = parse(self);
+        self.skipped = outer;
+        value
+    }
+
+    /// The operator at the cursor and how strongly it binds.
+    fn operator(&mut self) -> Option<(&'static str, u8)> {
+        // A longer one stands before the one that it starts with.
+        const OPERATORS: [(&str, u8); 19] = [
+            ("||", 0), ("&&", 1), ("|", 2), ("^", 3), ("&", 4), ("==", 5), ("!=", 5), ("<<", 7), (">>", 7), ("<=", 6),
+            (">=", 6), ("<", 6), (">", 6), ("+", 8), ("-", 8), ("**", 10), ("*", 9), ("/", 9), ("%", 9),
+        ];
+        self.skip_ws();
+        let rest = &self.source[self.pos..];
+        OPERATORS.into_iter().find(|(operator, _)| rest.starts_with(operator))
+    }
+
+    fn parse_binary(&mut self, weakest: u8) -> Result<i64, ExpansionError> {
+        let mut left = self.parse_unary()?;
+        while let Some((operator, strength)) = self.operator()
+            && strength >= weakest
+        {
+            self.pos += operator.len();
+            let wanted = match operator {
+                "&&" => left != 0,
+                "||" => left == 0,
+                _ => true,
+            };
+            // Only powers group to the right.
+            let next = if operator == "**" { strength } else { strength + 1 };
+            let right = self.parse_branch(wanted, |parser| parser.parse_binary(next))?;
+            left = self.apply(operator, left, right)?;
+        }
+        Ok(left)
+    }
+
+    fn apply(&self, operator: &str, left: i64, right: i64) -> Result<i64, ExpansionError> {
+        let value = match operator {
+            "||" => Some(i64::from(left != 0 || right != 0)),
+            "&&" => Some(i64::from(left != 0 && right != 0)),
+            "|" => Some(left | right),
+            "^" => Some(left ^ right),
+            "&" => Some(left & right),
+            "==" => Some(i64::from(left == right)),
+            "!=" => Some(i64::from(left != right)),
+            "<=" => Some(i64::from(left <= right)),
+            ">=" => Some(i64::from(left >= right)),
+            "<" => Some(i64::from(left < right)),
+            ">" => Some(i64::from(left > right)),
+            "+" => left.checked_add(right),
+            "-" => left.checked_sub(right),
+            "*" => left.checked_mul(right),
+            "/" | "%" if right == 0 && !self.skipped => return Err(self.error("division by zero")),
+            "/" => left.checked_div(right),
+            "%" => left.checked_rem(right),
+            "<<" | ">>" | "**" if !self.skipped && (right < 0 || (operator != "**" && right > 63)) => {
+                return Err(self.error(format!("{operator} by {right} in arithmetic expansion")));
             }
+            "<<" => Some(left.wrapping_shl(right as u32)),
+            ">>" => Some(left.wrapping_shr(right as u32)),
+            _ => u32::try_from(right).ok().and_then(|right| left.checked_pow(right)),
+        };
+        match value {
+            Some(value) => Ok(value),
+            None if self.skipped => Ok(0),
+            None => Err(self.error("arithmetic overflow")),
         }
     }
 
@@ -3492,6 +3549,9 @@ impl<'a> ArithmeticParser<'a> {
         }
         if self.take('!') {
             return Ok((self.parse_unary()? == 0) as i64);
+        }
+        if self.take('~') {
+            return Ok(!self.parse_unary()?);
         }
         self.parse_primary()
     }
@@ -3523,12 +3583,10 @@ impl<'a> ArithmeticParser<'a> {
 
     fn parse_number(&mut self) -> Result<i64, ExpansionError> {
         let start = self.pos;
-        while self.peek().is_some_and(|ch| ch.is_ascii_digit()) {
+        while self.peek().is_some_and(|ch| ch.is_ascii_alphanumeric()) {
             self.pos += 1;
         }
-        self.source[start..self.pos]
-            .parse::<i64>()
-            .map_err(|_| self.error("invalid arithmetic integer"))
+        arithmetic_integer(&self.source[start..self.pos]).ok_or_else(|| self.error("invalid arithmetic integer"))
     }
 
     fn parse_variable(&mut self) -> Result<i64, ExpansionError> {
@@ -3548,9 +3606,12 @@ impl<'a> ArithmeticParser<'a> {
         if trimmed.is_empty() {
             return Ok(0);
         }
+        // A value such as 08 counts as decimal, as in ish.
         trimmed
             .parse::<i64>()
-            .map_err(|_| self.error(format!("invalid arithmetic variable '{name}'")))
+            .ok()
+            .or_else(|| arithmetic_integer(trimmed))
+            .ok_or_else(|| self.error(format!("invalid arithmetic variable '{name}'")))
     }
 
     fn skip_ws(&mut self) {
@@ -4660,6 +4721,45 @@ mod tests {
         assert_eq!(session.var(b"RESULT"), Some(&b"11"[..]));
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "");
         assert_eq!(String::from_utf8(output.stderr).unwrap(), "");
+    }
+
+    #[test]
+    fn arithmetic_compares_shifts_and_chooses() {
+        let mut session = Session::for_test();
+        set_env_bytes(&mut session.env, b"N", b"5");
+        set_env_bytes(&mut session.env, b"HEX", b"0x1F");
+        set_env_bytes(&mut session.env, b"MONTH", b"08");
+        for (expression, value) in [
+            ("1 << 20", "1048576"), ("-8 >> 1", "-4"), ("2 ** 10", "1024"), ("2 ** 3 ** 2", "512"), ("-2 ** 2", "4"),
+            ("5 & 3 | 8", "9"), ("6 ^ 3", "5"), ("~0", "-1"), ("1 + 1 == 2", "1"), ("N != 5", "0"), ("N > 4 && N <= 5", "1"),
+            ("0 || 0", "0"), ("N > 9 ? 1 : N > 4 ? 2 : 3", "2"), ("0 && 1 / 0", "0"), ("1 || 1 / 0", "1"), ("1 ? 7 : 1 % 0", "7"),
+            ("0x1f + 010", "39"), ("HEX", "31"), ("MONTH + 1", "9"), ("10 - 2 * 3 - 1", "3"), ("!N", "0"), ("7 % 4 * 2", "6"),
+        ] {
+            let output = execute_line(&mut session, &format!("echo $(({expression}))"));
+            assert_eq!(String::from_utf8_lossy(&output.stdout), format!("{value}\n"), "{expression}");
+        }
+        for expression in ["1 / 0", "1 << 64", "2 ** -1", "2 ** 63", "08", "0x", "1 +", "1 ? 2", "N = 3", "3x"] {
+            let output = execute_line(&mut session, &format!("echo $(({expression}))"));
+            assert_eq!(output.status, 2, "{expression}");
+        }
+    }
+
+    #[test]
+    fn a_line_of_redirections_alone_opens_its_files() {
+        let mut session = Session::for_test();
+        let temp = tempfile::tempdir().unwrap();
+        session.cwd = temp.path().to_path_buf();
+        std::fs::write(temp.path().join("log"), "old\n").unwrap();
+        for (source, status, new, log) in [
+            (">> log", 0, None, "old\n"),
+            ("> new", 0, Some(""), "old\n"),
+            ("> log", 0, Some(""), ""),
+            ("> missing/file", 2, Some(""), ""),
+        ] {
+            assert_eq!(execute_line(&mut session, source).status, status, "{source}");
+            assert_eq!(std::fs::read_to_string(temp.path().join("new")).ok().as_deref(), new, "{source}");
+            assert_eq!(std::fs::read_to_string(temp.path().join("log")).unwrap(), log, "{source}");
+        }
     }
 
     #[test]
