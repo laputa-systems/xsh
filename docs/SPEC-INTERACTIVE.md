@@ -150,7 +150,8 @@ Lines are tokenized as a POSIX-like interactive subset:
 - words with `'…'`, `"…"`, and `\` quoting; `#` starts a comment at a word
   start; an unterminated quote, trailing `\`, or trailing `|`, `&&`, `||`
   continues the line on a new prompt;
-- lists with `;`, `&&`, `||`; pipelines with `|` and `|&`;
+- lists with `;`, `&&`, `||`, whose output has the order of the commands,
+  builtins and programs alike; pipelines with `|` and `|&`;
 - redirections `<`, `0<`, `<&-`, `0<&-`, `>`, `>>`, `2>`, `2>>`, `>&2`, `2>&1`, `&>`, `&>>`,
   applied left to right (`> f 2>&1` and `2>&1 > f` differ, as in a POSIX
   shell), relative to the session directory. `<&-` and `0<&-` close the child's

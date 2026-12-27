@@ -39,6 +39,9 @@ pub(super) struct Session {
     /// Set for a command-substitution session: programs write to a captured
     /// buffer instead of the terminal.
     pub(super) capturing: bool,
+    /// The shell's own standard streams take the output, so what a command of
+    /// a list wrote is passed on before the next command runs.
+    pub(super) live: bool,
     /// Keeps a test session's private HOME alive.
     #[cfg(test)]
     pub(super) test_home: Option<std::sync::Arc<tempfile::TempDir>>,
@@ -131,6 +134,7 @@ impl Session {
             denv_git_root_snapshot,
             job: None,
             capturing: false,
+            live: false,
             #[cfg(test)]
             test_home: None,
         }
@@ -175,6 +179,7 @@ impl Session {
             denv_git_root_snapshot: None,
             job: None,
             capturing: true,
+            live: false,
             #[cfg(test)]
             test_home: self.test_home.clone(),
         }
