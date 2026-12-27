@@ -44,6 +44,19 @@ pub fn clear_from_row_above(tw: &mut TermWriter, above: u16) {
     tw.clear_rows_from_here();
 }
 
+/// Goes from the cursor to the end of the line, so that what is written next
+/// leaves the rest of a line that takes several rows as it is.
+pub fn move_to_end(tw: &mut TermWriter, prompt_display_len: usize, line: &LineBuffer, cols: u16, region: RenderedRegion) {
+    let mut whole = line.clone();
+    whole.move_end();
+    let end = prompt_cursor(prompt_display_len, &whole, cols);
+    tw.move_cursor_down(end.cursor_row.saturating_sub(region.cursor_row));
+    tw.carriage_return();
+    if end.cursor_col > 0 {
+        tw.move_cursor_right(end.cursor_col);
+    }
+}
+
 /// Where the cursor of the prompt is when the terminal has `cols` columns.
 pub fn prompt_cursor(prompt_display_len: usize, line: &LineBuffer, cols: u16) -> RenderedRegion {
     let cols = usize::from(cols).max(1);
@@ -1394,6 +1407,26 @@ mod tests {
             assert!(text.contains("\x1b[K\x1b[C\x1b[J\r"), "{name}: {text:?}");
             assert_eq!(text.matches("\x1b[J").count(), 1, "{name}: {text:?}");
         }
+    }
+
+    #[test]
+    fn a_long_line_is_left_at_its_end() {
+        let leave = |line: &LineBuffer| {
+            let mut tw = TermWriter::new();
+            let region = render_line(&mut tw, "abc ", 4, line, 10, RenderedRegion::default(), &RenderOpts::default());
+            let mut tw = TermWriter::new();
+            move_to_end(&mut tw, 4, line, 10, region);
+            String::from_utf8(tw.as_bytes().to_vec()).unwrap()
+        };
+        // 4 columns of prompt and 28 of text take four rows of 10.
+        let mut line = make_line(&"x".repeat(28));
+        assert_eq!(leave(&line), "\r\x1b[2C", "on the last row already");
+        line.move_home();
+        assert_eq!(leave(&line), "\x1b[3B\r\x1b[2C");
+        // The lines of a text count as well.
+        let mut line = LineBuffer::new();
+        line.set_with_cursor("one\ntwo\nthree", 1);
+        assert_eq!(leave(&line), "\x1b[2B\r\x1b[7C");
     }
 
     #[test]
