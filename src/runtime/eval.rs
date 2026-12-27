@@ -2897,6 +2897,57 @@ struct LoweredTagValue {
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
 }
 
+const UNIT_TAG_CACHE: usize = 64;
+
+struct UnitTagEntry {
+    type_name: Name,
+    name: Arc<str>,
+    wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    value: Arc<LoweredTagValue>,
+}
+
+thread_local! {
+    static UNIT_TAGS: std::cell::RefCell<Vec<UnitTagEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An enum value without fields. A fieldless variant carries only its type
+/// and name, so one shared value serves every construction of it: building
+/// one is a reference count bump instead of allocating the tag and its name.
+pub(in crate::runtime::eval) fn unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    let same_wire = |entry: &UnitTagEntry| match (&entry.wire, wire) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    };
+    let interned = UNIT_TAGS.with_borrow(|cache| cache.iter()
+        .find(|entry| entry.type_name == type_name && entry.name.as_ref() == name && same_wire(entry))
+        .map(|entry| Arc::clone(&entry.value)));
+    if let Some(value) = interned {
+        return LoweredValue::Tag(value);
+    }
+    let value = Arc::new(LoweredTagValue {
+        type_name,
+        name: Arc::from(name),
+        fields: Vec::new(),
+        wire: wire.cloned(),
+    });
+    UNIT_TAGS.with_borrow_mut(|cache| {
+        if cache.len() < UNIT_TAG_CACHE {
+            cache.push(UnitTagEntry {
+                type_name,
+                name: Arc::clone(&value.name),
+                wire: wire.cloned(),
+                value: Arc::clone(&value),
+            });
+        }
+    });
+    LoweredValue::Tag(value)
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(in crate::runtime::eval) struct LoweredStatsValue {
     pub(in crate::runtime::eval) blanks: i64,

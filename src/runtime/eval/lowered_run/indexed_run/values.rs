@@ -805,6 +805,9 @@ pub(super) fn eval_immediate_node(execution: &FullExecution<'_>, node: u32, slot
             super::lowered_binary_value(op, left, right, span)?
         }
         ImmediateNode::Tag { type_name, name, wire, fields } => {
+            if fields.is_empty() {
+                return Ok(super::indexed_unit_tag_value(*type_name, wire.as_ref(), name));
+            }
             let mut values = Vec::with_capacity(fields.len());
             for field in fields.iter() {
                 values.push(eval_immediate_node(execution, *field, slots, call_span)?);

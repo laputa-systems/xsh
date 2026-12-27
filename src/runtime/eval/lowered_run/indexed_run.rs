@@ -1023,6 +1023,9 @@ pub(super) fn indexed_tag_value(
     name: Arc<str>,
     mut fields: Vec<LoweredValue>,
 ) -> LoweredValue {
+    if fields.is_empty() {
+        return super::super::unit_tag_value(type_name, wire.as_ref(), name.as_ref());
+    }
     for field in &mut fields {
         lowered_freeze_large_slot_list(field);
     }
@@ -1032,6 +1035,16 @@ pub(super) fn indexed_tag_value(
         name,
         fields,
     }))
+}
+
+/// A fieldless enum value named from the string pool, shared with every
+/// other construction of the same variant.
+pub(super) fn indexed_unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    super::super::unit_tag_value(type_name, wire, name)
 }
 
 pub(super) fn indexed_byte_at_index(
@@ -1315,13 +1328,17 @@ pub(super) fn indexed_frame_apply_value(
         ExprView::TargetVariant { .. } => {
             assert!(values.next().is_none(), "target variant has no operands");
             let (family, name, wire) = execution.target_variant(instruction, invocation).map_err(|error| indexed_error(error, call_span))?;
-            Ok(indexed_tag_value(family, wire, name, Vec::new()))
+            Ok(indexed_unit_tag_value(family, wire.as_ref(), name.as_ref()))
         }
         ExprView::Tag {
             type_name, name, wire, fields,
         } => {
             assert_eq!(fields.len(), values.len(), "tag field count mismatch");
-            Ok(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values.collect()))
+            if fields.len() == 0 {
+                Ok(indexed_unit_tag_value(type_name, wire, name))
+            } else {
+                Ok(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values.collect()))
+            }
         }
         ExprView::Slice {
             start, end, span, ..
@@ -2006,7 +2023,11 @@ impl Evaluator {
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     }
                 }
-                ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values))
+                if values.is_empty() {
+                    ControlFlow::Continue(indexed_unit_tag_value(type_name, wire, name))
+                } else {
+                    ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values))
+                }
             }
             ExprViewKind::List => {
                 let view = ExprView::decode(execution, tag, payload)

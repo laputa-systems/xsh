@@ -5036,7 +5036,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => unreachable!("checked inline tag field"),
                     }
                 }
-                Ok(InlineOperand::Value(super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)))
+                Ok(InlineOperand::Value(if values.is_empty() {
+                    super::indexed_unit_tag_value(type_name, wire, name)
+                } else {
+                    super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)
+                }))
             }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
