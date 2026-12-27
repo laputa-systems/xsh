@@ -995,6 +995,21 @@ fn byte_write_helper_allocations(mode: &str, size: usize) -> (u64, u64, String) 
     )
 }
 
+#[test]
+fn byte_write_relay_preserves_fallback_aliases_and_control_flow() {
+    let size = 20;
+    for (name, mode) in [
+        ("fallback", "6"),
+        ("source alias", "7"),
+        ("later temporary read", "8"),
+    ] {
+        let (_, _, output) = byte_write_helper_allocations(mode, size);
+        assert_eq!(output, format!("{size} 1 1 1 1 1024\n"), "{name}");
+    }
+    let (_, _, escaped) = byte_write_helper_allocations("9", size);
+    assert_eq!(escaped, format!("{size} 1 1 2 3 1024\n"));
+}
+
 /// A byte write through a helper proc must hand its receiver over, not copy
 /// the buffer on every call.
 #[test]

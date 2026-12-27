@@ -34,6 +34,34 @@ proc main(...argv: List[Bytes]) [env, error, io] {
       data = write_at(data, patch, index % 1021)
       assert before.byte_at(index % 1021) == old
     }
+  } else if mode == 6 {
+    for index in range(size) {
+      let next = bytes.with_bytes(data, index % 1021, patch)
+      data = next ?? data
+      let before = data
+      let failed = bytes.with_bytes(data, 1024, patch)
+      data = failed ?? data
+      assert data == before
+    }
+  } else if mode == 7 {
+    for index in range(size) {
+      let before = data
+      let old = before.byte_at(index % 1021)
+      let next = bytes.with_bytes(data, index % 1021, patch)
+      data = next ?? data
+      assert before.byte_at(index % 1021) == old
+    }
+  } else if mode == 8 {
+    for index in range(size) {
+      let next = bytes.with_bytes(data, index % 1021, patch)
+      data = next ?? data
+      assert next == data
+    }
+  } else if mode == 9 {
+    for index in range(size) {
+      let next = bytes.with_bytes(data, if index == 2 { break } else { index }, patch)
+      data = next ?? data
+    }
   }
   print f"{size} {data.byte_at(0) ?? -1} {data.byte_at(1) ?? -1} {data.byte_at(2) ?? -1} {data.byte_at(3) ?? -1} {data.len()}"
 }
