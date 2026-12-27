@@ -1111,6 +1111,79 @@ fn scalar_list_comprehensions_use_dense_storage() {
     );
 }
 
+fn for_index_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/for-index-scaling.xsh");
+    let report = temp_path(&format!("for-index-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_FOR_INDEX_SIZE", size.to_string())
+        .env("XSH_FOR_INDEX_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the for-index fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// `for index, item in list` counts the position itself instead of building
+/// the `{index, value}` record an `enumerate` stage allocates per item.
+#[test]
+fn for_index_loops_allocate_within_a_constant_of_plain_loops() {
+    let short = 200;
+    let long = 600;
+    let iterations = (long - short) as u64;
+    let items = 64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let plain_short = for_index_traffic(0, short);
+    let plain_long = for_index_traffic(0, long);
+    let indexed_short = for_index_traffic(1, short);
+    let indexed_long = for_index_traffic(1, long);
+    let record_short = for_index_traffic(2, short);
+    let record_long = for_index_traffic(2, long);
+    assert_eq!(total(&plain_long.2), total(&indexed_long.2));
+    assert_eq!(total(&indexed_long.2), total(&record_long.2));
+    assert_eq!(total(&plain_short.2), total(&indexed_short.2));
+    assert_eq!(total(&indexed_short.2), total(&record_short.2));
+    let plain_bytes = plain_long.0.saturating_sub(plain_short.0);
+    let plain_count = plain_long.1.saturating_sub(plain_short.1);
+    let indexed_bytes = indexed_long.0.saturating_sub(indexed_short.0);
+    let indexed_count = indexed_long.1.saturating_sub(indexed_short.1);
+    let record_bytes = record_long.0.saturating_sub(record_short.0);
+    let record_count = record_long.1.saturating_sub(record_short.1);
+    eprintln!(
+        "for-index-scaling iterations={iterations} items={items} plain={plain_bytes}/{plain_count} indexed={indexed_bytes}/{indexed_count} record={record_bytes}/{record_count}",
+    );
+    let inner_iterations = iterations * items as u64;
+    let extra_bytes = indexed_bytes.saturating_sub(plain_bytes);
+    let extra_count = indexed_count.saturating_sub(plain_count);
+    assert!(
+        extra_bytes <= inner_iterations * 128 && extra_count <= inner_iterations / 4,
+        "for-index added {extra_bytes} bytes / {extra_count} allocations over {inner_iterations} items (plain {plain_bytes}/{plain_count})",
+    );
+    assert!(
+        record_bytes > indexed_bytes + inner_iterations * 256
+            && record_count > indexed_count + inner_iterations,
+        "enumerate records no longer cost more than the counted loop: record {record_bytes}/{record_count} indexed {indexed_bytes}/{indexed_count}",
+    );
+}
+
 #[test]
 fn for_and_comprehension_iteration_borrow_shared_lists() {
     let size = 500_000;
