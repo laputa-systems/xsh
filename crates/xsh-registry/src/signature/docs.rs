@@ -126,8 +126,8 @@ fn module_docs(module: &str) -> ApiDocs {
         ),
         "compression" => ("Compression of files, standard streams and bytes in memory.", "transform works on files and streams; compress and decompress work on Bytes. In transform, null paths select standard input and output; named destinations are created exclusively unless overwrite is true."),
         "crypto" => (
-            "Ed25519 signature verification and HMAC-SHA256.",
-            "Verification accepts raw message bytes and detached RFC 8032 Ed25519 signatures. HMAC tags cover raw message bytes.",
+            "Ed25519 and ECDSA P-256 signatures, P-256 ECDH, AES-128-GCM, RSA PKCS#1 v1.5 verification, HMAC-SHA256, HKDF-SHA256 and PBKDF2-HMAC-SHA256.",
+            "Verification accepts raw message bytes and detached signatures. HMAC tags and AEAD associated data cover raw message bytes. All primitives run on Graviola and need its CPU features (AES, PCLMULQDQ, ADX, AVX2); a missing feature fails with a crypto-*-hardware error.",
         ),
         "locale" => ("Locale numeric and month metadata.", "Reads an explicit locale without changing process or thread locale. Bytes retain their encoding. musl uses a committed GNU libc metadata projection with exact supported names and aliases; other targets query installed native locales. Unavailable names return errors. This does not provide collation or character classes."),
         "numeric" => ("Native C long double text conversion.", "Uses an isolated C locale and the target C long double precision and range; values never pass through XSH Float."),
@@ -595,6 +595,51 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Derives length bytes from a password with PBKDF2 and HMAC-SHA256.",
             "This is the RFC 8018 function that SCRAM-SHA-256 logins use to salt a password. The work grows with iterations times the number of 32-byte blocks in length; both must be positive and their product at most 10,000,000, and the call runs to its end once started, so check a count that a peer chose before passing it on. For a password stored by your own program, prefer a function made for that. An out-of-range argument returns crypto-pbkdf2-range, and missing CPU features return crypto-hmac-hardware, naming the feature.",
             &["crypto", "pbkdf2", "hmac", "sha256", "password", "scram"],
+        )),
+        ("crypto", "p256_public") => Some((
+            "Derives the X9.62 uncompressed public point of a P-256 secret key.",
+            "secret must be a 32-byte big-endian scalar in 1..n-1; the result is 65 bytes, 0x04 followed by x and y.",
+            &["crypto", "p256", "ecdsa", "ecdh", "public-key"],
+        )),
+        ("crypto", "p256_ecdsa_sign") => Some((
+            "Signs a message with ECDSA P-256 over SHA-256, returning an ASN.1 DER signature.",
+            "Graviola signs with RFC 6979 and the section 3.6 additional randomness; the result is not normalised to low-S. Verify with crypto.p256_ecdsa_verify.",
+            &["crypto", "p256", "ecdsa", "sha256", "signature"],
+        )),
+        ("crypto", "p256_ecdsa_verify") => Some((
+            "Verifies a detached ASN.1 DER ECDSA P-256 signature over SHA-256 of a message.",
+            "public_key must be a 65-byte X9.62 uncompressed point on P-256. A well-formed invalid signature returns Ok(false); a malformed key returns an error.",
+            &["crypto", "p256", "ecdsa", "sha256", "verification", "signature"],
+        )),
+        ("crypto", "p256_ecdh") => Some((
+            "Computes the 32-byte P-256 ECDH shared secret of a secret key and a peer's public point.",
+            "Both secret and peer_public are checked before the agreement: secret is a 32-byte scalar in 1..n-1 and peer_public a 65-byte X9.62 uncompressed point on P-256.",
+            &["crypto", "p256", "ecdh", "key-agreement"],
+        )),
+        ("crypto", "aes128_gcm_seal") => Some((
+            "Seals plaintext with AES-128-GCM, returning ciphertext followed by a 16-byte tag.",
+            "key must be 16 bytes and nonce 12 bytes; aad is authenticated without being encrypted. Open with crypto.aes128_gcm_open.",
+            &["crypto", "aes", "gcm", "aead", "encryption"],
+        )),
+        ("crypto", "aes128_gcm_open") => Some((
+            "Opens AES-128-GCM sealed data, returning the plaintext or Ok(null) when authentication fails.",
+            "key must be 16 bytes, nonce 12 bytes and sealed at least 16 bytes (ciphertext followed by the tag). A tag mismatch returns Ok(null), never partial plaintext.",
+            &["crypto", "aes", "gcm", "aead", "decryption"],
+        )),
+        ("crypto", "hkdf_sha256_extract") => Some((
+            "Performs the RFC 5869 HKDF-SHA256 extract step, returning the 32-byte pseudorandom key.",
+            "The extract step is HMAC-SHA256 with salt as the key over ikm; an empty salt uses an all-zero key of the hash length. Expand with crypto.hkdf_sha256_expand.",
+            &["crypto", "hkdf", "sha256", "key-derivation"],
+        )),
+        ("crypto", "hkdf_sha256_expand") => Some((
+            "Performs the RFC 5869 HKDF-SHA256 expand step, deriving length bytes from a pseudorandom key.",
+            "prk must not be empty; info is bound to the output and length must be between 1 and 8160 (255 times 32).",
+            &["crypto", "hkdf", "sha256", "key-derivation"],
+        )),
+        ("crypto", "rsa_verify_pkcs1_sha256") => Some((
+            "Verifies an RSASSA-PKCS1-v1_5 SHA-256 signature against a PKCS#1 DER RSA public key.",
+            "public_key is a DER-encoded PKCS#1 RSAPublicKey, not a certificate or SubjectPublicKeyInfo. A well-formed invalid signature returns Ok(false); a malformed key returns an error.",
+            &["crypto", "rsa", "sha256", "verification", "signature"],
         )),
         ("sqlite", "open") => Some((
             "Opens a file database in the current working-directory scope.",

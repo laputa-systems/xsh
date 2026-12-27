@@ -5210,7 +5210,7 @@ pub(super) struct CheckedRecordArguments {
 }
 
 #[derive(Debug)]
-enum CheckedRecord {
+pub(super) enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
     List(std::sync::Weak<Vec<LoweredValue>>),
@@ -5322,7 +5322,7 @@ fn container_was_accepted(address: usize, ty: &Type) -> bool {
         .is_some_and(|entry| entry.address() == address && entry.ty == *ty))
 }
 
-fn remember_accepted(container: CheckedRecord, ty: &Type) {
+pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
     let mut entry = AcceptedContainer { container, ty: Type::Null };
     let slot = (entry.address() >> 4) % ACCEPTED_CONTAINERS;
     ACCEPTED.with_borrow_mut(|accepted| {
@@ -5336,7 +5336,7 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
 
 /// Gives up what the container at `address` was accepted as, so that a write
 /// can change it where it stands.
-fn release_accepted(address: usize) -> Option<Type> {
+pub(super) fn release_accepted(address: usize) -> Option<Type> {
     ACCEPTED.with_borrow_mut(|accepted| {
         let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
         slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
@@ -5372,7 +5372,7 @@ pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, 
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
-fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
+pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
@@ -7251,6 +7251,61 @@ impl Evaluator {
                     crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(Value::Bytes),
                     span,
                 )?
+            }
+            callable; RuntimeOp::CryptoP256Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_public", span)?;
+                lowered_runtime_result(crypto_module::p256_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaSign if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_sign", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_sign", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_sign(&secret, &message, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaVerify if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_verify", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.p256_ecdsa_verify", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_verify(&public_key, &message, &signature, span).map(Value::Bool), span)?
+            }
+            callable; RuntimeOp::CryptoP256Ecdh if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdh", span)?;
+                let peer_public = lowered_bytes_arg(&values[1], "crypto.p256_ecdh", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdh(&secret, &peer_public, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmSeal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_seal", span)?;
+                lowered_runtime_result(crypto_module::aes128_gcm_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmOpen if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::aes128_gcm_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Extract if values.len() == 2 => {
+                let salt = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_extract", span)?;
+                let ikm = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_extract", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_extract(&salt, &ikm, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Expand if values.len() == 3 => {
+                let prk = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_expand", span)?;
+                let info = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_expand", span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), "crypto.hkdf_sha256_expand", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_expand(&prk, &info, length, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoRsaVerifyPkcs1Sha256 if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                lowered_runtime_result(crypto_module::rsa_verify_pkcs1_sha256(&public_key, &message, &signature, span).map(Value::Bool), span)?
             }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;

@@ -1905,6 +1905,7 @@ fn lint_config_for_file(
         #[cfg(test)]
         message_payload_constructors: None,
         prefer_text_pattern: tool_config.config.lint.prefer_text_pattern,
+        enum_test_chain: tool_config.config.lint.enum_test_chain,
         prefer_inferred_proc_returns: tool_config.config.lint.prefer_inferred_proc_returns,
         annotation_policy_writes_returns: configured_return_annotations,
         prefer_set: tool_config.config.lint.prefer_set,

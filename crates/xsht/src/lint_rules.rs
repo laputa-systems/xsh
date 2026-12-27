@@ -17,7 +17,7 @@ use xsh::frontend::syntax::grouping::redundant_parens;
 use super::nested_pipeline_index_tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RuleOption { InferredPrivateEffects, EnvString, ItemShorthand, TempdirScope, InferredPureReturns, InferredProcReturns, TextPattern, CommandSignature }
+enum RuleOption { InferredPrivateEffects, EnvString, ItemShorthand, TempdirScope, InferredPureReturns, InferredProcReturns, TextPattern, EnumTestChain, CommandSignature }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RuleSetting { Always, AlwaysWithOptInAdvice, Configured(RuleOption), OptIn(RuleOption), DeadCode, Runless, NativeTestFile, Migration }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -158,6 +158,7 @@ lint_rules! {
     LintPreferTempdir: (RuleSetting::Always, [ExpressionTypes, FunctionReturns, StatementPositions], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_tempdir::lint_scratch_directories), RuleHook::Sequence(SequenceSite::Block, super::prefer_tempdir::lint_scratch_directories)]);
     LintPreferAtomicallyReplace: (RuleSetting::Always, [ExpressionTypes, DefinitelyExitingBlocks, PropagatingStatements], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, super::prefer_atomically::lint_published_files), RuleHook::Sequence(SequenceSite::Block, super::prefer_atomically::lint_published_files)]);
     LintPreferForIndex: (RuleSetting::Always, [ExpressionTypes], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Block, super::lint_prefer_for_index::lint_counter_loops)]);
+    LintEnumTestChain: (RuleSetting::OptIn(RuleOption::EnumTestChain), [ExpressionTypes], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Block, lint_enum_test_chains)]);
     LintPreferTextPattern: (RuleSetting::OptIn(RuleOption::TextPattern), [ExpressionTypes, ResolvedBindings], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::lint_prefer_text_pattern::lint_positional_text(linter, statements))]);
     LintPreferWithin: (RuleSetting::Always, [], FixPolicy::NoFix, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_within::lint_repeated_timeouts(linter, statements))]);
     LintPreferCollect: (RuleSetting::Always, [], FixPolicy::ProducerProof, [RuleHook::Sequence(SequenceSite::Root, |linter, statements, _| super::prefer_collect::lint_built_lists(linter, statements)), RuleHook::Sequence(SequenceSite::Block, |linter, statements, _| super::prefer_collect::lint_built_lists(linter, statements))]);
@@ -484,6 +485,78 @@ fn lint_bound_try_result_match(linter: &mut Linter<'_>, previous: StmtId, curren
 enum TryResultDispatch {
     Arms(super::ArenaRange),
     Test(PatternId),
+}
+
+/// Two or more pattern tests on the same enum value: consecutive `if let`
+/// statements, or branches of one `if` chain. Each failed test copies the
+/// enum value and its payload, so one `match` over the value dispatches once.
+fn lint_enum_test_chains(linter: &mut Linter<'_>, statements: &[StmtId], _: Option<BlockId>) {
+    let arena = linter.arena;
+    let mut chain: Option<Name> = None;
+    let mut reported = false;
+    for &statement in statements {
+        let ArenaStmtKind::If { branches, .. } = arena.stmt(statement).kind else {
+            chain = None;
+            reported = false;
+            continue;
+        };
+        let branches = arena.if_branches(branches);
+        let mut tested: Option<(Name, Span)> = None;
+        let mut repeated: Option<(Name, Span)> = None;
+        for branch in branches {
+            let Some((value, _)) = pattern_test(arena, branch.condition) else { break };
+            let ArenaExprKind::Ident(name) = arena.expr(value).kind else { break };
+            if !matches!(linter.expr_types.get(&arena.expr(value).span), Some(Type::Tag(_))) { break; }
+            match tested {
+                None => tested = Some((name, arena.expr(branch.condition).span)),
+                Some((first, _)) if first == name => {
+                    if repeated.is_none() { repeated = Some((name, arena.expr(branch.condition).span)); }
+                }
+                Some(_) => break,
+            }
+        }
+        if let Some((name, span)) = repeated {
+            lint_enum_test_chain(linter, name, span, chain.as_ref() == Some(&name));
+            chain = None;
+            reported = false;
+            continue;
+        }
+        match tested {
+            Some((name, span)) => {
+                if chain.as_ref() == Some(&name) && !reported {
+                    lint_enum_test_chain(linter, name, span, true);
+                    reported = true;
+                } else if chain.as_ref() != Some(&name) {
+                    chain = Some(name);
+                    reported = false;
+                }
+            }
+            None => {
+                chain = None;
+                reported = false;
+            }
+        }
+    }
+}
+
+fn lint_enum_test_chain(linter: &mut Linter<'_>, name: Name, span: Span, consecutive: bool) {
+    let detail = if consecutive {
+        "previous statements test the same value"
+    } else {
+        "an earlier branch tests the same value"
+    };
+    linter.diagnostics.push(
+        Diagnostic::new(
+            Severity::Warning,
+            format!("test `{name}` with one `match` instead of separate pattern tests"),
+        )
+        .with_code(DiagnosticCode::LintEnumTestChain)
+        .with_label(Label::secondary(
+            span,
+            format!("{detail}; each failed test copies the enum value and its payload — use `match {name} {{ ... }}`"),
+        ))
+        .with_note("one `match` over the enum dispatches once and binds the payload once"),
+    );
 }
 
 fn pattern_test(arena: &AstArena, mut condition: ExprId) -> Option<(ExprId, PatternId)> {
@@ -835,6 +908,7 @@ impl RuleSetting {
                 RuleOption::InferredPureReturns => options.prefer_inferred_pure_returns,
                 RuleOption::InferredProcReturns => options.prefer_inferred_proc_returns,
                 RuleOption::TextPattern => options.prefer_text_pattern,
+                RuleOption::EnumTestChain => options.enum_test_chain,
                 RuleOption::CommandSignature => !options.command_signatures.is_empty(),
             },
             Self::DeadCode => options.dead_code,
@@ -2873,7 +2947,7 @@ mod tests {
     #[test]
     fn table_contains_every_lint_code_once() {
         let codes: Vec<_> = LINT_RULES.iter().map(|rule| rule.code).collect();
-        assert_eq!(codes.len(), 149);
+        assert_eq!(codes.len(), 150);
         for (index, code) in codes.iter().enumerate() {
             assert_eq!(code.family(), DiagnosticFamily::Lint);
             assert!(codes[..index].iter().all(|previous| previous != code), "duplicate rule: {}", code.name());

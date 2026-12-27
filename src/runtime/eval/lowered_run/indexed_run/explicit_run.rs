@@ -7269,6 +7269,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
+                if op == AssignOp::Set
+                    && self.scalar_fast_path_ready()
+                    && !self.evaluator.indexed_root_publication_pending()
+                {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.assign_slot_field_in_place(index, slot, field, value, value_span, transfers_resource)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
+                }
                 let (value, singleton) = indexed_assignment_operand(
                     &execution,
                     value.raw(),
@@ -7298,6 +7311,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
+                if op == AssignOp::Set
+                    && self.scalar_fast_path_ready()
+                    && !self.evaluator.indexed_root_publication_pending()
+                {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.assign_slot_field_in_place(index, slot, field, value, value_span, transfers_resource)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
+                }
                 let (value, singleton) = indexed_assignment_operand(
                     &execution,
                     value.raw(),
@@ -15192,6 +15218,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         )?;
         self.publish_slot_assignment(index, slot, span)
+    }
+
+    /// `slot.field = value` for a value already evaluated in place: the frame
+    /// route's `AssignPath` arm for one field, without boxing the path state.
+    #[inline(always)]
+    fn assign_slot_field_in_place(
+        &mut self,
+        index: usize,
+        slot: usize,
+        field: Name,
+        value: LoweredValue,
+        span: Span,
+        transfers_resource: bool,
+    ) -> Result<(), RuntimeError> {
+        self.check_context_assignment(index, slot, &value, span)?;
+        let (source_scope, owner_scope) = (self.evaluator.current_scope_id(), self.calls[index].slot_scope(slot));
+        let incoming = (transfers_resource && owner_scope != source_scope).then(|| value.clone());
+        let selectors = [ResolvedAssignStep::Field(field)];
+        if let Some(value) = self.update_root_path(index, slot, &selectors, AssignOp::Set, value, false, None, span)? {
+            let frame = &mut self.calls[index];
+            apply_indexed_path_assignment(
+                &mut frame.slots[slot], &selectors, AssignOp::Set, value, false,
+                None, span,
+            )?;
+            self.publish_slot_assignment(index, slot, span)?;
+        }
+        if let Some(incoming) = incoming {
+            self.evaluator
+                .transfer_owned_host_resources_in_lowered_value(
+                    &incoming,
+                    owner_scope,
+                );
+        }
+        Ok(())
     }
 
     fn advance_assign_path(

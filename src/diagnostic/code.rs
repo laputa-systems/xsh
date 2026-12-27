@@ -690,6 +690,7 @@ diagnostic_codes! {
         LintPreferEnvPathList = "lint.prefer-env-path-list", note, "Write a search-path environment value as a `List[Path]` instead of formatting a `:`-separated string";
         LintPreferWriteMode = "lint.prefer-write-mode", warning, "Merge a write directly followed by a `chmod` of the same path into `write(..., mode: M)`";
         LintPreferForIndex = "lint.prefer-for-index", warning, "Use `for index, item in list` (or `for item in list`) instead of a counter loop that only walks a list";
+        LintEnumTestChain = "lint.enum-test-chain", warning, "Test an enum value with one `match` instead of a chain of `if let`, `is`, or `==` tests on the same value";
         LintPreferPathKind = "lint.prefer-path-kind", warning, "Test a path's kind with `is_dir()`, `is_file()`, or `is_symlink()` instead of comparing `metadata()?.kind`";
         LintPreferTypedCallable = "lint.prefer-typed-callable", note, "Name the callable type of a private function's `Proc` or `Pure` parameter when every call passes a function with one signature";
         LintPreferTestExpect = "lint.prefer-test-expect", warning, "State the status and output fragments of a script run with `test.expect` instead of asserting on each field of `test.run_script`";
