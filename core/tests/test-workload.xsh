@@ -26,6 +26,15 @@ test test_private_workload_omits_command_arguments {
   assert secret not in json.encode(report)?
 }
 
+test test_workload_private_flag_omits_command_arguments { |ctx|
+  let secret = "workload-secret-argument"
+  let ran = run_workload(ctx, ["--private", "--", "sh", "-c", "test \"$1\" = workload-secret-argument", "sh", secret])?
+  assert ran.status.exited_with(0)
+  let text = ran.stderr.utf8()?
+  let report = json.decode(text)?.require(Report)?
+  assert report.argv == [] and secret not in text
+}
+
 proc measured(ctx: TestContext, script: Str) [fs, process, error] -> Result[Report] {
   let out = test.temp_path(ctx, name: "report.json")
   let _ = run_workload(ctx, ["--output", out.display(), "--", "sh", "-c", script])?
