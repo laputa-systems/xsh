@@ -44,5 +44,38 @@ test test_tree_supports_multiple_roots_and_rejects_flags { |ctx|
   let err = test.temp_path(ctx, name: "tree.err")
   let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tree.xsh" -- -z $left 2> $err
   assert ! status.exited_with(0)
-  assert "unknown argument" in err.read_text()?
+  assert err.read_text()? == "tree: invalid option -- 'z'\nTry 'tree --help' for more information.\n"
+}
+
+test test_tree_selects_and_describes_entries { |ctx|
+  let root = test.temp_dir(ctx, name: "tree-options")?
+  fp"{root}/d/e".mkdir()
+  fp"{root}/d/e/c.md".write("3\n")
+  fp"{root}/d/big".write("x".repeat(20000)?)
+  fp"{root}/ig".mkdir()
+  fp"{root}/ig/z.txt".write("")
+  fp"{root}/run".write("1\n", mode: 0o750)
+  fp"{root}/link".symlink(to: p"run")
+  for case in [
+    {args: ["-I", "ig|*.md", "."], out: ".\n|-- d\n|   |-- big\n|   `-- e\n|-- link -> run\n`-- run\n\n2 directories, 3 files\n"},
+    {args: ["-P", "*.MD", "--ignore-case", "--prune"], out: ".\n`-- d\n    `-- e\n        `-- c.md\n\n2 directories, 1 file\n"},
+    {args: ["-fi", "--noreport", "d"], out: "d\nd/big\nd/e\nd/e/c.md\n"},
+    {args: ["-F", "-L", "1", "--noreport"], out: "./\n|-- d/\n|-- ig/\n|-- link -> run*\n`-- run*\n"},
+    {args: ["--dirsfirst", "-r", "-L", "1", "--noreport"], out: ".\n|-- ig\n|-- d\n|-- run\n`-- link -> run\n"},
+    {args: ["-d"], out: ".\n|-- d\n|   `-- e\n`-- ig\n\n3 directories\n"},
+    {args: ["-h", "--noreport", "d/big"], out: "[ 20K]  d/big\n"},
+    {args: ["-ps", "--noreport", "run"], out: "[-rwxr-x---           2]  run\n"},
+    {args: ["-C", "-L", "1", "-I", "d", "--noreport"], out: "\x1b[01;34m.\x1b[0m\n|-- \x1b[01;34mig\x1b[0m\n|-- \x1b[01;36mlink\x1b[0m -> run\n`-- \x1b[01;32mrun\x1b[0m\n"},
+  ] {
+    let saved = test.temp_path(ctx, name: "tree.txt")
+    let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/tree.xsh".display(), "--", @case.args]
+    assert process.run(process.command_argv(ctx.xsh_bin, argv, root, {LC_ALL: "C"}, b"", saved))?.ok
+    let listed = saved.read_text()?
+    assert listed == case.out, case.args.join(" ")
+  }
+
+  let out = test.temp_path(ctx, name: "tree.out")
+  let status = run.status ${ctx.xsh_bin} fp"{ctx.core_dir}/tree.xsh" -- fp"{root}/nosuch" > $out
+  assert status.exited_with(2)
+  assert "nosuch  [error opening dir]\n" in out.read_text()?
 }
