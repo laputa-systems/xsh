@@ -647,6 +647,33 @@ pub(super) fn indexed_for_pipeline_input(
     Ok(Some((input, span, decoded)))
 }
 
+/// Like [`indexed_for_pipeline_input`], for a loop whose target is the
+/// `{index, value}` record an `enumerate` stage builds: the trailing
+/// `enumerate` stage is dropped and the loop counts the index itself.
+pub(super) fn indexed_for_enumerate_input(
+    execution: &FullExecution<'_>,
+    instruction: u32,
+    call_span: Span,
+    coverage: bool,
+) -> Result<Option<(u32, Span, SmallVec<[IndexedLiveSerialStage; 4]>)>, RuntimeError> {
+    let Some((input, span, mut stages)) =
+        indexed_for_pipeline_input(execution, instruction, call_span, coverage)?
+    else {
+        return Ok(None);
+    };
+    let trailing_enumerate = matches!(
+        stages.last(),
+        Some(stage) if stage.tag == FullStageTag::Enumerate
+            && matches!(stage.state, IndexedSerialState::Enumerate { .. })
+            && stage.callback.is_none()
+    );
+    if !trailing_enumerate {
+        return Ok(None);
+    }
+    stages.pop();
+    Ok(Some((input, span, stages)))
+}
+
 pub(super) fn indexed_value_pipeline_input(
     execution: &FullExecution<'_>,
     instruction: u32,

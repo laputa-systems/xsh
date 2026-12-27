@@ -1255,6 +1255,105 @@ fn crypto_module() -> ModuleSig {
                 RuntimeOp::CryptoPbkdf2HmacSha256,
             ),
         ),
+        (
+            "p256_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256Public,
+            ),
+        ),
+        (
+            "p256_ecdsa_sign",
+            sig(
+                vec![param("secret", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256EcdsaSign,
+            ),
+        ),
+        (
+            "p256_ecdsa_verify",
+            sig(
+                vec![
+                    param("public_key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoP256EcdsaVerify,
+            ),
+        ),
+        (
+            "p256_ecdh",
+            sig(
+                vec![param("secret", Type::Bytes), param("peer_public", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoP256Ecdh,
+            ),
+        ),
+        (
+            "aes128_gcm_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoAes128GcmSeal,
+            ),
+        ),
+        (
+            "aes128_gcm_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoAes128GcmOpen,
+            ),
+        ),
+        (
+            "hkdf_sha256_extract",
+            sig(
+                vec![param("salt", Type::Bytes), param("ikm", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHkdfSha256Extract,
+            ),
+        ),
+        (
+            "hkdf_sha256_expand",
+            sig(
+                vec![param("prk", Type::Bytes), param("info", Type::Bytes), param("length", Type::Int)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoHkdfSha256Expand,
+            ),
+        ),
+        (
+            "rsa_verify_pkcs1_sha256",
+            sig(
+                vec![
+                    param("public_key", Type::Bytes),
+                    param("message", Type::Bytes),
+                    param("signature", Type::Bytes),
+                ],
+                result(Type::Bool),
+                true,
+                RuntimeOp::CryptoRsaVerifyPkcs1Sha256,
+            ),
+        ),
     ])
 }
 

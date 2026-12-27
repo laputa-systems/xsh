@@ -852,9 +852,16 @@ fn executable_fingerprint(directory: &CacheDirectory) -> Option<[u8; 32]> {
     memoized_executable_digest(File::open("/proc/self/exe").ok()?, directory)
 }
 
+/// The executable path the kernel reports for the running process; a
+/// replacement on disk at this path is a different executable.
+#[cfg(target_os = "macos")]
+fn executable_fingerprint(directory: &CacheDirectory) -> Option<[u8; 32]> {
+    memoized_executable_digest(File::open(std::env::current_exe().ok()?).ok()?, directory)
+}
+
 /// Until this platform's executable digest is qualified, its hits keep the
 /// full verifier.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn executable_fingerprint(_directory: &CacheDirectory) -> Option<[u8; 32]> {
     None
 }
@@ -870,7 +877,7 @@ fn runtime_identity(directory: &CacheDirectory) -> Option<Vec<u8>> {
     Some([b"executable-blake3:".as_slice(), &digest].concat())
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn memoized_executable_digest(mut file: File, directory: &CacheDirectory) -> Option<[u8; 32]> {
     let stat = rustix::fs::fstat(&file).ok()?;
     let mut stamp = blake3::Hasher::new();
@@ -1136,7 +1143,7 @@ mod tests {
         assert_eq!(super::read_opened_file(open()), Err(super::Unread::Refused));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn executable_digest_is_memoized_by_the_executable_file_identity() {
         let root = tempfile::tempdir().expect("create fixture directory");
@@ -1161,7 +1168,7 @@ mod tests {
         assert_eq!(super::memoized_executable_digest(open(), &directory), Some(*blake3::hash(b"second build!").as_bytes()));
     }
 
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
     #[test]
     fn a_same_size_replacement_does_not_reuse_the_memoized_digest() {
         use std::os::unix::fs::MetadataExt;
