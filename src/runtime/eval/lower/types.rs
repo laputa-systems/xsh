@@ -518,6 +518,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         let lowered = self.lower_expr(value, slots, current_function, item_slot)?;
+        let lowered = self.lower_record_copy(value, lowered, slots);
         let kind = self
             .bodies
             .expr_types

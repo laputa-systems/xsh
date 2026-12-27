@@ -30,13 +30,6 @@ pure argument_bytes(value: Str, raw: List[RawArgument]) -> Bytes {
   bytes.from_text(value)
 }
 
-# date_parse recognizes a signed displacement as a separate token, while GNU
-# touch accepts the sign attached to its number.
-pure normalize_date_displacement(text: Str) -> Str {
-  let signed = rx"^([+-])([0-9]+) (.+)$".captures(text)
-  if signed.is_empty() { text } else { f"{signed[1]} {signed[2]} {signed[3]}" }
-}
-
 # The obsolete [MMDDhhmm[YY]][.ss] operand as the equivalent [[CC]YY]MMDDhhmm[.ss]
 # stamp. A trailing year is accepted only from 69 to 99, which means 1969-1999;
 # any other operand stays an ordinary file name.
@@ -150,7 +143,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
   let posix_version = (env.get_or("_POSIX2_VERSION", "200809") ?? "200809").parse_int() ?? 200809
   if stamp == null and opts.reference == null and posix_version < 200112 and paths.len() > 1 {
     if let candidate = obsolete_stamp(paths[0]) {
-      if let Ok(instant) = date_parse.parse_instant(candidate) {
+      if let Ok(instant) = date_parse.parse_stamp(candidate) {
         if env.get("POSIXLY_CORRECT") is Err(_) {
           let local = date_parse.calendar(instant, utc: false)?
           gnu.error(f"warning: 'touch {paths[0]}' is obsolete; use 'touch -t {local.year:04}{local.month:02}{local.day:02}{local.hour:02}{local.minute:02}.{local.second:02}'")
@@ -162,9 +155,9 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
   }
   if let text = stamp {
     let base = date_parse.parse_instant("now")?
-    let date_input = normalize_date_displacement(text)
-    let access_time = date_parse.parse_instant(date_input, base: atime ?? base)
-    let modify_time = date_parse.parse_instant(date_input, base: mtime ?? base)
+    let is_date = opts.date != null
+    let access_time = if is_date { date_parse.parse_instant(text, base: atime ?? base) } else { date_parse.parse_stamp(text) }
+    let modify_time = if is_date { date_parse.parse_instant(text, base: mtime ?? base) } else { date_parse.parse_stamp(text) }
     if let Ok(value) = access_time {
       atime = {seconds: value.seconds + (if leap_second { 1 } else { 0 }), nanoseconds: value.nanoseconds}
     } else {

@@ -1,6 +1,9 @@
 use core.lib.date_parse
 use support.requires
 
+# Friday, 2024-01-05 13:45:10 UTC.
+const PARSE_BASE = 1704462310
+
 test test_date_format { |ctx|
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/date.xsh" -- -u +%Y
   assert output.trim().count_chars() == 4
@@ -391,4 +394,74 @@ test test_date_debug_epoch_trace { |ctx|
   assert output.status.exited_with(0)
   assert output.stdout == "-22\n"
   assert output.stderr == "date: parsed number of seconds part: number of seconds: -22\ndate: input timezone: '@timespec' - always UTC\ndate: timezone: TZ=\"UTC\" environment value\ndate: final: -22.000000000 (epoch-seconds)\ndate: final: (Y-M-D) 1969-12-31 23:59:38 (UTC)\ndate: final: (Y-M-D) 1969-12-31 23:59:38 (UTC+00)\ndate: output format: '%s'\n"
+}
+
+test test_date_reads_items_in_any_order {
+  let base = date_parse.instant_from_ns(PARSE_BASE * 1000000000)
+  let forms = [
+    {text: "now", expected: "2024-01-05 13:45:10"},
+    {text: "tomorrow", expected: "2024-01-06 13:45:10"},
+    {text: "today", expected: "2024-01-05 13:45:10"},
+    {text: "friday 17:00", expected: "2024-01-05 17:00:00"},
+    {text: "17:00 friday", expected: "2024-01-05 17:00:00"},
+    {text: "next friday 17:00", expected: "2024-01-12 17:00:00"},
+    {text: "last sunday 8am", expected: "2023-12-31 08:00:00"},
+    {text: "third tuesday", expected: "2024-01-23 00:00:00"},
+    {text: "Feb 9", expected: "2024-02-09 00:00:00"},
+    {text: "9 Feb", expected: "2024-02-09 00:00:00"},
+    {text: "Feb 9 10:00", expected: "2024-02-09 10:00:00"},
+    {text: "10:00 9 Feb", expected: "2024-02-09 10:00:00"},
+    {text: "2/9", expected: "2024-02-09 00:00:00"},
+    {text: "02/09/23", expected: "2023-02-09 00:00:00"},
+    {text: "69-02-09", expected: "1969-02-09 00:00:00"},
+    {text: "9-Feb-2023", expected: "2023-02-09 00:00:00"},
+    {text: "Feb-9-2023", expected: "2023-02-09 00:00:00"},
+    {text: "20230209 1345", expected: "2023-02-09 13:45:00"},
+    {text: "Fri Jan  5 13:45:10 UTC 2024", expected: "2024-01-05 13:45:10"},
+    {text: "Fri 05 Jan 2024 01:45:10 PM EST", expected: "2024-01-05 18:45:10"},
+    {text: "Fri, 05 Jan 2024 13:45:10 +0100", expected: "2024-01-05 12:45:10"},
+    {text: "2024-01-05T13:45:10+01:00", expected: "2024-01-05 12:45:10"},
+    {text: "2024-01-05 10:00 -0330", expected: "2024-01-05 13:30:00"},
+    {text: "2024-07-01 12:00 BST", expected: "2024-07-01 11:00:00"},
+    {text: "2 days ago 12:00", expected: "2024-01-03 12:00:00"},
+    {text: "1 day 10:00", expected: "2024-01-06 10:00:00"},
+    {text: "1 month ago 2024-03-15", expected: "2024-02-15 00:00:00"},
+    {text: "2024-01-31 +1 month", expected: "2024-03-02 00:00:00"},
+    {text: "1 month ago 13:30 friday", expected: "2023-12-05 13:30:00"},
+    {text: "10:00 +1 day", expected: "2024-01-06 10:00:00"},
+    {text: "10:00 +1", expected: "2024-01-05 09:00:00"},
+    {text: "tomorrow 10:00 -2 days", expected: "2024-01-04 10:00:00"},
+    {text: "2 hours 3 minutes ago", expected: "2024-01-05 11:42:10"},
+  ]
+  for form in forms {
+    let found = date_parse.parse_instant(form.text, utc: true, base:)?
+    assert time.format(date_parse.native_ns(found)?, "%F %T", utc: true)? == form.expected, form.text
+  }
+}
+
+test test_date_refuses_what_says_no_date {
+  let base = date_parse.instant_from_ns(PARSE_BASE * 1000000000)
+  let refused = [
+    "foo", "friday foo", "2024-13-01", "2024-02-30", "25:00", "10:60", "13pm", "2024-01", "10:00 11:00", "2024-01-05 2024-01-06",
+    "monday tuesday", "last", "ago", "jan", "1/", "1:", ":1", "-", "+", "1.5", "1.5 days", "3rd week", "é", "9223372036854775807 days",
+    "9223372036854775807 monday", "9223372036854775807-01-01", "monday 99999999999999999999",
+  ]
+  for text in refused { assert date_parse.parse_instant(text, utc: true, base:) is Err(_), text }
+}
+
+test test_date_operand_is_only_digits_with_the_year_last {
+  let year = time.format(time.now() * 1000000, "%Y", utc: true)?
+  for form in [
+    {text: "022711592026", expected: "2026-02-27 11:59:00"},
+    {text: "0227115926.30", expected: "2026-02-27 11:59:30"},
+    {text: "02271159", expected: f"{year}-02-27 11:59:00"},
+  ] {
+    let found = date_parse.parse_stamp(form.text, utc: true, year_last: true)?
+    assert time.format(date_parse.native_ns(found)?, "%F %T", utc: true)? == form.expected, form.text
+  }
+
+  # The operand sets the clock, so nothing but its digits may pass.
+  for text in ["tomorrow", "12", "2026-02-27", "202602271159", "13271159", "02271160", "", "-"] {
+    assert date_parse.parse_stamp(text, utc: true, year_last: true) is Err(_), text
+  }
 }

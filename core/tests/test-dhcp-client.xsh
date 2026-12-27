@@ -400,6 +400,33 @@ test test_carrier_loss_and_return_revalidate_and_a_recreated_interface_reacquire
   assert counted(recreated.session, "sent_request_init_reboot") >= 1
 }
 
+# What the resolver file and the status say after HAPPENINGS and then four seconds, long enough to have the lease again.
+proc resolver_after(ctx: TestContext, name: Str, happenings: List[fake.Happening]) [fs, process, net, time, error] -> Result[ResolverView, Error] {
+  let h = harness(ctx, name)?
+  let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
+  let result = play(h, rules, [@happenings, after(9000, "ask", "stop")])?
+  let status = json.read(fp"{h.root}/run/eth0.status")?
+  Ok({file: fp"{h.root}/etc/resolv.conf".read_text()?, status: json.get(status, ["resolver"], "").require()?, addresses: result.world.kernel.addresses.len()})
+}
+
+type ResolverView = {file: Str, status: Str, addresses: Int}
+
+test test_the_servers_of_a_link_without_carrier_leave_the_resolver_file_until_it_returns { |ctx|
+  let pulled = resolver_after(ctx, "pulled", [after(5000, "carrier", "down")])?
+  assert "nameserver" not in pulled.file, pulled.file
+  assert pulled.status == "no-carrier" and pulled.addresses == 1, "the lease and its address are kept"
+
+  let returned = resolver_after(ctx, "returned", [after(5000, "carrier", "down"), after(6000, "carrier", "up")])?
+  assert "nameserver 192.168.50.1\n" in returned.file, returned.file
+  assert returned.status == "published" or returned.status == "unchanged"
+
+  let unplugged = resolver_after(ctx, "unplugged", [after(5000, "vanish", "")])?
+  assert "nameserver" not in unplugged.file and unplugged.status == "no-carrier", unplugged.file
+
+  let replugged = resolver_after(ctx, "replugged", [after(5000, "vanish", ""), after(6000, "recreate", "")])?
+  assert "nameserver 192.168.50.1" in replugged.file, replugged.file
+}
+
 test test_an_interface_that_vanishes_before_it_is_recreated_does_not_stop_the_client { |ctx|
   let h = harness(ctx, "vanish")?
   let rules = [script.always("discover", [offer_with(600)]), script.always("request", [ack_with(600)])]
