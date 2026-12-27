@@ -5187,10 +5187,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => unreachable!("checked inline binary left"),
                     };
                     let decided = lowered_condition_bool(left_val, value_span)?;
-                    if let Some(coverage) = &self.evaluator.coverage {
-                        if let Some(source_span) = left_span {
-                            self.evaluator.coverage_decision(execution.sources(), source_span, "bool", decided);
-                        }
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = left_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", decided);
                     }
                     if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
                         return Ok(InlineOperand::Value(LoweredValue::Bool(decided)));
@@ -5201,10 +5199,8 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => unreachable!("checked inline binary right"),
                     };
                     let value = lowered_condition_bool(right_val, value_span)?;
-                    if let Some(coverage) = &self.evaluator.coverage {
-                        if let Some(source_span) = right_span {
-                            self.evaluator.coverage_decision(execution.sources(), source_span, "bool", value);
-                        }
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = right_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", value);
                     }
                     return Ok(InlineOperand::Value(LoweredValue::Bool(value)));
                 }
