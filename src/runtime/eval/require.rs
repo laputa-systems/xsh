@@ -300,7 +300,7 @@ impl PreparedSchema {
                         .iter()
                         .find(|(_, wire)| wire.as_ref() == text)
                     {
-                        return Ok(LoweredValue::Tag(Box::new(LoweredTagValue {
+                        return Ok(LoweredValue::Tag(Arc::new(LoweredTagValue {
                             type_name: mapping.type_name,
                             name: Arc::from(variant.as_str().as_str()),
                             fields: Vec::new(),

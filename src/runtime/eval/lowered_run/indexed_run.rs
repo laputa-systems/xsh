@@ -1023,15 +1023,28 @@ pub(super) fn indexed_tag_value(
     name: Arc<str>,
     mut fields: Vec<LoweredValue>,
 ) -> LoweredValue {
+    if fields.is_empty() {
+        return super::super::unit_tag_value(type_name, wire.as_ref(), name.as_ref());
+    }
     for field in &mut fields {
         lowered_freeze_large_slot_list(field);
     }
-    LoweredValue::Tag(Box::new(LoweredTagValue {
+    LoweredValue::Tag(Arc::new(LoweredTagValue {
         type_name,
         wire,
         name,
         fields,
     }))
+}
+
+/// A fieldless enum value named from the string pool, shared with every
+/// other construction of the same variant.
+pub(super) fn indexed_unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    super::super::unit_tag_value(type_name, wire, name)
 }
 
 pub(super) fn indexed_byte_at_index(
@@ -1315,13 +1328,17 @@ pub(super) fn indexed_frame_apply_value(
         ExprView::TargetVariant { .. } => {
             assert!(values.next().is_none(), "target variant has no operands");
             let (family, name, wire) = execution.target_variant(instruction, invocation).map_err(|error| indexed_error(error, call_span))?;
-            Ok(indexed_tag_value(family, wire, name, Vec::new()))
+            Ok(indexed_unit_tag_value(family, wire.as_ref(), name.as_ref()))
         }
         ExprView::Tag {
             type_name, name, wire, fields,
         } => {
             assert_eq!(fields.len(), values.len(), "tag field count mismatch");
-            Ok(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values.collect()))
+            if fields.len() == 0 {
+                Ok(indexed_unit_tag_value(type_name, wire, name))
+            } else {
+                Ok(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values.collect()))
+            }
         }
         ExprView::Slice {
             start, end, span, ..
@@ -1826,6 +1843,41 @@ impl Evaluator {
                 else {
                     unreachable!("binary tag has a binary view")
                 };
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let left_span = execution.statement_span(left.raw());
+                    let right_span = execution.statement_span(right.raw());
+                    if let Some(coverage) = &self.coverage {
+                        for source_span in [left_span, right_span].into_iter().flatten() {
+                            for outcome in [crate::runtime::eval::CoverageOutcome::Bool(false), crate::runtime::eval::CoverageOutcome::Bool(true)] {
+                                crate::runtime::eval::coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                            }
+                        }
+                    }
+                    let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    let decided = lowered_condition_bool(left, span)?;
+                    if let Some(coverage) = &self.coverage {
+                        if let Some(source_span) = left_span {
+                            self.coverage_decision(execution.sources(), source_span, "bool", decided);
+                        }
+                    }
+                    if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
+                        return Ok(ControlFlow::Continue(LoweredValue::Bool(decided)));
+                    }
+                    let right = match self.eval_indexed_expr(execution, right.raw(), slots, span)? {
+                        ControlFlow::Continue(value) => value,
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    };
+                    let value = lowered_condition_bool(right, span)?;
+                    if let Some(coverage) = &self.coverage {
+                        if let Some(source_span) = right_span {
+                            self.coverage_decision(execution.sources(), source_span, "bool", value);
+                        }
+                    }
+                    return Ok(ControlFlow::Continue(LoweredValue::Bool(value)));
+                }
                 let left = match self.eval_indexed_expr(execution, left.raw(), slots, span)? {
                     ControlFlow::Continue(value) => value,
                     ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
@@ -1956,6 +2008,26 @@ impl Evaluator {
                     }
                 }
                 ControlFlow::Continue(finish_record_entries(record))
+            }
+            ExprViewKind::Tag => {
+                let view = ExprView::decode(execution, tag, payload)
+                    .map_err(|error| indexed_error(error, call_span))?;
+                let ExprView::Tag { type_name, name, fields, wire } = view else {
+                    unreachable!("tag expression has a typed tag view")
+                };
+                let mut values = Vec::with_capacity(fields.len());
+                for field in fields {
+                    let field = field.map_err(|error| indexed_error(error, call_span))?;
+                    match self.eval_indexed_expr(execution, field.raw(), slots, call_span)? {
+                        ControlFlow::Continue(value) => values.push(value),
+                        ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
+                    }
+                }
+                if values.is_empty() {
+                    ControlFlow::Continue(indexed_unit_tag_value(type_name, wire, name))
+                } else {
+                    ControlFlow::Continue(indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values))
+                }
             }
             ExprViewKind::List => {
                 let view = ExprView::decode(execution, tag, payload)
@@ -2238,7 +2310,6 @@ impl Evaluator {
             ExprViewKind::Range |
             ExprViewKind::Glob |
             ExprViewKind::EmptyMap |
-            ExprViewKind::Tag |
             ExprViewKind::TargetVariant |
             ExprViewKind::ListComp |
             ExprViewKind::MapComp |

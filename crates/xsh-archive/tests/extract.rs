@@ -285,6 +285,156 @@ fn two_extractions_cannot_build_an_escape_in_either_order() {
 }
 
 #[test]
+fn a_replaced_link_cannot_turn_a_kept_link_into_an_escape() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let plain = Policy { links: Links::Refuse, ..replace.clone() };
+    let through = [dir(b"sub"), symlink(b"x", b"sub"), symlink(b"t", b"x/..")];
+    let twice = [dir(b"sub/deep"), symlink(b"x", b"sub/deep"), symlink(b"y", b"x/.."), symlink(b"t", b"y/..")];
+    for (index, (first, second, policy)) in [
+        (&through[..], symlink(b"x", b"."), &replace),
+        (&through[..], file(b"x", b"1"), &replace),
+        (&through[..], file(b"x", b"1"), &plain),
+        (&twice[..], dir(b"x"), &replace),
+        (&twice[..], dir(b"x"), &plain),
+        (&twice[..], file(b"x/below", b"1"), &plain),
+        (&twice[..], symlink(b"x", b"sub"), &replace),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let dest = sandbox.path(&format!("kept-{index}"));
+        run(tar_of(first), &dest, &replace).unwrap();
+        let before = fs::read_link(dest.join("x")).unwrap();
+        let error = run(tar_of(&[file(b"new", b"1"), second]), &dest, policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Unsafe, "case {index}: {error}");
+        assert_eq!(fs::read_link(dest.join("x")).unwrap(), before, "case {index}");
+        assert!(!dest.join("new").exists(), "case {index}");
+        assert!(sandbox.leftovers(&dest).is_empty());
+    }
+}
+
+#[test]
+fn an_extraction_that_stops_while_it_publishes_leaves_no_part_of_it() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let first: Vec<_> = std::iter::once(dir(b"sub"))
+        .chain([symlink(b"x", b"sub"), symlink(b"t", b"x/.."), symlink(b"u", b"x/.."), file(b"data", b"1")])
+        .collect();
+    let second = [symlink(b"t", b"sub"), symlink(b"x", b"."), symlink(b"u", b"sub"), file(b"data", b"2"), file(b"new", b"2")];
+    let links = |dest: &Path| ["t", "x", "u"].map(|name| fs::read_link(dest.join(name)).unwrap());
+    let mut midway = 0;
+    for stop in 0.. {
+        let dest = sandbox.path(&format!("stops-{stop}"));
+        run(tar_of(&first), &dest, &replace).unwrap();
+        let before = links(&dest);
+        let (checks, partly) = (AtomicU64::new(0), Arc::new(AtomicU64::new(0)));
+        let (seen, watched) = (Arc::clone(&partly), dest.clone());
+        let budget = Budget::new(Limits::default(), move || {
+            let now = checks.fetch_add(1, Ordering::Relaxed) == stop;
+            if now && (links(&watched) != before || watched.join("new").exists()) {
+                seen.fetch_add(1, Ordering::Relaxed);
+            }
+            now
+        });
+        let result = run_with(tar_of(&second), &dest, &replace, &budget);
+        if result.is_ok() {
+            assert_eq!(links(&dest), ["sub", ".", "sub"].map(PathBuf::from));
+            break;
+        }
+        midway += partly.load(Ordering::Relaxed);
+        assert_eq!(links(&dest), ["x/..", "sub", "x/.."].map(PathBuf::from), "{stop}");
+        assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "1", "{stop}");
+        assert_eq!(fs::read_dir(&dest).unwrap().count(), 5, "{stop}");
+    }
+    assert!(midway > 0);
+
+    // A file where the destination has a directory is found before anything is published.
+    let dest = sandbox.path("conflict");
+    run(tar_of(&first), &dest, &replace).unwrap();
+    let inode = fs::symlink_metadata(dest.join("data")).unwrap().ino();
+    let blocked = [symlink(b"x", b"."), symlink(b"t", b"sub"), symlink(b"u", b"sub"), file(b"data", b"2"), file(b"sub", b"2")];
+    for policy in [&replace, &Policy { links: Links::Verbatim, ..replace.clone() }] {
+        let error = run(tar_of(&blocked), &dest, policy).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Collision, "{error}");
+        assert_eq!(links(&dest), ["x/..", "sub", "x/.."].map(PathBuf::from));
+        assert_eq!(fs::symlink_metadata(dest.join("data")).unwrap().ino(), inode);
+    }
+}
+
+#[test]
+fn old_files_survive_when_another_program_is_in_the_way() {
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let names = ["d/f0", "d/f1", "d/f2", "d/f3"];
+    let (mut back, mut kept) = (0, 0);
+    for theirs in [None, Some("theirs")] {
+        for stop in 0.. {
+            let sandbox = Sandbox::new();
+            let dest = sandbox.path("dest");
+            fs::create_dir_all(dest.join("d")).unwrap();
+            for name in names {
+                fs::write(dest.join(name), "old").unwrap();
+            }
+            let (checks, watched) = (AtomicU64::new(0), dest.clone());
+            let budget = Budget::new(Limits::default(), move || {
+                let now = checks.fetch_add(1, Ordering::Relaxed) == stop;
+                for path in names.map(|name| watched.join(name)) {
+                    if now && fs::read_to_string(&path).unwrap() == "new" {
+                        fs::remove_file(&path).unwrap();
+                        if let Some(theirs) = theirs {
+                            fs::write(&path, theirs).unwrap();
+                        }
+                    }
+                }
+                now
+            });
+            let Err(error) = run_with(tar_of(&names.map(|name| file(name.as_bytes(), b"new"))), &dest, &replace, &budget)
+            else {
+                break;
+            };
+            let taken: Vec<_> =
+                names.into_iter().filter(|name| fs::read_to_string(dest.join(name)).unwrap() != "old").collect();
+            if taken.is_empty() {
+                back += 1;
+                assert!(sandbox.leftovers(&dest).is_empty());
+                continue;
+            }
+            kept += 1;
+            let error = error.to_string();
+            let folder = error.split(' ').find(|word| word.starts_with(".xsh-archive-")).unwrap();
+            for name in &taken {
+                assert_eq!(fs::read_to_string(dest.join(name)).unwrap(), "theirs");
+                assert_eq!(fs::read_to_string(dest.join(folder).join(name)).unwrap(), "old");
+            }
+            assert_eq!(fs::read_dir(dest.join(folder).join("d")).unwrap().count(), taken.len());
+            assert_eq!(sandbox.leftovers(&dest).len(), 1);
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 2);
+        }
+    }
+    assert!(back > 0 && kept > 0, "{back} {kept}");
+}
+
+#[test]
+fn a_link_is_replaced_when_the_kept_links_stay_inside() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let dest = sandbox.path("releases");
+    let first = [file(b"v1/data", b"1"), symlink(b"current", b"v1"), symlink(b"data", b"current/../current/data")];
+    run(tar_of(&first), &dest, &replace).unwrap();
+    // A link that led outside before is not this archive's doing.
+    std::os::unix::fs::symlink(sandbox.outside(), dest.join("away")).unwrap();
+    std::os::unix::fs::symlink("away/sentinel", dest.join("far")).unwrap();
+    run(tar_of(&[file(b"v2/data", b"2"), symlink(b"current", b"v2")]), &dest, &replace).unwrap();
+    assert_eq!(fs::read_link(dest.join("current")).unwrap(), Path::new("v2"));
+    assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "2");
+    // The kept link through the replaced one goes in the same archive.
+    let own = [file(b"current/data", b"3"), symlink(b"data", b"current/data")];
+    run(tar_of(&own), &dest, &replace).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("data")).unwrap(), "3");
+    sandbox.assert_outside_untouched();
+}
+
+#[test]
 fn links_that_stay_in_an_existing_destination_are_still_created() {
     let sandbox = Sandbox::new();
     let dest = sandbox.path("dest");
@@ -311,6 +461,79 @@ fn links_that_stay_in_an_existing_destination_are_still_created() {
     run(tar_of(&[file(b"s/data", b"1"), symlink(b"t", b"s/data"), symlink(b"u", b"s/none")]), &own, &replace).unwrap();
     assert_eq!(fs::read_to_string(own.join("t")).unwrap(), "1");
     sandbox.assert_outside_untouched();
+}
+
+/// Looks for symbolic links below `dest` whenever more of the archive is read.
+struct Watching {
+    bytes: std::io::Cursor<Vec<u8>>,
+    dest: PathBuf,
+    seen: Arc<AtomicU64>,
+}
+
+impl Read for Watching {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        let mut pending = vec![self.dest.clone()];
+        while let Some(directory) = pending.pop() {
+            for entry in fs::read_dir(directory)? {
+                let entry = entry?;
+                let kind = entry.file_type()?;
+                if kind.is_symlink() {
+                    self.seen.fetch_add(1, Ordering::Relaxed);
+                } else if kind.is_dir() {
+                    pending.push(entry.path());
+                }
+            }
+        }
+        self.bytes.read(buffer)
+    }
+}
+
+#[test]
+fn no_link_exists_before_the_links_are_checked() {
+    let sandbox = Sandbox::new();
+    let big = vec![1_u8; 1 << 20];
+    let good = [symlink(b"a", b"sub"), symlink(b"b", b"a/../data"), file(b"sub/data", b"1"), file(b"data", &big)];
+    let bad = [symlink(b"a", b"."), symlink(b"b", b"a/.."), file(b"data", &big)];
+    for (name, specs, links) in [("good", &good[..], Links::Contained), ("free", &bad[..], Links::Verbatim), ("bad", &bad[..], Links::Contained)] {
+        let dest = sandbox.path(name);
+        fs::create_dir(&dest).unwrap();
+        let seen = Arc::new(AtomicU64::new(0));
+        let source = Watching { bytes: std::io::Cursor::new(tar_of(specs)), dest: dest.clone(), seen: Arc::clone(&seen) };
+        let budget = budget();
+        let mut archive =
+            Archive::open(Source::from_reader(source), Format::Tar, Compression::Plain, Arc::clone(&budget)).unwrap();
+        let policy = Policy { links, ..Policy::default() };
+        let result = extract(&mut archive, &dest, &policy, &budget);
+        assert_eq!(result.is_ok(), name != "bad", "{name}");
+        assert_eq!(seen.load(Ordering::Relaxed), 0, "{name}");
+        assert_eq!(fs::read_link(dest.join("b")).is_ok(), name != "bad", "{name}");
+        assert!(sandbox.leftovers(&dest).is_empty());
+    }
+}
+
+#[test]
+fn members_cannot_use_a_link_that_is_not_created_yet() {
+    let sandbox = Sandbox::new();
+    let replace = Policy { collision: Collision::Replace, ..Policy::default() };
+    let below = [dir(b"sub"), symlink(b"a", b"sub"), file(b"a/data", b"1")];
+    let twice = [symlink(b"a", b"sub"), dir(b"a")];
+    let hard = [file(b"data", b"1"), symlink(b"a", b"data"), hardlink(b"b", b"a")];
+    for (specs, policy, kind) in [
+        (&below[..], Policy::default(), ErrorKind::Unsafe),
+        (&below[..], replace.clone(), ErrorKind::Unsafe),
+        (&hard[..], replace.clone(), ErrorKind::Unsafe),
+        (&twice[..], Policy::default(), ErrorKind::Collision),
+    ] {
+        let error = run(tar_of(specs), &sandbox.path("refused"), &policy).unwrap_err();
+        assert_eq!(error.kind(), kind, "{error}");
+        assert!(!sandbox.path("refused").exists());
+    }
+    let dest = sandbox.path("replaced");
+    let turns = [symlink(b"a", b"x"), dir(b"a"), file(b"a/data", b"1"), symlink(b"b", b"x"), file(b"b", b"2"), file(b"c", b"3"), symlink(b"c", b"b")];
+    run(tar_of(&turns), &dest, &replace).unwrap();
+    assert_eq!(fs::read_to_string(dest.join("a/data")).unwrap(), "1");
+    assert_eq!(fs::read_to_string(dest.join("b")).unwrap(), "2");
+    assert_eq!(fs::read_link(dest.join("c")).unwrap(), Path::new("b"));
 }
 
 #[test]

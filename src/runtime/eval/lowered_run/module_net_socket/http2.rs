@@ -116,7 +116,7 @@ fn event_value(event: Http2Event) -> LoweredValue {
         Http2Event::Writable { stream } => ("Writable", record([("id", number(stream))])),
         Http2Event::Closed { code } => ("Closed", record([("code", number(code))])),
     };
-    LoweredValue::Tag(Box::new(LoweredTagValue {
+    LoweredValue::Tag(Arc::new(LoweredTagValue {
         type_name: Name::intern(xsh_registry::enums::NET_HTTP2_EVENT), name: Arc::from(name), fields: vec![payload], wire: None,
     }))
 }
