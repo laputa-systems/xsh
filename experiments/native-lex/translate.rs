@@ -35,6 +35,7 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
         (Ty::Unknown, other) | (other, Ty::Unknown) => other.clone(),
         (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
         (left, right) if left == right => left.clone(),
+        (Ty::Error(left), Ty::Error(right)) if error_family(left) == error_family(right) => Ty::Error(left.clone()),
         (Ty::Null, other) | (other, Ty::Null) => optional(other.clone()),
         (Ty::Optional(value), Ty::Optional(other)) => optional(join(value, other)?),
         (Ty::Optional(value), other) | (other, Ty::Optional(value)) => optional(join(value, other)?),
@@ -53,10 +54,17 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
     })
 }
 
+/// The last segment of an error family name: a signature names the family `LinkError` where an
+/// expression names it with its module path.
+fn error_family(name: &str) -> &str {
+    name.rsplit(['.', '/']).next().unwrap_or(name)
+}
+
 /// Whether a value of type `from` needs no check to be used as `want`. The checker has narrowed an optional.
 fn fits(from: &Ty, want: &Ty) -> bool {
     match (from, want) {
         (Ty::Unknown, _) | (_, Ty::Any | Ty::Unknown) => true,
+        (Ty::Error(a), Ty::Error(b)) => error_family(a) == error_family(b),
         (Ty::Null, Ty::Optional(_)) => true,
         (Ty::Optional(from), Ty::Optional(want)) => fits(from, want),
         (Ty::Optional(from), want) => fits(from, want),
@@ -367,6 +375,7 @@ impl Translator<'_> {
             Expr::ReadBytes { .. } => optional(Ty::Int),
             Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
             Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+            Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
             Expr::Omitted(_) => return refuse("a default outside a call"),
@@ -460,7 +469,7 @@ impl Translator<'_> {
                 Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
                 _ => Ty::Unit,
             },
-            Expr::Error { .. } | Expr::Failure(_) => return refuse("an error outside Err"),
+            Expr::Failure(_) => return refuse("an error outside Err"),
             Expr::Refused(construct) => return refuse(construct),
         })
     }
@@ -1081,6 +1090,12 @@ impl Translator<'_> {
                 _ => return refuse("a text that changes"),
             },
             Expr::EmptyMap => "V::empty_map()".into(),
+            Expr::Error { family, identity, variant, fields } => {
+                let fields = fields.iter()
+                    .map(|(name, value)| Ok(format!("({name:?}, {})", self.value(value, &Ty::Any)?)))
+                    .collect::<Emit<Vec<_>>>()?;
+                format!("error_value({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", "))
+            }
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
             Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
                 let mut texts = Vec::new();
@@ -1263,6 +1278,10 @@ impl Translator<'_> {
                     .map(|(name, value)| Ok(format!("({name:?}, {})", self.value(value, &Ty::Any)?)))
                     .collect::<Emit<Vec<_>>>()?;
                 Ok(format!("raise({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", ")))
+            }
+            Expr::Call { function, args, at: span } if matches!(self.functions[*function].returns, Returns::Plain(Ty::Error(_))) => {
+                let call = self.call(*function, args, *span)?;
+                Ok(format!("{{ let error = {call}?; raise_value(error) }}"))
             }
             _ => refuse("an error that is not a constructor"),
         }
@@ -1664,7 +1683,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,

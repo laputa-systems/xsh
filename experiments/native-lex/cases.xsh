@@ -498,6 +498,24 @@ pure case_bytes_pack_errors(n: Int, text: Str) -> List[Int] {
   [invalid.len(), fallen.len(), fallen.byte_at(0) ?? -1, fallen.byte_at(7) ?? -2, endian.len(), endian.byte_at(0) ?? -3]
 }
 
+pure error_make(n: Int, text: Str) -> Case {
+  .Failed(message: text, code: n)
+}
+
+pure case_error_raised(n: Int, text: Str) -> Result[Int] {
+  Err(error_make(n + 1, text))
+}
+
+pure case_error_branch(n: Int, text: Str) -> Result[Int] {
+  if n < 0 { Err(Case.Failed(message: text, code: n)) } else { Ok(n * 2) }
+}
+
+pure case_error_fallback(n: Int, text: Str) -> Int {
+  let first = case_error_raised(n, text) ?? -7
+  let second = case_error_branch(n, text) ?? -9
+  first + second
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -594,4 +612,9 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_pack(1, "")? == [8, 4, 8, 4, 1, 0, 0, 0, 1, 1]
   assert case_bytes_pack_errors(0, "") == [4, 4, 0, -2, 3, 111]
   assert case_bytes_pack_errors(-5, "ab") == [4, 8, 102, 107, 3, 111]
+  assert case_error_raised(2, "x") == Err(Case.Failed(message: "x", code: 3))
+  assert case_error_branch(-4, "y") == Err(Case.Failed(message: "y", code: -4))
+  assert case_error_branch(4, "y")? == 8
+  assert case_error_fallback(0, "z") == -16
+  assert error_make(5, "w") == Case.Failed(message: "w", code: 5)
 }

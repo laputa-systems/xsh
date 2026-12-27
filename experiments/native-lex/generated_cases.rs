@@ -1,6 +1,6 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,
-    ord, parse_int, present, raise, same, text_in, unwrap,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
 pub struct Image {
@@ -581,6 +581,27 @@ let mut s6 = match { let endian = s5.clone(); rt.bytes_pack_signed(s0, (4_i64), 
 return Ok({ let mut items = Vec::with_capacity(6); let item = V::int(s3.borrow().count()); items.push(item); let item = V::int(s4.borrow().count()); items.push(item); let item = match rt.byte_at(s4.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (1_i64), At(0, 16299, 16301))?), Some(value) => { let s7 = value; V::int(s7) } }; items.push(item); let item = match rt.byte_at(s4.borrow(), (7_i64)) { None => V::int(rt.sub((0_i64), (2_i64), At(0, 16324, 16326))?), Some(value) => { let s8 = value; V::int(s8) } }; items.push(item); let item = V::int(s6.borrow().count()); items.push(item); let item = match rt.byte_at(s6.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (3_i64), At(0, 16363, 16365))?), Some(value) => { let s9 = value; V::int(s9) } }; items.push(item); V::list(items) });
 }
 
+fn xsh_69_error_make(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+return Ok(error_value("Case", "Case", "Failed", vec![("message", V::str(s1)), ("code", V::int(s0))]));
+}
+
+fn xsh_70_case_error_raised(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+return Err::<i64, Exit>({ let error = { let a0 = rt.add(s0, (1_i64), At(0, 16528, 16533))?; let a1 = s1; let prior = rt.enter_call(69, At(0, 16517, 16540)); let result = xsh_69_error_make(rt, image, a0, a1); rt.leave_call(prior); result }?; raise_value(error) });
+}
+
+fn xsh_71_case_error_branch(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+if (s0 < (0_i64)) { return Err::<i64, Exit>({ let s3 = V::str(s1); { let s4 = s0; raise("Case", "Case", "Failed", vec![("message", s3), ("code", V::int(s4))]) } });
+ } else { return Ok::<i64, Exit>(rt.mul(s0, (2_i64), At(0, 16670, 16675))?);
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_72_case_error_fallback(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = match { let a0 = s0; let a1 = s1; let prior = rt.enter_call(70, At(0, 16749, 16775)); let result = xsh_70_case_error_raised(rt, image, a0, a1); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 70, At(0, 16749, 16775))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; rt.sub((0_i64), (7_i64), At(0, 16779, 16781))? } };
+let mut s4 = match { let a0 = s0; let a1 = s1; let prior = rt.enter_call(71, At(0, 16797, 16823)); let result = xsh_71_case_error_branch(rt, image, a0, a1); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 71, At(0, 16797, 16823))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; rt.sub((0_i64), (9_i64), At(0, 16827, 16829))? } };
+return Ok(rt.add(s3, s4, At(0, 16832, 16846))?);
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| xsh_0_case_copies(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int) },
@@ -649,4 +670,8 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 66, name: "case_bytes_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_66_case_bytes_sum(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
     Native { index: 67, name: "case_bytes_pack", depth: 1, fallible: true, run: |rt, image, args| xsh_67_case_bytes_pack(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 68, name: "case_bytes_pack_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_68_case_bytes_pack_errors(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 69, name: "error_make", depth: 1, fallible: false, run: |rt, image, args| xsh_69_error_make(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 70, name: "case_error_raised", depth: 2, fallible: true, run: |rt, image, args| xsh_70_case_error_raised(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 71, name: "case_error_branch", depth: 1, fallible: true, run: |rt, image, args| xsh_71_case_error_branch(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 72, name: "case_error_fallback", depth: 3, fallible: false, run: |rt, image, args| xsh_72_case_error_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
 ];

@@ -39,6 +39,8 @@ pub enum Ty {
     Result(Box<Ty>),
     /// The enum of that name.
     Tag(String),
+    /// A value of the error family of that name.
+    Error(String),
     Regex,
     Other(String),
 }
@@ -191,6 +193,8 @@ fn ty(ty: &Type) -> Ty {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
         }
         Type::Tag(name) => Ty::Tag(name.to_string()),
+        Type::ErrorFamily(name) => Ty::Error(name.to_string()),
+        Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
         other => Ty::Other(format!("{other:?}")),
     }
