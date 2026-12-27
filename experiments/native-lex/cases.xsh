@@ -3,6 +3,8 @@ type Token = {text: Str, at: List[Int], next: Int?}
 const names: Map[Str] = {a: "first", ab: "second"}
 const bytes_digits = b"abcdefghijklmnopqrstuvwxyz0123456789"
 const FIRST = Token("first", [3, 4], null)
+const sticky_size: Size = .Short
+const fixed_sizes: List[Size] = [.Empty, .Long]
 
 error Case = Failed(message: Str, code: Int)
 
@@ -543,6 +545,12 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
   [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
 }
 
+pure case_const_tags(n: Int, text: Str) -> List[Str] {
+  let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
+  let same = if chosen == sticky_size { "same" } else { "diff" }
+  [size_name(sticky_size), size_name(chosen), same]
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -649,4 +657,8 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_module_errors(1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(-1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(2, "ab") == [0, 1, 1, 0]
+  assert case_const_tags(1, "ab") == ["short", "short", "same"]
+  assert case_const_tags(0, "abc") == ["short", "long", "diff"]
+  assert case_const_tags(0, "ab") == ["short", "empty", "diff"]
+  assert case_const_tags(-1, "a") == ["short", "long", "diff"]
 }
