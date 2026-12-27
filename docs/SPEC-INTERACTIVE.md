@@ -340,7 +340,15 @@ Ctrl-Right accepts only the next word.
 
 Repainting returns to the top of the previous region and clears the larger of
 the old and new row counts, so output never stacks across resizes or wrapped
-lines. SIGWINCH reaches the read loop through a self-pipe and repaints.
+lines. SIGWINCH reaches the read loop through a self-pipe.
+
+A change of the terminal's size draws only the prompt and the line being typed
+again, and leaves everything above them as it stands. Some terminals cut rows
+at the new width and others wrap them again, so when the two would leave the
+prompt in different rows the shell asks for the cursor (`CSI 6 n`) and tells
+them apart by its column. A terminal that doesn't answer within 250 ms isn't
+asked again. Keys that arrive meanwhile keep their order. A size that changes
+while a command runs takes effect at the next prompt, which draws nothing else.
 
 History search (Ctrl-R) is a pager: a `search:` header, matches below it with
 matched characters highlighted, Up/Down to move, Enter to accept into the

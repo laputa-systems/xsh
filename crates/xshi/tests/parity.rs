@@ -1953,6 +1953,54 @@ fn ctrl_c_ends_a_redirection_that_waits_on_an_idle_fifo() {
     });
 }
 
+/// The screen model cuts rows instead of wrapping them again, as xterm and the
+/// Linux console do. `resize.rs` tests the arithmetic for the other terminals.
+#[test]
+fn a_size_change_draws_only_the_prompt_again() {
+    let rows = |sh: &Live| -> Vec<String> {
+        sh.screen_text().lines().map(|row| row.trim_end().to_owned()).collect()
+    };
+    let count = |sh: &Live, needle: &str| rows(sh).iter().filter(|row| row.contains(needle)).count();
+    run_xshi_only(&Fixture::new().size(24, 80), |sh| {
+        sh.line("printf 'out-%s\\n' 1 2 3");
+        // One line, wrapped or not in each of the widths.
+        sh.text(&format!("echo first {} last", "word ".repeat(18)));
+        for (height, cols) in [(24, 50), (24, 160), (12, 60), (30, 45), (24, 80)] {
+            sh.resize(height, cols);
+            let shown = rows(sh);
+            assert_eq!(count(sh, "out-3"), 1, "{height}x{cols}: {shown:#?}");
+            assert_eq!(count(sh, "echo first"), 1, "{height}x{cols}: {shown:#?}");
+            assert_eq!(shown.concat().matches("last").count(), 1, "{height}x{cols}: {shown:#?}");
+        }
+        sh.keys_to_prompt(key::CTRL_C);
+        // A line of several rows, with the cursor in the middle one.
+        sh.text("echo \"row one is a rather long row of text");
+        sh.keys(key::ENTER);
+        sh.text("row two is a long row as well, and longer still");
+        sh.keys(key::ENTER);
+        sh.text("row three\"");
+        sh.keys(key::UP);
+        for cols in [45, 100, 60, 80] {
+            sh.resize(24, cols);
+            let shown = rows(sh);
+            for needle in ["out-3", "row one", "row two", "row three"] {
+                assert_eq!(shown.concat().matches(needle).count(), 1, "{cols}: {needle}: {shown:#?}");
+            }
+        }
+        sh.keys_to_prompt(key::CTRL_C);
+        // While a command runs, what it printed is not the shell's to touch.
+        sh.line_until("printf 'busy-%s\\n' 1 2; /bin/sh -c 'read wait; echo after'", "busy-2");
+        sh.resize(24, 50);
+        sh.keys_to_prompt(key::ENTER);
+        let shown = rows(sh);
+        for needle in ["busy-1", "busy-2", "after"] {
+            assert!(shown.iter().any(|row| row == needle), "{needle}: {shown:#?}");
+        }
+        sh.text("echo x");
+        assert_eq!(count(sh, "busy-2"), 1);
+    });
+}
+
 /// The open of the pipe holds the launch back, so the first stage always uses
 /// the terminal before the shell hands it over.
 #[cfg(target_os = "linux")]

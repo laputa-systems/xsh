@@ -1,2 +1,3 @@
 # A scenario listed here must still differ from its ish golden. Each entry
 # names the code that owns the remaining difference.
+normal_resize_reanchors_wrapped_prompt	crates/xshi/src/interactive/repl.rs: ish clears the screen when the terminal changes size; xshi draws only the prompt again

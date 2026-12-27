@@ -10,6 +10,7 @@ use super::history::FuzzyMatch;
 use super::input::{InputEvent, InputReader, Key, KeyEvent};
 use super::line::{self, LineBuffer};
 use super::render;
+use super::resize::{self, Place};
 use super::session::Session;
 use super::term::{self, TermWriter};
 use std::fmt::Write as _;
@@ -39,6 +40,10 @@ pub(super) struct Ui {
     highlight_buffer: Vec<super::highlight::Span>,
     /// A command line was submitted and its completion marker is still due.
     pub(super) osc133_pending_d: bool,
+    /// Whether the terminal wraps text again when its size changes, once seen.
+    terminal_wraps: Option<bool>,
+    /// A cursor query stayed without an answer, so none is sent again.
+    cursor_unanswered: bool,
 }
 
 impl Ui {
@@ -58,6 +63,8 @@ impl Ui {
             path_cache: super::path::PathCache::new(),
             highlight_buffer: Vec::with_capacity(32),
             osc133_pending_d: false,
+            terminal_wraps: resize::known_to_wrap(|name| std::env::var(name).ok()),
+            cursor_unanswered: false,
         }
     }
 }
@@ -336,6 +343,9 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
         }
     };
 
+    // The size can have changed while a command ran. What it printed is not
+    // the shell's to draw again, so knowing the new size is all there is to do.
+    (ui.rows, ui.cols) = term::term_size();
     let mut tw = TermWriter::new();
     let mut line = LineBuffer::new();
     let mut mode = Mode::Normal;
@@ -394,18 +404,24 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                     return ReadResult::Empty;
                 }
                 if sig == rustix::process::Signal::WINCH.as_raw() {
-                    let (rows, cols) = term::term_size();
-                    ui.rows = rows;
-                    ui.cols = cols;
+                    if (ui.rows, ui.cols) == term::term_size() {
+                        continue;
+                    }
                     grid_column = None;
+                    let above = rows_above_after_resize(
+                        &mut tw,
+                        reader,
+                        ui,
+                        &mode,
+                        &line,
+                        prompt_display_len,
+                        region,
+                    );
                     update_mode_layout_for_resize(&mut mode, ui);
-
-                    // Terminal emulators reflow the live cursor and their DEC
-                    // saved cursor differently on resize, so the saved
-                    // RenderedRegion anchor is no longer a safe basis for an
-                    // incremental repaint. Start from a known screen position
-                    // and rebuild the active region.
-                    tw.clear_screen();
+                    // The saved cursor is not where the region begins any more:
+                    // terminals move it differently from the live one. Clear
+                    // from the region's first row and draw it anew there.
+                    render::clear_from_row_above(&mut tw, above);
                     region = render::RenderedRegion::default();
                     history_cache.clear();
                 }
@@ -966,6 +982,49 @@ fn render_active_mode(
         }
         Mode::DirPicker { .. } => render_dir_picker_mode(tw, mode, session, ui, region),
     }
+}
+
+/// Takes over the new size of the terminal and finds how many rows above the
+/// cursor the region begins that was drawn for the old one.
+fn rows_above_after_resize(
+    tw: &mut TermWriter,
+    reader: &mut InputReader,
+    ui: &mut Ui,
+    mode: &Mode,
+    line: &LineBuffer,
+    prompt_display_len: usize,
+    region: render::RenderedRegion,
+) -> u16 {
+    const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+    let old_cols = ui.cols;
+    let mut above = region.cursor_row;
+    // A window that is being dragged can change again before the answer comes.
+    for _ in 0..4 {
+        (ui.rows, ui.cols) = term::term_size();
+        let kept = Place::from(region);
+        let wrapped = match mode {
+            // Each line of the text is wrapped on its own.
+            Mode::Normal | Mode::Completion { .. } if line.has_newlines() => {
+                render::prompt_cursor(prompt_display_len, line, ui.cols).into()
+            }
+            _ => resize::rewrapped(kept, old_cols, ui.cols),
+        };
+        // Without a wrap in either width there is nothing to find out.
+        let column = if wrapped.row == kept.row || ui.cursor_unanswered || reader.in_paste() {
+            None
+        } else {
+            tw.ask_cursor();
+            let _ = tw.flush_to_stdout();
+            let column = reader.read_cursor_column(ANSWER_WAIT);
+            ui.cursor_unanswered = column.is_none() && !reader.has_waiting();
+            column
+        };
+        above = resize::rows_above(kept, wrapped, ui.cols, column, &mut ui.terminal_wraps);
+        if (ui.rows, ui.cols) == term::term_size() {
+            break;
+        }
+    }
+    above
 }
 
 fn update_mode_layout_for_resize(mode: &mut Mode, ui: &Ui) {
