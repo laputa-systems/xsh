@@ -1,12 +1,5 @@
 #include "shim.h"
 
-int xsh_musl_mbtowc(wchar_t *out, const char *s, size_t n) {
-    if (!s) return 0;
-    if (!n) return -1;
-    unsigned char c = (unsigned char)*s;
-    if (out) *out = c < 128 ? c : 0xdf00 + c;
-    return c != 0;
-}
 unsigned long xsh_musl_wctype(const char *name) {
     static const char *const names[] = {"alnum", "alpha", "blank", "cntrl", "digit", "graph", "lower", "print", "punct", "space", "upper", "xdigit"};
     for (unsigned long i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(name, names[i])) return i + 1;

@@ -18,6 +18,23 @@ test test_regex_bytes_capture_offsets_and_unmatched_groups {
   assert (regex.captures_bytes("^b", b"ab", offset: 1)?).is_empty()
 }
 
+test test_regex_bytes_capture_finds_the_leftmost_match {
+  for {pattern, text, end} in [
+    {pattern: "(b|a+)(ab|.)", text: b"baab", end: 2},
+    {pattern: "(a+|.)(.|ab)", text: b"baab", end: 2},
+    {pattern: ".(b|a)[^a]+(.|a?)", text: b"abcacb", end: 4},
+    {pattern: "b((aa?)+|.)", text: b"bbaaa", end: 2},
+    {pattern: "(b.*)+|ab+", text: b"ababa", end: 2},
+  ] {
+    let captures = regex.captures_bytes(pattern, text, extended: true)?
+    assert captures[0] == {start: 0, end: end}, pattern
+  }
+  let captures = regex.captures_bytes("(b|a+)(ab|.)", b"baab", extended: true)?
+  assert captures[1] == {start: 0, end: 1}
+  assert captures[2] == {start: 1, end: 2}
+  assert (regex.captures_bytes("(b|a+)(ab|.)", b"BAAB", extended: true, ignore_case: true)?)[0] == {start: 0, end: 2}
+}
+
 test test_regex_bytes_capture_empty_matches_and_errors {
   let empty = regex.captures_bytes("$", b"ab", offset: 2)?
   assert empty[0] == {start: 2, end: 2}

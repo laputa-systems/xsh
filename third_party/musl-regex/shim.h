@@ -1,3 +1,4 @@
+#pragma once
 #include <stdlib.h>
 #include <wchar.h>
 #include <wctype.h>
@@ -34,7 +35,14 @@
 #define towupper xsh_musl_towupper
 #undef isdigit
 #define isdigit(c) ((unsigned)(c) - '0' < 10)
-int xsh_musl_mbtowc(wchar_t *, const char *, size_t);
+/* In a header because the matcher calls it for every byte. */
+static inline int xsh_musl_mbtowc(wchar_t *out, const char *s, size_t n) {
+    if (!s) return 0;
+    if (!n) return -1;
+    unsigned char c = (unsigned char)*s;
+    if (out) *out = c < 128 ? c : 0xdf00 + c;
+    return c != 0;
+}
 unsigned long xsh_musl_wctype(const char *);
 int xsh_musl_iswctype(wint_t, unsigned long);
 wint_t xsh_musl_towlower(wint_t);
