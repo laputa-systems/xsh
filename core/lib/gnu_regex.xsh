@@ -1232,3 +1232,86 @@ export pure alternation(programs: List[Program]) -> Str? {
   }
   parts.join("|")
 }
+
+## A matching line: its first byte and its newline.
+export type LineSpan = {start: Int, end: Int}
+
+## A search over a buffer of whole lines that yields each line with a match.
+## `from_start` patterns want a newline before the buffer, `to_end` ones take
+## the newline after the line, and `ascii` ones answer only for ASCII lines.
+export type LineSearch = {text: Str, ere: Bool, icase: Bool, ascii: Bool, from_start: Bool, to_end: Bool}
+
+## The buffer-wide search for the lines that `m` matches, or null when it
+## can't be told for certain: word and whole-line matching, patterns that match
+## nothing, and anchors anywhere but at one end.
+export pure line_search(m: Matcher) -> LineSearch? {
+  return null when ! m.literal_only
+  if let strings = alternation(m.programs) {
+    return null when "" in [bytes_text(program.literal ?? b"") ?? "" for program in m.programs]
+    return {text: f"[^\n]*({strings})[^\n]*", ere: true, icase: m.programs[0].icase, ascii: false, from_start: false, to_end: false}
+  }
+  return null when m.programs.len() != 1
+  let program = m.programs[0]
+  let source = program.native ?? ""
+  match regex.captures_bytes(source, b"", 0, program.native_ere, program.icase) {
+    Ok(found) => { return null unless found.is_empty() }
+    Err(_) => { return null }
+  }
+  let from_start = source.starts_with("^")
+  let to_end = source.ends_with("$") and ! source.ends_with("\\$")
+  return null when from_start and to_end
+  let body = source.byte_slice(if from_start { 1 } else { 0 }, length: source.byte_len() - (if from_start or to_end { 1 } else { 0 }))
+  let kept = within_lines(body, ! from_start and ! to_end)
+  return null when kept == null
+  let group = if program.native_ere { f"({kept})" } else { f"\\({kept}\\)" }
+  let text = f"{if from_start { "\n" } else { "[^\n]*" }}{group}{if to_end { "\n" } else { "[^\n]*" }}"
+  {text: text, ere: program.native_ere, icase: program.icase, ascii: m.ascii_only, from_start: from_start, to_end: to_end}
+}
+
+# The pattern with everything that could match a newline kept from it, or null
+# where that takes more than a look at the text.
+pure within_lines(text: Str, alternatives: Bool) -> Str? {
+  var out = ""
+  var at = 0
+  while at < text.byte_len() {
+    let char = text.byte_slice(at, length: 1)
+    if char == "\\" {
+      return null when ! alternatives and text.byte_slice(at).starts_with("\\|")
+      out += text.byte_slice(at, length: 2)
+      at += 2
+      continue
+    }
+    return null when char in ["^", "$"] or (char == "|" and ! alternatives)
+    if char != "[" {
+      out += if char == "." { "[^\n]" } else { char }
+      at += 1
+      continue
+    }
+    let set = rx"^\[\^?\]?([^\]\[]|\[[:.=][^\]]*[:.=]\])*\]".find(text.byte_slice(at))
+    return null when set.is_empty()
+    let bracket = text.byte_slice(at, length: set[0].end)
+    if bracket.starts_with("[^") {
+      # A newline before one of these would make a range or end the set.
+      return null when bracket.starts_with("[^]") or bracket.starts_with("[^-")
+      out += "[^\n" + bracket.byte_slice(2)
+    } else { out += bracket }
+    at += set[0].end
+  }
+  out
+}
+
+## The lines of `data`, which ends with a newline, that match: their first byte
+## and their newline. Null when the lines have to be looked at one by one.
+export pure matching_lines(search: LineSearch, data: Bytes) -> List[LineSpan]? {
+  if search.ascii {
+    match regex.find_bytes("[^\n\t -~]", data) {
+      Ok(found) => { return null unless found.is_empty() }
+      Err(_) => { return null }
+    }
+  }
+  let subject = if search.from_start { bytes.concat([b"\n", data]) } else { data }
+  match regex.find_bytes(search.text, subject, extended: search.ere, ignore_case: search.icase) {
+    Ok(found) => if search.from_start or search.to_end { [{start: hit.start, end: hit.end - 1} for hit in found] } else { found }
+    Err(_) => null
+  }
+}
