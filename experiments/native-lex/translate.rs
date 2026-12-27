@@ -424,6 +424,7 @@ impl Translator<'_> {
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
                 (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
+                (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
                 (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
                 (Ty::Bytes, "is_empty", 0) => Ty::Bool,
                 (Ty::Bytes, "byte_at", 1) => optional(Ty::Int),
@@ -1004,6 +1005,18 @@ impl Translator<'_> {
                     format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
                 }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
+                ("word_and" | "word_or" | "word_xor", [other]) => {
+                    let symbol = match name.as_str() { "word_and" => "&", "word_or" => "|", _ => "^" };
+                    format!("({} {symbol} {})", self.read(receiver)?, self.read(other)?)
+                }
+                ("word_shl" | "word_shr" | "word_sar", [count]) => {
+                    let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
+                    if calls(receiver) || calls(count) {
+                        format!("{{ let value = {}; let count = {}; rt.{name}(value, count, {})? }}", self.read(receiver)?, self.read(count)?, at(*span))
+                    } else {
+                        format!("rt.{name}({}, {}, {})?", self.read(receiver)?, self.read(count)?, at(*span))
+                    }
+                }
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
