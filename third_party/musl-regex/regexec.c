@@ -437,7 +437,9 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 			  /* The new path wins. */
 			  tmp_iptr = *reach_pos[trans_i->state_id].tags;
 			  *reach_pos[trans_i->state_id].tags = tmp_tags;
-			  if (trans_i->state == tnfa->final)
+			  if (trans_i->state == tnfa->final
+			      && (match_eo == -1
+				  || tmp_tags[0] <= match_tags[0]))
 			    {
 			      match_eo = pos;
 			      new_match = 1;

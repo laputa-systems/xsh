@@ -567,3 +567,9 @@ test sed_classes_are_c_locale_and_bytes_above_0x7f_have_no_case { |ctx|
   assert sed_utf8(ctx, ["-n", "/\u{e9}/Ip"], accented)? == b"\xc3\xa9\n"
   assert sed_utf8(ctx, ["s/a/X/I"], accented)? == b"\xc3\xa9\nX\n"
 }
+
+test sed_substitutes_the_leftmost_match { |ctx|
+  let file = test.temp_file(ctx, name: "input", contents: b"baab\n")?
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/sed.xsh" -- -E "s/(b|a+)(ab|.)/[&]/" $file
+  assert output == "[ba]ab\n"
+}

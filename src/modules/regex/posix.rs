@@ -1,10 +1,8 @@
-//! POSIX regular expressions for sed and awk, compiled by musl's engine with
-//! C-locale character classes on every host: bytes above 0x7F belong to no
+//! POSIX regular expressions for grep, sed and awk, compiled by musl's engine
+//! with C-locale character classes on every host: bytes above 0x7F belong to no
 //! class and have no case mapping, so a pattern matches the same bytes on Linux
-//! and macOS. A musl target calls its libc; every other target, including
-//! glibc Linux, links the musl 1.2.5 sources in third_party/musl-regex (see
-//! build.rs).
-#[cfg(not(target_env = "musl"))]
+//! and macOS. Every target links the sources in third_party/musl-regex (see
+//! build.rs), because the engine in musl's libc can miss the leftmost match.
 mod engine {
     use libc::{c_char, c_int, c_void, size_t};
     #[repr(C)]
@@ -22,11 +20,6 @@ mod engine {
         #[link_name = "xsh_musl_regfree"] pub fn regfree(regex: *mut Regex);
         #[link_name = "xsh_musl_regerror"] pub fn regerror(code: c_int, regex: *const Regex, buffer: *mut c_char, size: size_t) -> size_t;
     }
-}
-#[cfg(target_env = "musl")]
-mod engine {
-    pub use libc::{regex_t as Regex, regmatch_t as Match, regcomp, regexec, regfree, regerror,
-        REG_EXTENDED as EXTENDED, REG_ICASE as ICASE, REG_NOTBOL as NOTBOL, REG_NOMATCH as NOMATCH};
 }
 use std::ffi::{CStr, CString};
 
