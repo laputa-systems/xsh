@@ -403,6 +403,36 @@ test test_tar_long_options_and_a_directory_for_each_name { |ctx|
   assert tar(ctx, ["--extract", "--to-stdout", f"--file={tarball}", "b"])?.out == "b"
 }
 
+test test_tar_packs_and_reads_every_filter_that_a_name_asks_for { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-filters")?
+  fp"{root}/a".write("a".repeat(5000)?)
+  let out = test.temp_dir(ctx, name: "tar-filters-out")?
+  for item in [
+    {name: "x.tar.gz", magic: b"\x1f\x8b"},
+    {name: "x.tbz2", magic: b"BZh"},
+    {name: "x.tar.xz", magic: b"\xfd7zXZ"},
+    {name: "x.tar.zst", magic: b"\x28\xb5\x2f\xfd"},
+    {name: "x.tzst", magic: b"\x28\xb5\x2f\xfd"},
+    {name: "x.tar.lzma", magic: b"\x5d\x00\x00"},
+  ] {
+    let tarball = f"{out}/{item.name}"
+    let made = tar(ctx, ["-caf", tarball, "-C", f"{root}", "a"])?
+    assert made.ok, made.err
+    let packed = fp"{tarball}".read_bytes()?
+    assert packed.starts_with(item.magic) and packed.len() < 1000, item.name
+    let read = tar(ctx, ["-xOf", tarball])?
+    assert read.ok and read.out.byte_len() == 5000, f"{item.name}: {read.err}"
+  }
+  let named = tar(ctx, ["--zstd", "-cf", f"{out}/plain", "-C", f"{root}", "a"])?
+  assert named.ok and fp"{out}/plain".read_bytes()?.starts_with(b"\x28\xb5\x2f\xfd"), named.err
+  assert tar(ctx, ["--zstd", "-tf", f"{out}/plain"])?.out == "a\n"
+
+  # A name of a format that tar can't write is refused, not written as something else.
+  let refused = tar(ctx, ["-caf", f"{out}/x.tar.lz", "-C", f"{root}", "a"])?
+  assert ! refused.ok and ! fp"{out}/x.tar.lz".exists()?
+  assert "no filter for this name" in refused.err, refused.err
+}
+
 test test_tar_names_go_to_stderr_when_stdout_holds_the_archive { |ctx|
   let root = test.temp_dir(ctx, name: "tar-verbose-stdout")?
   fp"{root}/a".write("a")

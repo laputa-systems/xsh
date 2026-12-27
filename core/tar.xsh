@@ -37,6 +37,7 @@ input for reading and standard output for writing.
   -z, --gzip            filter the archive through gzip
   -j, --bzip2           filter the archive through bzip2
   -J, --xz              filter the archive through xz
+      --zstd, --lzma    filter the archive through zstd or lzma
   -X, --exclude-from FILE  read --exclude patterns from FILE, one per line
   -T, --files-from FILE    read member names from FILE, one per line
       --exclude=PATTERN           leave out the names that match PATTERN, or that
@@ -409,7 +410,7 @@ proc list_line(member: Member) [time, error] -> Result[Str] {
   Ok(f"{mode_text(member.kind, member.mode)} {user_name}/{group_name} {member.size:>9} {calendar.year:04}-{calendar.month:02}-{calendar.day:02} {calendar.hour:02}:{calendar.minute:02}:{calendar.second:02} {member.name}{target}")
 }
 
-# Reads the archive bytes. A compression name comes from -z, -j or -J; without
+# Reads the archive bytes. A compression name comes from an option; without
 # one, a file archive is detected from its magic bytes; piped input is never sniffed.
 proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] {
   if opts.archive_path == null {
@@ -418,7 +419,7 @@ proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] 
     tempdir scratch {
       let source = fp"{scratch}/archive"
       source.write(raw)
-      return Ok(archive.decompress_bytes(source, wrapping(opts.compression))?)
+      return Ok(unpacked(source, opts.compression)?)
     }
   }
   let name = opts.archive_path ?? ""
@@ -431,10 +432,30 @@ proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] 
     tempdir scratch {
       let copy = fp"{scratch}/archive"
       copy.write(raw)
-      return Ok(archive.decompress_bytes(copy, wrapping(format))?)
+      return Ok(unpacked(copy, format)?)
     }
   }
-  Ok(archive.decompress_bytes(source, wrapping(format))?)
+  Ok(unpacked(source, format)?)
+}
+
+proc unpacked(source: Path, format: Str) [fs, io, error] -> Result[Bytes, Error] {
+  if format not in ["zstd", "lzma"] { return Ok(archive.decompress_bytes(source, wrapping(format))?) }
+  var data = b""
+  tempdir scratch {
+    let plain = fp"{scratch}/archive.tar"
+    compression.transform(source, plain, format, decode: true, metadata: false, overwrite: true)
+    data = plain.read_bytes()?
+  }
+  Ok(data)
+}
+
+proc pack(raw: Path, destination: Path, format: Str) [fs, io, error] {
+  if format in ["zstd", "lzma"] {
+    compression.transform(raw, destination, format, decode: false, level: if format == "zstd" { 3 } else { 6 }, metadata: false, overwrite: true)
+  } else {
+    archive.compress(raw, destination, format: wrapping(format), collision: .Replace)
+  }
+  Ok()
 }
 
 pure wrapping(name: Str) -> archive.Compression {
@@ -447,7 +468,7 @@ pure wrapping(name: Str) -> archive.Compression {
 }
 
 pure detected_format(raw: Bytes) -> Str {
-  if raw[..2] == b"\x1f\x8b" { "gz" } else if raw[..3] == b"BZh" { "bz2" } else if raw[..6] == b"\xfd7zXZ\x00" { "xz" } else { "" }
+  if raw[..2] == b"\x1f\x8b" { "gz" } else if raw[..3] == b"BZh" { "bz2" } else if raw[..6] == b"\xfd7zXZ\x00" { "xz" } else if raw[..4] == b"\x28\xb5\x2f\xfd" { "zstd" } else if raw[..5] == b"\x5d\x00\x00\x80\x00" { "lzma" } else { "" }
 }
 
 proc list_members(opts: Options) [fs, io, error, process, env, time] {
@@ -729,7 +750,7 @@ proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?
 }
 
 # Writes archive bytes to the archive file or standard output, through the
-# compression named by -z, -j or -J when one was given.
+# compression that an option or the archive's name asked for.
 proc write_archive(opts: Options, data: Bytes) [fs, io, error, process, env] {
   if opts.compression == "" {
     if opts.archive_path == null {
@@ -744,10 +765,10 @@ proc write_archive(opts: Options, data: Bytes) [fs, io, error, process, env] {
     let packed = fp"{scratch}/archive.out"
     raw.write(data)
     if opts.archive_path == null {
-      archive.compress(raw, packed, format: wrapping(opts.compression), collision: .Replace)
+      pack(raw, packed, opts.compression)
       gnu.write_bytes(packed.read_bytes()?)
     } else {
-      archive.compress(raw, fp"{opts.archive_path}", format: wrapping(opts.compression), collision: .Replace)
+      pack(raw, fp"{opts.archive_path}", opts.compression)
     }
   }
   Ok()
@@ -853,7 +874,7 @@ pure letter_of(long_name: Str) -> Str {
 
 # The filter that the end of an archive's name asks for.
 pure compression_of(name: Str) -> Str {
-  if rx"\.(gz|tgz|taz)$".matches(name) { "gz" } else if rx"\.(bz2|tbz2?|tz2)$".matches(name) { "bz2" } else if rx"\.(xz|txz)$".matches(name) { "xz" } else { "" }
+  if rx"\.(gz|tgz|taz)$".matches(name) { "gz" } else if rx"\.(bz2|tbz2?|tz2)$".matches(name) { "bz2" } else if rx"\.(xz|txz)$".matches(name) { "xz" } else if rx"\.(zst|tzst)$".matches(name) { "zstd" } else if rx"\.(lzma|tlz)$".matches(name) { "lzma" } else { "" }
 }
 
 proc with_members(opts: Options, names: List[Str]) -> Options {
@@ -925,6 +946,7 @@ proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
         "help" => opts.help = true
         "version" => opts.version = true
         "exclude" => opts.excludes += [value]
+        "zstd" | "lzma" => opts.compression = long_name
         "strip-components" => {
           if let Ok(count) = value.parse_int_decimal() {
             opts.strip = count
@@ -959,7 +981,15 @@ proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
   if ! opts.help and ! opts.version and opts.mode == "" {
     gnu.usage_error("You must specify one of the '-Acdtrux' options")
   }
-  if opts.auto_compress and opts.compression == "" { opts.compression = compression_of(opts.archive_path ?? "") }
+  if opts.auto_compress and opts.compression == "" {
+    let name = opts.archive_path ?? ""
+    opts.compression = compression_of(name)
+    # Its name would promise a format that nothing here can write.
+    if opts.mode == "create" and rx"\.(lz|lzo|Z|taZ)$".matches(name) {
+      gnu.error(f"{name}: no filter for this name; use .gz, .bz2, .xz, .zst or .lzma")
+      exit 2
+    }
+  }
   opts
 }
 
