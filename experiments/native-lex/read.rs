@@ -155,6 +155,8 @@ pub struct Function {
     /// The place of the function in its program.
     pub index: usize,
     pub name: String,
+    /// The source file and byte range of the function's definition, when it has one.
+    pub definition: Option<(String, usize, usize)>,
     /// The functions that the body calls, in the order in which it names them.
     pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
@@ -726,9 +728,14 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
     let (key, kind) = program.function_identity(index)?;
     let view = program.function_view_at(index).expect("the program has a function at each index");
     let header = view.header()?;
+    let definition = view.definition_span().ok().map(|span| {
+        let file = program.shared_sources().get(span.source_id).map(|source| source.name().to_string()).unwrap_or_default();
+        (file, span.start(), span.end())
+    });
     let mut read = Function {
         index,
         name: key.display_name(),
+        definition,
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
         params: Vec::new(),

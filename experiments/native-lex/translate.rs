@@ -13,6 +13,14 @@ fn refuse<T>(construct: impl Into<String>) -> Emit<T> { Err(construct.into()) }
 
 fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
 
+/// The name of a type in a refusal.
+fn described(ty: &Ty) -> String {
+    match ty {
+        Ty::Other(name) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
+
 fn list(item: Ty) -> Ty { Ty::List(Box::new(item)) }
 
 fn optional(value: Ty) -> Ty {
@@ -1527,8 +1535,8 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
         Returns::Plain(ty) | Returns::Result(ty) => ty,
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
-    if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
-        return refuse(format!("a parameter of {ty:?}"));
+    if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_) | Ty::Bytes)) {
+        return refuse(format!("a parameter of {}", described(ty)));
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
@@ -1577,7 +1585,16 @@ pub fn reachable(functions: &[Function], roots: &[usize]) -> Vec<usize> {
 enum Cover {
     /// The function and the calls below it, the longest chain counted.
     Depth(usize),
-    Refused(String),
+    Refused(Refusal),
+}
+
+/// Why a function does not compile: what stops it outright, and every construct that must be
+/// admitted before it can compile, its refused callees included.
+#[derive(Clone)]
+struct Refusal { direct: String, required: Vec<String> }
+
+impl Refusal {
+    fn alone(construct: &str) -> Self { Self { direct: construct.into(), required: vec![construct.into()] } }
 }
 
 /// Decides which functions are covered, together with every function they call.
@@ -1586,32 +1603,51 @@ struct Coverage<'f> { functions: &'f [Function], open: Vec<usize>, known: Vec<Op
 impl Coverage<'_> {
     fn of(&mut self, index: usize) -> Cover {
         if let Some(known) = &self.known[index] { return known.clone(); }
-        if self.open.contains(&index) { return Cover::Refused("recursion".into()); }
+        if self.open.contains(&index) { return Cover::Refused(Refusal::alone("recursion")); }
         let own = &self.functions[index];
-        let cover = match function(self.functions, own, &mut Tables::default()) {
-            Err(construct) => {
-                let mut constructs = refused(&own.body);
-                constructs.retain(|other| *other != construct);
-                constructs.insert(0, &construct);
-                Cover::Refused(constructs.join(", "))
-            }
-            Ok(_) => {
-                self.open.push(index);
-                let mut depth = 0;
-                let mut refused = None;
-                for callee in &own.calls {
-                    match self.of(*callee) {
-                        Cover::Depth(below) => depth = depth.max(below),
-                        Cover::Refused(_) => { refused = Some(*callee); break; }
+        self.open.push(index);
+        let mut depth = 0;
+        let mut first_refused: Option<usize> = None;
+        let mut required: Vec<String> = Vec::new();
+        for callee in &own.calls {
+            match self.of(*callee) {
+                Cover::Depth(below) => depth = depth.max(below),
+                Cover::Refused(refusal) => {
+                    for construct in &refusal.required {
+                        if !required.contains(construct) {
+                            required.push(construct.clone());
+                        }
+                    }
+                    if first_refused.is_none() {
+                        first_refused = Some(*callee);
                     }
                 }
-                self.open.pop();
-                match refused {
-                    None => Cover::Depth(depth + 1),
-                    Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused("recursion".into()),
-                    Some(callee) => Cover::Refused(format!("a call to {}, which is not covered", self.functions[callee].name)),
-                }
             }
+        }
+        self.open.pop();
+        let cover = match function(self.functions, own, &mut Tables::default()) {
+            Err(construct) => {
+                let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
+                direct.retain(|other| *other != construct);
+                let direct = direct.join(", ");
+                let direct = if direct.is_empty() { construct.clone() } else { format!("{construct}, {direct}") };
+                if !required.contains(&construct) {
+                    required.push(construct);
+                }
+                required.sort();
+                required.dedup();
+                Cover::Refused(Refusal { direct, required })
+            }
+            Ok(_) => match first_refused {
+                None => Cover::Depth(depth + 1),
+                Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused(Refusal::alone("recursion")),
+                Some(callee) => {
+                    required.sort();
+                    required.dedup();
+                    let direct = format!("a call to {}, which is not covered", self.functions[callee].name);
+                    Cover::Refused(Refusal { direct, required })
+                }
+            },
         };
         self.known[index] = Some(cover.clone());
         cover
@@ -1619,7 +1655,15 @@ impl Coverage<'_> {
 }
 
 /// The Rust module for the functions that the translator covers, and why it refuses each other one.
-pub struct Translation { pub code: String, pub covered: usize, pub refusals: Vec<(usize, String)> }
+pub struct Translation {
+    pub code: String,
+    pub covered: usize,
+    /// What stops each refused function outright, as the package output prints it.
+    pub refusals: Vec<(usize, String)>,
+    /// Every construct that must be admitted before each refused function can compile, its
+    /// refused callees included, sorted and unique.
+    pub required: Vec<(usize, Vec<String>)>,
+}
 
 /// Translates the functions at the given indexes. Those they call have to be among them.
 pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> {
@@ -1629,11 +1673,16 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     let mut entries = String::new();
     let mut covered = 0;
     let mut refusals = Vec::new();
+    let mut required = Vec::new();
     for index in wanted {
         let own = &functions[*index];
         let depth = match coverage.of(*index) {
             Cover::Depth(depth) => depth,
-            Cover::Refused(construct) => { refusals.push((*index, construct)); continue; }
+            Cover::Refused(refusal) => {
+                refusals.push((*index, refusal.direct));
+                required.push((*index, refusal.required));
+                continue;
+            }
         };
         covered += 1;
         code.push_str(&function(functions, own, &mut tables)?);
@@ -1687,5 +1736,6 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
         ),
         covered,
         refusals,
+        required,
     })
 }
