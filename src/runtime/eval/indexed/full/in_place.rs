@@ -77,6 +77,13 @@ pub(in crate::runtime::eval) enum ImmediateNode {
     Param(u32),
     /// A binary expression whose operands evaluate at its span.
     Binary { op: BinaryOp, left: u32, right: u32, span: Span },
+    /// An enum variant value; `fields` are the nodes of its payload values.
+    Tag {
+        type_name: Name,
+        name: Arc<str>,
+        wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+        fields: Vec<u32>,
+    },
 }
 
 impl ImmediateNode {
@@ -90,6 +97,12 @@ impl ImmediateNode {
             Self::BoolNot(value) => Self::BoolNot(base + value),
             Self::IntCompare { op, left, right } => Self::IntCompare { op: *op, left: base + left, right: base + right },
             Self::Binary { op, left, right, span } => Self::Binary { op: *op, left: base + left, right: base + right, span: *span },
+            Self::Tag { type_name, name, wire, fields } => Self::Tag {
+                type_name: *type_name,
+                name: name.clone(),
+                wire: wire.clone(),
+                fields: fields.iter().map(|field| base + field).collect(),
+            },
             node => node.clone(),
         }
     }

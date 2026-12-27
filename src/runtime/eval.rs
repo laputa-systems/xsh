@@ -2851,7 +2851,7 @@ enum LoweredValue {
     DenseList(DenseList),
     Map(Arc<BTreeMap<MapKey, LoweredValue>>),
     Set(Arc<BTreeSet<MapKey>>),
-    Tag(Box<LoweredTagValue>),
+    Tag(Arc<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
     UnavailableBinding,
@@ -2883,7 +2883,7 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
         LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
-        LoweredValue::Tag(v) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
         _ => 0,
     }
@@ -2895,6 +2895,57 @@ struct LoweredTagValue {
     name: Arc<str>,
     fields: Vec<LoweredValue>,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+}
+
+const UNIT_TAG_CACHE: usize = 64;
+
+struct UnitTagEntry {
+    type_name: Name,
+    name: Arc<str>,
+    wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    value: Arc<LoweredTagValue>,
+}
+
+thread_local! {
+    static UNIT_TAGS: std::cell::RefCell<Vec<UnitTagEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An enum value without fields. A fieldless variant carries only its type
+/// and name, so one shared value serves every construction of it: building
+/// one is a reference count bump instead of allocating the tag and its name.
+pub(in crate::runtime::eval) fn unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    let same_wire = |entry: &UnitTagEntry| match (&entry.wire, wire) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    };
+    let interned = UNIT_TAGS.with_borrow(|cache| cache.iter()
+        .find(|entry| entry.type_name == type_name && entry.name.as_ref() == name && same_wire(entry))
+        .map(|entry| Arc::clone(&entry.value)));
+    if let Some(value) = interned {
+        return LoweredValue::Tag(value);
+    }
+    let value = Arc::new(LoweredTagValue {
+        type_name,
+        name: Arc::from(name),
+        fields: Vec::new(),
+        wire: wire.cloned(),
+    });
+    UNIT_TAGS.with_borrow_mut(|cache| {
+        if cache.len() < UNIT_TAG_CACHE {
+            cache.push(UnitTagEntry {
+                type_name,
+                name: Arc::clone(&value.name),
+                wire: wire.cloned(),
+                value: Arc::clone(&value),
+            });
+        }
+    });
+    LoweredValue::Tag(value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3850,7 +3901,7 @@ impl LoweredValue {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
             LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { visit(value); },
             LoweredValue::ResultOk(value) => visit(value),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
             _ => {}
@@ -3958,11 +4009,12 @@ impl LoweredValue {
             Self::Set(value) => Value::Set(crate::runtime::eval::lower::take_shared(value)),
             Self::Tag(value) => Value::Tag {
                 type_name: value.type_name,
-                wire: value.wire,
-                name: value.name,
+                wire: value.wire.clone(),
+                name: value.name.clone(),
                 fields: value
                     .fields
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(LoweredValue::into_value)
                     .collect(),
             },

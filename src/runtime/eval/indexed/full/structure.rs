@@ -482,6 +482,13 @@ impl ProofBounds<'_> {
                 N::Binary { left, right, .. } => {
                     take_child(*left, None)?.max(take_child(*right, None)?)
                 }
+                N::Tag { fields, .. } => {
+                    let mut height = 0u16;
+                    for field in fields {
+                        height = height.max(take_child(*field, None)?);
+                    }
+                    height
+                }
                 N::IntListIndex { slot, index: idx, .. } => {
                     self.slot(*slot)?;
                     take_child(*idx, Some(true))?
