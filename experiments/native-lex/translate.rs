@@ -479,7 +479,7 @@ impl Translator<'_> {
                 (Ty::Str, "split", 1) => list(Ty::Str),
                 (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_), "len", 0) => Ty::Int,
                 (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
-                (Ty::Str, "byte_slice", 2) | (Ty::Str, "lower", 0) => Ty::Str,
+                (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower", 0) => Ty::Str,
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
                 (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
@@ -487,6 +487,7 @@ impl Translator<'_> {
                 (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
                 (Ty::Bytes, "is_empty", 0) => Ty::Bool,
                 (Ty::Bytes, "byte_at", 1) => optional(Ty::Int),
+                (Ty::Bytes, "slice", 1 | 2) => Ty::Bytes,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -1404,8 +1405,17 @@ impl Translator<'_> {
                     let (receiver, offset) = (self.operand(receiver)?, self.operand(offset)?);
                     format!("rt.byte_slice({receiver}, {offset}, {}, {})?", self.operand(length)?, at(*span))
                 }
+                ("byte_slice", [offset]) => {
+                    format!("rt.byte_slice_to_end({}, {}, {})?", self.operand(receiver)?, self.operand(offset)?, at(*span))
+                }
                 ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
+                ("slice", [offset]) if self.ty(receiver)? == Ty::Bytes => {
+                    format!("rt.bytes_slice({}, {}, Option::<i64>::None, {})?", self.read(receiver)?, self.operand(offset)?, at(*span))
+                }
+                ("slice", [offset, length]) if self.ty(receiver)? == Ty::Bytes => {
+                    format!("rt.bytes_slice({}, {}, Some({}), {})?", self.read(receiver)?, self.operand(offset)?, self.operand(length)?, at(*span))
+                }
                 ("parse_int", []) => format!("rt.parse_int_result({}, {})", self.read(receiver)?, at(*span)),
                 _ => return refuse(format!("method {name}")),
             },
