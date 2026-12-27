@@ -505,3 +505,87 @@ let narrow: Result[Int, LocalError] = value
   )?
   assert accepted.stderr == "", accepted.stderr
 }
+
+test test_try_explicit_nominal_union_preserves_return_local_and_cleanup_errors { |ctx|
+  let script = test.temp_file(ctx, name: "capture-explicit-union.xsh", contents: bytes.from_text(r"""error First = Failed(message: Str)
+error Second = Failed(message: Str)
+pure first(fails: Bool) -> Result[Int, First] {
+  if fails { Err(First.Failed(message: "first")) } else { Ok(1) }
+}
+pure second(fails: Bool) -> Result[Int, Second] {
+  if fails { Err(Second.Failed(message: "second")) } else { Ok(2) }
+}
+pure captured(first_fails: Bool, second_fails: Bool) -> Result[Int, Union[First, Second]] {
+  try { let _ = first(first_fails)?; second(second_fails)? }
+}
+pure local_capture(first_fails: Bool, second_fails: Bool) -> Result[Int, Union[First, Second]] {
+  let local: Result[Int, Union[First, Second]] = try {
+    let _ = first(first_fails)?
+    second(second_fails)?
+  }
+  local
+}
+proc cleanup(fails: Bool) [] -> Result[Unit, Second] {
+  return Err(Second.Failed(message: "cleanup")) when fails
+  Ok(())
+}
+proc capture_cleanup(first_fails: Bool, cleanup_fails: Bool) [error] -> Result[Int, Union[First, Second]] {
+  try { defer cleanup(cleanup_fails)?; first(first_fails)? }
+}
+pure label(result: Result[Int, Union[First, Second]]) -> Str {
+  match result {
+    Ok(value) => f"ok:{value}"
+    Err(problem) => match problem {
+      left is First => match left {
+        First.Failed {message} => f"first:{message}"
+      }
+      right is Second => match right {
+        Second.Failed {message} => f"second:{message}"
+      }
+    }
+  }
+}
+for first_fails in [false, true] {
+  for second_fails in [false, true] {
+    let value = label(captured(first_fails, second_fails))
+    assert label(local_capture(first_fails, second_fails)) == value
+    print $value
+    print label(capture_cleanup(first_fails, second_fails))
+  }
+}
+"""))?
+  let xsh = ctx.xsh_bin
+  for forced in [false, true] {
+    let output = if forced {
+      run.capture --text XSH_PREPARED_CACHE=off XSH_INTERNAL_TEST_FORCE_FRAMES=1 $xsh $script
+    } else {
+      run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
+    }
+    assert output.status.exited_with(0), output.stderr
+    assert output.stderr == "", output.stderr
+    assert output.stdout == "ok:2\nok:1\nsecond:second\nsecond:cleanup\nfirst:first\nfirst:first\nfirst:first\nfirst:first\n", output.stdout
+  }
+}
+
+test test_try_explicit_nominal_union_rejects_uncovered_sources { |ctx|
+  let declarations = r"""error First = Failed
+error Second = Failed
+error Third = Failed
+pure first() -> Result[Int, First] { Err(First.Failed()) }
+pure second() -> Result[Int, Second] { Err(Second.Failed()) }
+pure third() -> Result[Int, Third] { Err(Third.Failed()) }
+pure opened() -> Result[Int, Error] { first() }
+proc cleanup() [] -> Result[Unit, Third] { Err(Third.Failed()) }
+"""
+  for body in [
+    "pure captured() -> Result[Int, Union[First, Second]] { try { let _ = first()?; let _ = second()?; third()? } }",
+    "pure captured() -> Result[Int, Union[First, Second]] { try { let _ = first()?; opened()? } }",
+    "pure captured(flag: Bool) -> Result[Int, Union[First, Second]] { try { assert flag; first()? } }",
+    "proc captured() [error] -> Result[Int, Union[First, Second]] { try { defer cleanup()?; first()? } }",
+    "pure captured() -> Result[Int, Union[First, Second]] { let inferred = try { let _ = first()?; second()? }; let annotated: Result[Int, Union[First, Second]] = inferred; annotated }",
+  ] {
+    let result = test.expect(ctx, declarations + body + "\n", status: 2)?
+    assert "check.type-mismatch" in result.stderr, result.stderr
+    assert "compact.indexed-build" not in result.stderr, result.stderr
+  }
+}
