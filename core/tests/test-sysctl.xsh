@@ -52,7 +52,9 @@ proc real(ctx: TestContext, argv: List[Str]) -> RealRun {
 test test_sysctl_shows_every_setting_and_those_that_match { |ctx|
   guard p"/proc/sys/net/ipv4".exists() else { test.skip("needs Linux's settings"); return }
   let all = real(ctx, ["-a"])
-  assert all.status == 0 and all.stderr == "", all.stderr
+  assert all.status == 0
+  # Without the rights of root some settings can't be read, and each is named.
+  for line in all.stderr.lines() { assert rx"^sysctl(-[0-9]+)?: permission denied on key ".matches(line), line }
   let ostype = "kernel.ostype = Linux\n"
   assert ostype in all.stdout
   let names = real(ctx, ["-aN"]).stdout.lines().collect()

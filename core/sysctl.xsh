@@ -207,7 +207,8 @@ proc main(...argv: List[Str]) [fs, process, env, io, error] {
             f"setting key \"{key}\": {gnu.strerror(failure)}"
           }
           gnu.error(what)
-          failed = true
+          # A list of all settings is one also where some are for root alone.
+          if !opts.all { failed = true }
         }
       }
     }
