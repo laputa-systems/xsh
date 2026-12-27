@@ -76,7 +76,11 @@ a write on a uniquely owned record updates it in place.
   XTS workloads (pinned `b2930301`): the full name-walk conversion to one
   match per node cut execution allocations by 46.3% count / 27.9% bytes on
   `voxl-bundles` and 39.6% / 23.8% on `stuff-worker`, with identical
-  output; `emit_lines` + `clause_kind` alone was −2.33% / −0.54%.
+  output; `emit_lines` + `clause_kind` alone was −2.33% / −0.54%. The
+  opt-in `lint.enum-test-chain` rule reports consecutive pattern tests on
+  the same enum value; turn it on with `enum-test-chain = true` under
+  `[lint]` in `xsht-config.ini` or with `xsht lint --only
+  lint.enum-test-chain`.
 - **Fieldless variant values are shared.** Since the immediate-driver work
   (#1703), constructing a fieldless enum variant returns one shared value;
   comparing or matching it allocates nothing. XLD's reduced benchmark
