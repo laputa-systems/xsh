@@ -113,6 +113,7 @@ keys.
 | See real programs | [Demonstrations](docs/demos.md), [examples](examples), [core commands](core), [showcase](docs/SHOWCASE.md) |
 | Port existing code | [Shell](docs/shell-porting-guide.md), [Python](docs/python-porting-guide.md), [TypeScript / JavaScript](docs/typescript-porting-guide.md) |
 | Write XSH with an agent | [Agent skill](skills/xsh/SKILL.md) and [language context](docs/agent-context.md) |
+| Keep XSH code fast | [Performance guide](docs/performance-guide.md) |
 | Understand the larger project | [Stack and vision](docs/stack.md), [charter](docs/charter.md), [fleet north star](https://github.com/laputa-systems/stuff/blob/main/docs/north-star.md) |
 | Inspect language definitions | [Lean project](formal/README.md), [remaining specification](docs/SPEC.md), `xsht api summary` |
 | Contribute to XSH | [Development setup](docs/DEVELOPMENT.md), [AGENTS.md](AGENTS.md), [roadmap](docs/roadmap.md) |
