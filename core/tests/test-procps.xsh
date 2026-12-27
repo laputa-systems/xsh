@@ -111,6 +111,7 @@ test test_procps_sampling_tools_render_bounded_samples { |ctx|
   }
   let top = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 2 -d 0.01
   assert top.split("Tasks:").len() == 3
+  assert top.split("    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n").len() == 3, top
   let ps = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/ps.xsh" -- aux
   assert "%CPU" in ps and "RSS" in ps and "TTY" in ps
 }
@@ -936,4 +937,41 @@ test test_vmstat_counts_since_the_start_and_for_each_disk { |ctx|
   assert active[1].words().collect()[4..6] == ["inact", "active"], active[1]
   let disks = (run.text ${ctx.xsh_bin} $script -- -d).lines()
   assert disks[0].starts_with("disk- ") and disks.len() == 2 + p"/sys/block".glob("*")?.collect().len(), disks.join("\n")
+}
+
+# The lines that one look of top has below its heading.
+proc top_processes(ctx: TestContext, args: List[Str]) -> List[Str] {
+  let text = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 1 @args
+  [line for line in text.lines()[7..] if line != ""]
+}
+
+test test_top_sorts_and_picks_processes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let own = process.current_pid()?
+  let child = start_sleeper(ctx, "t")?
+  defer stop(child)
+  let picked = top_processes(ctx, ["-o", "PID", "-p", f"{own},{child.pid}"])
+  let larger = if own > child.pid { own } else { child.pid }
+  assert picked.len() == 2 and picked[0].words().collect()[0] == f"{larger}", picked.join("\n")
+  let named = top_processes(ctx, ["-c", "-p", f"{child.pid}"])
+  assert "test_top_sorts" in named[0], named[0]
+  assert top_processes(ctx, ["-u", "nobody-has-this-name"]).is_empty()
+  let refused = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 1 -o COLOR
+  assert refused.status.exited_with(1) and "unknown field 'COLOR'" in refused.stderr, refused.stderr
+}
+
+test test_top_takes_keys_on_a_terminal { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let pty = unix.open_pty()?
+  defer unix.close_fd(pty.master)
+  defer unix.close_fd(pty.replica)
+  let side = fp"{pty.name}"
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/top.xsh".display(), "--", "-d", "60"]
+  # Keys: sort by memory, one user, a wrong process number, the keys, back, leave.
+  unix.write_all_fd(pty.master, b"Munobody-has-this-name\rknone\rh q")
+  let plan = process.command_argv(ctx.xsh_bin, argv, env: {TERM: "xterm", LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, stdin: side, stdout: side, stderr: side, timeout: 20s)
+  assert process.run(plan)?.exit_code()? == 0
+  let text = unix.read_fd(pty.master, 65536)?.decode_lossy()
+  assert "\x1b[?1049h" in text and text.trim_end().ends_with("\x1b[?1049l"), text
+  assert "\x1b[7m    PID USER" in text, text
 }
