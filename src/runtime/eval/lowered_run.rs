@@ -5291,7 +5291,7 @@ impl CheckedRecord {
 
 /// Containers shorter than this are cheaper to check again than to remember.
 const ACCEPTED_CONTAINER_MIN_LEN: usize = 8;
-const ACCEPTED_CONTAINERS: usize = 64;
+const ACCEPTED_CONTAINERS: usize = 256;
 
 /// A shared list or map that matched a type. The weak reference pins its
 /// address and makes every write move it, so the address names the contents
@@ -5318,13 +5318,13 @@ thread_local! {
 }
 
 fn container_was_accepted(address: usize, ty: &Type) -> bool {
-    ACCEPTED.with_borrow(|accepted| accepted[(address >> 4) % ACCEPTED_CONTAINERS].as_ref()
+    ACCEPTED.with_borrow(|accepted| accepted[super::allocation_slot(address, ACCEPTED_CONTAINERS)].as_ref()
         .is_some_and(|entry| entry.address() == address && entry.ty == *ty))
 }
 
 pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
     let mut entry = AcceptedContainer { container, ty: Type::Null };
-    let slot = (entry.address() >> 4) % ACCEPTED_CONTAINERS;
+    let slot = super::allocation_slot(entry.address(), ACCEPTED_CONTAINERS);
     ACCEPTED.with_borrow_mut(|accepted| {
         entry.ty = match accepted[slot].take() {
             Some(previous) if previous.ty == *ty => previous.ty,
@@ -5338,7 +5338,7 @@ pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
 /// can change it where it stands.
 pub(super) fn release_accepted(address: usize) -> Option<Type> {
     ACCEPTED.with_borrow_mut(|accepted| {
-        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
+        let slot = &mut accepted[super::allocation_slot(address, ACCEPTED_CONTAINERS)];
         slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
     })
 }
@@ -10335,7 +10335,7 @@ mod record_binding_tests {
         let accepted = Arc::downgrade(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
-        let slot = |items: &Arc<Vec<LoweredValue>>| (Arc::as_ptr(items) as usize >> 4) % super::super::LIST_EXTENSION_CACHE;
+        let slot = |items: &Arc<Vec<LoweredValue>>| super::super::allocation_slot(Arc::as_ptr(items) as usize, super::super::LIST_EXTENSION_CACHE);
         let first = slot(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), (slot(&items) != first).then_some(2));
@@ -10360,6 +10360,23 @@ mod record_binding_tests {
         assert!(!call(&grown));
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(2)]);
         assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&items)), &Type::List(Box::new(Type::Str))));
+    }
+
+    #[test]
+    fn an_accepted_list_stays_remembered_while_another_list_parameter_is_checked() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        let first = Arc::new(vec![LoweredValue::Int(1); super::ACCEPTED_CONTAINER_MIN_LEN]);
+        let second = Arc::new(vec![LoweredValue::Int(2); super::ACCEPTED_CONTAINER_MIN_LEN]);
+        assert!(call(&first));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
+        assert!(call(&first));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
     }
 
     #[test]
