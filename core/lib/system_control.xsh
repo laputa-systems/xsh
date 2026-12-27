@@ -69,8 +69,3 @@ export pure epoch_nanoseconds(epoch_ms: Int) -> Result[Int, Error] {
   }
   Ok(epoch_ms * 1000000)
 }
-
-## Remove only the kernel's leading monotonic timestamp when requested.
-export pure kernel_message(text: Str, no_time: Bool) -> Str {
-  if no_time { rx"^\[\s*[0-9]+(?:\.[0-9]+)?\]\s*".replace(text, with: "") } else { text }
-}

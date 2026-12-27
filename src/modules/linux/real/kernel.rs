@@ -258,7 +258,7 @@ fn read_kmsg_records(file: &mut impl Read) -> io::Result<Vec<String>> {
                 read_any = true;
                 let text = std::str::from_utf8(&record[..len])
                     .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-                messages.extend(text.lines().filter_map(parse_kmsg_line).map(str::to_owned));
+                messages.extend(text.lines().filter_map(parse_kmsg_line));
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock && read_any => break,
             // EPIPE reports that older records were overwritten; the next read resumes.
@@ -269,8 +269,12 @@ fn read_kmsg_records(file: &mut impl Read) -> io::Result<Vec<String>> {
     Ok(messages)
 }
 
-fn parse_kmsg_line(line: &str) -> Option<&str> {
-    line.split_once(';').map(|(_, message)| message)
+/// One message of a record, with its time in front as syslog(2) has it. The
+/// lines after it, which begin with a space, name the device it is about.
+fn parse_kmsg_line(line: &str) -> Option<String> {
+    let (head, message) = line.split_once(';').filter(|_| !line.starts_with(' '))?;
+    let micros: u64 = head.split(',').nth(2)?.parse().ok()?;
+    Some(format!("[{:5}.{:06}] {message}", micros / 1_000_000, micros % 1_000_000))
 }
 
 fn read_kernel_log() -> io::Result<Vec<String>> {
@@ -347,14 +351,14 @@ mod tests {
 
     #[test]
     fn kmsg_reads_whole_records_and_resumes_after_an_overrun() {
-        let long = format!("6,2,0,-;{}\n", "x".repeat(200));
+        let long = format!("6,2,12345678901,c;{}\n", "x".repeat(200));
         let mut ring = KmsgRing(VecDeque::from([
-            Ok(b"6,1,0,-;first\n SUBSYSTEM=net\n".to_vec()),
+            Ok(b"6,1,0,-;first\n SUBSYSTEM=net\n DEVICE=+x;y\n".to_vec()),
             Err(io::Error::from_raw_os_error(libc::EPIPE)),
             Ok(long.into_bytes()),
         ]));
         let messages = read_kmsg_records(&mut ring).unwrap();
-        assert_eq!(messages, vec!["first".to_owned(), "x".repeat(200)]);
+        assert_eq!(messages, vec!["[    0.000000] first".to_owned(), format!("[12345.678901] {}", "x".repeat(200))]);
     }
 
     fn span() -> Span {
