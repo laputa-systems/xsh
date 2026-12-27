@@ -923,3 +923,17 @@ test test_ps_knows_the_other_names_of_a_field { |ctx|
     assert ! (run.text ${ctx.xsh_bin} $script -- -eo pid= --sort $keys).is_empty(), keys
   }
 }
+
+test test_vmstat_counts_since_the_start_and_for_each_disk { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/vmstat.xsh"
+  let counters = (run.text ${ctx.xsh_bin} $script -- -s).lines()
+  assert counters.len() == 28 and counters[0].ends_with(" K total memory") and counters[-1].ends_with(" forks"), counters.join("\n")
+  let boot = [line.words().collect()[1] for line in p"/proc/stat".read_lines()? if line.starts_with("btime ")][0]
+  assert f"{boot:>13} boot time" in counters
+  assert (run.text ${ctx.xsh_bin} $script -- -s -S M).lines()[0].ends_with(" M total memory")
+  let active = (run.text ${ctx.xsh_bin} $script -- -a).lines()
+  assert active[1].words().collect()[4..6] == ["inact", "active"], active[1]
+  let disks = (run.text ${ctx.xsh_bin} $script -- -d).lines()
+  assert disks[0].starts_with("disk- ") and disks.len() == 2 + p"/sys/block".glob("*")?.collect().len(), disks.join("\n")
+}
