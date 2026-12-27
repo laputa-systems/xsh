@@ -2,7 +2,7 @@ use crate::xsht::api::{ApiDetails, ApiFormat, ApiOptions};
 use crate::xsht::cli::{
     AnnotationPolicy, AnnotationSelection, CheckFormat, CliOutput, StageTimings, TraceFormat, TraceOptions, ProfileOptions, profile_script,
     api_command, query_syntax, check_paths_timed, compare_paths_timed, desugar_script, format_files, grep_scripts,
-    highlight_script, lint_files_selected_timed, module_graph, refactor_scripts, trace_script,
+    highlight_script, lint_files_selected_timed, module_graph, refactor_scripts, surface_command, trace_script,
 };
 use crate::xsht::commands::{self, ParsedArgs};
 use crate::xsht::guide;
@@ -78,6 +78,7 @@ pub fn main() -> ExitCode {
         }),
         Ok(Command::Ast { script, at, kind, name, json }) => finish_command(|| query_syntax(&script, at, kind.as_deref(), name.as_deref(), json)),
         Ok(Command::ModuleGraph { root, entries }) => finish_command(|| module_graph(&root, &entries)),
+        Ok(Command::Surface { root, files }) => finish_command(|| surface_command(root.as_deref(), &files)),
         Ok(Command::Highlight { script }) => finish_command(|| highlight_script(&script)),
         Ok(Command::Desugar { script }) => finish_command(|| desugar_script(&script)),
         Ok(Command::Trace { options }) => finish_command(|| trace_script(options)),
@@ -168,6 +169,10 @@ enum Command {
         root: String,
         entries: Vec<String>,
     },
+    Surface {
+        root: Option<String>,
+        files: Vec<String>,
+    },
     Highlight {
         script: String,
     },
@@ -223,6 +228,7 @@ fn parse_tool(args: Vec<String>) -> Result<Command, String> {
         "lint" => parse_lint(&args[1..]),
         "ast" => parse_ast(&args[1..]),
         "module-graph" => parse_module_graph(&args[1..]),
+        "surface" => parse_surface(&args[1..]),
         "grammar" => parse_grammar(&args[1..]),
         "highlight" => parse_highlight(&args[1..]),
         "desugar" => parse_desugar(&args[1..]),
@@ -534,6 +540,36 @@ fn parse_module_graph(args: &[String]) -> Result<Command, String> {
             return Err(format!("`xsht module-graph --entry {repeated}` is given twice"));
         }
         Ok(Command::ModuleGraph { root: root.to_string(), entries })
+    })
+}
+
+fn parse_surface(args: &[String]) -> Result<Command, String> {
+    parse_command("surface", args, |parsed| {
+        if parsed.occurrences("--format").len() > 1 {
+            return Err("`xsht surface --format` may be given once".to_string());
+        }
+        match parsed.value("--format") {
+            None | Some("jsonl") => {}
+            Some(other) => {
+                return Err(format!(
+                    "`xsht surface --format` accepts only jsonl, not `{other}`"
+                ));
+            }
+        }
+        if parsed.occurrences("--root").len() > 1 {
+            return Err("`xsht surface --root` may be given once".to_string());
+        }
+        let root = parsed.value("--root").map(str::to_string);
+        if root.is_some() && !parsed.positionals.is_empty() {
+            return Err("`xsht surface` takes either `--root DIR` or FILE paths, not both".to_string());
+        }
+        if root.is_none() && parsed.positionals.is_empty() {
+            return Err("`xsht surface` requires FILE paths or `--root DIR`".to_string());
+        }
+        Ok(Command::Surface {
+            root,
+            files: parsed.positionals,
+        })
     })
 }
 

@@ -422,6 +422,25 @@ pub(crate) static COMMANDS: &[CommandSpec] = &[
         examples: &["xsht module-graph --root . --entry main.xsh --entry lib/client.xsh"],
     },
     CommandSpec {
+        name: "surface",
+        summary: "Extract a static surface report for scripts as JSON Lines",
+        quick_label: "Audit script surface",
+        args: "[FILE...]",
+        usage: &[
+            &[UsagePart::Opt("--format"), UsagePart::Opt("--root")],
+            &[UsagePart::Opt("--format"), UsagePart::Args],
+        ],
+        options: &[
+            OptionSpec { names: &["--format"], arg: OptionArg::value_or_equals("FORMAT").in_usage("jsonl"), repeatable: false, description: "jsonl, the only format and the default" },
+            OptionSpec { names: &["--root"], arg: OptionArg::value_or_equals("DIR"), repeatable: false, description: "Discover *.xsh files under DIR, like `xsht check`" },
+        ],
+        removed: &[],
+        options_end_at_first_argument: false,
+        details: help_text::SURFACE,
+        notes: &[],
+        examples: &["xsht surface --format jsonl core/head.xsh", "xsht surface --format jsonl --root tests/xsh"],
+    },
+    CommandSpec {
         name: "highlight",
         summary: "Print syntax highlighting runs as JSON Lines",
         quick_label: "Highlight source",

@@ -1,0 +1,206 @@
+{
+  "schema": "xsh-fleet-surface/manifest/v1",
+  "paths": "$HOME is expanded to the current user's home directory; a revision of worktree:<sha> names a non-git worktree snapshot.",
+  "repos": [
+    {
+      "name": "stuff",
+      "path": "$HOME/repos/laputa-systems/stuff",
+      "revision": "ae5bfd304e693f6347eab436b3a8722a79c626d9",
+      "tree": "b792d6914e92f454e3b14f25da74d22bdd34039a",
+      "xsh_files": 551,
+      "role": "automation"
+    },
+    {
+      "name": "buildlib",
+      "path": "$HOME/repos/laputa-systems/buildlib",
+      "revision": "11a1d8afc3fda14d0ae3b7ab2d4ac626a5646980",
+      "tree": "e4ffa2952ef45046c44a2b0209055846af93a50f",
+      "xsh_files": 89,
+      "role": "automation"
+    },
+    {
+      "name": "usr",
+      "path": "$HOME/usr",
+      "revision": "c04ad1c500063b437f81879006c650a91ac5f8a7",
+      "tree": "6c8815a9641318e5ec65645ad2d2dbb6028e1d10",
+      "xsh_files": 612,
+      "role": "automation"
+    },
+    {
+      "name": "cmake-build",
+      "path": "$HOME/repos/laputa-systems/cmake-build",
+      "revision": "3954be38f098cfb3b7cf8ab5e15da0086af90188",
+      "tree": "1fca7fcfd75f54e2d63b01d7c585275f6eabedd4",
+      "xsh_files": 45,
+      "role": "automation"
+    },
+    {
+      "name": "bun-build",
+      "path": "$HOME/repos/laputa-systems/bun-build",
+      "revision": "999027c57083929e49753759a88bef5f75fdae57",
+      "tree": "159f704fe1f80bc90f25885a5df8075e90adb0f0",
+      "xsh_files": 30,
+      "role": "automation"
+    },
+    {
+      "name": "node-build",
+      "path": "$HOME/repos/laputa-systems/node-build",
+      "revision": "9dba76b2259d58eb6bd8b8fbeddb2a29a594dadb",
+      "tree": "2b2d97177956473efcb0bc98e78ba5036897735f",
+      "xsh_files": 28,
+      "role": "automation"
+    },
+    {
+      "name": "ffmpeg-build",
+      "path": "$HOME/repos/laputa-systems/ffmpeg-build",
+      "revision": "1b1643c1045fecf5b2b5f1c8b4ce16bd923a2dd4",
+      "tree": "4f23f5c0ca3e1dfe09bbd094afe6dbff0aa3244b",
+      "xsh_files": 24,
+      "role": "automation"
+    },
+    {
+      "name": "zig-build",
+      "path": "$HOME/repos/laputa-systems/zig-build",
+      "revision": "c676be06acbd23611c8230343da581ac365130a8",
+      "tree": "9865d9b46a0cb144e0c2880113e01295bef1c597",
+      "xsh_files": 22,
+      "role": "automation"
+    },
+    {
+      "name": "laputa",
+      "path": "$HOME/repos/laputa-systems/laputa",
+      "revision": "7b58d912cd1000ee0b64b0402a3f0921e362779d",
+      "tree": "52479e26ca7f82ec9d935cbbfc3df871cb55c33a",
+      "xsh_files": 1063,
+      "role": "software"
+    },
+    {
+      "name": "boxes",
+      "path": "$HOME/repos/iac/boxes",
+      "revision": "worktree:3b2a5749ed64484334bc7436570fc2c9aa98eb22",
+      "tree": "worktree:3b2a5749ed64484334bc7436570fc2c9aa98eb22",
+      "xsh_files": 45,
+      "role": "software"
+    },
+    {
+      "name": "xsqlite",
+      "path": "$HOME/repos/laputa-systems/xsqlite",
+      "revision": "49c1b865724f59aaef9ffa04f30087ab9c6e189b",
+      "tree": "1e4b8b0c16b5005e3424b1beab3ad7f9363fe435",
+      "xsh_files": 196,
+      "role": "software"
+    },
+    {
+      "name": "xgit",
+      "path": "$HOME/repos/laputa-systems/xgit",
+      "revision": "99b6cb8767f9cbd65cfdc8919fcc0a962ecb8102",
+      "tree": "fb7596552d3c8b6d62623abba8ce2dfce81ec982",
+      "xsh_files": 0,
+      "role": "software"
+    },
+    {
+      "name": "xfx",
+      "path": "$HOME/repos/xfx",
+      "revision": "a9e4d447c7d6170b1c5b3244f31795ecbd39df40",
+      "tree": "bfc444b4283bc63f13183721519b542f58ebc436",
+      "xsh_files": 75,
+      "role": "software"
+    },
+    {
+      "name": "fx",
+      "path": "$HOME/repos/laputa-systems/fx",
+      "revision": "7f21d6caca91ad0cff0df41f11da41af4abfdf49",
+      "tree": "b5e9c58c8df23b7e4a9345f5f74545100410a130",
+      "xsh_files": 4,
+      "role": "software"
+    },
+    {
+      "name": "xd",
+      "path": "$HOME/repos/laputa-systems/xd",
+      "revision": "22c99917d2ba0d840326b61f0e129b1831e46898",
+      "tree": "934bf4fe79d6848169672775a8c767ef893cf7a7",
+      "xsh_files": 37,
+      "role": "software"
+    },
+    {
+      "name": "xld",
+      "path": "$HOME/repos/laputa-systems/xld",
+      "revision": "f64114f8f5319fa74be23fb524ee5bb8b02b0f3f",
+      "tree": "362a75b7f745f604e1fc50dc52f5cbbfbceb37f0",
+      "xsh_files": 226,
+      "role": "software"
+    },
+    {
+      "name": "xts",
+      "path": "$HOME/repos/laputa-systems/xts",
+      "revision": "e8a02ead9bc1c6a2009611c541907c1b9c55d7f4",
+      "tree": "878c5df9a106e85a8d5e92c44df983011c1c6689",
+      "xsh_files": 111,
+      "role": "software"
+    },
+    {
+      "name": "xinfer",
+      "path": "$HOME/repos/lab/xinfer",
+      "revision": "worktree:c8ad665f1e222a7941747bf162ac4d0f3f707bff",
+      "tree": "worktree:c8ad665f1e222a7941747bf162ac4d0f3f707bff",
+      "xsh_files": 40,
+      "role": "software"
+    },
+    {
+      "name": "mdevd-rs",
+      "path": "$HOME/repos/laputa-systems/mdevd-rs",
+      "revision": "3d9757a8f9f4d9460329b218491ef3b16accb621",
+      "tree": "c995ec4e545aece445581fedaa24e0a9e4789b02",
+      "xsh_files": 1,
+      "role": "software"
+    },
+    {
+      "name": "forge",
+      "path": "$HOME/repos/laputa-systems/forge",
+      "revision": "fdb68c3cf146ad3fd5dde4051ee236cb76468420",
+      "tree": "bfbf646d0fe386872cf61a3c3ce2e26134384b86",
+      "xsh_files": 11,
+      "role": "software"
+    },
+    {
+      "name": "freight",
+      "path": "$HOME/repos/laputa-systems/freight",
+      "revision": "f49709678cdb436850a64e4ccd73a125b80ed955",
+      "tree": "971d219c142052333fe83e14681987ab56eb08b1",
+      "xsh_files": 38,
+      "role": "software"
+    },
+    {
+      "name": "rattle",
+      "path": "$HOME/repos/laputa-systems/rattle",
+      "revision": "d7379ad71d4041c83766b14f958e373d2aeded32",
+      "tree": "2c6eccd042df71a9b08b6c775095a813c3482def",
+      "xsh_files": 9,
+      "role": "software"
+    },
+    {
+      "name": "big-pile-of-xsh",
+      "path": "$HOME/repos/laputa-systems/big-pile-of-xsh",
+      "revision": "9d69974a68973f92bbd8a744d3b11384a4d37736",
+      "tree": "285241a77dc6fc6f25d50fce6d2ed34b9fbc183d",
+      "xsh_files": 201,
+      "role": "donor"
+    },
+    {
+      "name": "transfusion",
+      "path": "$HOME/repos/laputa-systems/transfusion",
+      "revision": "7efd6b0e31444e2635c27cc2f0ca012f80eacc06",
+      "tree": "c7e0e513433ca75672c73b85675134347e4f7893",
+      "xsh_files": 89,
+      "role": "campaign"
+    },
+    {
+      "name": "xsh",
+      "path": "$HOME/repos/laputa-systems/xsh",
+      "revision": "12107b5fc0521a0770e2167ee600b6b8b25e1bbc",
+      "tree": "1d1fdc2618370195fbb5db3d5fd7ad27f6648d32",
+      "xsh_files": 3931,
+      "role": "reference"
+    }
+  ]
+}
