@@ -1,6 +1,7 @@
 use std::io::{self, Write};
 use std::os::fd::{BorrowedFd, RawFd};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub const STDIN_FD: RawFd = 0;
 pub const STDOUT_FD: RawFd = 1;
@@ -8,6 +9,10 @@ pub const STDOUT_FD: RawFd = 1;
 pub type Termios = rustix::termios::Termios;
 
 static RESTORE_TERMIOS: OnceLock<Termios> = OnceLock::new();
+/// A signal ends the shell, so no prompt may take the terminal any more.
+static LEAVING: AtomicBool = AtomicBool::new(false);
+/// A prompt is taking the terminal.
+static OPENING: AtomicBool = AtomicBool::new(false);
 
 fn install_restore_on_termination(orig: &Termios) -> io::Result<()> {
     if RESTORE_TERMIOS.set(orig.clone()).is_err() {
@@ -51,8 +56,19 @@ fn install_restore_handler(signal: i32) -> io::Result<()> {
 }
 
 extern "C" fn restore_terminal_on_signal(signal: i32) {
+    LEAVING.store(true, Ordering::SeqCst);
     if signal == libc::SIGTERM || signal == libc::SIGHUP {
         super::signal::end_foreground_job();
+    }
+    // The end of the job lets the next prompt open on another thread. One that has begun finishes first, but this thread
+    // can be the one that opens it, so the wait ends after a tenth of a second.
+    for _ in 0..50 {
+        if !OPENING.load(Ordering::SeqCst) {
+            break;
+        }
+        let pause = libc::timespec { tv_sec: 0, tv_nsec: 2_000_000 };
+        // SAFETY: nanosleep is async-signal-safe and reads a value of this frame.
+        unsafe { libc::nanosleep(&pause, std::ptr::null_mut()) };
     }
     // SAFETY: OnceLock::get is a single atomic load, the termios was set before
     // this handler was installed, and tcsetattr, write and _exit are
@@ -64,6 +80,15 @@ extern "C" fn restore_terminal_on_signal(signal: i32) {
         }
         let _ = libc::write(STDOUT_FD, b"\x1b[?2004l".as_ptr().cast(), 8);
         libc::_exit(128 + signal);
+    }
+}
+
+/// Tells the signal handler, however `RawMode::enable` ends, that it no longer changes the terminal.
+struct Opening;
+
+impl Drop for Opening {
+    fn drop(&mut self) {
+        OPENING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -81,6 +106,13 @@ impl RawMode {
             .get()
             .expect("installed before raw mode")
             .clone();
+        OPENING.store(true, Ordering::SeqCst);
+        let opening = Opening;
+        while LEAVING.load(Ordering::SeqCst) {
+            OPENING.store(false, Ordering::SeqCst);
+            // SAFETY: pause takes nothing. The handler ends the process on its own thread.
+            unsafe { libc::pause() };
+        }
         let interrupt = super::signal::install_interrupt_handler();
 
         rustix::termios::tcsetattr(stdin, rustix::termios::OptionalActions::Drain, &orig)?;
@@ -98,6 +130,7 @@ impl RawMode {
         // \x1b[200~ ... \x1b[201~, letting us distinguish paste from typing.
         let _ = io::stdout().write_all(b"\x1b[?2004h");
         let _ = io::stdout().flush();
+        drop(opening);
 
         Ok(Self { orig, interrupt })
     }
