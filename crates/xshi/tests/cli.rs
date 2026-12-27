@@ -400,3 +400,17 @@ fn copies_and_moves_reach_a_volume_that_cannot_hold_the_journal() {
     assert_eq!(std::fs::read(there("old")).unwrap(), b"new");
     assert!(!there("new").exists());
 }
+
+/// Every command of a list writes to the same streams, so the output has the
+/// order of the commands, whether the shell or a program wrote it.
+#[test]
+fn a_list_writes_in_the_order_of_its_commands() {
+    let (output, _home) = xshi(&[
+        "--no-config",
+        "-c",
+        "echo one; /bin/sh -c 'echo two'; echo three && /bin/sh -c 'echo four; exit 3' || printf '%s\\n' five; X=$(echo in; /bin/echo side); echo \"$X\"",
+    ]);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "one\ntwo\nthree\nfour\nfive\nin\nside\n");
+    assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert_eq!(output.status.code(), Some(0));
+}

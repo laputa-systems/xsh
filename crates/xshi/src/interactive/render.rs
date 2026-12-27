@@ -36,6 +36,24 @@ impl RenderedRegion {
     }
 }
 
+/// Clears from the row `above` the cursor down, for a region whose first row
+/// is no longer where it was drawn.
+pub fn clear_from_row_above(tw: &mut TermWriter, above: u16) {
+    tw.move_cursor_up(above);
+    tw.carriage_return();
+    tw.clear_to_end_of_screen();
+}
+
+/// Where the cursor of the prompt is when the terminal has `cols` columns.
+pub fn prompt_cursor(prompt_display_len: usize, line: &LineBuffer, cols: u16) -> RenderedRegion {
+    let cols = usize::from(cols).max(1);
+    if line.has_newlines() {
+        layout_multiline_prompt(prompt_display_len, line, cols).region
+    } else {
+        layout_single_line_prompt(prompt_display_len, line, 0, cols).region
+    }
+}
+
 fn reserve_rows_below(tw: &mut TermWriter, rows_below: u16) {
     if rows_below == 0 {
         return;
