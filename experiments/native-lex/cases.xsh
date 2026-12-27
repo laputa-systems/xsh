@@ -7,6 +7,7 @@ const sticky_size: Size = .Short
 const fixed_sizes: List[Size] = [.Empty, .Long]
 const for_text_map: Map[Int] = {a: 1, x: 2, y: 3}
 const for_second_map: Map[Int] = {bb: 7, a: 9}
+const dense_digits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
 
 error Case = Failed(message: Str, code: Int)
 
@@ -573,6 +574,18 @@ pure case_const_spread(n: Int, text: Str) -> List[Token] {
   [base, with_next]
 }
 
+# Slice expressions on a dense-list constant, a local list and a Str, with open and negative bounds.
+pure case_list_slice(n: Int, text: Str) -> List[Int] {
+  let items = if n < 0 { [1, 2, 3] } else { dense_digits }
+  let from_one = items[1..]
+  let to_two = items[..2]
+  let mid = items[1..3]
+  let neg = items[-2..]
+  let tail = text[1..]
+  let piece = dense_digits[n..n + 2]
+  [from_one.len(), to_two.len(), mid.len(), neg.len(), tail.byte_len(), piece.len(), from_one[0], mid[0], neg[0], piece[0]]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -811,4 +824,6 @@ test test_long_list_emission_semantic_controls {
   assert [row.text for row in case_const_spread(7, "z")] == ["z", "z"]
   assert case_const_spread(7, "z")[0].next == null
   assert case_const_spread(7, "z")[1].next == 7
+  assert case_list_slice(1, "héllo") == [28, 2, 2, 2, 5, 2, 2, 2, 28, 2]
+  assert case_list_slice(-5, "x") == [2, 2, 2, 2, 0, 2, 2, 2, 2, 25]
 }
