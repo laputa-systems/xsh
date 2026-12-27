@@ -3,6 +3,8 @@ type Token = {text: Str, at: List[Int], next: Int?}
 const names: Map[Str] = {a: "first", ab: "second"}
 const bytes_digits = b"abcdefghijklmnopqrstuvwxyz0123456789"
 const FIRST = Token("first", [3, 4], null)
+const sticky_size: Size = .Short
+const fixed_sizes: List[Size] = [.Empty, .Long]
 const for_text_map: Map[Int] = {a: 1, x: 2, y: 3}
 const for_second_map: Map[Int] = {bb: 7, a: 9}
 
@@ -559,6 +561,12 @@ pure case_const_spread(n: Int, text: Str) -> List[Token] {
   [base, with_next]
 }
 
+pure case_const_tags(n: Int, text: Str) -> List[Str] {
+  let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
+  let same = if chosen == sticky_size { "same" } else { "diff" }
+  [size_name(sticky_size), size_name(chosen), same]
+}
+
 pure byte_shift(value: Int, index: Int) -> Int {
   value.word_shr(index * 8).word_and(255)
 }
@@ -735,6 +743,10 @@ test test_long_list_emission_semantic_controls {
   assert case_for_enumerate_break(0, "") == 15
   assert case_for_map(2, "q") == [2, 1, 103, 104, 105, 9001, 7002, 1, 1, 1, 9, 7]
   assert case_for_map(0, "qq") == [0, 2, 101, 102, 103, 9001, 7002, 1, 1, 1, 9, 7]
+  assert case_const_tags(1, "ab") == ["short", "short", "same"]
+  assert case_const_tags(0, "abc") == ["short", "long", "diff"]
+  assert case_const_tags(0, "ab") == ["short", "empty", "diff"]
+  assert case_const_tags(-1, "a") == ["short", "long", "diff"]
   assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
   assert [row.start for row in case_record_spread(3, "ab")] == [1, 3, 3, 5]
