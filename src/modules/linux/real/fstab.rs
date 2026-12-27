@@ -1,16 +1,16 @@
 //! The filesystems and swap areas that `/etc/fstab` lists. One line that fails holds up no other line.
 
 use super::common::{cstring_text, io_error, ok_unit};
-use super::mount::{mount_one, sets_flags, unescape_field};
+use super::mount::{is_image, mount_one, unescape_field};
 use super::{SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
 use crate::modules::linux::block::{blkid_info, partition_uuid};
 use crate::runtime::value::{RuntimeError, Value};
 use crate::source::Span;
-use rustix::fs::{StatVfsMountFlags, statvfs};
-use rustix::mount::{UnmountFlags, unmount};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::os::fd::AsRawFd;
+use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
@@ -159,45 +159,14 @@ fn mount_entry(entry: &FstabEntry, span: Span) -> Result<(), RuntimeError> {
         return Ok(());
     }
     let mut fstype = entry.vfstype.clone();
-    if fstype == "auto" && entry.makes_filesystem() {
+    // What is in a file shows on the device that is made of it.
+    if fstype == "auto" && entry.makes_filesystem() && !is_image(Path::new(&source)) {
         fstype = blkid_info(Path::new(&source)).map_err(host)?.fstype;
         if fstype.is_empty() {
             return Err(RuntimeError::new("linux-mount", format!("cannot tell the filesystem of {source}")));
         }
     }
-    mount_one(source.as_bytes(), target, &fstype, &entry.mntops, span)?;
-    if entry.is_bind()
-        && let Err(error) = set_bind_flags(entry, target, span)
-    {
-        let _ = unmount(target, UnmountFlags::DETACH);
-        return Err(error);
-    }
-    Ok(())
-}
-
-/// The kernel ignores `ro` and its like while it binds, and takes them in a second step. That step sets every flag,
-/// so it has to repeat those that the bind took over from its source.
-fn set_bind_flags(entry: &FstabEntry, target: &Path, span: Span) -> Result<(), RuntimeError> {
-    if !sets_flags(&entry.mntops) {
-        return Ok(());
-    }
-    let taken = statvfs(target)
-        .map_err(|error| RuntimeError::host("linux-mount", &error))?
-        .f_flag;
-    let options = [
-        (StatVfsMountFlags::RDONLY, "ro"),
-        (StatVfsMountFlags::NOSUID, "nosuid"),
-        (StatVfsMountFlags::NODEV, "nodev"),
-        (StatVfsMountFlags::NOEXEC, "noexec"),
-        (StatVfsMountFlags::NOATIME, "noatime"),
-    ]
-    .iter()
-    .filter(|(flag, _)| taken.contains(*flag))
-    .map(|(_, option)| (*option).to_string())
-    .chain(entry.mntops.iter().filter(|option| *option != "rbind").cloned())
-    .chain(["remount".to_string(), "bind".to_string()])
-    .collect::<Vec<_>>();
-    mount_one(b"none", target, "", &options, span)
+    mount_one(source.as_bytes(), target, &fstype, &entry.mntops, span)
 }
 
 fn swapon_entry(entry: &FstabEntry, span: Span) -> Result<(), RuntimeError> {
@@ -253,7 +222,9 @@ fn is_mounted(entry: &FstabEntry, source: &str, target: &Path) -> io::Result<boo
     Ok(entry.makes_filesystem()
         && stack.iter().any(|mount| {
             if source.starts_with('/') {
-                real_path(&mount.source) == real_path(source)
+                let seen = real_path(&mount.source);
+                let source = real_path(source);
+                seen == source || loop_file(&seen).is_some_and(|file| file == source)
             } else {
                 mount.fstype == entry.vfstype
             }
@@ -294,6 +265,13 @@ fn parse_mountinfo_line(line: &str) -> Option<MountInfo> {
         fstype: filesystem.next()?.to_string(),
         source: unescape_field(filesystem.next()?),
     })
+}
+
+/// The file that a loop device shows.
+fn loop_file(device: &Path) -> Option<PathBuf> {
+    let name = device.file_name()?;
+    let file = fs::read(Path::new(BLOCK_DEVICES).join(name).join("loop/backing_file")).ok()?;
+    Some(PathBuf::from(OsString::from_vec(file.trim_ascii_end().to_vec())))
 }
 
 fn real_path(path: &str) -> PathBuf {

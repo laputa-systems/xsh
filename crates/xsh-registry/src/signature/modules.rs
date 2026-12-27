@@ -3495,7 +3495,11 @@ fn linux_module() -> ModuleSig {
             sig(
                 vec![
                     param("file", Type::Path),
-                    default_param("device", Type::Path),
+                    default_param("device", Type::Optional(Box::new(Type::Path))),
+                    default_param("read_only", Type::Bool),
+                    default_param("offset", Type::UInt),
+                    default_param("limit", Type::UInt),
+                    default_param("partitions", Type::Bool),
                 ],
                 result(Type::Path),
                 false,

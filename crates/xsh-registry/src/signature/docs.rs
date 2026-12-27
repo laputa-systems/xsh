@@ -1455,7 +1455,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "mount") => Some((
             "Changes Linux mount or swap state.",
-            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary.",
+            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary. A source that is a file is mounted through a loop device, which goes with the unmount; the options loop, offset and sizelimit apply to that device. Options such as ro also hold for a bind.",
             &["linux", "mount", "privileged", "host-global"],
         )),
         (
@@ -1544,7 +1544,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "loop_attach" | "loop_detach") => Some((
             "Attaches or detaches a Linux loop device.",
-            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately.",
+            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately. Attachment fails when the file cannot be written, unless read_only is set. offset and limit are in bytes, and a limit of zero shows the rest of the file. With partitions the kernel reads a partition table from it.",
             &["linux", "loop", "ownership", "privileged"],
         )),
         ("linux", "mkswap") => Some((

@@ -2,7 +2,7 @@ use super::common::{cstring_path, error_value, io_error, ok_unit, path_value};
 use super::{LO_NAME_SIZE, LOOP_CLR_FD, LOOP_CTL_GET_FREE, LOOP_GET_STATUS64, LOOP_SET_FD};
 use super::{LOOP_SET_STATUS64, LoopInfo64, SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
 use super::{SWAP_HEADER_OFFSET, SWAP_HEADER_SIZE, SWAP_MAGIC, SWAP_UUID_OFFSET, UeventStream};
-use crate::modules::linux::BLKGETSIZE64;
+use crate::modules::linux::{BLKGETSIZE64, LoopSetup};
 use crate::runtime::value::{LiveStream, PathValue, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use std::fs::{self, File, OpenOptions};
@@ -74,44 +74,69 @@ pub(crate) fn uevent_stream(span: Span) -> Result<Value, RuntimeError> {
     }
 }
 
+const LO_FLAGS_READ_ONLY: u32 = 1;
+const LO_FLAGS_AUTOCLEAR: u32 = 4;
+const LO_FLAGS_PARTSCAN: u32 = 8;
+// Another program can take the free device first, and then the next free one is as good.
+const LOOP_TRIES: usize = 16;
+
 pub(crate) fn loop_attach(
     file: &Path,
     device: Option<&Path>,
+    setup: LoopSetup,
     span: Span,
 ) -> Result<Value, RuntimeError> {
-    let device = match device {
-        Some(device) => device.to_path_buf(),
-        None => match free_loop_device() {
-            Ok(device) => device,
-            Err(error) => return Ok(io_error("linux-loop", error, span)),
-        },
-    };
+    match attach_loop(file, device, setup) {
+        Ok((device, _)) => Ok(Value::ok(Value::Path(path_value(&device, span)?))),
+        Err(error) => Ok(io_error("linux-loop", error, span)),
+    }
+}
+
+/// Show FILE as a loop device, a free one where none is named. The device comes with a file open on it, which keeps
+/// one with `auto_clear` until it is in use.
+pub(super) fn attach_loop(file: &Path, device: Option<&Path>, setup: LoopSetup) -> io::Result<(PathBuf, File)> {
     // The kernel forces a loop read-only when its backing descriptor lacks
     // write access. Attachment requests a writable device and fails if the
     // backing file cannot provide that access.
-    let backing = match OpenOptions::new().read(true).write(true).open(file) {
-        Ok(file) => file,
-        Err(error) => return Ok(io_error("linux-loop", error, span)),
+    let backing = OpenOptions::new().read(true).write(!setup.read_only).open(file)?;
+    let mut info = LoopInfo64 {
+        lo_offset: setup.offset,
+        lo_sizelimit: setup.limit,
+        lo_flags: [
+            (setup.read_only, LO_FLAGS_READ_ONLY),
+            (setup.auto_clear, LO_FLAGS_AUTOCLEAR),
+            (setup.partitions, LO_FLAGS_PARTSCAN),
+        ]
+        .iter()
+        .filter(|(wanted, _)| *wanted)
+        .fold(0, |flags, (_, flag)| flags | flag),
+        ..LoopInfo64::default()
     };
-    let loop_file = match OpenOptions::new().read(true).write(true).open(&device) {
-        Ok(file) => file,
-        Err(error) => return Ok(io_error("linux-loop", error, span)),
-    };
-    let rc = unsafe { libc::ioctl(loop_file.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) };
-    if rc != 0 {
-        return Ok(io_error("linux-loop", io::Error::last_os_error(), span));
-    }
-    let mut info = LoopInfo64::default();
     copy_file_name(&mut info.lo_file_name, file.as_os_str().as_bytes());
-    let rc = unsafe { libc::ioctl(loop_file.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) };
-    if rc != 0 {
-        let error = io::Error::last_os_error();
-        unsafe {
-            libc::ioctl(loop_file.as_raw_fd(), LOOP_CLR_FD as _);
+    let mut tries = LOOP_TRIES;
+    loop {
+        let path = match device {
+            Some(device) => device.to_path_buf(),
+            None => free_loop_device()?,
+        };
+        let held = OpenOptions::new().read(true).write(!setup.read_only).open(&path)?;
+        if unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) } != 0 {
+            let error = io::Error::last_os_error();
+            tries -= 1;
+            if device.is_none() && tries > 0 && error.raw_os_error() == Some(libc::EBUSY) {
+                continue;
+            }
+            return Err(error);
         }
-        return Ok(io_error("linux-loop", error, span));
+        if unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) } != 0 {
+            let error = io::Error::last_os_error();
+            unsafe {
+                libc::ioctl(held.as_raw_fd(), LOOP_CLR_FD as _);
+            }
+            return Err(error);
+        }
+        return Ok((path, held));
     }
-    Ok(Value::ok(Value::Path(path_value(&device, span)?)))
 }
 
 pub(crate) fn loop_detach(device: &Path, span: Span) -> Result<Value, RuntimeError> {

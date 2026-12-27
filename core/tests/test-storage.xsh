@@ -755,15 +755,7 @@ test test_storage_umount_names_every_operand_that_is_not_a_mount_point { |ctx|
   assert ! result.success
   assert result.stdout == ""
   let lines = diagnostics(result)
-  assert lines.len() == 3
-  # An unprivileged caller is refused before the kernel inspects the path;
-  # a privileged one learns that the path is not a mount point.
-  for index in [0, 1] {
-    let name = if index == 0 { f"{dir}" } else { f"{file}" }
-    assert lines[index].starts_with(f"{name}: ")
-    assert lines[index].ends_with("Operation not permitted") or lines[index].ends_with("Invalid argument")
-  }
-  assert lines[2] == f"{missing}: No such file or directory"
+  assert lines == [f"{dir}: not mounted.", f"{file}: not mounted.", f"{missing}: No such file or directory"]
   assert file.read_bytes()? == b"retained"
   assert dir.exists()?
 }
@@ -928,4 +920,68 @@ test test_storage_letters_share_a_word_with_the_last_value { |ctx|
   }
   let refused = run_real(ctx, "findmnt", ["-nZ", "/proc"])
   assert ! refused.success and "'-nZ' is not supported" in refused.stderr, refused.stderr
+}
+
+test test_storage_mount_takes_one_operand_from_fstab { |ctx|
+  let fstab = test.temp_file(ctx, name: "mount-fstab", contents: b"# disks\n/dev/disk1 /data ext4 noatime,noauto 0 2\ntmpfs /with\\040blank tmpfs size=1M\n/data /bound none bind,ro 0 0\n/dev/disk1 none swap sw 0 0\n")?
+  for case in [
+    {args: ["/data"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto"},
+    {args: ["/data/"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto"},
+    {args: ["-r", "/dev/disk1"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto,ro"},
+    {args: ["-o", "size=2M", "/with blank"], source: "tmpfs", target: "/with blank", type: "tmpfs", options: "size=1M,size=2M"},
+    {args: ["/bound"], source: "/data", target: "/bound", type: "none", options: "bind,ro"},
+  ] {
+    let log = test.temp_file(ctx, name: "mount-fstab-log", contents: b"")?
+    let result = run_storage(ctx, "mount", ["-T", f"{fstab}", @case.args], log)
+    assert result.success, result.stderr
+    let entry = json.decode(log.read_lines()?[-1])?
+    let seen = [json.get(entry, [key])?.require(Str)? for key in ["target", "fstype", "options"]]
+    assert seen == [case.target, case.type, case.options], log.read_text()?
+    assert f"\"source\":{json.encode([bytes.from_text(case.source).byte_at(at) for at in range(case.source.byte_len())])?}" in log.read_text()?
+  }
+  let log = test.temp_file(ctx, name: "mount-unknown-log", contents: b"")?
+  let unknown = run_storage(ctx, "mount", ["-T", f"{fstab}", "/other"], log)
+  assert ! unknown.success and log.read_text()? == ""
+  assert diagnostics(unknown) == [f"/other: can't find in {fstab}."]
+}
+
+test test_storage_findmnt_shows_sizes_and_what_is_mounted_below { |ctx|
+  requires.linux_kernel("findmnt reads the mounts of a Linux kernel")
+  let free = run_real(ctx, "findmnt", ["-D"])
+  assert free.success, free.stderr
+  assert free.stdout.lines()[0].words().collect() == ["SOURCE", "FSTYPE", "SIZE", "USED", "AVAIL", "USE%", "TARGET"]
+  assert ! (free.stdout.lines() |> any { |line| line.words().collect()[1] == "proc" })
+  let root = run_real(ctx, "findmnt", ["-M", "/", "-bnro", "SIZE,USED,AVAIL,USE%"])
+  let numbers = root.stdout.words().collect()
+  assert numbers.len() == 4 and numbers[0] as Int >= numbers[1] as Int, root.stdout
+  # Only /proc itself, or also what is mounted in it.
+  let one = run_real(ctx, "findmnt", ["-no", "TARGET", "/proc"])
+  assert "/proc" in one.stdout.lines() and "─" not in one.stdout, one.stdout
+  let all = run_real(ctx, "findmnt", ["-Rrno", "TARGET", "/proc"])
+  assert ! (all.stdout.lines() |> any { |line| ! line.starts_with("/proc") }), all.stdout
+}
+
+test test_storage_findmnt_draws_the_tree { |ctx|
+  let dir = test.temp_dir(ctx, name: "findmnt-tree")?
+  let root = fs.open_root(dir)?
+  root.mkdir(p"proc/self", parents: true)
+  root.write(p"proc/self/mountinfo", "1 0 0:1 / / rw - rootfs rootfs rw\n2 1 0:2 / /a rw - tmpfs t rw\n3 2 0:3 / /a/b rw - tmpfs t rw\n4 1 0:4 / /c rw - tmpfs t rw\n5 4 0:5 / /c/d rw - tmpfs t rw\n")
+  let source = "use lib.storage\nproc main(...argv: List[Str]) { let root = fs.open_root(fp\"{argv[0]}\")?; defer root.close(); storage.findmnt_from_root(root, [\"-no\", \"TARGET\"]) }"
+  for case in [
+    {locale: "C.UTF-8", lines: ["/", "├─/a", "│ └─/a/b", "└─/c", "  └─/c/d"]},
+    {locale: "C", lines: ["/", "|-/a", "| `-/a/b", "`-/c", "  `-/c/d"]},
+  ] {
+    let output = test.run_script(ctx, source, [f"{dir}"], {XSH_MODULE_PATH: ctx.core_dir, LC_ALL: case.locale}, b"", "findmnt")?
+    assert [line.trim_end() for line in output.stdout.lines()] == case.lines, output.stdout + output.stderr
+  }
+}
+
+test test_storage_lists_what_is_swapped_to { |ctx|
+  requires.linux_kernel("swap areas are listed by a Linux kernel")
+  let areas = p"/proc/swaps".read_lines()?[1..]
+  let shown = run_real(ctx, "swapon", ["--show=NAME", "--noheadings"])
+  assert shown.success, shown.stderr
+  assert shown.stdout.lines().collect() == [area.words().collect()[0] for area in areas]
+  let summary = run_real(ctx, "swapon", ["-s"])
+  assert summary.stdout.lines()[0].words().collect() == ["Filename", "Type", "Size", "Used", "Priority"]
 }

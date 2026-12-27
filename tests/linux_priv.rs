@@ -624,6 +624,35 @@ proc main() {
   linux.umount(two)
   for _ in [1, 2, 3, 4] { linux.umount(one) }
 
+  # A file with a filesystem is mounted through a device of its own, once, and that device goes with it.
+  let image = fp"{work}/image"
+  image.write("")
+  image.truncate(4194304)
+  run mke2fs -q -F -t ext4 $image
+  let loops = linux.loop_list()?.collect().len()
+  fp"{work}/fstab".write(f"{image} {one} ext4 loop,ro 0 0\n{image} {place} auto offset=0 0 0\n")
+  linux.mount_all()
+  let imaged = p"/proc/self/mounts".read_text()?
+  linux.mount_all()
+  test.eq(p"/proc/self/mounts".read_text()?, imaged)?
+  test.eq([line.words().collect()[2..4].join(" ") for line in imaged.lines() if f" {place} " in line or f" {one} " in line], ["ext4 ro,relatime", "ext4 rw,relatime"])?
+  linux.umount(two)
+  linux.umount(one)
+  linux.mount(bytes.from_text(f"{image}"), one, options: ["ro"])
+  linux.umount(one)
+  for _ in range(100) {
+    if linux.loop_list()?.collect().len() == loops { break }
+    time.sleep(10ms)?
+  }
+  test.eq(linux.loop_list()?.collect().len(), loops)?
+
+  # Also a bind asked for by itself takes what its options forbid.
+  linux.mount(bytes.from_text(first), one, fstype: "ext4", options: ["nosuid"])
+  linux.mount(bytes.from_text(f"{one}"), two, options: ["bind", "ro"])
+  test.eq(mounts()?["two"], f"{first} ro,nosuid,relatime")?
+  linux.umount(two)
+  linux.umount(one)
+
   # Two devices with one label: neither is a guess worth making.
   run mke2fs -q -F -t ext4 -L $label $second
   let twins = booted(f"{spec} {one} ext4 defaults 0 2\n")?

@@ -1,3 +1,4 @@
+use super::LoopSetup;
 use crate::runtime::value::{RecordMap, RuntimeError, Value};
 use crate::source::Span;
 use std::path::{Path, PathBuf};
@@ -219,6 +220,7 @@ pub(crate) fn rfkill_set(_id: i64, _blocked: bool, span: Span) -> Result<Value, 
 pub(crate) fn loop_attach(
     _file: &Path,
     _device: Option<&Path>,
+    _setup: LoopSetup,
     span: Span,
 ) -> Result<Value, RuntimeError> {
     Ok(unsupported(span))

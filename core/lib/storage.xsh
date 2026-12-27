@@ -1,10 +1,20 @@
 ##! Conventional storage command presentation over typed Linux APIs and collectors.
 use columns as column_text
+use disk_usage as sizes_of
 use gnu
 use partition_plan as plan
 use sys_block as block
 use sys_mount as mounts
 use system_report as report
+
+# What findmnt can show.
+const MOUNT_COLUMNS = ["TARGET", "SOURCE", "FSTYPE", "OPTIONS", "VFS-OPTIONS", "FS-OPTIONS", "MAJ:MIN", "FSROOT", "ID", "PARENT", "SIZE", "USED", "AVAIL", "USE%", "PROPAGATION", "LABEL", "UUID"]
+
+# What a device can be named by.
+const TAGS = ["UUID", "LABEL", "PARTUUID"]
+
+# What losetup can show.
+const LOOP_COLUMNS = ["NAME", "SIZELIMIT", "OFFSET", "AUTOCLEAR", "RO", "BACK-FILE", "DIO", "LOG-SEC", "MAJ:MIN", "PARTSCAN"]
 
 # Names of the libfdisk partition-type tables, one `KEY name` per line.
 const DOS_TYPE_NAMES = """
@@ -451,6 +461,50 @@ proc mount_table() -> mounts.MountTable {
   table
 }
 
+type MountSpace = {size: Int, used: Int, available: Int}
+
+# What a mounted file system holds, or null where it can't tell. An automount
+# point isn't asked, because the question would mount it.
+proc mount_space(entry: mounts.MountEntry) -> MountSpace? {
+  return null when entry.filesystem == "autofs"
+  let stats = if let Ok(found) = fs.statvfs(fp"{entry.target}") { found } else { return null }
+  let unit = stats.fragment_size
+  {size: stats.blocks * unit, used: (stats.blocks - stats.blocks_free) * unit, available: stats.blocks_available * unit}
+}
+
+pure amount_text(count: Int, exact: Bool) -> Str {
+  if exact { f"{count}" } else if count == 0 { "0" } else { human_size(count, false) }
+}
+
+pure propagation(entry: mounts.MountEntry) -> Str {
+  let names = collect {
+    yield if [field for field in entry.optional_fields if field.starts_with("shared:")].is_empty() { "private" } else { "shared" }
+    yield "slave" unless [field for field in entry.optional_fields if field.starts_with("master:")].is_empty()
+    yield "unbindable" when "unbindable" in entry.optional_fields
+  }
+  names.join(",")
+}
+
+proc mount_values(entry: mounts.MountEntry, cols: List[Str], exact: Bool) -> List[Str] {
+  let asked = ! [column for column in cols if column in ["SIZE", "USED", "AVAIL", "USE%"]].is_empty()
+  let space = if asked { mount_space(entry) } else { null }
+  let tagged = "LABEL" in cols or "UUID" in cols
+  let tags = if tagged and entry.source.starts_with("/dev/") { linux.blkid(fp"{entry.source}") ?? null } else { null }
+  collect {
+    for column in cols {
+      yield match column {
+        "SIZE" => if space == null { "" } else { amount_text(space.size, exact) }
+        "USED" => if space == null { "" } else { amount_text(space.used, exact) }
+        "AVAIL" => if space == null { "" } else { amount_text(space.available, exact) }
+        "USE%" => if space == null { "" } else if space.size == 0 { "-" } else { f"{(space.used * 100 + space.size / 2) / space.size}%" }
+        "LABEL" => tags?.label ?? ""
+        "UUID" => tags?.uuid ?? ""
+        else => mount_value(entry, column)
+      }
+    }
+  }
+}
+
 pure mount_value(entry: mounts.MountEntry, column: Str) -> Str {
   match column {
     "TARGET" => entry.target,
@@ -463,6 +517,7 @@ pure mount_value(entry: mounts.MountEntry, column: Str) -> Str {
     "FSROOT" => entry.root,
     "ID" => f"{entry.mount_id}",
     "PARENT" => f"{entry.parent_id}",
+    "PROPAGATION" => propagation(entry),
     else => "",
   }
 }
@@ -503,46 +558,71 @@ pure mount_children(entries: List[mounts.MountEntry], index: Int) -> List[Int] {
   [at for at in range(entries.len()) if entries[at].parent_id == entries[index].mount_id and at != index]
 }
 
-proc mount_json_row(entries: List[mounts.MountEntry], index: Int, cols: List[Str], ancestors: List[Int]) -> Str {
-  let row = json_fields(cols, [mount_value(entries[index], column) for column in cols])
+proc mount_json_row(entries: List[mounts.MountEntry], index: Int, cols: List[Str], exact: Bool, ancestors: List[Int]) -> Str {
+  let row = json_fields(cols, mount_values(entries[index], cols, exact))
   let children = collect {
     for child in mount_children(entries, index) {
-      if child not in ancestors { yield mount_json_row(entries, child, cols, [@ancestors, index]) }
+      if child not in ancestors { yield mount_json_row(entries, child, cols, exact, [@ancestors, index]) }
     }
   }
   return row when children.is_empty()
   row.byte_slice(0, row.byte_len() - 1) + ",\"children\":[" + children.join(",") + "]}"
 }
 
-proc mount_text_rows(entries: List[mounts.MountEntry], index: Int, cols: List[Str], ancestors: List[Int], prefix: Str) -> List[List[Str]] {
-  var values = [mount_value(entries[index], column) for column in cols]
-  for at in range(cols.len()) { if cols[at] == "TARGET" { values[at] = prefix + values[at] } }
+# The lines that lead to an entry of a tree, for this locale.
+type Lines = {entry: Str, last: Str, beside: Str}
+
+proc tree_lines() [env] -> Lines {
+  if gnu.utf8_locale() { {entry: "├─", last: "└─", beside: "│ "} } else { {entry: "|-", last: "`-", beside: "| "} }
+}
+
+# ENTRIES[index] and what is mounted below it. LEAD stands before its target,
+# and BELOW before the targets of what is under it.
+proc mount_text_rows(entries: List[mounts.MountEntry], index: Int, cols: List[Str], exact: Bool, lines: Lines, ancestors: List[Int], lead: Str, below: Str) -> List[List[Str]] {
+  var values = mount_values(entries[index], cols, exact)
+  for at in range(cols.len()) { if cols[at] == "TARGET" { values[at] = lead + values[at] } }
   collect {
     yield values
-    for child in mount_children(entries, index) { if child not in ancestors { yield @mount_text_rows(entries, child, cols, [@ancestors, index], prefix + "  ") } }
+    let children = [child for child in mount_children(entries, index) if child not in ancestors]
+    for child in children {
+      let last = child == children[-1]
+      yield @mount_text_rows(entries, child, cols, exact, lines, [@ancestors, index], below + (if last { lines.last } else { lines.entry }), below + (if last { "  " } else { lines.beside }))
+    }
   }
 }
 
 ## Render a rooted mount table using decoded targets and mount identities.
 export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
-  let args = arguments(argv, ["-J --json", "-n --noheadings", "-r --raw", "-l --list"], ["-t --types", "-S --source", "-T --target", "-o --output"])
-  require_operands(args, 0, 1)
-  let cols = columns(args.values.get("-o") ?? "TARGET,SOURCE,FSTYPE,OPTIONS", ["TARGET", "SOURCE", "FSTYPE", "OPTIONS", "VFS-OPTIONS", "FS-OPTIONS", "MAJ:MIN", "FSROOT", "ID", "PARENT"])
+  let args = arguments(argv, ["-J --json", "-n --noheadings", "-r --raw", "-l --list", "-D --df", "-b --bytes", "-R --submounts", "-f --first-only", "-k --kernel", "-u --notruncate"], ["-t --types", "-S --source", "-T --target", "-M --mountpoint", "-o --output"])
+  require_operands(args, 0, 2)
+  let free = "-D" in args.flags
+  let cols = columns(args.values.get("-o") ?? (if free { "SOURCE,FSTYPE,SIZE,USED,AVAIL,USE%,TARGET" } else { "TARGET,SOURCE,FSTYPE,OPTIONS" }), MOUNT_COLUMNS)
+  let exact = "-b" in args.flags
   let table = mounts.collect(root)
   if table.source_state != .Observed { gnu.error("cannot read mount table"); exit 1 }
-  var entries = table.mounts
-  let source: Str? = if "-S" in args.values { args.values.get("-S")? } else { null }
+  let all = table.mounts
+  var entries = all
+  let source: Str? = if args.operands.len() == 2 { args.operands[0] } else { args.values.get("-S") ?? null }
   if source != null { entries = [entry for entry in entries if entry.source == source] }
-  let target: Str? = if "-T" in args.values { args.values.get("-T")? } else { null }
+  let point: Str? = if args.operands.len() == 2 { args.operands[1] } else { args.values.get("-M") ?? null }
+  if point != null { entries = [entry for entry in entries if entry.target == mount_path(point)] }
+  let target: Str? = args.values.get("-T") ?? null
   if target != null {
     let absolute = fp"{target}".resolve()?
     let selected = target_mount(entries, f"{absolute}")
     entries = if selected == null { [] } else { [entries[selected]] }
   }
-  if ! args.operands.is_empty() { entries = [entry for entry in entries if entry.source == args.operands[0] or entry.target == args.operands[0]] }
+  if args.operands.len() == 1 {
+    let name = args.operands[0]
+    entries = [entry for entry in entries if entry.source == name or entry.target == mount_path(name)]
+  }
   entries = [entry for entry in entries if type_matches(entry.filesystem, args.values.get("-t") ?? "")]
+  if free { entries = [entry for entry in entries if (mount_space(entry)?.size ?? 0) > 0] }
   if entries.is_empty() { exit 1 }
-  let tree = "-l" not in args.flags and "-r" not in args.flags and "TARGET" in cols
+  if "-f" in args.flags { entries = [entries[0]] }
+  if "-R" in args.flags { entries = with_submounts(all, entries) }
+  let chosen = source != null or point != null or target != null or ! args.operands.is_empty()
+  let tree = "-l" not in args.flags and "-r" not in args.flags and ! free and (! chosen or "-R" in args.flags) and "TARGET" in cols
   let ids = [entry.mount_id for entry in entries]
   let roots = collect {
     for index in range(entries.len()) {
@@ -553,22 +633,40 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
   }
   if roots.is_empty() { gnu.error("mount table contains a cyclic hierarchy"); exit 1 }
   if "-J" in args.flags {
-    let rows = if tree { [mount_json_row(entries, index, cols, []) for index in roots] } else { [json_fields(cols, [mount_value(entry, column) for column in cols]) for entry in entries] }
+    let rows = if tree { [mount_json_row(entries, index, cols, exact, []) for index in roots] } else { [json_fields(cols, mount_values(entry, cols, exact)) for entry in entries] }
     gnu.write_text("{\"filesystems\":[" + rows.join(",") + "]}\n")
     return
   }
+  let lines = tree_lines()
   let rows = collect {
     yield cols when "-n" not in args.flags
-    if tree { for index in roots { yield @mount_text_rows(entries, index, cols, [], "") } } else {
-      for entry in entries { yield [mount_value(entry, column) for column in cols] }
+    if tree { for index in roots { yield @mount_text_rows(entries, index, cols, exact, lines, [], "", "") } } else {
+      for entry in entries { yield mount_values(entry, cols, exact) }
     }
   }
   write_rows(rows, cols, "-r" in args.flags)
 }
 
+# A mount point as the kernel names it, or the words as they are where nothing
+# is there.
+proc mount_path(name: Str) -> Str {
+  if let Ok(found) = fp"{name}".resolve() { f"{found}" } else { name }
+}
+
+pure with_submounts(all: List[mounts.MountEntry], chosen: List[mounts.MountEntry]) -> List[mounts.MountEntry] {
+  var ids = [entry.mount_id for entry in chosen]
+  var grown = true
+  while grown {
+    let more = [entry.mount_id for entry in all if entry.mount_id not in ids and entry.parent_id in ids]
+    ids += more
+    grown = ! more.is_empty()
+  }
+  [entry for entry in all if entry.mount_id in ids]
+}
+
 # The rows of a report: raw fields with one space between, or aligned columns.
 proc write_rows(rows: List[List[Str]], cols: List[Str], raw: Bool) {
-  let numbers = ["RM", "SIZE", "RO", "LOG-SEC", "PHY-SEC", "ID", "PARENT"]
+  let numbers = ["RM", "SIZE", "RO", "LOG-SEC", "PHY-SEC", "ID", "PARENT", "USED", "AVAIL", "USE%", "SIZELIMIT", "OFFSET", "AUTOCLEAR", "PARTSCAN", "DIO", "PRIO"]
   let lines = if raw {
     [[raw_field(cell) for cell in row].join(" ") for row in rows]
   } else {
@@ -604,7 +702,7 @@ proc block_values(device: block.BlockDevice, table: mounts.MountTable, cols: Lis
   let fields: Map[Str] = {
     NAME: if paths { f"/dev/{device.name}" } else { device.name }, KNAME: device.name, PATH: f"/dev/{device.name}",
     "MAJ:MIN": if device.major != null and device.minor != null { f"{device.major}:{device.minor}" } else { "" },
-    SIZE: if size == null { "" } else if byte_sizes { f"{size}" } else { bytes.human(size) },
+    SIZE: if size == null { "" } else if byte_sizes { f"{size}" } else { human_size(size, false) },
     RM: if device.removable == null { "" } else if device.removable { "1" } else { "0" },
     RO: if device.read_only == null { "" } else if device.read_only { "1" } else { "0" },
     TYPE: kind, PKNAME: device.parent_name ?? "", MOUNTPOINT: if mounted.is_empty() { "" } else { mounted[-1] }, MOUNTPOINTS: mounted.join("\n"),
@@ -644,16 +742,16 @@ proc block_json_row(devices: List[block.BlockDevice], index: Int, table: mounts.
 }
 
 # The cells of a device and, unless the options leave them out, of what is on it.
-proc block_text_rows(devices: List[block.BlockDevice], index: Int, table: mounts.MountTable, cols: List[Str], args: Arguments, ancestors: List[Int], prefix: Str) -> List[List[Str]] {
+proc block_text_rows(devices: List[block.BlockDevice], index: Int, table: mounts.MountTable, cols: List[Str], args: Arguments, lines: Lines, ancestors: List[Int], lead: Str, below: Str) -> List[List[Str]] {
   var values = block_values(devices[index], table, cols, "-b" in args.flags, "-p" in args.flags)
-  if "NAME" in cols and prefix != "" {
-    for at in range(cols.len()) { if cols[at] == "NAME" { values[at] = prefix + values[at] } }
-  }
+  for at in range(cols.len()) { if cols[at] == "NAME" { values[at] = lead + values[at] } }
   collect {
     yield values
     if "-d" not in args.flags and "-l" not in args.flags and "-r" not in args.flags {
-      for child in block_children(devices, index) {
-        if child not in ancestors and child != index { yield @block_text_rows(devices, child, table, cols, args, [@ancestors, index], prefix + "  ") }
+      let children = [child for child in block_children(devices, index) if child not in ancestors and child != index]
+      for child in children {
+        let last = child == children[-1]
+        yield @block_text_rows(devices, child, table, cols, args, lines, [@ancestors, index], below + (if last { lines.last } else { lines.entry }), below + (if last { "  " } else { lines.beside }))
       }
     }
   }
@@ -682,9 +780,10 @@ export proc lsblk_from_root(root: FsRoot, argv: List[Str]) [fs, process, env, er
   }
   for operand in args.operands { if operand not in [f"/dev/{devices[index].name}" for index in selected] { gnu.error(f"{operand}: not a block device"); exit 1 } }
   if "-J" in args.flags { gnu.write_text("{\"blockdevices\":[" + [block_json_row(devices, index, table, cols, args, []) for index in selected].join(",") + "]}\n"); return }
+  let lines = tree_lines()
   let rows = collect {
     yield cols when "-n" not in args.flags
-    for index in selected { yield @block_text_rows(devices, index, table, cols, args, [], "") }
+    for index in selected { yield @block_text_rows(devices, index, table, cols, args, lines, [], "", "") }
   }
   write_rows(rows, cols, "-r" in args.flags)
 }
@@ -876,11 +975,52 @@ proc wipefs(argv: List[Str]) {
 }
 
 
+type FstabLine = {source: Str, target: Str, types: Str, options: List[Str]}
+
+# Words of /etc/fstab, where a blank is written as \\040.
+pure fstab_word(text: Str) -> Str {
+  text.replace("\\040", with: " ").replace("\\011", with: "\t").replace("\\012", with: "\n").replace("\\134", with: "\\")
+}
+
+proc fstab_lines(file: Str) -> List[FstabLine] {
+  let text = fp"{file}".read_text() ?? ""
+  collect {
+    for line in text.lines() {
+      let words = line.words().collect()
+      continue when words.len() < 3 or words[0].starts_with("#")
+      yield {source: fstab_word(words[0]), target: fstab_word(words[1]), types: words[2], options: (words.get(3) ?? "defaults").split(",")}
+    }
+  }
+}
+
+pure without_last_slash(name: Str) -> Str {
+  if name.byte_len() > 1 and name.ends_with("/") { without_last_slash(name.byte_slice(0, name.byte_len() - 1)) } else { name }
+}
+
+# The device that TAG=VALUE names, or SOURCE itself where it is no tag.
+proc device_of(source: Str) -> Str? {
+  let parts = source.split("=", maxsplit: 1)
+  return source when parts.len() < 2 or parts[0] not in TAGS
+  let wanted = parts[1].replace("\"", with: "")
+  for device in linux.block_devices()? {
+    for name in [f"{device.path}", @[f"{partition}" for partition in device.partitions]] {
+      let info = if let Ok(found) = linux.blkid(fp"{name}") { found } else { continue }
+      let value = match parts[0] {
+        "UUID" => info.uuid
+        "LABEL" => info.label
+        else => info.part_entry_uuid
+      }
+      return name when value == wanted
+    }
+  }
+  null
+}
+
 proc mount(argv: List[Str]) {
-  let args = arguments(argv, ["-a --all", "-r --read-only", "-w --rw", "-B --bind", "-R --rbind", "-M --move"], ["-t --types", "-o --options"])
+  let args = arguments(argv, ["-a --all", "-r --read-only", "-w --rw --read-write", "-B --bind", "-R --rbind", "-M --move", "-l --show-labels", "-n --no-mtab", "-v --verbose", "-m --mkdir"], ["-t --types", "-o --options", "-L --label", "-U --uuid", "-T --fstab"])
   if "-r" in args.flags and "-w" in args.flags { gnu.usage_error("read-only and read-write are mutually exclusive") }
   var types = args.values.get("-t") ?? ""
-  var options = (args.values.get("-o") ?? "").split(",") |> where . != ""
+  var options = [option for given in args.multiple.get("-o") ?? [] for option in given.split(",") if option != ""]
   if "-B" in args.flags { options += ["bind"] }
   if "-R" in args.flags { options += ["rbind"] }
   if "-M" in args.flags { options += ["move"] }
@@ -892,18 +1032,53 @@ proc mount(argv: List[Str]) {
     linux.mount_all()
     return
   }
-  if args.operands.is_empty() {
+  var operands = args.operands
+  if "-L" in args.values { operands = [f"LABEL={args.values.get("-L")?}", @operands] }
+  if "-U" in args.values { operands = [f"UUID={args.values.get("-U")?}", @operands] }
+  if operands.is_empty() {
     if ! options.is_empty() { gnu.usage_error("missing mount source and target") }
     for entry in mount_table().mounts {
-      if type_matches(entry.filesystem, types) { gnu.write_text(f"{entry.source} on {entry.target} type {entry.filesystem} ({mount_value(entry, "OPTIONS")})\n") }
+      if type_matches(entry.filesystem, types) {
+        let label = if "-l" in args.flags { mount_values(entry, ["LABEL"], false)[0] } else { "" }
+        gnu.write_text(f"{entry.source} on {entry.target} type {entry.filesystem} ({mount_value(entry, "OPTIONS")}){if label == "" { "" } else { f" [{label}]" }}\n")
+      }
     }
     return
   }
-  if args.operands.len() == 1 and "remount" in options { mount_one("none", args.operands[0], types, options); return }
-  require_operands(args, 2, 2)
+  if "-T" in args.values and operands.len() != 1 { gnu.usage_error("--fstab goes with one operand") }
+  if operands.len() > 2 { gnu.extra_operand(operands[2]) }
+  var source = operands[0]
+  var target = operands[-1]
+  if operands.len() == 1 {
+    # What /etc/fstab says of this mount point, or else of this device. The
+    # options given here come after its own.
+    let name = without_last_slash(operands[0])
+    let fstab = args.values.get("-T") ?? "/etc/fstab"
+    let listed = [line for line in fstab_lines(fstab) if line.types != "swap"]
+    let lines = [@[line for line in listed if without_last_slash(line.target) == name], @[line for line in listed if line.source == operands[0]]]
+    if "remount" in options and lines.is_empty() {
+      mount_one("none", name, types, options)
+      return
+    }
+    if lines.is_empty() {
+      gnu.error(f"{operands[0]}: can't find in {fstab}.")
+      exit 1
+    }
+    let line = lines[0]
+    source = line.source
+    target = line.target
+    if types == "" { types = line.types }
+    options = [@line.options, @options]
+  }
+  if "remount" in options { mount_one("none", target, types, options); return }
   if "," in types { unsupported("multiple filesystem types for a direct mount") }
-  let source = args.operands[0]
-  let target = args.operands[1]
+  let device = device_of(source)
+  if device == null {
+    gnu.error(f"{target}: can't find {source}.")
+    exit 1
+  }
+  source = device
+  if "-m" in args.flags { fp"{target}".mkdir() }
   if (types == "" or types == "auto") and ! ("bind" in options or "rbind" in options or "move" in options) {
     types = match linux.blkid(fp"{source}") {
       Ok(info) => info.type,
@@ -915,11 +1090,22 @@ proc mount(argv: List[Str]) {
     if types == "" { gnu.usage_error("cannot identify filesystem type; specify --types") }
   }
   mount_one(source, target, types, options)
+  if "-v" in args.flags { gnu.write_text(f"mount: {source} mounted on {target}.\n") }
 }
 
 # Mount one file system; a mount that the kernel refuses leaves with 32.
 proc mount_one(source: Str, target: Str, types: Str, options: List[Str]) {
-  if let Err(failure) = linux.mount(bytes.from_text(source), fp"{target}", fstype: types, options:) {
+  var done = linux.mount(bytes.from_text(source), fp"{target}", fstype: types, options:)
+  # A disk that can't be written, such as a CD, can still be read.
+  if let Err(failure) = done {
+    if (failure is PermissionDenied or failure.errno == 30) and ! (options |> any { |option| option in ["ro", "rw", "bind", "rbind", "move", "remount"] }) {
+      if linux.mount(bytes.from_text(source), fp"{target}", fstype: types, options: [@options, "ro"]) is Ok(_) {
+        gnu.error(f"{target}: WARNING: source write-protected, mounted read-only.")
+        done = Ok()
+      }
+    }
+  }
+  if let Err(failure) = done {
     gnu.error(if fp"{target}".exists() { f"{target}: {gnu.strerror(failure)}" } else { f"{target}: mount point does not exist." })
     exit 32
   }
@@ -967,40 +1153,108 @@ proc blkid(argv: List[Str]) {
   if ! observed { exit 2 }
 }
 
+# What /sys says of a loop device, or nothing where it doesn't.
+proc loop_attribute(device: Str, name: Str) -> Str {
+  (fp"/sys/block/{device.split("/")[-1]}/{name}".read_text() ?? "").trim()
+}
+
+proc loop_values(device: Str, cols: List[Str]) -> List[Str] {
+  collect {
+    for column in cols {
+      yield match column {
+        "NAME" => device
+        "SIZELIMIT" => loop_attribute(device, "loop/sizelimit")
+        "OFFSET" => loop_attribute(device, "loop/offset")
+        "AUTOCLEAR" => loop_attribute(device, "loop/autoclear")
+        "PARTSCAN" => loop_attribute(device, "loop/partscan")
+        "BACK-FILE" => loop_attribute(device, "loop/backing_file")
+        "DIO" => loop_attribute(device, "loop/dio")
+        "RO" => loop_attribute(device, "ro")
+        "LOG-SEC" => loop_attribute(device, "queue/logical_block_size")
+        else => loop_attribute(device, "dev")
+      }
+    }
+  }
+}
+
+proc free_loop() -> Str {
+  var number = 0
+  while fp"/sys/block/loop{number}/loop".exists() { number += 1 }
+  f"/dev/loop{number}"
+}
+
+proc size_option(args: Arguments, option: Str) -> UInt {
+  let text = args.values.get(option) ?? "0"
+  let size = sizes_of.parse_size(text)
+  if size == null { gnu.usage_error(f"failed to parse {option.replace("-", with: "")}: {gnu.quote(text)}"); exit 1 }
+  size as UInt
+}
+
 proc losetup(argv: List[Str]) {
-  let args = arguments(argv, ["-a --all", "-l --list", "-f --find", "--show", "-d --detach", "-j --associated"], [])
-  if "-d" in args.flags {
-    if ! [flag for flag in args.flags if flag != "-d"].is_empty() { gnu.usage_error("detach cannot be combined with other modes") }
-    require_operands(args, 1, -1)
+  let args = arguments(argv, ["-a --all", "-l --list", "-f --find", "--show", "-d --detach", "-D --detach-all", "-r --read-only", "-P --partscan", "-n --noheadings", "--raw", "-L --nooverlap", "-v --verbose"], ["-j --associated", "-o --offset", "--sizelimit", "-O --output"])
+  if "-d" in args.flags or "-D" in args.flags {
+    if ! [flag for flag in args.flags if flag not in ["-d", "-D", "-v"]].is_empty() { gnu.usage_error("detach cannot be combined with other modes") }
+    require_operands(args, if "-D" in args.flags { 0 } else { 1 }, if "-D" in args.flags { 0 } else { -1 })
     var failed = false
-    for device in args.operands {
+    for device in if "-D" in args.flags { [f"{entry.device}" for entry in linux.loop_list()?] } else { args.operands } {
       if let Err(failure) = linux.loop_detach(fp"{device}") { failed = refused(device, failure) }
     }
     if failed { exit 1 }
     return
   }
-  if "--show" in args.flags and "-f" not in args.flags { gnu.usage_error("--show requires --find") }
-  if "-f" in args.flags {
-    require_operands(args, 1, 1)
-    if "-a" in args.flags or "-l" in args.flags or "-j" in args.flags { gnu.usage_error("incompatible loop modes") }
-    let device = linux.loop_attach(fp"{args.operands[0]}") ?? { |failure|
-      gnu.error(f"{args.operands[0]}: failed to set up loop device: {gnu.strerror(failure)}")
+  let finding = "-f" in args.flags
+  if "--show" in args.flags and ! finding { gnu.usage_error("--show requires --find") }
+  if finding and args.operands.is_empty() { gnu.write_text(f"{free_loop()}\n"); return }
+  if finding or args.operands.len() == 2 {
+    require_operands(args, if finding { 1 } else { 2 }, if finding { 1 } else { 2 })
+    if "-a" in args.flags or "-l" in args.flags or "-j" in args.values { gnu.usage_error("incompatible loop modes") }
+    let file = fp"{args.operands[-1]}"
+    let named: Path? = if finding { null } else { fp"{args.operands[0]}" }
+    let offset = size_option(args, "-o")
+    let limit = size_option(args, "--sizelimit")
+    let partitions = "-P" in args.flags
+    var attached = linux.loop_attach(file, device: named, read_only: "-r" in args.flags, offset:, limit:, partitions:)
+    # A file that can't be written is shown as it is, to be read.
+    if let Err(failure) = attached {
+      if (failure is PermissionDenied or failure.errno == 30) and "-r" not in args.flags {
+        attached = linux.loop_attach(file, device: named, read_only: true, offset:, limit:, partitions:)
+      }
+    }
+    let device = attached ?? { |failure|
+      gnu.error(f"{file}: failed to set up loop device: {gnu.strerror(failure)}")
       exit 1
     }
     if "--show" in args.flags { gnu.write_text(f"{device}\n") }
     return
   }
-  if args.flags.is_empty() and args.operands.len() == 2 { let _ = linux.loop_attach(fp"{args.operands[1]}", device: fp"{args.operands[0]}")?; return }
-  require_operands(args, if "-j" in args.flags { 1 } else { 0 }, 1)
-  let listed = "-l" in args.flags
-  if listed { gnu.write_text("NAME OFFSET SIZELIMIT BACK-FILE\n") }
-  var found = false
-  for entry in linux.loop_list()? {
-    if ! args.operands.is_empty() and (("-j" in args.flags and f"{entry.file}" != args.operands[0]) or ("-j" not in args.flags and f"{entry.device}" != args.operands[0])) { continue }
-    found = true
-    if listed { gnu.write_text(f"{entry.device} {entry.offset} {entry.size} {entry.file}\n") } else { gnu.write_text(f"{entry.device}: ({entry.file}), offset {entry.offset}, sizelimit {entry.size}\n") }
+  require_operands(args, 0, 1)
+  let wanted: Str? = args.values.get("-j") ?? null
+  let backing = if wanted == null { "" } else { mount_path(wanted) }
+  let entries = [
+    entry for entry in linux.loop_list()?
+    if (args.operands.is_empty() or f"{entry.device}" == args.operands[0]) and (wanted == null or loop_attribute(f"{entry.device}", "loop/backing_file") == backing)
+  ]
+  if ! args.operands.is_empty() and entries.is_empty() {
+    gnu.error(f"{args.operands[0]}: {if fp"{args.operands[0]}".exists() { "No such device or address" } else { "No such file or directory" }}")
+    exit 1
   }
-  if ! found and ! args.operands.is_empty() and "-j" not in args.flags { exit 1 }
+  # With a file or a device, or for all of them, a line of words for each.
+  let table = "-l" in args.flags or "-O" in args.values or ("-a" not in args.flags and wanted == null and args.operands.is_empty())
+  if table {
+    return when entries.is_empty()
+    let cols = columns(args.values.get("-O") ?? "NAME,SIZELIMIT,OFFSET,AUTOCLEAR,RO,BACK-FILE,DIO,LOG-SEC", LOOP_COLUMNS)
+    let rows = collect {
+      yield cols when "-n" not in args.flags
+      for entry in entries { yield loop_values(f"{entry.device}", cols) }
+    }
+    write_rows(rows, cols, "--raw" in args.flags)
+    return
+  }
+  for entry in entries {
+    let file = loop_attribute(f"{entry.device}", "loop/backing_file")
+    let place = if let Ok(data) = fs.stat(fp"{file}") { f" [{data.dev}]:{data.ino}" } else { "" }
+    gnu.write_text(f"{entry.device}:{place} ({file}){if entry.offset > 0 { f", offset {entry.offset}" } else { "" }}{if entry.size > 0 { f", sizelimit {entry.size}" } else { "" }}\n")
+  }
 }
 
 proc make_swap(name: Str) {
@@ -1011,8 +1265,30 @@ proc make_swap(name: Str) {
   Ok()
 }
 
-proc swap_command(command: Str, argv: List[Str]) {
-  let args = arguments(argv, if command == "mkswap" { [] } else { ["-a --all"] }, if command == "swapon" { ["-p --priority"] } else { [] })
+# The areas that the kernel swaps to: name, type, size, used and priority.
+proc swap_areas() -> List[List[Str]] {
+  [line.words().collect() for line in p"/proc/swaps".read_lines()?[1..] if line != ""]
+}
+
+proc show_swaps(args: Arguments) {
+  let cols = columns(args.values.get("--show") ?? "NAME,TYPE,SIZE,USED,PRIO", ["NAME", "TYPE", "SIZE", "USED", "PRIO"])
+  let rows = collect {
+    yield cols when "--noheadings" not in args.flags
+    for area in swap_areas() {
+      let sizes = [if "--bytes" in args.flags { f"{text as Int * 1024}" } else { human_size(text as Int * 1024, false) } for text in area[2..4]]
+      let values: Map[Str] = {NAME: area[0], TYPE: area[1], SIZE: sizes[0], USED: sizes[1], PRIO: area[4]}
+      yield [values.get(column) ?? "" for column in cols]
+    }
+  }
+  write_rows(rows, cols, "--raw" in args.flags) unless swap_areas().is_empty()
+}
+
+proc swap_command(command: Str, words: List[Str]) {
+  # The columns of --show are a part of its own word.
+  let argv = [if command == "swapon" and word == "--show" { "--show=NAME,TYPE,SIZE,USED,PRIO" } else { word } for word in words]
+  let args = arguments(argv, if command == "mkswap" { [] } else if command == "swapon" { ["-a --all", "-s --summary", "--noheadings", "--bytes", "--raw"] } else { ["-a --all"] }, if command == "swapon" { ["-p --priority", "--show"] } else { [] })
+  if "-s" in args.flags { gnu.write_text(p"/proc/swaps".read_text()?); return }
+  if "--show" in args.values or (command == "swapon" and argv.is_empty()) { show_swaps(args); return }
   if "-a" in args.flags {
     require_operands(args, 0, 0)
     if ! args.values.is_empty() { unsupported("priority override with --all") }
@@ -1034,31 +1310,58 @@ proc swap_command(command: Str, argv: List[Str]) {
 }
 
 proc umount(argv: List[Str]) {
-  let args = arguments(argv, ["-a --all", "-l --lazy", "-f --force"], ["-t --types"])
+  let args = arguments(argv, ["-a --all", "-l --lazy", "-f --force", "-R --recursive", "-A --all-targets", "-v --verbose", "-q --quiet", "-n --no-mtab", "-d --detach-loop", "-c --no-canonicalize"], ["-t --types"])
+  let types = args.values.get("-t") ?? ""
   if "-a" in args.flags {
     require_operands(args, 0, 0)
     if "-l" in args.flags or "-f" in args.flags { unsupported("lazy or forced --all unmount") }
-    linux.umount_all(types: (args.values.get("-t") ?? "").split(",") |> where . != "")
+    linux.umount_all(types: types.split(",") |> where . != "")
     return
   }
   require_operands(args, 1, -1)
-  if "-t" in args.values { unsupported("filesystem type filter for explicit unmount targets") }
   # Every operand is attempted so one refused target does not hide the rest.
   var failed = false
   for name in args.operands {
-    # An unprivileged umount(2) reports EPERM before it looks the path up; a
-    # path that does not exist is named as missing, as for a privileged caller.
-    guard fp"{name}".exists() else {
-      gnu.error(f"{name}: No such file or directory")
+    let quiet = "-q" in args.flags
+    let targets = mounted_targets(name, "-A" in args.flags, "-R" in args.flags)
+    if targets.is_empty() {
       failed = true
+      let reason = if fp"{name}".exists() { "not mounted." } else { "No such file or directory" }
+      gnu.error(f"{name}: {reason}") unless quiet
       continue
     }
-    if let Err(failure) = linux.umount(fp"{name}", lazy: "-l" in args.flags, force: "-f" in args.flags) {
-      gnu.error(f"{name}: {gnu.strerror(failure)}")
-      failed = true
+    for target in targets {
+      continue when types != "" and ! type_matches(target.filesystem, types)
+      if let Err(failure) = linux.umount(fp"{target.target}", lazy: "-l" in args.flags, force: "-f" in args.flags) {
+        failed = true
+        gnu.error(f"{target.target}: {if failure.errno == 16 { "target is busy." } else { gnu.strerror(failure) }}")
+        break
+      }
+      gnu.write_text(f"umount: {target.target} unmounted\n") when "-v" in args.flags
+      if "-d" in args.flags and target.source.starts_with("/dev/loop") { let _ = linux.loop_detach(fp"{target.source}") }
     }
   }
-  if failed { exit 1 }
+  if failed { exit 32 }
+}
+
+# What to unmount for NAME, which is a mount point, a device, a tag or an image
+# file: the mount that is seen there, or with ALL_TARGETS each one of its device, and
+# with BELOW first what is mounted under it.
+proc mounted_targets(name: Str, all_targets: Bool, below: Bool) -> List[mounts.MountEntry] {
+  let table = mount_table().mounts
+  let path = mount_path(name)
+  let here = [entry for entry in table if entry.target == path]
+  let device = if here.is_empty() { device_of(name) ?? "" } else { here[-1].source }
+  let real = mount_path(device)
+  let images = if here.is_empty() and (fp"{path}".is_file() ?? false) { [f"{entry.device}" for entry in linux.loop_list()? if loop_attribute(f"{entry.device}", "loop/backing_file") == path] } else { [] }
+  let shown = if here.is_empty() { [entry for entry in table if entry.source.starts_with("/") and mount_path(entry.source) in [real, @images]] } else { here }
+  return [] when shown.is_empty()
+  var chosen = [shown[-1]]
+  if all_targets and here.is_empty() { chosen = shown }
+  if all_targets and ! here.is_empty() { chosen = [entry for entry in table if entry.major == here[-1].major and entry.minor == here[-1].minor] }
+  if below { chosen = with_submounts(table, chosen) }
+  # The last mount goes first, so that nothing is left on what is unmounted.
+  [chosen[chosen.len() - 1 - at] for at in range(chosen.len())]
 }
 
 proc blockdev(argv: List[Str]) {
@@ -1365,7 +1668,9 @@ pure human_size(count: Int, spaced: Bool) -> Str {
     exponent += 1
   }
   var whole = count / unit
-  var tenths = if exponent == 0 { 0 } else { (count % unit / (unit / 1024) + 50) / 100 }
+  # Thousandths of the largest unit would not fit in a number.
+  let rest = if exponent == 6 { count % unit / 1024 * 1000 / (unit / 1024) } else { count % unit * 1000 / unit }
+  var tenths = (rest + 50) / 100
   if tenths == 10 {
     whole += 1
     tenths = 0
@@ -1685,10 +1990,10 @@ pure usage(command: Str) -> Str {
   let details = match command {
     "lsblk" => "[-a -b -d -f -J -l -n -p -r] [-o COLUMNS] [DEVICE...]\nList block devices and typed partition/dependency relationships.",
     "blkid" => "[-p] [-o full|value|export|device] [-s TAG] [DEVICE...]\nProbe filesystem and partition tags directly. Repeated -s selects multiple tags.",
-    "findmnt" => "[-J -l -n -r] [-t TYPES] [-S SOURCE] [-T PATH] [-o COLUMNS] [SOURCE|TARGET]\nRead the live mountinfo hierarchy. --fstab is not supported.",
-    "mount" => "[-r|-w] [-B|-R|-M] [-t TYPE] [-o OPTIONS] SOURCE TARGET\n       mount [-t TYPES]\n       mount -a\nMount filesystems, bind/move mounts, or list mounts. A single fstab operand and filtered --all are not supported.",
-    "umount" => "[-l|-f] TARGET...\n       umount -a [-t TYPES]\nUnmount named targets. Lazy/forced --all is not supported.",
-    "losetup" => "[-a|-l] [LOOP]\n       losetup -f [--show] FILE\n       losetup LOOP FILE\n       losetup -d LOOP...\n       losetup -j FILE\nInspect, attach or detach loop devices. Offset, size-limit, read-only and partition-scan options are not supported.",
+    "findmnt" => "[-D -J -R -b -f -l -n -r] [-t TYPES] [-S SOURCE] [-M MOUNTPOINT] [-T PATH] [-o COLUMNS] [SOURCE|TARGET]\nRead the live mountinfo hierarchy. --fstab is not supported.",
+    "mount" => "[-r|-w] [-B|-R|-M] [-m] [-v] [-t TYPE] [-o OPTIONS] SOURCE TARGET\n       mount [-r|-w] [-o OPTIONS] [-T FSTAB] SOURCE|TARGET\n       mount [-l] [-t TYPES]\n       mount -a\nMount filesystems, bind/move mounts, or list mounts. SOURCE can be UUID=, LABEL= or PARTUUID=. One operand is looked up in /etc/fstab. A filtered --all is not supported.",
+    "umount" => "[-R|-A] [-l|-f] [-d] [-q] [-v] [-t TYPES] TARGET|SOURCE...\n       umount -a [-t TYPES]\nUnmount named mount points or devices; -R also what is mounted below, -A everywhere. Lazy/forced --all is not supported.",
+    "losetup" => "[-a|-l [-O COLUMNS] [-n]] [LOOP]\n       losetup [-r] [-P] [-o OFFSET] [--sizelimit SIZE] -f [--show] FILE\n       losetup [-r] [-P] [-o OFFSET] [--sizelimit SIZE] LOOP FILE\n       losetup -f\n       losetup -d LOOP...\n       losetup -D\n       losetup -j FILE\nInspect, attach or detach loop devices.",
     "blockdev" => "OPERATION... DEVICE...\nOperations: --getsize64 --getsz --getsize --getss --getpbsz --getro --setro --setrw --flushbufs --rereadpt.",
     "wipefs" => "[-J|--noheadings] [-O DEVICE,OFFSET,TYPE,UUID,LABEL,LENGTH,USAGE] [-t TYPES] DEVICE...\n       wipefs [-n] [-f] [-a|-o OFFSET...] [-t TYPES] DEVICE...\nProbe known signatures or erase every magic of the selected ones. Repeated -o selects multiple offsets. Backup and forced nested-signature modes are not supported.",
     "partx" => "[-s|-l] [--noheadings] [-o COLUMNS] DEVICE...\nInspect partition table extents. Kernel partition add/delete/update is not supported.",
@@ -1697,7 +2002,7 @@ pure usage(command: Str) -> Str {
     "fsfreeze" => "(-f|-u) MOUNTPOINT\nFreeze or thaw one explicitly named filesystem.",
     "sfdisk" => "[-n] [-q] [--label gpt|dos] DEVICE < INPUT\n       sfdisk (-a|-N NUMBER) DEVICE < INPUT\n       sfdisk (--json|--dump|--list|--show-size) DEVICE...\n       sfdisk --delete DEVICE [NUMBER...]\n       sfdisk --activate DEVICE [NUMBER...]\n       sfdisk --disk-id DEVICE [ID]\n       sfdisk (--part-type|--part-label|--part-uuid|--part-attrs) DEVICE NUMBER [VALUE]\nWrite a partition table, or change one with -a (add partitions) and -N (change one).\n\nEach input line is a partition: `start,size,type,bootable` or\n`start=, size=, type=, name=, uuid=, attrs=, bootable`. A size is a number of\nsectors or 64M, `+` takes all the space there is, and what a line leaves out is\nfilled in. With -N, `,+` grows a partition as far as it goes and `,+1G` by 1 GiB.\nTypes are codes, GUIDs, or linux, swap, home, uefi, raid, lvm (L S H U R V).\n\n  -n, --no-act       print the table instead of writing it\n  -f, --force        write even when the disk is in use, as --no-reread does\n  -X, --label NAME   the kind of table, gpt or dos\n\nExtended DOS partitions, a table-length other than 128 and --wipe always are not\nsupported.",
     "fdisk" => "-l [-o [+]COLUMNS] DEVICE...\nInspect GPT and DOS primary partition tables in the util-linux listing layout (columns Device, Boot, Start, End, Sectors, Size, Id, Type, Type-UUID, Attrs, Name, UUID). Interactive editing and DOS logical/extended tables are not supported; use sfdisk for scripted writes.",
-    "swapon" => "[-p PRIORITY] DEVICE...\n       swapon -a\nActivate named swap devices/files, or fstab swap entries. Swap listing and discard options are not supported.",
+    "swapon" => "[-p PRIORITY] DEVICE...\n       swapon -a\n       swapon -s\n       swapon [--show[=COLUMNS]] [--noheadings] [--bytes] [--raw]\nActivate named swap devices/files, or fstab swap entries, or list those in use. Discard options are not supported.",
     "swapoff" => "DEVICE...\n       swapoff -a\nDeactivate named swap devices/files, or all active swap.",
     "mkswap" => "DEVICE\nInitialize an existing swap device or file. Label, UUID, page-size and creation options are not supported.",
     else => "[OPTIONS] [DEVICE...]",
