@@ -562,7 +562,7 @@ for first_fails in [false, true] {
       run.capture --text XSH_PREPARED_CACHE=off env -u XSH_INTERNAL_TEST_FORCE_FRAMES $xsh $script
     }
     assert output.status.exited_with(0), output.stderr
-    assert output.stderr == "", output.stderr
+    assert output.stderr == f"cleanup error [Second.Failed] at {script}:44:17: cleanup\n", output.stderr
     assert output.stdout == "ok:2\nok:1\nsecond:second\nsecond:cleanup\nfirst:first\nfirst:first\nfirst:first\nfirst:first\n", output.stdout
   }
 }
