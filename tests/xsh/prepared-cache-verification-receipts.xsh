@@ -160,6 +160,6 @@ test test_prepared_cache_receipt_counts_each_image_load_phase { |ctx|
   check_phases("cold", receipted(ctx, script, cache, full: false)?, [0, 0, 0, 0])
   check_phases("first hit", receipted(ctx, script, cache, full: false)?, [1, 1, 0, 1])
   let platform = system.uname()?.sysname
-  let trusted = if platform == "Linux" { [1, 1, 1, 0] } else { [1, 1, 0, 1] }
+  let trusted = if platform == "Linux" or platform == "Darwin" { [1, 1, 1, 0] } else { [1, 1, 0, 1] }
   check_phases("trusted hit", receipted(ctx, script, cache, full: false)?, trusted)
 }
