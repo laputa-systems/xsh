@@ -553,6 +553,26 @@ pure case_const_tags(n: Int, text: Str) -> List[Str] {
   [size_name(sticky_size), size_name(chosen), same]
 }
 
+pure byte_shift(value: Int, index: Int) -> Int {
+  value.word_shr(index * 8).word_and(255)
+}
+
+pure byte_width(n: Int) -> Int {
+  if n < 0 { 1 } else { 2 }
+}
+
+# A call or loop in an argument evaluates `rt` mutably, so the generated call binds it first.
+pure case_bytes_computed(n: Int, text: Str) -> Result[List[Int]] {
+  let packed = bytes.from_ints([byte_shift(n, index) for index in range(4)]) ?? b""
+  let joined = bytes.concat([bytes.pack_le(n + index, 2) ?? b"x" for index in range(2)])
+  let zeroed = bytes.zero(byte_width(n) + 1)?
+  let patched = bytes.with_bytes(joined, byte_width(n) - 1, bytes.pack_le(1, 1) ?? b"") ?? b""
+  let read = bytes.read_le(joined, byte_width(n), byte_width(n)) ?? -1
+  let order = if text == "" { "little" } else { "big" }
+  let signed = bytes.pack_signed(n, byte_width(n), order) ?? b""
+  Ok([packed.len(), joined.len(), zeroed.len(), patched.len(), read, signed.len(), packed.byte_at(0) ?? -2, patched.byte_at(1) ?? -3])
+}
+
 type ForRow = {name: Str, at: Int}
 
 pure case_for_enumerate(n: Int, text: Str) -> List[Int] {
@@ -713,4 +733,6 @@ test test_long_list_emission_semantic_controls {
   assert case_const_tags(0, "abc") == ["short", "long", "diff"]
   assert case_const_tags(0, "ab") == ["short", "empty", "diff"]
   assert case_const_tags(-1, "a") == ["short", "long", "diff"]
+  assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
+  assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
 }
