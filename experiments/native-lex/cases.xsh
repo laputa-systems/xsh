@@ -425,7 +425,7 @@ pure case_long_record_snapshots(n: Int, text: Str) -> List[Cursor] {
 
 # Empty/small/static lists retain their existing emission paths.
 pure case_list_shapes(n: Int, text: Str) -> List[List[Int]] {
-  let empty: List[Int] = []
+  let empty = []
   let small = [n, text.byte_len(), 0, 1]
   let static = [1, 2, 3, 4, 5, 6]
   [empty, small, static]

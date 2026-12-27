@@ -61,11 +61,11 @@ impl Image {
         constants.push(V::int(2_i64));
         constants.push(V::str("default"));
         constants.push(V::str("\"text\""));
-        constants.push(rt.prepared(62, 1346)?);
+        constants.push(rt.prepared(62, 1345)?);
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
-        checks.push(rt.requirement(62, 1337)?);
+        checks.push(rt.requirement(62, 1336)?);
         Ok(Self {
             shape0,
             shape1,
@@ -509,13 +509,13 @@ return Ok(V::list(vec![s3, s4, s5]));
 }
 
 fn xsh_61_long_word(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-return Ok({ let mut text = String::new(); let part = V::int(s0); rt.show(&mut text, &part, At(0, 13434, 13435))?; text.push_str(s1); V::string(text) });
+return Ok({ let mut text = String::new(); let part = V::int(s0); rt.show(&mut text, &part, At(0, 13423, 13424))?; text.push_str(s1); V::string(text) });
 }
 
 fn xsh_62_case_long_checks_defaults(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
-let mut s3 = match { let text = (if (s0 > (2_i64)) { { V::str(s1) } } else { { image.constants[33].clone() } }); rt.decode(text.text(), At(0, 13673, 13723)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13673, 13724))) };
-let mut s4 = match { let value = s3.clone(); rt.require(value, &image.checks[2], At(0, 13741, 13759)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13741, 13760))) };
-return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = { let a0 = (2_i64); let a1 = "default"; let prior = rt.enter_call(61, At(0, 13767, 13778)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = "default"; let prior = rt.enter_call(61, At(0, 13780, 13792)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = s1; let prior = rt.enter_call(61, At(0, 13794, 13819)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = match image.constants[34].borrow().text_entry("a") { Some(value) => value.to_owned(), None => image.constants[24].clone() }; items.push(item); let item = s4; items.push(item); let item = V::str(s1); items.push(item); V::list(items) });
+let mut s3 = match { let text = (if (s0 > (2_i64)) { { V::str(s1) } } else { { image.constants[33].clone() } }); rt.decode(text.text(), At(0, 13662, 13712)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13662, 13713))) };
+let mut s4 = match { let value = s3.clone(); rt.require(value, &image.checks[2], At(0, 13730, 13748)) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13730, 13749))) };
+return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = { let a0 = (2_i64); let a1 = "default"; let prior = rt.enter_call(61, At(0, 13756, 13767)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = "default"; let prior = rt.enter_call(61, At(0, 13769, 13781)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = s1; let prior = rt.enter_call(61, At(0, 13783, 13808)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = match image.constants[34].borrow().text_entry("a") { Some(value) => value.to_owned(), None => image.constants[24].clone() }; items.push(item); let item = s4; items.push(item); let item = V::str(s1); items.push(item); V::list(items) });
 }
 
 pub const NATIVE: &[Native<Image>] = &[
