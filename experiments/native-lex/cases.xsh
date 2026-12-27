@@ -543,6 +543,20 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
   [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
 }
 
+pure case_record_spread(n: Int, text: Str) -> List[Cursor] {
+  let base = Cursor(.Empty, 1, text, [])
+  let changed = {...base, start: n, seen: [n]}
+  let moved = {...changed, name: text + "!"}
+  let twice = {...base, start: 7, start: n + 2}
+  [base, changed, moved, twice]
+}
+
+pure case_const_spread(n: Int, text: Str) -> List[Token] {
+  let base = {...FIRST, text: text}
+  let with_next = {...base, next: n}
+  [base, with_next]
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -649,4 +663,10 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_module_errors(1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(-1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(2, "ab") == [0, 1, 1, 0]
+  assert [row.start for row in case_record_spread(3, "ab")] == [1, 3, 3, 5]
+  assert [row.name for row in case_record_spread(3, "ab")] == ["ab", "ab", "ab!", "ab"]
+  assert case_record_spread(3, "ab")[2].seen == [3]
+  assert [row.text for row in case_const_spread(7, "z")] == ["z", "z"]
+  assert case_const_spread(7, "z")[0].next == null
+  assert case_const_spread(7, "z")[1].next == 7
 }

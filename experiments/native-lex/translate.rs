@@ -115,6 +115,9 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
         }
         Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::RecordSpread { base, fields } => {
+            std::iter::once(&**base).chain(fields.iter().map(|(_, value)| value)).collect()
+        }
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
         Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
@@ -425,6 +428,21 @@ impl Translator<'_> {
                     .collect::<Emit<Vec<_>>>()?;
                 fields.sort_by(|left, right| left.0.cmp(&right.0));
                 Ty::Record(fields)
+            }
+            Expr::RecordSpread { base, fields } => {
+                let mut all = match self.ty(base)? {
+                    Ty::Record(known) => known,
+                    other => return refuse(format!("a record spread of {other:?}")),
+                };
+                for (name, value) in fields {
+                    let ty = self.ty(value)?;
+                    match all.iter_mut().find(|(field, _)| field == name) {
+                        Some(field) => field.1 = ty,
+                        None => all.push((name.clone(), ty)),
+                    }
+                }
+                all.sort_by(|left, right| left.0.cmp(&right.0));
+                Ty::Record(all)
             }
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
@@ -1156,6 +1174,20 @@ impl Translator<'_> {
                     .map(|field| format!("f{field}"))
                     .collect();
                 format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", "))
+            }
+            Expr::RecordSpread { base, fields } => {
+                let (shape, names) = self.shape(&ty)?;
+                let mut code = format!("{{ let base = {}; ", self.value(base, &Ty::Any)?);
+                for (field, (_, value)) in fields.iter().enumerate() {
+                    let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+                }
+                let values: Vec<String> = names.iter().enumerate().map(|(position, name)| {
+                    match fields.iter().rposition(|field| field.0 == *name) {
+                        Some(field) => format!("f{field}"),
+                        None => format!("image.shape{shape}.field(base.borrow(), {position}, At(0, 0, 0))?.to_owned()"),
+                    }
+                }).collect();
+                format!("{code}image.shape{shape}.record([{}]) }}", values.join(", "))
             }
             Expr::Format(parts) => {
                 let mut code = String::from("{ let mut text = String::new(); ");
