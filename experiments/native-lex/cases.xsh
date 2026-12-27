@@ -548,9 +548,9 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
 pure case_record_spread(n: Int, text: Str) -> List[Cursor] {
   let base = Cursor(.Empty, 1, text, [])
   let changed = {...base, start: n, seen: [n]}
-  let moved = {...changed, name: text + "!"}
+  let renamed = {...changed, name: text + "!"}
   let twice = {...base, start: 7, start: n + 2}
-  [base, changed, moved, twice]
+  [base, changed, renamed, twice]
 }
 
 pure case_const_spread(n: Int, text: Str) -> List[Token] {
