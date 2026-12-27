@@ -96,14 +96,10 @@ test test_ifconfig_route_and_arp_list_only_the_new_network_namespace { |ctx|
   assert neighbours == "", "a new network namespace has no ARP entries"
 }
 
-# `ip` changes links, addresses and routes through the same typed operations
-# a controller uses, and its listing is rendered from the observation those
-# operations converge to.
-test test_ip_changes_links_addresses_and_routes_and_lists_what_the_kernel_converged_to { |ctx|
-  guard system.uname()?.sysname == "Linux" else {
-    test.skip("network namespaces are Linux-only")
-    return
-  }
+# What `ip` prints for each of COMMANDS, run one after the other in a new network
+# namespace with the devices v0 and v1 joined, or null when the kernel refuses
+# such a namespace to this user.
+proc ip_session(ctx: TestContext, commands: List[List[Str]]) [fs, process, error] -> Result[Str?] {
   let root = test.temp_dir(ctx, name: "ip-change")?
   let source = """use lib.nettools_fixture as fixture
 
@@ -113,36 +109,6 @@ proc main(...argv: List[Str]) [fs, process, net, io, error] {
 }
 """
   let child = test.temp_file(ctx, name: "session.xsh", contents: bytes.from_text(source))?
-  let commands = [
-    ["link", "set", "dev", "v0", "up"],
-    ["link", "set", "dev", "v1", "up"],
-    ["addr", "add", "192.0.2.2/24", "broadcast", "192.0.2.255", "dev", "v0"],
-    ["addr", "add", "192.0.2.2/24", "dev", "v0"],
-    ["addr", "add", "2001:db8::2/64", "dev", "v0"],
-    ["route", "add", "default", "via", "192.0.2.1", "dev", "v0", "metric", "100"],
-    ["route", "add", "203.0.113.0/24", "dev", "v0"],
-    ["route", "add", "2001:db8:5::/48", "via", "2001:db8::1", "dev", "v0", "metric", "1024"],
-    ["addr", "show", "dev", "v0"],
-    ["-br", "a", "show", "to", "192.0.2.0/24"],
-    ["-o", "-4", "a", "s", "v0"],
-    ["r"],
-    ["-6", "route"],
-    ["r", "show", "203.0.113.0/24"],
-    ["route", "get", "203.0.113.5"],
-    ["route", "replace", "default", "via", "192.0.2.3", "metric", "100"],
-    ["route", "show", "default"],
-    ["route", "del", "default"],
-    ["route", "del", "default"],
-    ["addr", "del", "192.0.2.2/24", "dev", "v0"],
-    ["addr", "add", "192.0.2.4/24", "brd", "+", "dev", "v0"],
-    ["addr", "flush", "v0"],
-    ["link", "set", "dev", "v0", "down"],
-    ["link", "set", "v0", "name", "wan0", "mtu", "1400"],
-    ["link", "show", "dev", "wan0"],
-    ["route"],
-    ["-6", "route"],
-    ["addr", "add", "192.0.2.2/24", "dev", "nosuch0"],
-  ]
   var argv = [ctx.xsh_bin.display(), child.display(), ctx.xsh_bin.display(), fp"{ctx.core_dir}/ip.xsh".display()]
   for command in commands {
     argv = argv.extend(command).push("--")
@@ -152,13 +118,58 @@ proc main(...argv: List[Str]) [fs, process, net, io, error] {
   let child_env = {LC_ALL: "C", XSH_EXECUTION_PHRASE: "", XSH_MODULE_PATH: ctx.core_dir.display()}
   let plan = process.command_argv(ctx.xsh_bin, argv, root, child_env, b"", out, err, timeout: 60s)
   guard let status = linux.run_in_namespaces(plan, unshare: ["user", "net"], map_root_user: true) else {
-    test.skip("the kernel refuses unprivileged user and network namespaces")
-    return
+    return Ok(null)
   }
   assert status.shell_code()? == 0, err.read_text()?
   # The kernel numbers devices, and takes a moment to test an IPv6 address and to
   # notice a lost carrier.
-  let transcript = [rx"^[0-9]+: ".replace(line, with: "N: ") for line in out.read_text()?.replace("tentative ", with: "").replace("linkdown ", with: "").split("\n")].join("\n")
+  Ok([rx"^[0-9]+: ".replace(line, with: "N: ") for line in out.read_text()?.replace("tentative ", with: "").replace("linkdown ", with: "").split("\n")].join("\n"))
+}
+
+# `ip` changes links, addresses and routes through the same typed operations
+# a controller uses, and its listing is rendered from the observation those
+# operations converge to.
+test test_ip_changes_links_addresses_and_routes_and_lists_what_the_kernel_converged_to { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("network namespaces are Linux-only")
+    return
+  }
+  let commands = [
+    ["link", "set", "dev", "v0", "up"],
+    ["link", "set", "dev", "v1", "up"],
+    ["addr", "add", "192.0.2.2/24", "broadcast", "192.0.2.255", "dev", "v0"],
+    ["addr", "add", "192.0.2.2/24", "dev", "v0"],
+    ["route", "add", "default", "via", "192.0.2.1", "dev", "v0", "metric", "100"],
+    ["route", "add", "203.0.113.0/24", "dev", "v0"],
+    ["-4", "addr", "show", "dev", "v0"],
+    ["-br", "a", "show", "to", "192.0.2.0/24"],
+    ["-o", "-4", "a", "s", "v0"],
+    ["r"],
+    ["r", "show", "203.0.113.0/24"],
+    ["route", "get", "203.0.113.5"],
+    ["route", "replace", "default", "via", "192.0.2.3", "metric", "100"],
+    ["route", "show", "default"],
+    # The kernel refuses these two, and the route to the world stays.
+    ["route", "replace", "default", "via", "198.51.100.1", "metric", "100"],
+    ["route", "replace", "default", "via", "192.0.2.4", "src", "192.0.2.77", "metric", "100"],
+    ["route", "show", "default"],
+    ["route", "del", "default"],
+    ["route", "del", "default"],
+    ["addr", "del", "192.0.2.2/24", "dev", "v0"],
+    ["addr", "add", "192.0.2.4/24", "brd", "+", "dev", "v0"],
+    ["addr", "add", "192.0.2.5/24", "dev", "v0"],
+    ["addr", "flush", "v0"],
+    ["-4", "addr", "show", "dev", "v0"],
+    ["link", "set", "dev", "v0", "down"],
+    ["link", "set", "v0", "name", "wan0", "mtu", "1400"],
+    ["link", "show", "dev", "wan0"],
+    ["route"],
+    ["addr", "add", "192.0.2.2/24", "dev", "nosuch0"],
+  ]
+  guard let transcript = ip_session(ctx, commands)? else {
+    test.skip("the kernel refuses unprivileged user and network namespaces")
+    return
+  }
   assert transcript == """$ link set dev v0 up
 rc=0
 $ link set dev v1 up
@@ -168,21 +179,14 @@ rc=0
 $ addr add 192.0.2.2/24 dev v0
 2> RTNETLINK answers: File exists
 rc=2
-$ addr add 2001:db8::2/64 dev v0
-rc=0
 $ route add default via 192.0.2.1 dev v0 metric 100
 rc=0
 $ route add 203.0.113.0/24 dev v0
 rc=0
-$ route add 2001:db8:5::/48 via 2001:db8::1 dev v0 metric 1024
-rc=0
-$ addr show dev v0
+$ -4 addr show dev v0
 N: v0@v1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
-    link/ether 02:00:00:00:00:02 brd ff:ff:ff:ff:ff:ff
     inet 192.0.2.2/24 brd 192.0.2.255 scope global v0
        valid_lft forever preferred_lft forever
-    inet6 2001:db8::2/64 scope global \n       valid_lft forever preferred_lft forever
-    inet6 fe80::ff:fe00:2/64 scope link \n       valid_lft forever preferred_lft forever
 rc=0
 $ -br a show to 192.0.2.0/24
 v0@v1            UP             192.0.2.2/24 \nrc=0
@@ -191,14 +195,20 @@ N: v0    inet 192.0.2.2/24 brd 192.0.2.255 scope global v0\\       valid_lft for
 rc=0
 $ r
 default via 192.0.2.1 dev v0 metric 100 \n192.0.2.0/24 dev v0 proto kernel scope link src 192.0.2.2 \n203.0.113.0/24 dev v0 scope link \nrc=0
-$ -6 route
-2001:db8::/64 dev v0 proto kernel metric 256 pref medium \n2001:db8:5::/48 via 2001:db8::1 dev v0 metric 1024 pref medium \nfe80::/64 dev v1 proto kernel metric 256 pref medium \nfe80::/64 dev v0 proto kernel metric 256 pref medium \nrc=0
 $ r show 203.0.113.0/24
 203.0.113.0/24 dev v0 scope link \nrc=0
 $ route get 203.0.113.5
 203.0.113.5 dev v0 src 192.0.2.2 uid 0 \n    cache \nrc=0
 $ route replace default via 192.0.2.3 metric 100
 rc=0
+$ route show default
+default via 192.0.2.3 dev v0 metric 100 \nrc=0
+$ route replace default via 198.51.100.1 metric 100
+2> RTNETLINK answers: Network is unreachable
+rc=2
+$ route replace default via 192.0.2.4 src 192.0.2.77 metric 100
+2> RTNETLINK answers: Invalid argument
+rc=2
 $ route show default
 default via 192.0.2.3 dev v0 metric 100 \nrc=0
 $ route del default
@@ -210,7 +220,11 @@ $ addr del 192.0.2.2/24 dev v0
 rc=0
 $ addr add 192.0.2.4/24 brd + dev v0
 rc=0
+$ addr add 192.0.2.5/24 dev v0
+rc=0
 $ addr flush v0
+rc=0
+$ -4 addr show dev v0
 rc=0
 $ link set dev v0 down
 rc=0
@@ -222,11 +236,82 @@ N: wan0@v1: <BROADCAST,MULTICAST> mtu 1400 qdisc noqueue state DOWN mode DEFAULT
 rc=0
 $ route
 rc=0
-$ -6 route
-fe80::/64 dev v1 proto kernel metric 256 pref medium \nrc=0
 $ addr add 192.0.2.2/24 dev nosuch0
 2> ip: cannot find device "nosuch0"
 rc=1
+""", transcript
+}
+
+test test_ip_changes_ipv6_addresses_and_routes { |ctx|
+  guard system.uname()?.sysname == "Linux" else {
+    test.skip("network namespaces are Linux-only")
+    return
+  }
+  guard p"/proc/net/if_inet6".exists() else {
+    test.skip("this kernel has no IPv6")
+    return
+  }
+  let commands = [
+    ["link", "set", "dev", "v0", "up"],
+    ["link", "set", "dev", "v1", "up"],
+    ["addr", "add", "2001:db8::2/64", "dev", "v0"],
+    ["route", "add", "2001:db8:5::/48", "via", "2001:db8::1", "dev", "v0"],
+    ["addr", "show", "dev", "v0"],
+    ["-6", "route"],
+    # The kernel gives an IPv6 route a metric of its own when the command names none.
+    ["route", "replace", "2001:db8:5::/48", "via", "2001:db8::9", "dev", "v0"],
+    ["-6", "route", "show", "2001:db8:5::/48"],
+    ["route", "replace", "2001:db8:5::/48", "via", "2001:db8:7::1", "dev", "v0"],
+    ["-6", "route", "show", "2001:db8:5::/48"],
+    ["addr", "flush", "dev", "v0"],
+    ["addr", "show", "dev", "v0"],
+    ["-6", "route"],
+  ]
+  guard let transcript = ip_session(ctx, commands)? else {
+    test.skip("the kernel refuses unprivileged user and network namespaces")
+    return
+  }
+  assert transcript == """$ link set dev v0 up
+rc=0
+$ link set dev v1 up
+rc=0
+$ addr add 2001:db8::2/64 dev v0
+rc=0
+$ route add 2001:db8:5::/48 via 2001:db8::1 dev v0
+rc=0
+$ addr show dev v0
+N: v0@v1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
+    link/ether 02:00:00:00:00:02 brd ff:ff:ff:ff:ff:ff
+    inet6 2001:db8::2/64 scope global \n       valid_lft forever preferred_lft forever
+    inet6 fe80::ff:fe00:2/64 scope link \n       valid_lft forever preferred_lft forever
+rc=0
+$ -6 route
+2001:db8::/64 dev v0 proto kernel metric 256 pref medium
+2001:db8:5::/48 via 2001:db8::1 dev v0 metric 1024 pref medium
+fe80::/64 dev v1 proto kernel metric 256 pref medium
+fe80::/64 dev v0 proto kernel metric 256 pref medium
+rc=0
+$ route replace 2001:db8:5::/48 via 2001:db8::9 dev v0
+rc=0
+$ -6 route show 2001:db8:5::/48
+2001:db8:5::/48 via 2001:db8::9 dev v0 metric 1024 pref medium
+rc=0
+$ route replace 2001:db8:5::/48 via 2001:db8:7::1 dev v0
+2> RTNETLINK answers: No route to host
+rc=2
+$ -6 route show 2001:db8:5::/48
+2001:db8:5::/48 via 2001:db8::9 dev v0 metric 1024 pref medium
+rc=0
+$ addr flush dev v0
+rc=0
+$ addr show dev v0
+N: v0@v1: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000
+    link/ether 02:00:00:00:00:02 brd ff:ff:ff:ff:ff:ff
+rc=0
+$ -6 route
+2001:db8:5::/48 via 2001:db8::9 dev v0 metric 1024 pref medium
+fe80::/64 dev v1 proto kernel metric 256 pref medium
+rc=0
 """, transcript
 }
 
@@ -270,5 +355,5 @@ test test_ip_prints_a_learned_ipv6_route {
     ],
   }
   var names: Map[Int, Str] = {[2]: "eth0"}
-  assert ip_show.route_entry(view, route, names, known) == "default via fe80::1 dev eth0 proto ra metric 1024 expires 1795sec hoplimit 64 pref medium "
+  assert ip_show.route_entry(view, route, names, known) == "default via fe80::1 dev eth0 proto ra metric 1024 expires 1795sec hoplimit 64 pref medium"
 }

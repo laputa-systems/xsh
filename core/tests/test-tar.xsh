@@ -346,6 +346,28 @@ test test_tar_packs_the_rest_when_something_cannot_be_packed { |ctx|
   assert sorted_lines(tar(ctx, ["-tf", inside])?.out) == ["./", "./a", "./b"]
 }
 
+test test_tar_following_links_does_not_go_round_in_circles { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-circle")?
+  fp"{root}/top/deep".mkdir()
+  fp"{root}/other".mkdir()
+  fp"{root}/top/deep/file".write("deep")
+  fp"{root}/other/file".write("other")
+  fp"{root}/top/deep/up".symlink(to: p"..")
+  fp"{root}/top/deep/here".symlink(to: p".")
+  fp"{root}/top/away".symlink(to: p"../other")
+  fp"{root}/top/again".symlink(to: p"../other")
+  let tarball = test.temp_path(ctx, name: "circle.tar").display()
+  let made = tar(ctx, ["-chf", tarball, "-C", root.display(), "top"])?
+  assert ! made.ok
+  assert sorted_lines(made.err) == [
+    "tar: Exiting with failure status due to previous errors",
+    "tar: top/deep/here: directory contains itself; not dumped",
+    "tar: top/deep/up: directory contains itself; not dumped",
+  ], made.err
+  # A directory that two links lead to is no circle: both get their copy.
+  assert sorted_lines(tar(ctx, ["-tf", tarball])?.out) == ["top/", "top/again/", "top/again/file", "top/away/", "top/away/file", "top/deep/", "top/deep/file"]
+}
+
 test test_tar_leaves_out_what_a_pattern_matches { |ctx|
   let root = test.temp_dir(ctx, name: "tar-patterns")?
   fp"{root}/d/sub".mkdir()

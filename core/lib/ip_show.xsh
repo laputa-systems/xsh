@@ -269,6 +269,11 @@ pure hop_flags(flags: Int) -> List[Str] {
 
 ## The entry of one route, as `ip route` prints it.
 export pure route_entry(view: View, route: LinuxNetworkRoute, names: Map[Int, Str], known: Known) -> Str {
+  # The preference comes last, and nothing follows it.
+  var ending = ""
+  if let preference = data_of(route.attributes, 20) {
+    ending = f"pref {match preference.byte_at(0) ?? 0 { 0 => "medium"; 1 => "high"; 3 => "low"; else => "invalid" }}"
+  }
   let words = collect {
     yield name_of(ROUTE_TYPES, route.route_type) when route.route_type != 1
     yield prefix_text(view, route.family, route.destination, route.destination_prefix_length, "default")
@@ -293,11 +298,8 @@ export pure route_entry(view: View, route: LinuxNetworkRoute, names: Map[Int, St
       yield f"{if view.oneline { "\\" } else { "\n" }}\tnexthop {gateway}dev {device_name(view, names.get(hop.ifindex) ?? f"if{hop.ifindex}")} weight {hop.hops + 1}"
       yield @hop_flags(hop.flags)
     }
-    if let preference = data_of(route.attributes, 20) {
-      yield f"pref {match preference.byte_at(0) ?? 0 { 0 => "medium"; 1 => "high"; 3 => "low"; else => "invalid" }}"
-    }
   }
-  [f"{word} " for word in words].join("")
+  f"{[f"{word} " for word in words].join("")}{ending}"
 }
 
 pure hexadecimal(value: Int) -> Str { bytes.from_ints([value])?.hex() }

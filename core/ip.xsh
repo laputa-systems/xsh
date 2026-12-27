@@ -461,11 +461,12 @@ proc address_flush(view: show.View, words: List[Str]) [process, env, net, error]
   let choice = link_choice(rest, view, true)?
   let state = observe()?
   let link = device(state, choice.name ?? "")?
+  # The dump leaves `local` out of an IPv6 address without a peer.
   let doomed = [item for item in observed()?.addresses if item.ifindex == link.ifindex and keeps_address(view, item, choice)]
   for item in doomed {
     # Removing a first address can take the others of its network with it.
     for present in net_state.addresses_of(observe()?, link.ifindex) {
-      change(.RemoveAddress(present)) when present.local == item.local and present.prefix == item.prefix_length
+      change(.RemoveAddress(present)) when present.local == (item.local ?? item.address ?? "") and present.prefix == item.prefix_length
     }
   }
 }
@@ -530,34 +531,26 @@ proc route_change(view: show.View, action: Str, words: List[Str]) [process, env,
     return change(.RemoveRoute(matches[0]))
   }
   fail "a route needs dev or via" when wanted.ifindex == null and wanted.gateway == null
-  if action == "replace" {
-    # The kernel tells routes apart by destination, table and metric.
-    for item in state.routes {
-      let same = item.family == wanted.family and item.table == wanted.table and item.prefix == wanted.prefix and item.priority == wanted.metric and (wanted.prefix == 0 or item.destination == wanted.destination)
-      change(.RemoveRoute(item)) when same and item.hops.len() == 1
-    }
-  }
   let c = linux.net_constants()
   let near = if wanted.family == .Inet and wanted.gateway == null { c.RT_SCOPE_LINK } else { c.RT_SCOPE_UNIVERSE }
-  change(
-    .AddRoute({
-      family: wanted.family,
-      table: wanted.table,
-      destination: wanted.destination,
-      prefix: wanted.prefix,
-      source: null,
-      source_prefix: 0,
-      preferred_source: given.source,
-      tos: 0,
-      priority: wanted.metric,
-      protocol: given.protocol ?? c.RTPROT_BOOT,
-      scope: given.scope ?? near,
-      route_type: c.RTN_UNICAST,
-      flags: 0,
-      hops: [{ifindex: wanted.ifindex, gateway: wanted.gateway}],
-      other_attributes: [],
-    }),
+  let route: net_state.Route = net_state.Route(
+    family: wanted.family,
+    table: wanted.table,
+    destination: wanted.destination,
+    prefix: wanted.prefix,
+    source: null,
+    source_prefix: 0,
+    preferred_source: given.source,
+    tos: 0,
+    priority: wanted.metric,
+    protocol: given.protocol ?? c.RTPROT_BOOT,
+    scope: given.scope ?? near,
+    route_type: c.RTN_UNICAST,
+    flags: 0,
+    hops: [{ifindex: wanted.ifindex, gateway: wanted.gateway}],
+    other_attributes: [],
   )
+  change(if action == "replace" { .ReplaceRoute(route) } else { .AddRoute(route) })
 }
 
 type Parsed = {view: show.View, words: List[Str], action: Str}

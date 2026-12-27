@@ -671,13 +671,20 @@ proc unread(name: Str, action: Str, failure: Error) [io, error, process, env] ->
 # A member is its header and data; directories recurse in the order the
 # filesystem lists them, and excluded names are left out with their subtrees.
 # What cannot be read is reported and left out, and the rest is still packed.
-proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?) [fs, io, error, process, env] -> Result[Packed] {
+# INSIDE holds the directories being packed around this one: with -h a link can
+# lead back to one of them, and following it would never end.
+proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?, inside: List[FileId]) [fs, io, error, process, env] -> Result[Packed] {
   let nothing = Packed([], false)
   return Ok(nothing) when excluded(canonical(name), opts.excludes)
   let info = fs.stat(source, follow_symlinks: opts.dereference) ?? { |failure| return Ok(unread(name, "stat", failure)) }
   if archive_file == FileId(dev: info.dev, ino: info.ino) {
     gnu.error(f"{name}: file is the archive; not dumped")
     return Ok(nothing)
+  }
+  let itself = FileId(dev: info.dev, ino: info.ino)
+  if info.kind == "dir" and itself in inside {
+    gnu.error(f"{name}: directory contains itself; not dumped")
+    return Ok({chunks: [], failed: true})
   }
   let mode = info.mode.bit_and(0o7777)
   # A time before 1970 has no octal form.
@@ -692,7 +699,7 @@ proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?
       let chunks: List[Bytes] = collect {
         yield @member_header(dir_name, {...facts, flag: "5"}, "")?
         for child in children {
-          let packed = member_chunks(f"{dir_name}{child.name}", child.path, opts, archive_file)?
+          let packed = member_chunks(f"{dir_name}{child.name}", child.path, opts, archive_file, inside.push(itself))?
           failed = true when packed.failed
           yield @packed.chunks
         }
@@ -774,7 +781,7 @@ proc create_archive(opts: Options) [fs, io, error, process, env] {
         told += [front]
       }
       let rest = operand.byte_slice(front.byte_len())
-      let packed = member_chunks(if rest == "" { "." } else { rest }, source, opts, existing)?
+      let packed = member_chunks(if rest == "" { "." } else { rest }, source, opts, existing, [])?
       failed = true when packed.failed
       yield @packed.chunks
     }

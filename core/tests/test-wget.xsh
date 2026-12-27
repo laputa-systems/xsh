@@ -48,6 +48,12 @@ test test_wget_download_saves_under_the_remote_name { |ctx|
   assert again.status == 0
   assert fp"{result.dir}/name.txt.1".read_text()? == "named name.txt\n"
   assert "Saving to: 'name.txt.1'\n" in again.stderr
+
+  # A link that leads nowhere has the name too, and is not followed.
+  fp"{result.dir}/name.txt.2".symlink(to: p"elsewhere")
+  let third = wget(ctx, [url], dir: result.dir)?
+  assert third.status == 0 and fp"{result.dir}/name.txt.3".exists()?, third.stderr
+  assert ! fp"{result.dir}/elsewhere".exists()?
 }
 
 test test_wget_quiet_prints_nothing_but_keeps_exit_codes { |ctx|

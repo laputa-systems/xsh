@@ -411,6 +411,13 @@ test test_curl_saves_under_the_servers_name_and_time { |ctx|
   let again = curl(ctx, ["-sS", "-JO", f"{fixture.base}/named"], dir: result.dir)?
   assert again.status == 23
   assert saved.read_text()? == "mine\n"
+
+  # A link of that name that leads nowhere is not followed either.
+  saved.remove()
+  saved.symlink(to: p"elsewhere")
+  let linked = curl(ctx, ["-sS", "-JO", f"{fixture.base}/named"], dir: result.dir)?
+  assert linked.status == 23, linked.stderr
+  assert ! fp"{result.dir}/elsewhere".exists()?
 }
 
 test test_curl_redirects_are_followed_only_with_location { |ctx|

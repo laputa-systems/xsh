@@ -1197,19 +1197,23 @@ proc attempt(settings: Settings, request: Request, planned: Path?, resume_from: 
         out = bytes.from_text(header_block(reply.status, reply.reason, reply.headers))
       }
       if !settings.head and !(resume_from > 0 and reply.status == 416) { out = bytes.concat([out, body]) }
+      var server_name = null
       if names_itself {
         if let given = disposition_name(http_transfer.header_value(reply.headers, "content-disposition") ?? "") {
           dest = fp"{given}"
-          if fp"{given}".exists() ?? true {
-            show_error(settings, 23, f"client returned ERROR on write: {given} is there already")
-            return {code: 23, again: null}
-          }
+          server_name = given
         }
       }
       if !streamed {
         if let target = dest {
           var written = Ok(0)
-          if resume_from > 0 and reply.status == 206 {
+          if let given = server_name {
+            # The server chose this name, so nothing that has it may change: not a file, and not what a link there leads to.
+            if let Err(_) = target.write_new(out) {
+              show_error(settings, 23, f"client returned ERROR on write: {given} is there already or can't be created")
+              return {code: 23, again: null}
+            }
+          } else if resume_from > 0 and reply.status == 206 {
             written = bytes.write_at(target, resume_from, out, true)
           } else if resume_from == 0 or reply.status != 416 {
             written = match target.write(out) {
