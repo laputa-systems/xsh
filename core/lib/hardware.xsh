@@ -442,25 +442,36 @@ pure cache_size(value: Int) -> Str {
   f"{text} {units[index]}"
 }
 
+# CPU numbers the short way: 0-3,8.
+pure id_list(ids: List[Int]) -> Str {
+  var parts = []
+  var index = 0
+  while index < ids.len() {
+    var last = index
+    while last + 1 < ids.len() and ids[last + 1] == ids[last] + 1 { last += 1 }
+    parts = [@parts, if last == index { f"{ids[index]}" } else { f"{ids[index]}-{ids[last]}" }]
+    index = last + 1
+  }
+  parts.join(",")
+}
+
+# The kernel's name for a weakness as a phrase: mmio_stale_data is
+# "Mmio stale data".
+pure vulnerability_field(name: Str) -> Str {
+  let words = name.replace("_", with: " ")
+  f"Vulnerability {words.byte_slice(0, length: 1).upper()}{words.byte_slice(1)}:"
+}
+
 ## Renders summary field/data pairs suitable for human tables or lscpu JSON.
 export pure cpu_summary(section: report.CpuSection, architecture: Str, bytes_mode = false) -> List[SummaryField] {
-  var rows = [{field: "Architecture:", data: architecture}, {field: "CPU(s):", data: f"{section.cpus.len()}"},
-    {field: "On-line CPU(s) list:", data: section.online |> map { |id| f"{id}" }.join(",")}]
-  if ! section.offline.is_empty() { rows += [{field: "Off-line CPU(s) list:", data: section.offline |> map { |id| f"{id}" }.join(",")}] }
-  if ! section.cpus.is_empty() {
-    let first = section.cpus[0]
-    if first.vendor != null { rows += [{field: "Vendor ID:", data: first.vendor}] }
-    if first.model != null { rows += [{field: "Model name:", data: first.model}] }
-    if first.family != null { rows += [{field: "CPU family:", data: first.family}] }
-    if first.model_id != null { rows += [{field: "Model:", data: first.model_id}] }
-    if first.stepping != null { rows += [{field: "Stepping:", data: first.stepping}] }
-    if ! first.features.is_empty() { rows += [{field: "Flags:", data: first.features.join(" ")}] }
-    if "vmx" in first.features { rows += [{field: "Virtualization:", data: "VT-x"}] } else if "svm" in first.features { rows += [{field: "Virtualization:", data: "AMD-V"}] }
-  }
+  var rows = [{field: "Architecture:", data: architecture}]
+  let features = if section.cpus.is_empty() { [] } else { section.cpus[0].features }
+  if architecture == "x86_64" and "lm" in features { rows += [{field: "CPU op-mode(s):", data: "32-bit, 64-bit"}] }
+  if architecture in ["x86_64", "aarch64"] { rows += [{field: "Byte Order:", data: "Little Endian"}] }
+  rows += [{field: "CPU(s):", data: f"{section.cpus.len()}"}, {field: "On-line CPU(s) list:", data: id_list(section.online)}]
+  if ! section.offline.is_empty() { rows += [{field: "Off-line CPU(s) list:", data: id_list(section.offline)}] }
   let sockets = section.cpus |> where .package_id != null |> unique-by .package_id ?? -1
   let nodes = section.cpus |> where .numa_node != null |> unique-by .numa_node ?? -1
-  if ! sockets.is_empty() { rows += [{field: "Socket(s):", data: f"{sockets.len()}"}] }
-  if ! nodes.is_empty() { rows += [{field: "NUMA node(s):", data: f"{nodes.len()}"}] }
   let core_counts = collect {
     for socket in sockets {
       let cores = section.cpus |> where .package_id == socket.package_id |> where .core_id != null
@@ -469,9 +480,23 @@ export pure cpu_summary(section: report.CpuSection, architecture: Str, bytes_mod
     }
   }
   let unique_cores = core_counts |> unique-by .
-  if unique_cores.len() == 1 and unique_cores[0] > 0 { rows += [{field: "Core(s) per socket:", data: f"{unique_cores[0]}"}] }
   let thread_counts = section.cpus |> where { |processor| ! processor.thread_siblings.is_empty() } |> map .thread_siblings.len() |> unique-by .
+  if ! section.cpus.is_empty() {
+    let first = section.cpus[0]
+    if first.vendor != null { rows += [{field: "Vendor ID:", data: first.vendor}] }
+    if first.model != null { rows += [{field: "Model name:", data: first.model}] }
+    if first.family != null { rows += [{field: "CPU family:", data: first.family}] }
+    if first.model_id != null { rows += [{field: "Model:", data: first.model_id}] }
+  }
   if thread_counts.len() == 1 { rows += [{field: "Thread(s) per core:", data: f"{thread_counts[0]}"}] }
+  if unique_cores.len() == 1 and unique_cores[0] > 0 { rows += [{field: "Core(s) per socket:", data: f"{unique_cores[0]}"}] }
+  if ! sockets.is_empty() { rows += [{field: "Socket(s):", data: f"{sockets.len()}"}] }
+  if ! section.cpus.is_empty() {
+    let first = section.cpus[0]
+    if first.stepping != null { rows += [{field: "Stepping:", data: first.stepping}] }
+    if ! first.features.is_empty() { rows += [{field: "Flags:", data: first.features.join(" ")}] }
+    if "vmx" in first.features { rows += [{field: "Virtualization:", data: "VT-x"}] } else if "svm" in first.features { rows += [{field: "Virtualization:", data: "AMD-V"}] }
+  }
 
   var cache_sizes: Map[Int] = {}
   var cache_counts: Map[Int] = {}
@@ -490,8 +515,13 @@ export pure cpu_summary(section: report.CpuSection, architecture: Str, bytes_mod
     let unit = if count == 1 { "instance" } else { "instances" }
     rows += [{field: name, data: f"{size} ({count} {unit})"}]
   }
+  if ! nodes.is_empty() { rows += [{field: "NUMA node(s):", data: f"{nodes.len()}"}] }
+  for node in nodes |> sort-by { |processor| processor.numa_node ?? -1 } {
+    let members = [processor.id for processor in section.cpus if processor.numa_node == node.numa_node]
+    rows += [{field: f"NUMA node{node.numa_node ?? 0} CPU(s):", data: id_list(members |> sort())}]
+  }
   for vulnerability in section.vulnerabilities {
-    if vulnerability.description.value != null { rows += [{field: f"Vulnerability {vulnerability.name}:", data: vulnerability.description.value}] }
+    if vulnerability.description.value != null { rows += [{field: vulnerability_field(vulnerability.name), data: vulnerability.description.value}] }
   }
   rows
 }

@@ -25,7 +25,13 @@ proc inventory(opts: Options) -> Result[Unit] {
   } else {
     if opts.all or opts.online or opts.offline or opts.physical { gnu.usage_error("CPU selection requires --extended or --parse") }
     let rows = hardware.cpu_summary(section, architecture, opts.bytes_mode)
-    if opts.json { gnu.write_text(json.encode({lscpu: rows}, pretty: true)? + "\n") } else { for row in rows { print f"{row.field:<28} {row.data}" } }
+    if opts.json {
+      gnu.write_text(json.encode({lscpu: rows}, pretty: true)? + "\n")
+    } else {
+      var width = 0
+      for row in rows { if row.field.byte_len() > width { width = row.field.byte_len() } }
+      for row in rows { gnu.write_text(row.field + " ".repeat(width - row.field.byte_len() + 1)? + row.data + "\n") }
+    }
   }
 }
 
