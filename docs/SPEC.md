@@ -1704,7 +1704,10 @@ A failed `assert` produces `AssertionError.Failed(message: Str)`.
   open file description and conflict with POSIX `fcntl` record locks held by
   other processes; do not combine them with `fs.lock` on the same file, because
   on macOS `flock` and `fcntl` locks conflict with each other. `close` releases
-  every range; range operations on a closed or foreign handle fail with
+  every range at once, even while another process holds the same open file
+  description. A script has no way to share one: the descriptor of an `FsFile`
+  closes in every program that starts, and no operation passes it on or tells
+  its number. Range operations on a closed or foreign handle fail with
   `fs-file`.
 - `SharedMap` is an opaque shared memory mapping returned by
   `fs.map_shared(file, length)` (see 10.4 and 11.8). `file` is a writable

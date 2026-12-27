@@ -1,6 +1,6 @@
 //! The filesystems and swap areas that `/etc/fstab` lists. One line that fails holds up no other line.
 
-use super::common::{cstring_text, io_error, ok_unit};
+use super::common::{cstring_text, io_error, ok_unit, path_value};
 use super::mount::{is_image, mount_one, unescape_field};
 use super::{SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
 use crate::modules::linux::block::{blkid_info, partition_uuid};
@@ -291,6 +291,15 @@ fn resolve_spec(spec: &str) -> io::Result<Option<String>> {
         0 => Ok(None),
         1 => Ok(Some(found.remove(0))),
         _ => Err(io::Error::other(format!("{} all have {tag}={value}", found.join(", ")))),
+    }
+}
+
+/// The device that carries a tag, or null.
+pub(crate) fn find_device(tag: &str, value: &str, span: Span) -> Result<Value, RuntimeError> {
+    match resolve_spec(&format!("{tag}={value}")) {
+        Ok(Some(device)) if device.starts_with('/') => Ok(Value::ok(Value::Path(path_value(Path::new(&device), span)?))),
+        Ok(_) => Ok(Value::ok(Value::Null)),
+        Err(error) => Ok(io_error("linux-find-device", error, span)),
     }
 }
 

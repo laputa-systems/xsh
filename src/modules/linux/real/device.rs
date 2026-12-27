@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) fn write_device(
     device: &Path,
@@ -79,6 +80,8 @@ const LO_FLAGS_AUTOCLEAR: u32 = 4;
 const LO_FLAGS_PARTSCAN: u32 = 8;
 // Another program can take the free device first, and then the next free one is as good.
 const LOOP_TRIES: usize = 16;
+const STATUS_TRIES: usize = 10;
+const STATUS_WAIT: Duration = Duration::from_millis(250);
 
 pub(crate) fn loop_attach(
     file: &Path,
@@ -90,6 +93,17 @@ pub(crate) fn loop_attach(
         Ok((device, _)) => Ok(Value::ok(Value::Path(path_value(&device, span)?))),
         Err(error) => Ok(io_error("linux-loop", error, span)),
     }
+}
+
+/// Some kernels answer EAGAIN to a new offset or limit while another program, such as udev, has read the device.
+fn again_while_busy(wait: Duration, mut set: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 1..STATUS_TRIES {
+        match set() {
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => std::thread::sleep(wait),
+            done => return done,
+        }
+    }
+    set()
 }
 
 /// Show FILE as a loop device, a free one where none is named. The device comes with a file open on it, which keeps
@@ -128,8 +142,13 @@ pub(super) fn attach_loop(file: &Path, device: Option<&Path>, setup: LoopSetup) 
             }
             return Err(error);
         }
-        if unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) } != 0 {
-            let error = io::Error::last_os_error();
+        let set = again_while_busy(STATUS_WAIT, || {
+            match unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+        if let Err(error) = set {
             unsafe {
                 libc::ioctl(held.as_raw_fd(), LOOP_CLR_FD as _);
             }
@@ -344,4 +363,27 @@ fn fill_random(buffer: &mut [u8], span: Span) -> Result<(), RuntimeError> {
 
 fn page_size(_span: Span) -> Result<usize, RuntimeError> {
     Ok(rustix::param::page_size())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATUS_TRIES, again_while_busy};
+    use std::io;
+    use std::time::Duration;
+
+    #[test]
+    fn a_loop_device_with_cached_pages_is_set_up_again() {
+        let answer = |number| io::Error::from_raw_os_error(number);
+        let count = |answers: &dyn Fn(usize) -> io::Result<()>| {
+            let mut calls = 0;
+            let done = again_while_busy(Duration::ZERO, || {
+                calls += 1;
+                answers(calls)
+            });
+            (done.map_err(|error| error.raw_os_error()), calls)
+        };
+        assert_eq!(count(&|call| if call < 3 { Err(answer(libc::EAGAIN)) } else { Ok(()) }), (Ok(()), 3));
+        assert_eq!(count(&|_| Err(answer(libc::EINVAL))), (Err(Some(libc::EINVAL)), 1));
+        assert_eq!(count(&|_| Err(answer(libc::EAGAIN))), (Err(Some(libc::EAGAIN)), STATUS_TRIES));
+    }
 }

@@ -522,6 +522,7 @@ pub enum RuntimeOp {
     LinuxSwapon,
     LinuxSwapoff,
     LinuxBlkid,
+    LinuxFindDevice,
     LinuxModinfo,
     LinuxModprobe,
     LinuxDepmod,

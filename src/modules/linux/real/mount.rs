@@ -209,10 +209,23 @@ pub(super) fn is_image(path: &Path) -> bool {
     fs::metadata(path).is_ok_and(|metadata| metadata.is_file())
 }
 
+/// The filesystems on a device whose kernel module may not be loaded yet, so that the kernel doesn't name them.
+const DEVICE_FILESYSTEMS: &[&str] = &[
+    "bcachefs", "btrfs", "erofs", "exfat", "ext2", "ext3", "ext4", "f2fs", "gfs2", "hfs", "hfsplus", "iso9660", "jfs",
+    "minix", "msdos", "nilfs2", "ntfs", "ntfs3", "ocfs2", "reiserfs", "squashfs", "udf", "ufs", "vfat", "xfs",
+];
+
 fn needs_device(fstype: &str) -> bool {
     let known = fs::read_to_string("/proc/filesystems").unwrap_or_default();
-    !fstype.starts_with("fuse.")
-        && !known.lines().any(|line| line.strip_prefix("nodev").is_some_and(|name| name.trim() == fstype))
+    lives_on_device(fstype, &known)
+}
+
+/// Whether FSTYPE is a filesystem on a device by the kernel's list KNOWN. One that neither the list nor we know, such
+/// as virtiofs before its module is loaded, is none: its source may be a name that a file here happens to have.
+fn lives_on_device(fstype: &str, known: &str) -> bool {
+    matches!(fstype, "" | "auto")
+        || DEVICE_FILESYSTEMS.contains(&fstype)
+        || known.lines().any(|line| line.strip_prefix('\t').is_some_and(|name| name.trim() == fstype))
 }
 
 /// `2048`, `4K` or `1M`.
@@ -387,4 +400,20 @@ pub(super) fn unescape_field(value: &str) -> String {
         }
     }
     String::from_utf8_lossy(&result).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lives_on_device;
+
+    #[test]
+    fn a_file_becomes_a_device_only_for_filesystems_known_to_live_on_one() {
+        let known = "nodev\ttmpfs\nnodev\toverlay\n\text4\n\tfuseblk\n";
+        for fstype in ["", "auto", "ext4", "fuseblk", "vfat", "iso9660"] {
+            assert!(lives_on_device(fstype, known), "{fstype}");
+        }
+        for fstype in ["tmpfs", "overlay", "virtiofs", "9p", "fuse.sshfs", "nfs4", "cifs"] {
+            assert!(!lives_on_device(fstype, known), "{fstype}");
+        }
+    }
 }

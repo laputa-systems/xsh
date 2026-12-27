@@ -250,6 +250,10 @@ pub(crate) fn blkid(_device: &Path, span: Span) -> Result<Value, RuntimeError> {
     Ok(unsupported(span))
 }
 
+pub(crate) fn find_device(_tag: &str, _value: &str, span: Span) -> Result<Value, RuntimeError> {
+    Ok(unsupported(span))
+}
+
 pub(crate) fn modinfo(_name: &str, span: Span) -> Result<Value, RuntimeError> {
     Ok(unsupported(span))
 }

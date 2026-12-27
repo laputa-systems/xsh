@@ -760,6 +760,17 @@ test test_storage_umount_names_every_operand_that_is_not_a_mount_point { |ctx|
   assert dir.exists()?
 }
 
+test test_storage_umount_without_resolving_looks_at_no_name { |ctx|
+  requires.linux_kernel("unmount diagnostics require Linux primitives")
+  let dir = test.temp_dir(ctx, name: "umount-as-typed")?
+  let root = fp"{dir}/root"
+  root.symlink(to: p"/")
+  # The link leads to a mount point, and only -c leaves it alone.
+  let result = run_real(ctx, "umount", ["-c", f"{root}", f"{dir}/missing"])
+  assert result.status == 32
+  assert diagnostics(result) == [f"{root}: not mounted.", f"{dir}/missing: not mounted."]
+}
+
 test test_storage_umount_lazy_and_force_keep_the_diagnostic_shape { |ctx|
   let dir = test.temp_dir(ctx, name: "umount-modes")?
   for flag in ["-l", "-f"] {

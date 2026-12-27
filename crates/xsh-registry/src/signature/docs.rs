@@ -1480,6 +1480,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. Without a path it lists every mount whose statistics the host gives the process: a mount that refuses them with a permission error (EACCES, EPERM) is left out, as df leaves it out, and any other failure fails the listing at that row. With a path it names one mount and fails with the host's error when that mount refuses.",
             &["linux", "inspection", "host-state"],
         )),
+        ("linux", "find_device") => Some((
+            "Finds the block device that carries a tag.",
+            "tag is LABEL, UUID, PARTLABEL or PARTUUID. The result is null when no device has the value, and an error that names them when several have it. A device that another one is made of, such as a disk of a RAID, does not count, neither does a whole disk when one of its partitions matches, and the disks of one btrfs filesystem count as one.",
+            &["linux", "inspection", "host-state", "storage"],
+        )),
         ("linux", "modinfo") => Some((
             "Reads a Linux host-state record or inspection stream.",
             "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. A Str is only a module name; a file is read only when given a Path. For a Path whose file name is not UTF-8, name uses the reversible byte-quoted representation and filename keeps the original Path bytes.",

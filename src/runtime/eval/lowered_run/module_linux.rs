@@ -158,6 +158,11 @@ macro_rules! with_linux_call_rows {
                     let host_path = $this.host_path(&device);
                     linux_module::blkid(&host_path, $span)
                 }
+                callable; RuntimeOp::LinuxFindDevice => {
+                    let tag = lowered_str_arg_owned($values.first().cloned(), "", "linux.find_device", $span)?;
+                    let value = lowered_str_arg_owned($values.get(1).cloned(), "", "linux.find_device", $span)?;
+                    linux_module::find_device(&tag, &value, $span)
+                }
                 callable; RuntimeOp::LinuxModinfo => {
                     match unix_require_arg($values.first().cloned(), "linux.modinfo", $span)? {
                         LoweredValue::Path(path) => {
@@ -1040,6 +1045,12 @@ macro_rules! with_linux_call_rows {
                 )?;
                 $this.linux_fake_log("swapoff", &[("device", device.display())], $span)?;
                 Ok(Value::ok(Value::Unit))
+            }
+            RuntimeOp::LinuxFindDevice => {
+                let tag = lowered_str_arg_owned($values.first().cloned(), "", "linux.find_device", $span)?;
+                let value = lowered_str_arg_owned($values.get(1).cloned(), "", "linux.find_device", $span)?;
+                $this.linux_fake_log("find_device", &[("tag", tag), ("value", value)], $span)?;
+                Ok(Value::ok(Value::Path(path_value_from_pathbuf(PathBuf::from("/dev/vda1"))?)))
             }
             RuntimeOp::LinuxBlkid => {
                 let device = lowered_path_arg(

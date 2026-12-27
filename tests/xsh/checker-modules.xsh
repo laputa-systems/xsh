@@ -1044,6 +1044,7 @@ let _loop_detach = linux.loop_detach(loop_device)?
 let loops = linux.loop_list()?.collect()
 let _loop_file: Path = loops[0].file
 let _mkswap = linux.mkswap(file)?
+let _found_device: Path? = linux.find_device("LABEL", "data")?
 let _swapon_device = linux.swapon(file, priority: 1)?
 let _swapoff_device = linux.swapoff(file)?
 let child = unix.spawn_process_group(command_from_str)?

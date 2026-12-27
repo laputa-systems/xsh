@@ -11,7 +11,7 @@ use system_report as report
 const MOUNT_COLUMNS = ["TARGET", "SOURCE", "FSTYPE", "OPTIONS", "VFS-OPTIONS", "FS-OPTIONS", "MAJ:MIN", "FSROOT", "ID", "PARENT", "SIZE", "USED", "AVAIL", "USE%", "PROPAGATION", "LABEL", "UUID"]
 
 # What a device can be named by.
-const TAGS = ["UUID", "LABEL", "PARTUUID"]
+const TAGS = ["UUID", "LABEL", "PARTUUID", "PARTLABEL"]
 
 # What losetup can show.
 const LOOP_COLUMNS = ["NAME", "SIZELIMIT", "OFFSET", "AUTOCLEAR", "RO", "BACK-FILE", "DIO", "LOG-SEC", "MAJ:MIN", "PARTSCAN"]
@@ -653,9 +653,12 @@ export proc findmnt_from_root(root: FsRoot, argv: List[Str]) {
 
 # The mount point that NAME stands for. A name that is in the table is taken as
 # it is, because a look at it waits for ever when its server doesn't answer.
-proc known_target(table: List[mounts.MountEntry], name: Str) -> Str {
+# RESOLVE says whether any other name may be looked at.
+proc known_target(table: List[mounts.MountEntry], name: Str, resolve = true) -> Str {
   let plain = without_last_slash(name)
-  if table |> any .target == plain { plain } else { mount_path(name) }
+  let steps = plain.split("/")
+  let full = if plain.starts_with("/") or "." in steps or ".." in steps { plain } else { without_last_slash(f"{p".".resolve()?}") + "/" + plain }
+  if ! resolve or (table |> any .target == full) { full } else { mount_path(name) }
 }
 
 # A mount point as the kernel names it, or the words as they are where nothing
@@ -1008,23 +1011,13 @@ pure without_last_slash(name: Str) -> Str {
   if name.byte_len() > 1 and name.ends_with("/") { without_last_slash(name.byte_slice(0, name.byte_len() - 1)) } else { name }
 }
 
-# The device that TAG=VALUE names, or SOURCE itself where it is no tag.
-proc device_of(source: Str) -> Str? {
+# The device that TAG=VALUE names, or SOURCE itself where it is no tag. Two
+# devices with the same tag are an error, because neither is a safe guess.
+proc device_of(source: Str) -> Result[Str?] {
   let parts = source.split("=", maxsplit: 1)
-  return source when parts.len() < 2 or parts[0] not in TAGS
-  let wanted = parts[1].replace("\"", with: "")
-  for device in linux.block_devices()? {
-    for name in [f"{device.path}", @[f"{partition}" for partition in device.partitions]] {
-      let info = if let Ok(found) = linux.blkid(fp"{name}") { found } else { continue }
-      let value = match parts[0] {
-        "UUID" => info.uuid
-        "LABEL" => info.label
-        else => info.part_entry_uuid
-      }
-      return name when value == wanted
-    }
-  }
-  null
+  return Ok(source) when parts.len() < 2 or parts[0] not in TAGS
+  let found = linux.find_device(parts[0], parts[1].replace("\"", with: ""))?
+  Ok(if found == null { null } else { f"{found}" })
 }
 
 proc mount(argv: List[Str]) {
@@ -1083,7 +1076,10 @@ proc mount(argv: List[Str]) {
   }
   if "remount" in options { mount_one("none", target, types, options); return }
   if "," in types { unsupported("multiple filesystem types for a direct mount") }
-  let device = device_of(source)
+  let device = device_of(source) ?? { |failure|
+    gnu.error(f"{target}: {failure.message}")
+    exit 1
+  }
   if device == null {
     gnu.error(f"{target}: can't find {source}.")
     exit 1
@@ -1334,10 +1330,15 @@ proc umount(argv: List[Str]) {
   var failed = false
   for name in args.operands {
     let quiet = "-q" in args.flags
-    let targets = mounted_targets(name, "-A" in args.flags, "-R" in args.flags)
+    let resolve = "-c" not in args.flags
+    let targets = mounted_targets(name, "-A" in args.flags, "-R" in args.flags, resolve) ?? { |failure|
+      failed = true
+      gnu.error(f"{name}: {failure.message}")
+      continue
+    }
     if targets.is_empty() {
       failed = true
-      let reason = if fp"{name}".exists() { "not mounted." } else { "No such file or directory" }
+      let reason = if ! resolve or fp"{name}".exists() { "not mounted." } else { "No such file or directory" }
       gnu.error(f"{name}: {reason}") unless quiet
       continue
     }
@@ -1357,22 +1358,26 @@ proc umount(argv: List[Str]) {
 
 # What to unmount for NAME, which is a mount point, a device, a tag or an image
 # file: the mount that is seen there, or with ALL_TARGETS each one of its device, and
-# with BELOW first what is mounted under it.
-proc mounted_targets(name: Str, all_targets: Bool, below: Bool) -> List[mounts.MountEntry] {
+# with BELOW first what is mounted under it. Without RESOLVE only the words of
+# the table count.
+proc mounted_targets(name: Str, all_targets: Bool, below: Bool, resolve: Bool) -> Result[List[mounts.MountEntry]] {
   let table = mount_table().mounts
-  let path = known_target(table, name)
+  let path = known_target(table, name, resolve)
   let here = [entry for entry in table if entry.target == path]
-  let device = if here.is_empty() { device_of(name) ?? "" } else { here[-1].source }
-  let real = mount_path(device)
-  let images = if here.is_empty() and (fp"{path}".is_file() ?? false) { [f"{entry.device}" for entry in linux.loop_list()? if loop_attribute(f"{entry.device}", "loop/backing_file") == path] } else { [] }
-  let shown = if here.is_empty() { [entry for entry in table if entry.source.starts_with("/") and mount_path(entry.source) in [real, @images]] } else { here }
-  return [] when shown.is_empty()
+  let device = if here.is_empty() { device_of(name)? ?? "" } else { here[-1].source }
+  let images = if here.is_empty() and resolve and (fp"{path}".is_file() ?? false) { [f"{entry.device}" for entry in linux.loop_list()? if loop_attribute(f"{entry.device}", "loop/backing_file") == path] } else { [] }
+  var shown = if here.is_empty() { [entry for entry in table if entry.source.starts_with("/") and entry.source in [device, @images]] } else { here }
+  if shown.is_empty() and resolve {
+    let real = mount_path(device)
+    shown = [entry for entry in table if entry.source.starts_with("/") and mount_path(entry.source) == real]
+  }
+  return Ok([]) when shown.is_empty()
   var chosen = [shown[-1]]
   if all_targets and here.is_empty() { chosen = shown }
   if all_targets and ! here.is_empty() { chosen = [entry for entry in table if entry.major == here[-1].major and entry.minor == here[-1].minor] }
   if below { chosen = with_submounts(table, chosen) }
   # The last mount goes first, so that nothing is left on what is unmounted.
-  [chosen[chosen.len() - 1 - at] for at in range(chosen.len())]
+  Ok([chosen[chosen.len() - 1 - at] for at in range(chosen.len())])
 }
 
 proc blockdev(argv: List[Str]) {

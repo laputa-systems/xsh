@@ -1491,6 +1491,20 @@ test test_fs_file_foreign_evaluator_rejects_handle { |ctx|
   test.error_kind(foreign.close(), "fs-file", message: "file handle is not active")
 }
 
+# Closing a file ends its range locks for every process that has it open, so no
+# program that a script starts may have it.
+test test_fs_file_is_not_open_in_a_started_program { |ctx|
+  # Only Linux lists the open files of a process there.
+  test.skip("needs /proc") unless p"/proc/self/fd".is_dir()
+  let path = test.temp_file(ctx, name: "kept-to-itself", contents: b"0123")?
+  let file = fs.open_file(path)?
+  fs.set_range(file, 0, 0, .Exclusive)
+  let listed = run.text sh -c r"for fd in /proc/self/fd/*; do readlink $fd; done; echo end"
+  assert "end" in listed
+  assert "kept-to-itself" not in listed, listed
+  file.close()
+}
+
 test test_fs_file_range_locks_release_and_killed_holder { |ctx|
   let dir = test.temp_dir(ctx, name: "file-ranges")?
   let path = fp"{dir}/data"

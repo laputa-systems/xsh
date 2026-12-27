@@ -752,6 +752,41 @@ proc listed_until_released(device: Path) -> Bool {{
     });
 }
 
+/// An empty ext2 superblock with a label, which is all that a search for the label reads.
+fn write_labeled_image(path: &Path, label: &str) {
+    let mut image = vec![0_u8; 1 << 20];
+    image[1024 + 56..1024 + 58].copy_from_slice(&0xef53_u16.to_le_bytes());
+    image[1024 + 120..1024 + 120 + label.len()].copy_from_slice(label.as_bytes());
+    std::fs::write(path, image).expect("write labeled image");
+}
+
+#[test]
+#[ignore = "requires root; run by the privileged test stage"]
+fn linux_priv_two_devices_with_one_label_are_named_and_not_guessed() {
+    if !is_root() {
+        eprintln!("skipped: loop device access requires root and CAP_SYS_ADMIN");
+        return;
+    }
+    let label = format!("xsh{}", std::process::id());
+    with_loop_image(1, |first, image| {
+        write_labeled_image(image, &label);
+        let find = |expected: &str| {
+            let output = run_script(&format!(
+                "match linux.find_device(\"LABEL\", \"{label}\") {{\n  Ok(found) => print ${{found ?? p\"none\"}}\n  Err(failure) => print ${{failure.message}}\n}}\n"
+            ));
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), expected);
+        };
+        find(first.to_str().unwrap());
+        with_loop_image(1, |second, image| {
+            write_labeled_image(image, &label);
+            let mut both = [first.to_str().unwrap(), second.to_str().unwrap()];
+            both.sort_unstable();
+            find(&format!("{} all have LABEL={label}", both.join(", ")));
+        });
+    });
+}
+
 // A private PID namespace and matching proc mount contain the process-wide
 // signal. The test harness is its init, so neither concurrent tests nor the
 // container's supervising process can be signalled by the fixture.

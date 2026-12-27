@@ -3564,6 +3564,15 @@ fn linux_module() -> ModuleSig {
             ),
         ),
         (
+            "find_device",
+            sig(
+                vec![param("tag", Type::Str), param("value", Type::Str)],
+                result(Type::Optional(Box::new(Type::Path))),
+                false,
+                RuntimeOp::LinuxFindDevice,
+            ),
+        ),
+        (
             "modinfo",
             sig(
                 vec![param("name", Type::Union(vec![Type::Str, Type::Path]))],

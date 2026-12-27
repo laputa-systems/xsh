@@ -176,7 +176,7 @@ pub(crate) use fs::{
     sysctl_get, sysctl_load_dirs, sysctl_set,
 };
 pub(crate) use kernel::{dmesg, meminfo, modules, parse_meminfo};
-pub(crate) use fstab::{mount_all, swapon_all};
+pub(crate) use fstab::{find_device, mount_all, swapon_all};
 pub(crate) use mount::{mount, root_device, swapoff_all, umount_all};
 pub(crate) use net::{
     add_default_ipv4_route, del_default_ipv4_route, flush_ipv4_addresses, link_down, link_up,
