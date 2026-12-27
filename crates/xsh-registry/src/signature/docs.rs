@@ -2303,6 +2303,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses F_SETFL with the open_fd vocabulary; the kernel determines which flags can change.",
             &["unix", "fd", "host-resource"],
         )),
+        ("unix", "try_lock_fd") => Some((
+            "Takes the lock of an open descriptor's file, or reports that another holds it.",
+            "Uses flock(2) without waiting: true means that the lock is held now, false that another open file holds one that conflicts. The lock belongs to the open file, so every process that inherited the descriptor shares it, and it stays after this script ends for as long as one of them keeps the descriptor open. shared defaults to false. Calling it again changes the kind of the lock. fs.lock is for a lock that this script owns.",
+            &["unix", "fd", "lock", "host-resource"],
+        )),
+        ("unix", "unlock_fd") => Some((
+            "Releases the lock of an open descriptor's file.",
+            "The lock is released for every process that shares the open file. Without a lock it does nothing.",
+            &["unix", "fd", "lock", "host-resource"],
+        )),
         ("unix", "fadvise") => Some((
             "Tells the kernel how a byte range of an open descriptor will be used.",
             "The advice is one of normal, sequential, random, noreuse, willneed, or dontneed, and a length of zero covers the rest of the file; dontneed asks for the cached pages to be dropped. Only a regular file or block device holds a cache the advice can act on: a pipe, character device, or socket fails with ESPIPE, and a host without posix_fadvise fails with ENOSYS.",

@@ -40,3 +40,47 @@ test test_flock_holds_the_lock_while_the_child_runs { |ctx|
   let shell_form = run_flock(ctx, [lock_path.display(), "-c", "exit 6"])
   assert shell_form.status == 6, shell_form.stderr
 }
+
+test test_flock_gives_up_after_its_time_limit { |ctx|
+  let root = test.temp_dir(ctx, name: "flock-timeout")?
+  let path_value = fp"{root}/lock"
+  let held = fs.lock(path_value)?
+  let began = time.monotonic()?
+  let late = run_flock(ctx, ["-w", "0.2", "-E", "9", path_value.display(), "true"])
+  assert late.status == 9, late.stderr
+  assert time.monotonic()? - began >= 200000000
+  let said = run_flock(ctx, ["--verbose", "--nonblock", path_value.display(), "true"])
+  assert said.status == 1
+  assert said.stderr == "flock: failed to get lock\n"
+  fs.unlock(held)
+  assert run_flock(ctx, ["--timeout", "5", path_value.display(), "true"]).success
+  let wrong = run_flock(ctx, ["-w", "soon", path_value.display(), "true"])
+  assert wrong.status == 64 and "invalid timeout value: 'soon'" in wrong.stderr, wrong.stderr
+}
+
+test test_flock_locks_a_descriptor_that_the_shell_holds { |ctx|
+  let root = test.temp_dir(ctx, name: "flock-descriptor")?
+  let lock_path = fp"{root}/lock"
+  let flock = f"{ctx.xsh_bin} {ctx.core_dir}/flock.xsh"
+  let line = f"exec 9>{lock_path}; {flock} 9; echo $?; {flock} -n {lock_path} true; echo $?; {flock} -u 9; {flock} -n {lock_path} true; echo $?; {flock} 77; echo $?"
+  let plan = process.command_argv("/bin/sh", ["sh", "-c", line], env: {XSH_MODULE_PATH: ctx.core_dir})
+  let done = process.capture(plan)?
+  assert done.stdout == b"0\n1\n0\n65\n", done.stderr as Str
+}
+
+test test_flock_can_become_the_command_and_can_keep_the_lock_to_itself { |ctx|
+  let root = test.temp_dir(ctx, name: "flock-exec")?
+  let lock_path = fp"{root}/lock"
+  let free = f"{ctx.xsh_bin} {ctx.core_dir}/flock.xsh -n {lock_path} true"
+  let became = run_flock(ctx, ["--no-fork", lock_path.display(), "/bin/sh", "-c", f"{free}; echo $?"])
+  assert became.stdout == "1\n", became.stderr
+  # What the command leaves running holds the lock, unless -o keeps it back.
+  assert run_flock(ctx, [lock_path.display(), "-c", "sleep 2 >/dev/null 2>&1 &"]).success
+  assert run_flock(ctx, ["-n", lock_path.display(), "true"]).status == 1
+  let other = fp"{root}/other"
+  assert run_flock(ctx, ["-o", other.display(), "-c", "sleep 2 >/dev/null 2>&1 &"]).success
+  assert run_flock(ctx, ["-n", other.display(), "true"]).success
+  let missing = run_flock(ctx, [other.display(), "no-such-command"])
+  assert missing.status == 69
+  assert missing.stderr.ends_with(": failed to execute no-such-command: No such file or directory\n")
+}

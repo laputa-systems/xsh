@@ -574,6 +574,8 @@ pub enum RuntimeOp {
     UnixFdInfo,
     UnixFdStat,
     UnixSetFdFlags,
+    UnixTryLockFd,
+    UnixUnlockFd,
     UnixPollFd,
     UnixPollFds,
     UnixCloseFd,
