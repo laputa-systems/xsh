@@ -77,6 +77,9 @@ const EXP_LIMIT = 100000
 const SIZE_LIMIT = 10000000
 const OUTPUT_CHUNK = 65536
 
+# How many plain numbers are put together at once.
+const BLOCK_LINES = 4096
+
 pure zeros(count: Int) -> Str {
   var out = ""
   var chunk = "0"
@@ -752,7 +755,9 @@ proc write_bytes(data: Bytes) [process, env, error, io] -> Unit {
   }
 }
 
-stream sequence_lines(first: Num, step: Num, last: Num, spec: Spec, forward: Bool, empty: Bool) -> Stream[Str] {
+## The lines from `first` to `last`. Plain whole numbers come many at a time,
+## with `separator` between them.
+stream sequence_lines(first: Num, step: Num, last: Num, spec: Spec, forward: Bool, empty: Bool, separator: Str?) -> Stream[Str] {
   if ! empty {
     var scale = if first.scale > last.scale { first.scale } else { last.scale }
     scale = if step.kind == "fin" and step.scale > scale { step.scale } else { scale }
@@ -796,6 +801,17 @@ stream sequence_lines(first: Num, step: Num, last: Num, spec: Spec, forward: Boo
         if negative and current == 0 {
           yield "-0"
           current += delta
+        }
+
+        if separator != null and last.kind == "fin" and delta != 0 {
+          var left = if (if forward { current <= limit } else { current >= limit }) { (limit - current) / delta + 1 } else { 0 }
+          while left > 0 {
+            let count = if left < BLOCK_LINES { left } else { BLOCK_LINES }
+            yield [f"{current + delta * at}" for at in range(count)].join(separator)
+            current += delta * count
+            left -= count
+          }
+          return
         }
 
         while (last.kind == "inf" and last.neg != forward) or (last.kind == "fin" and (if forward { current <= limit } else { current >= limit })) {
@@ -954,7 +970,8 @@ proc main(...argv: List[Bytes]) [process, env, error, io] {
   let separator = argument_bytes(opts.separator, prepared.byte_values)
   var pending: Bytes = b""
   var emitted = false
-  for line in sequence_lines(first, step, last, spec, forward, empty) {
+  let between: Str? = if let Ok(text) = separator.utf8() { text } else { null }
+  for line in sequence_lines(first, step, last, spec, forward, empty, between) {
     if emitted { pending = bytes.concat([pending, separator]) }
     pending = bytes.concat([pending, bytes.from_text(line)])
     emitted = true
