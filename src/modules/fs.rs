@@ -3210,9 +3210,14 @@ pub(crate) fn sync_data(file: &std::fs::File, span: Span) -> Result<(), RuntimeE
 
 pub(crate) fn close_file(file: std::fs::File, span: Span) -> Result<(), RuntimeError> {
     use std::os::fd::IntoRawFd;
+    // The kernel drops the range locks with the last descriptor of the open
+    // file, and a process that is being started holds one until it runs its
+    // program. Unlocking first makes the release immediate. A file that never
+    // had a lock, or whose file system knows none, loses nothing by a failure.
+    let _ = ofd_fcntl(&file, F_OFD_SETLK, 0, 0, libc::F_UNLCK as libc::c_short, span);
     let descriptor = file.into_raw_fd();
     // SAFETY: `descriptor` was just taken from the owning File and is closed
-    // exactly once here; closing also releases every open file description lock.
+    // exactly once here.
     match unsafe { rustix::io::try_close(descriptor) } {
         Ok(()) => Ok(()),
         Err(error) => Err(file_error(&std::io::Error::from(error), span)),
@@ -4692,5 +4697,26 @@ mod tests {
         assert!(result.children.iter().all(|path| {
             crate::sema::validated::is_rel_path(&crate::runtime::process::path_bytes(path))
         }));
+    }
+
+    /// A second descriptor stands for the one that a process being started
+    /// holds until it runs its program.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn closing_a_file_releases_its_range_locks_while_another_descriptor_is_open() {
+        use super::{RangeMode, close_file, range_blocked, set_range};
+
+        let open = |path: &Path| std::fs::File::options().read(true).write(true).open(path).expect("open the file");
+        let directory = tempfile::tempdir().expect("create range lock fixture");
+        let path = directory.path().join("held");
+        std::fs::write(&path, "data").expect("write range lock fixture");
+        let (held, other) = (open(&path), open(&path));
+        set_range(&held, 1, 2, RangeMode::Exclusive, test_span()).expect("lock a range");
+        assert!(range_blocked(&other, 0, 0, RangeMode::Shared, test_span()).expect("ask for the lock"));
+
+        let inherited = held.try_clone().expect("duplicate the descriptor");
+        close_file(held, test_span()).expect("close the file");
+        set_range(&other, 0, 0, RangeMode::Exclusive, test_span()).expect("the lock is free");
+        drop(inherited);
     }
 }
