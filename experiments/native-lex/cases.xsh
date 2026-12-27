@@ -394,6 +394,55 @@ pure case_record_width(n: Int, text: Str) -> ControlNarrow {
   record_narrow(wider)
 }
 
+
+# Each dynamic list operand can be the first failure. The comparison matrix
+# triggers positions 0..4 for n=-1..3 and success for n=7/MAX.
+pure long_list_item(n: Int, at: Int, text: Str) -> Result[ControlMixed] {
+  return Err(Case.Failed(message: "long list item", code: at)) when n == at - 1
+  Ok({word: text, flag: at == 0, right: at, left: at + 1})
+}
+
+pure case_long_list(n: Int, text: Str) -> Result[List[ControlMixed]] {
+  Ok([long_list_item(n, 0, text)?, long_list_item(n, 1, text)?, long_list_item(n, 2, text)?,
+      long_list_item(n, 3, text)?, long_list_item(n, 4, text)?])
+}
+
+# Both nested and outer lists use the dynamic long-list emission; the
+# comprehension still uses its existing collection-builder path.
+pure case_long_nested(n: Int, text: Str) -> List[List[Int]] {
+  [[n, 0, 1, 2, 3], [1, n, 2, 3, 4], [2, 3, n, 4, 5],
+   [3, 4, 5, n, 6], [i for i in range(0, text.byte_len() % 6)]]
+}
+
+pure case_long_record_snapshots(n: Int, text: Str) -> List[Cursor] {
+  var state = Cursor(.Short, n, text, [n])
+  let before = state
+  state = wound(state, 2)
+  let second = state
+  state = wound(state, 3)
+  [before, second, state, wound(before, 9), wound(second, 10), wound(state, 11)]
+}
+
+# Empty/small/static lists retain their existing emission paths.
+pure case_list_shapes(n: Int, text: Str) -> List[List[Int]] {
+  let empty = []
+  let small = [n, text.byte_len(), 0, 1]
+  let static = [1, 2, 3, 4, 5, 6]
+  [empty, small, static]
+}
+
+pure long_word(n: Int = 2, label: Str = "default") -> Str {
+  f"{n}{label}"
+}
+
+# Exercise literal/default table entries, a prepared map, and the fully
+# verified requirement path together with a long dynamic literal.
+pure case_long_checks_defaults(n: Int, text: Str) -> Result[List[Str]] {
+  let value = json.decode(if n > 2 { text } else { "\"text\"" })?
+  let decoded = value.require(Str)?
+  Ok([long_word(), long_word(n), long_word(n, label: text), names.get("a") ?? "", decoded, text])
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -455,4 +504,23 @@ test test_record_semantic_controls {
   assert both.first == 4 and both.rows[0] == boxed[1] and both.rows[1] == boxed[0]
   let narrowed = case_record_width(1, "kept")
   assert narrowed.left == 1 and "extra" in narrowed
+}
+
+test test_long_list_emission_semantic_controls {
+  for position in range(5) {
+    assert case_long_list(position - 1, "x") == Err(Case.Failed(message: "long list item", code: position))
+  }
+  let rows = case_long_list(7, "x")?
+  assert [row.left for row in rows] == [1, 2, 3, 4, 5]
+  assert [row.right for row in rows] == [0, 1, 2, 3, 4]
+  assert [row.word for row in rows] == ["x", "x", "x", "x", "x"]
+  assert [row.flag for row in rows] == [true, false, false, false, false]
+  assert case_long_nested(9, "abc") == [[9, 0, 1, 2, 3], [1, 9, 2, 3, 4], [2, 3, 9, 4, 5],
+                                      [3, 4, 5, 9, 6], [0, 1, 2]]
+  let snapshots = case_long_record_snapshots(4, "a")
+  assert [row.start for row in snapshots] == [4, 2, 3, 9, 10, 11]
+  assert [row.seen.len() for row in snapshots] == [1, 2, 3, 2, 3, 4]
+  assert [row.name for row in snapshots] == ["a", "4a2", "24a23", "4a9", "24a210", "324a2311"]
+  assert case_list_shapes(8, "ab") == [[], [8, 2, 0, 1], [1, 2, 3, 4, 5, 6]]
+  assert case_long_checks_defaults(1, "ab")? == ["2default", "1default", "1ab", "first", "text", "ab"]
 }
