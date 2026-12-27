@@ -399,6 +399,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     pub(super) fn lower_record(
         &mut self,
+        id: ExprId,
         fields: crate::syntax::arena::ArenaRange,
         slots: &mut SlotScope,
         current_function: Option<Name>,
@@ -414,6 +415,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             };
             let span = self.program.arena.span(span);
             let base = self.lower_expr(expr, slots, current_function, item_slot)?;
+            let base = self.lower_record_copy(expr, base, slots);
             let mut updates = Vec::new();
             for field in fields.into_iter().skip(1) {
                 let (path, value, span) = match field.kind {
@@ -454,24 +456,17 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 ArenaRecordFieldKind::Computed { .. } => return None,
                 ArenaRecordFieldKind::Path { .. } => return None,
                 ArenaRecordFieldKind::Named { name, value, .. } => {
-                    lowered.push(LoweredRecordEntry::Field(
-                        name,
-                        self.lower_expr(value, slots, current_function, item_slot)?,
-                    ));
+                    let field = self.lower_expr(value, slots, current_function, item_slot)?;
+                    lowered.push(LoweredRecordEntry::Field(name, self.lower_record_copy(value, field, slots)));
                 }
                 ArenaRecordFieldKind::Shorthand { name, span } => {
-                    lowered.push(LoweredRecordEntry::Field(
-                        name,
-                        self.lower_bare_ident_at(self.program.arena.span(span), name, slots)?,
-                    ));
+                    let span = self.program.arena.span(span);
+                    let field = self.lower_bare_ident_at(span, name, slots)?;
+                    lowered.push(LoweredRecordEntry::Field(name, self.lower_shorthand_record_copy(id, name, field, span, slots)));
                 }
                 ArenaRecordFieldKind::Spread { expr, .. } => {
-                    lowered.push(LoweredRecordEntry::Spread(self.lower_expr(
-                        expr,
-                        slots,
-                        current_function,
-                        item_slot,
-                    )?));
+                    let source = self.lower_expr(expr, slots, current_function, item_slot)?;
+                    lowered.push(LoweredRecordEntry::Spread(self.lower_record_copy(expr, source, slots)));
                 }
             }
         }

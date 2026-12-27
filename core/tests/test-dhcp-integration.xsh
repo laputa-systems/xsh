@@ -240,6 +240,38 @@ test test_a_killed_client_restarts_into_init_reboot_and_keeps_the_address { |ctx
   assert validation.message.ciaddr == 0 and validation.message.requested_ip == OFFERED and validation.message.server_id == null
 }
 
+test test_the_servers_of_a_link_without_carrier_leave_the_resolver_file { |ctx|
+  let file = write_rules(ctx, bound_rules())?
+  guard let dir = scenario.execute(
+    ctx,
+    "carrier-resolver",
+    [
+      scenario.server_xsh(file),
+      scenario.wait_for("server.requests", "", 5000),
+      scenario.write("etc/resolv.static", "nameserver 10.0.0.53\n"),
+      scenario.client("client", client_args([])),
+      scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 20000),
+      scenario.link("down"),
+      scenario.wait_for("run/eth0.status", "\"state\":\"no_link\"", 10000),
+      scenario.sleep(500),
+      scenario.copy("etc/resolv.conf", "pulled.resolv"),
+      scenario.snapshot("pulled"),
+      scenario.link("up"),
+      scenario.wait_for("run/eth0.status", "\"state\":\"bound\"", 20000),
+      scenario.sleep(500),
+      scenario.copy("etc/resolv.conf", "back.resolv"),
+      scenario.kill("client", "TERM"),
+      scenario.sleep(500),
+    ],
+  )? else { return }
+  let pulled = fp"{dir}/pulled.resolv".read_text()?
+  assert "nameserver 10.0.0.53" in pulled and "192.168.50.1" not in pulled, pulled
+  let kept = json.read(fp"{dir}/pulled.json")?.require(Snapshot)?
+  assert "192.168.50.100" in [item.address for item in kept.addresses], "the lease is kept"
+  let back = fp"{dir}/back.resolv".read_text()?
+  assert "nameserver 10.0.0.53\nnameserver 192.168.50.1\n" in back, back
+}
+
 test test_link_flap_and_interface_recreation_are_survived_without_a_new_discovery_storm { |ctx|
   let file = write_rules(ctx, bound_rules())?
   guard let dir = scenario.execute(

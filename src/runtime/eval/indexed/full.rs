@@ -38631,7 +38631,10 @@ proc selected(opts: Options, other: Options) -> Bool {
     false
 }
 "#;
-        for argument in ["opts", "{...opts, numeric: false}"] {
+        for (argument, refusal) in [
+            ("opts", "generic call argument does not match its checked parameter slot"),
+            ("{...opts, numeric: false}", "checked value input disagrees with its contract"),
+        ] {
             let source = source.replace("lookup(given, opts)", &format!("lookup(given, {argument})"));
             let program = fixture("guarded-record-argument.xsh", &source);
             FullVerifier::verify(&program).unwrap();
@@ -38648,12 +38651,17 @@ proc selected(opts: Options, other: Options) -> Bool {
                 }).unwrap(),
                 _ => panic!("the argument retains its record source"),
             };
+            // The spread copies the record, so it states the narrowed type of its read.
+            let source = match decoder.expression_view(source).unwrap() {
+                schema::ExprView::CheckedValue { value, .. } => value.raw() as usize,
+                _ => source,
+            };
             assert!(matches!(decoder.expression_view(source), Ok(schema::ExprView::Param(0))));
             let mut forged = program.clone();
             let words = forged.store.data[source].range().bounds(forged.store.extra.len()).unwrap();
             forged.store.extra[words.start] = 1;
             let error = FullVerifier::verify(&forged).expect_err("a same-typed record needs its own active guard");
-            assert_eq!(error.message, "generic call argument does not match its checked parameter slot");
+            assert_eq!(error.message, refusal);
         }
     }
 

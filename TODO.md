@@ -183,3 +183,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** upgrade-the-world
 - **Effort:** S
 
+### XSH-719 · P4 · A list or if-expression of a null-tested record is refused at load
+
+- **Area:** Lowering, IR verifier
+- **Where:** `lower_record_copy` in `src/runtime/eval/lower.rs`; the list and `if` arms of `lower_expr_untyped`
+- **Problem:** After `if p.a != null`, with `p: {a: Int?, b: Int}`, `let rows = [p]` with `return rows[0].a`, and `let q = if p.b == 1 { p } else { p }` with `return q.a`, pass the check and are refused at load with "ground producer value disagrees with its checked contract". A plain copy, a record update, a spread and a record field are accepted. Seen in 7ba9a9736.
+- **Recommendation:** State the narrowed type on the read there too, as `lower_record_copy` does for the other copies.
+- **Acceptance:** `tests/xsh/narrowed-reads.xsh` reads the tested field from a list and from an if-expression of the record.
+- **Fix with:** none
+- **Effort:** S
