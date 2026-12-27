@@ -7,15 +7,6 @@ error DateError = Invalid
 # GNU date treats a lone dash like an empty date expression, which means midnight today.
 proc parse_date(text: Str, utc: Bool, base: date_parse.Instant? = null) [time, error] -> Result[date_parse.Instant, Error] {
   var input = if text == "-" { "" } else { text }
-  let words = input.replace("\t", with: " ").split(" ") |> where . != ""
-  if words.len() >= 2 {
-    let count = rx"^-([0-9]+)$".captures(words[-2])
-    let unit = words[-1].lower()
-    if ! count.is_empty() and unit in ["sec", "secs", "second", "seconds", "min", "mins", "minute", "minutes", "hour", "hours", "day", "days", "week", "weeks", "fortnight", "fortnights", "month", "months", "year", "years"] {
-      let prefix = words[0..-2].join(" ")
-      input = f"{if prefix == "" { "" } else { f"{prefix} " }}{count[1]} {words[-1]} ago"
-    }
-  }
   # A fixed POSIX TZ offset can use the shared parser's explicit numeric zone without changing process TZ.
   let timezone_prefix = "TZ=\""
   let timezone_end = input.find("\" ") ?? -1
@@ -479,6 +470,14 @@ proc debug_date(text: Str, instant: date_parse.Instant, base: date_parse.Instant
   gnu.error(f"final: (Y-M-D) {format_text(instant, "%F %T", utc, style)?} (UTC{debug_offset(zone_seconds)})")
 }
 
+proc emit_instant(instant: date_parse.Instant, format: Bytes, utc: Bool, style: DateStyle) [time, process, env, io, error] -> Bool {
+  match format_date(instant, format, utc, style) {
+    Ok(output) => { gnu.write_bytes(bytes.concat([output, b"\n"])); return true }
+    Err(failure) => gnu.error(failure.message)
+  }
+  false
+}
+
 # Date-only inputs inherit midnight; epoch timestamps already identify a complete instant.
 proc emit_date(raw: Bytes, format: Bytes, utc: Bool, debug: Bool, style: DateStyle) [time, process, env, io, error] -> Bool {
   # A date with undecodable bytes cannot match any date syntax, so it is reported
@@ -495,13 +494,9 @@ proc emit_date(raw: Bytes, format: Bytes, utc: Bool, debug: Bool, style: DateSty
   if let Ok(epoch) = parse_date(text, utc:, base:) {
     if debug { if let Err(failure) = debug_date(text, epoch, base, utc) { gnu.error(failure.message); return false } }
     if debug { gnu.error(f"output format: {gnu.quote_value_bytes(format)}") }
-    match format_date(epoch, format, utc, style) {
-      Ok(output) => { gnu.write_bytes(bytes.concat([output, b"\n"])); return true }
-      Err(failure) => gnu.error(failure.message)
-    }
-  } else {
-    gnu.error(f"invalid date {gnu.quote(text)}")
+    return emit_instant(epoch, format, utc, style)
   }
+  gnu.error(f"invalid date {gnu.quote(text)}")
   false
 }
 
@@ -640,14 +635,17 @@ proc main(...raw: List[Bytes]) [time, process, env, io, fs, error] {
       exit 1
     }
 
-    let parsed = if set_option { parse_date(text, utc:) } else { date_parse.parse_instant(text, utc:) }
+    # An operand is only ever MMDDhhmm[[CC]YY][.ss]. Any phrase would let a mistyped command set the clock.
+    let parsed = if set_option { parse_date(text, utc:) } else { date_parse.parse_stamp(text, utc:, year_last: true) }
     if let Ok(epoch) = parsed {
       if let Ok(nanos) = date_parse.instant_ns(epoch) {
         if let Err(failure) = linux.set_system_clock(nanos / 1000000) {
           gnu.error(f"cannot set date: {gnu.strerror(failure)}")
-          let _ = emit_date(date, format, utc, false, style)
+          let _ = emit_instant(epoch, format, utc, style)
           exit 1
         }
+        exit 1 unless emit_instant(epoch, format, utc, style)
+        return
       } else { gnu.error(f"invalid date {gnu.quote(text)}"); exit 1 }
     } else {
       gnu.error(f"invalid date {gnu.quote(text)}")
