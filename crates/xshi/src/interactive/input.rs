@@ -1,3 +1,4 @@
+use super::resize::Place;
 use super::signal;
 use super::term::STDIN_FD;
 use rustix::io::Errno;
@@ -116,7 +117,7 @@ pub struct InputReader {
     waiting: VecDeque<InputEvent>,
     /// The terminal was asked for its cursor and hasn't answered yet.
     asked: bool,
-    cursor_column: Option<u16>,
+    cursor: Option<Place>,
 }
 
 enum PollResult {
@@ -233,19 +234,19 @@ impl InputReader {
             stdin_dead: false,
             waiting: VecDeque::new(),
             asked: false,
-            cursor_column: None,
+            cursor: None,
         }
     }
 
     /// Waits for the answer to a cursor query that was just written, and
-    /// returns the column counted from 0. Keys typed meanwhile keep their
+    /// returns its place on the screen, counted from 0. Keys typed meanwhile keep their
     /// order; Enter ends the waiting, because what follows it can be input of
     /// the command and has to stay in the terminal.
-    pub fn read_cursor_column(&mut self, wait: Duration) -> Option<u16> {
+    pub fn read_cursor(&mut self, wait: Duration) -> Option<Place> {
         let deadline = Instant::now() + wait;
         self.asked = true;
-        self.cursor_column = None;
-        while self.cursor_column.is_none() {
+        self.cursor = None;
+        while self.cursor.is_none() {
             let left = deadline.saturating_duration_since(Instant::now());
             if !self.poll_stdin(left.as_millis().min(1000) as i32) {
                 if left.is_zero() || self.stdin_dead {
@@ -265,7 +266,7 @@ impl InputReader {
             }
         }
         self.asked = false;
-        self.cursor_column.take()
+        self.cursor.take()
     }
 
     pub fn in_paste(&self) -> bool {
@@ -800,7 +801,11 @@ impl InputReader {
                 _ => None,
             },
             b'R' if self.asked && params.len() == 2 => {
-                self.cursor_column = Some(params[1].clamp(1, u32::from(u16::MAX)) as u16 - 1);
+                let from_zero = |value: u32| value.clamp(1, u32::from(u16::MAX)) as u16 - 1;
+                self.cursor = Some(Place {
+                    row: from_zero(params[0]),
+                    col: from_zero(params[1]),
+                });
                 None
             }
             b'^' => match params.first().copied().unwrap_or(0) {

@@ -44,6 +44,15 @@ pub fn clear_from_row_above(tw: &mut TermWriter, above: u16) {
     tw.clear_rows_from_here();
 }
 
+/// Notes again where the region begins, for a region that was moved and not
+/// drawn. The cursor stays where it is.
+pub fn save_anchor(tw: &mut TermWriter, region: RenderedRegion) {
+    tw.move_cursor_up(region.cursor_row);
+    tw.carriage_return();
+    tw.save_cursor();
+    restore_cursor_from_anchor(tw, region);
+}
+
 /// Goes from the cursor to the end of the line, so that what is written next
 /// leaves the rest of a line that takes several rows as it is.
 pub fn move_to_end(tw: &mut TermWriter, prompt_display_len: usize, line: &LineBuffer, cols: u16, region: RenderedRegion) {

@@ -55,11 +55,10 @@ pub fn rows_above(
     let cut = kept.col.min(last);
     // An emptied prompt has the cursor at the start of its row.
     let as_many_rows = |column: u16| column == cut || column == 0;
-    // At the end of a full row the cursor waits in the last column.
-    let waits = wrapped.col == 0 && wrapped.row > 0 && column == Some(last);
-    let wrapped_row = wrapped.row - u16::from(waits);
+    let found = column.and_then(|column| wrapped_rows(wrapped, new_cols, column));
+    let wrapped_row = found.unwrap_or(wrapped.row);
     if let Some(column) = column {
-        let is_wrapped = column == wrapped.col || waits;
+        let is_wrapped = found.is_some();
         if is_wrapped != as_many_rows(column) {
             *wraps = Some(is_wrapped);
         }
@@ -68,6 +67,116 @@ pub fn rows_above(
         Some(true) => wrapped_row,
         Some(false) => kept.row,
         None => kept.row.min(wrapped_row),
+    }
+}
+
+/// The rows from the beginning of the prompt to a cursor that a terminal which
+/// wraps text again shows in `column`, or nothing when it can't be there.
+pub fn wrapped_rows(wrapped: Place, cols: u16, column: u16) -> Option<u16> {
+    if column == wrapped.col {
+        Some(wrapped.row)
+    } else if wrapped.col == 0 && wrapped.row > 0 && column == cols.saturating_sub(1) {
+        // At the end of a full row the cursor waits in the last column.
+        Some(wrapped.row - 1)
+    } else {
+        None
+    }
+}
+
+/// Where the prompt is on a screen of tmux, and which of its first rows are
+/// above that.
+///
+/// When tmux wraps the prompt into more rows than fit, the first ones go where
+/// only scrolling reaches them, and can't be cleared. A later change of size can
+/// bring them back, directly above the prompt.
+#[derive(Debug, Default)]
+pub struct ScreenPlace {
+    /// The columns of each piece above the screen, the oldest first.
+    pieces: Vec<u32>,
+    /// How many rows are above the screen of the text that still stands as tmux
+    /// has wrapped it. They become a piece when the rest is drawn again.
+    off: u16,
+    /// The row of the screen in which the prompt begins, once known.
+    top: Option<u16>,
+}
+
+impl ScreenPlace {
+    /// Takes over the prompt as tmux has wrapped it, with nothing drawn: `now`
+    /// rows, and the cursor `above` rows below the first one and in `row` of the
+    /// screen. Returns the region that is on the screen.
+    pub fn take_over(&mut self, now: u16, above: u16, cursor: Place) -> RenderedRegion {
+        self.off = above.saturating_sub(cursor.row);
+        self.top = Some(cursor.row.saturating_sub(above));
+        RenderedRegion {
+            anchored: true,
+            painted_rows: now.saturating_sub(self.off),
+            cursor_row: above - self.off,
+            cursor_col: cursor.col,
+        }
+    }
+
+    /// Whether no piece of an earlier drawing is above the screen, which would
+    /// have to be cleared when it comes back.
+    pub fn is_whole(&self) -> bool {
+        self.pieces.is_empty()
+    }
+
+    /// Where the cursor is in the whole prompt, when it is there in `region`.
+    pub fn whole(&self, region: RenderedRegion) -> Place {
+        Place {
+            row: region.cursor_row + self.off,
+            col: region.cursor_col,
+        }
+    }
+
+    /// The prompt is drawn again at `cols` columns, from its first row that is
+    /// on the screen.
+    pub fn drawn_again(&mut self, cols: u16) {
+        if self.off > 0 {
+            self.add(self.off, cols);
+            self.off = 0;
+        }
+    }
+
+    /// Returns how many rows above the cursor can be cleared, when the prompt
+    /// begins `above` rows over it, wrapped at `cols` columns. The cursor
+    /// stands `row` rows below the top of the screen.
+    pub fn after_resize(&mut self, above: u16, row: u16, cols: u16) -> u16 {
+        if above > row {
+            self.add(above - row, cols);
+            self.top = Some(0);
+            return row;
+        }
+        let cols = u32::from(cols.max(1));
+        let mut free = u32::from(row - above);
+        let mut back = 0;
+        while free > 0 && let Some(piece) = self.pieces.pop() {
+            let rows = piece.div_ceil(cols);
+            let seen = rows.min(free);
+            back += seen;
+            free -= seen;
+            if seen < rows {
+                self.pieces.push((rows - seen) * cols);
+            }
+        }
+        self.top = Some(free as u16);
+        above + back as u16
+    }
+
+    /// The same when the row of the cursor went off the screen. The prompt had
+    /// `before` rows on a screen of `height` rows, and has `now` rows.
+    pub fn cursor_went_off(&mut self, before: u16, now: u16, height: u16, cols: u16) {
+        // What stood above the prompt went first. Without knowing how much that
+        // was, one row is certain.
+        let top = self.top.map(|top| top.min(height.saturating_sub(before)));
+        let off = top.map_or(1, |top| now.saturating_sub(before).saturating_sub(top).max(1));
+        self.add(off, cols);
+        self.off = 0;
+        self.top = Some(0);
+    }
+
+    fn add(&mut self, rows: u16, cols: u16) {
+        self.pieces.push(u32::from(rows) * u32::from(cols));
     }
 }
 
@@ -122,6 +231,60 @@ mod tests {
         assert_eq!(rewrapped(place(1, 20), 80, 160), place(0, 100));
         assert_eq!(rewrapped(place(2, 0), 40, 80), place(1, 0));
         assert_eq!(rewrapped(place(0, 5), 80, 0), place(5, 0));
+    }
+
+    #[test]
+    fn rows_that_went_off_the_screen_are_cleared_when_they_come_back() {
+        // 75 characters in the first row of a screen of 100 columns.
+        let mut screen = ScreenPlace::default();
+        // 40 columns: one of the two rows has no room.
+        assert_eq!(screen.after_resize(1, 0, 40), 0);
+        // 20 columns: two more of the four.
+        assert_eq!(screen.after_resize(3, 1, 20), 1);
+        assert_eq!(screen.pieces, [40, 40]);
+        // 30 columns: one row of the newest piece is seen again.
+        assert_eq!(screen.after_resize(2, 3, 30), 3);
+        assert_eq!(screen.pieces, [40, 30]);
+        // 100 columns: both are, below three rows of output.
+        assert_eq!(screen.after_resize(0, 5, 100), 2);
+        assert!(screen.pieces.is_empty());
+        assert_eq!(screen.top, Some(3));
+        // What stands above the prompt otherwise isn't touched.
+        assert_eq!(screen.after_resize(1, 6, 40), 1);
+        assert!(screen.pieces.is_empty());
+    }
+
+    #[test]
+    fn a_prompt_that_tmux_wrapped_is_taken_over_as_it_stands() {
+        // Four rows, the cursor in the last one, and room for three of them.
+        let mut screen = ScreenPlace::default();
+        let region = screen.take_over(4, 3, place(2, 15));
+        assert_eq!((region.painted_rows, region.cursor_row, region.cursor_col), (3, 2, 15));
+        assert_eq!(screen.whole(region), place(3, 15));
+        // A wider screen shows all of it, below five rows of output.
+        let region = screen.take_over(1, 0, place(5, 75));
+        assert_eq!((region.painted_rows, region.cursor_row, screen.top), (1, 0, Some(5)));
+        assert!(screen.pieces.is_empty());
+        // Drawn again while a row is above the screen, that row is a piece.
+        let _ = screen.take_over(4, 3, place(2, 15));
+        screen.drawn_again(20);
+        assert_eq!(screen.pieces, [20]);
+        assert_eq!(screen.after_resize(0, 6, 100), 1);
+    }
+
+    #[test]
+    fn rows_of_output_are_never_counted_as_the_prompts() {
+        // The cursor is at the start of two rows, which became nine. How many
+        // rows of output went before them isn't known.
+        let mut screen = ScreenPlace::default();
+        screen.cursor_went_off(2, 9, 20, 21);
+        assert_eq!(screen.pieces, [21]);
+        // The screen shows output again as well: only the one row is cleared.
+        assert_eq!(screen.after_resize(0, 6, 77), 1);
+        assert_eq!(screen.top, Some(5));
+        // Five of the next seven rows were output.
+        screen.cursor_went_off(2, 9, 20, 21);
+        assert_eq!(screen.pieces, [42]);
     }
 
     #[test]
