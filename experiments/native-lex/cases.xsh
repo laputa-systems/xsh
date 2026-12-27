@@ -599,6 +599,41 @@ pure case_bytes_computed(n: Int, text: Str) -> Result[List[Int]] {
   Ok([packed.len(), joined.len(), zeroed.len(), patched.len(), read, signed.len(), packed.byte_at(0) ?? -2, patched.byte_at(1) ?? -3])
 }
 
+# Result patterns: if-let expressions and statements, a match statement, and a bound error passed on.
+pure case_result_patterns(n: Int, text: Str) -> Result[List[Int]] {
+  let parsed = if let Ok(value) = text.parse_int() { value } else { -1 }
+  let packed = if let Ok(data) = bytes.pack_signed(n, 2, "little") { data.len() } else { -7 }
+  var too_big = -8
+  if let Ok(data) = bytes.from_ints([n, 300]) {
+    too_big = data.len()
+  }
+  let fitted = if let Ok(data) = bytes.from_ints([n + 1, 2]) { data.len() } else { -9 }
+  let poked = bytes.with_bytes(b"abcd", 1, b"XY")?.byte_at(1) ?? -10
+  Ok([parsed, packed, too_big, fitted, poked])
+}
+
+proc case_result_propagate(n: Int, text: Str) [error] -> Result[List[Int]] {
+  match bytes.from_ints([n, 200]) {
+    Ok(built) => Ok([built.len(), text.byte_len()])
+    Err(problem) => Err(problem)
+  }
+}
+
+proc case_result_statements(n: Int, text: Str) -> List[Int] {
+  var out = if let Ok(data) = bytes.pack_signed(n, 2, "little") { [data.len(), data.byte_at(0) ?? -1] } else { [-1] }
+  if let Ok(value) = text.parse_int() {
+    out += [value * 2]
+  } else {
+    out += [-2]
+  }
+  match n {
+    0 => out += [100]
+    1 => out += [200]
+    else => out += [300 + n]
+  }
+  out
+}
+
 type ForRow = {name: Str, at: Int}
 
 pure case_for_enumerate(n: Int, text: Str) -> List[Int] {
@@ -763,6 +798,13 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
   assert case_bytes_slice(2, "héllo") == [5, 0, 4, 34, 2, 2, 99, 100]
   assert case_bytes_slice(-3, "") == [0, 0, 4, 36, 2, 2, 97, 98]
+  assert case_result_patterns(7, "42")? == [42, 2, -8, 2, 88]
+  assert case_result_patterns(-2, "x")? == [-1, 2, -8, -9, 88]
+  assert case_result_propagate(7, "xy")? == [2, 2]
+  assert (case_result_propagate(300, "xy") ?? [-1])[0] == -1
+  assert case_result_statements(7, "42") == [2, 7, 84, 307]
+  assert case_result_statements(0, "x") == [2, 0, -2, 100]
+  assert case_result_statements(1, "x") == [2, 1, -2, 200]
   assert [row.start for row in case_record_spread(3, "ab")] == [1, 3, 3, 5]
   assert [row.name for row in case_record_spread(3, "ab")] == ["ab", "ab", "ab!", "ab"]
   assert case_record_spread(3, "ab")[2].seen == [3]
