@@ -423,7 +423,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
             InputEvent::Signal(sig) => {
                 if sig == libc::SIGINT {
                     if matches!(mode, Mode::Normal) {
-                        leave_line(&mut tw, &line, prompt_display_len, ui.cols, region);
+                        go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
                     }
                     tw.write_str("^C\r\n");
                     let _ = tw.flush_to_stdout();
@@ -596,7 +596,11 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                                     prompt_display_len,
                                     region,
                                 );
-                                leave_line(&mut tw, &line, prompt_display_len, ui.cols, region);
+                                // Clear autosuggestion ghost text before freezing the line.
+                                if line.cursor() == line.text().len() {
+                                    tw.write_str("\x1b[J");
+                                }
+                                go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
                                 tw.write_str("\r\n");
                                 let _ = tw.flush_to_stdout();
                                 ui.prompt_buf = prompt_str;
@@ -619,7 +623,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                                 history_idx = None;
                             }
                             KeyAction::Cancel => {
-                                leave_line(&mut tw, &line, prompt_display_len, ui.cols, region);
+                                go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
                                 tw.write_str("^C\r\n");
                                 let _ = tw.flush_to_stdout();
                                 term::write_osc133_d(130);
@@ -954,18 +958,16 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
     }
 }
 
-/// Freezes the line: a suggestion after the cursor goes, and the cursor goes
-/// to the end of the text, which can be rows below it.
-fn leave_line(
+/// Goes to the end of the text, which can be rows below the cursor, before the
+/// line is left. After Ctrl+C a suggestion stays, as in ish.
+fn go_to_end(
     tw: &mut TermWriter,
     line: &LineBuffer,
     prompt_display_len: usize,
     cols: u16,
     region: render::RenderedRegion,
 ) {
-    if line.cursor() == line.text().len() {
-        tw.write_str("\x1b[J");
-    } else {
+    if line.cursor() < line.text().len() {
         render::move_to_end(tw, prompt_display_len, line, cols, region);
     }
 }
