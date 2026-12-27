@@ -13,7 +13,7 @@ use crate::runtime::eval::profile::CallRoute;
 use super::serial_pipeline::{
     IndexedLiveSerialStage, IndexedSerialPipeline, IndexedSerialStep, IndexedStageEngine,
     IndexedStageStep, IndexedWorkListInput, ParMapCallback,
-    indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
+    indexed_for_enumerate_input, indexed_for_pipeline_input, indexed_value_pipeline_input, indexed_work_list_input,
     par_map_jobs,
 };
 use super::operands::single_value_block_tail;
@@ -1609,7 +1609,7 @@ enum FrameContinuation {
         span: Span,
     },
     ForPipelineInput {
-        slot: usize,
+        binding: Box<PipelineLoopBinding>,
         body: u32,
         span: Span,
         stages: Box<smallvec::SmallVec<[IndexedLiveSerialStage; 4]>>,
@@ -2056,6 +2056,61 @@ struct WorkStageValueState {
         next: FrameContinuation,
     }
 
+/// What a pipeline loop binds for each item: the loop target, or the two
+/// slots of an `{index, value}` record whose trailing `enumerate` stage the
+/// loop counts itself.
+enum PipelineLoopBinding {
+    Target(Box<LoweredCompTarget>),
+    Counted {
+        index_slot: Option<usize>,
+        value_target: Box<LoweredCompTarget>,
+        next_index: usize,
+    },
+}
+
+/// The index and value targets when `target` destructures exactly the
+/// `{index, value}` record an `enumerate` stage builds.
+fn enumerate_loop_binding(
+    target: &LoweredCompTarget,
+) -> Option<(Option<usize>, Box<LoweredCompTarget>)> {
+    let LoweredCompTarget::Record { fields } = target else { return None };
+    if fields.len() != 2 {
+        return None;
+    }
+    let mut index = None;
+    let mut value = None;
+    for (name, field, _) in fields {
+        match name.as_str().as_str() {
+            "index" => match field.as_ref() {
+                LoweredCompTarget::Discard => index = Some(None),
+                LoweredCompTarget::Slot(slot) => index = Some(Some(*slot)),
+                LoweredCompTarget::Record { .. } => return None,
+            },
+            "value" => value = Some(field.clone()),
+            _ => return None,
+        }
+    }
+    Some((index?, value?))
+}
+
+fn bind_pipeline_loop_target(
+    binding: &mut PipelineLoopBinding,
+    item: LoweredValue,
+    slots: &mut [LoweredValue],
+    span: Span,
+) -> Result<(), RuntimeError> {
+    match binding {
+        PipelineLoopBinding::Target(target) => bind_lowered_comp_target(target, item, slots, span),
+        PipelineLoopBinding::Counted { index_slot, value_target, next_index } => {
+            if let Some(slot) = index_slot {
+                slots[*slot] = LoweredValue::Int(*next_index as i64);
+            }
+            *next_index += 1;
+            bind_lowered_comp_target(value_target, item, slots, span)
+        }
+    }
+}
+
 struct WorkForStreamState {
         target: Box<LoweredCompTarget>,
         stream: StreamValue,
@@ -2140,7 +2195,7 @@ enum FrameWork {
     ForStream(WorkForStreamState),
     ForWorkList(Box<WorkForWorkListState>),
     ForPipeline {
-        slot: usize,
+        binding: Box<PipelineLoopBinding>,
         pipeline: Box<IndexedSerialPipeline>,
         body: u32,
         span: Span,
@@ -4924,7 +4979,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 unreachable!("checked inline record field");
                             };
                             match self.eval_inline_child(index, value.raw(), span)? {
-                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_value(value))),
+                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_record_field_value(value))),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
                             }
@@ -4981,7 +5036,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => unreachable!("checked inline tag field"),
                     }
                 }
-                Ok(InlineOperand::Value(super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)))
+                Ok(InlineOperand::Value(if values.is_empty() {
+                    super::indexed_unit_tag_value(type_name, wire, name)
+                } else {
+                    super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)
+                }))
             }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
@@ -5112,6 +5171,39 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a typed binary view")
                 };
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let left_span = execution.statement_span(left.raw());
+                    let right_span = execution.statement_span(right.raw());
+                    if let Some(coverage) = &self.evaluator.coverage {
+                        for source_span in [left_span, right_span].into_iter().flatten() {
+                            for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
+                                coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                            }
+                        }
+                    }
+                    let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
+                        InlineOperand::Value(v) => v,
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline binary left"),
+                    };
+                    let decided = lowered_condition_bool(left_val, value_span)?;
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = left_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", decided);
+                    }
+                    if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
+                        return Ok(InlineOperand::Value(LoweredValue::Bool(decided)));
+                    }
+                    let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
+                        InlineOperand::Value(v) => v,
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline binary right"),
+                    };
+                    let value = lowered_condition_bool(right_val, value_span)?;
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = right_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", value);
+                    }
+                    return Ok(InlineOperand::Value(LoweredValue::Bool(value)));
+                }
                 let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
@@ -5352,6 +5444,9 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             }
             if let Some(slot) = indexed_slot_read(&call.execution, instruction, span)? {
                 if !publication_pending && let Some(taken) = self.take_handed_over(index, instruction, span) {
+                    return Ok(InlineOperand::Value(taken));
+                }
+                if !publication_pending && let Some((_, taken)) = self.take_handed_over_bytes(index, instruction, span) {
                     return Ok(InlineOperand::Value(taken));
                 }
                 let call = &mut self.calls[index];
@@ -6071,11 +6166,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 self.step_for_range(index, slot, body, span)
             }
             FrameWork::ForPipeline {
-                slot,
+                binding,
                 pipeline,
                 body,
                 span,
-            } => self.step_for_pipeline(index, slot, pipeline, body, span),
+            } => self.step_for_pipeline(index, binding, pipeline, body, span),
             FrameWork::StageValue(state) => self.step_stage_value(index, state),
             FrameWork::ForStrLines {
                 slot,
@@ -7211,6 +7306,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
+                if op == AssignOp::Set
+                    && self.scalar_fast_path_ready()
+                    && !self.evaluator.indexed_root_publication_pending()
+                {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.assign_slot_field_in_place(index, slot, field, value, value_span, transfers_resource)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
+                }
                 let (value, singleton) = indexed_assignment_operand(
                     &execution,
                     value.raw(),
@@ -7240,6 +7348,19 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 value,
                 span: value_span,
             } => {
+                if op == AssignOp::Set
+                    && self.scalar_fast_path_ready()
+                    && !self.evaluator.indexed_root_publication_pending()
+                {
+                    match self.try_eval_fast_expr(index, value.raw(), value_span, 6)? {
+                        InlineOperand::Value(value) => {
+                            self.assign_slot_field_in_place(index, slot, field, value, value_span, transfers_resource)?;
+                            return Ok(());
+                        }
+                        InlineOperand::Escaped => return Ok(()),
+                        InlineOperand::Pending => {}
+                    }
+                }
                 let (value, singleton) = indexed_assignment_operand(
                     &execution,
                     value.raw(),
@@ -7915,16 +8036,36 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             );
             return Ok(());
         }
-        if let LoweredCompTarget::Slot(slot) = target
+        if let Some((index_slot, value_target)) = enumerate_loop_binding(&target)
             && let Some((input, pipeline_span, stages)) =
-                indexed_for_pipeline_input(execution, iter, span, self.evaluator.coverage.is_some())?
+                indexed_for_enumerate_input(execution, iter, span, self.evaluator.coverage.is_some())?
         {
             self.push_expr(
                 index,
                 input,
                 pipeline_span,
                 FrameContinuation::ForPipelineInput {
-                    slot,
+                    binding: Box::new(PipelineLoopBinding::Counted {
+                        index_slot,
+                        value_target,
+                        next_index: 0,
+                    }),
+                    body,
+                    span: pipeline_span,
+                    stages: Box::new(stages),
+                },
+            );
+            return Ok(());
+        }
+        if let Some((input, pipeline_span, stages)) =
+            indexed_for_pipeline_input(execution, iter, span, self.evaluator.coverage.is_some())?
+        {
+            self.push_expr(
+                index,
+                input,
+                pipeline_span,
+                FrameContinuation::ForPipelineInput {
+                    binding: Box::new(PipelineLoopBinding::Target(Box::new(target))),
                     body,
                     span: pipeline_span,
                     stages: Box::new(stages),
@@ -8561,6 +8702,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Some(value) => InlineOperand::Value(value),
                 None => InlineOperand::Pending,
             });
+        }
+        if self.leaf.is_none()
+            && self.evaluator.coverage.is_none()
+            && !execution.program().has_scheme_callable_values()
+            && self.scalar_fast_path_ready()
+            && tag.is_static_call()
+            && execution.inline_expr(instruction).calls_leaf()
+        {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
         }
         if execution.inline_expr(instruction).runs_on_frames() {
             return Ok(InlineOperand::Pending);
@@ -11152,7 +11302,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 }
             },
             FrameContinuation::ForPipelineInput {
-                slot,
+                binding,
                 body,
                 span,
                 stages,
@@ -11167,7 +11317,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         ControlFlow::Continue(pipeline) => {
                             self.pipeline_frame_bound = self.pipeline_frame_bound.max(index + 1);
                             self.calls[index].work.push(FrameWork::ForPipeline {
-                                slot,
+                                binding,
                                 pipeline: Box::new(pipeline),
                                 body,
                                 span,
@@ -14706,100 +14856,143 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
     fn step_for_pipeline(
         &mut self,
         index: usize,
-        slot: usize,
-        mut pipeline: Box<IndexedSerialPipeline>,
+        binding: Box<PipelineLoopBinding>,
+        pipeline: Box<IndexedSerialPipeline>,
         body: u32,
         span: Span,
     ) -> Result<(), RuntimeError> {
-        if let Err(error) = self.evaluator.service_pending_signal(span) {
-            if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, Some(&error))
-            }) {
-                if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
-                    return Err(cleanup);
-                }
-                let contexts = self.evaluator.cleanup_error_contexts.clone();
-                self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
-            }
-            return Err(error);
-        }
-        if self.evaluator.shutting_down() {
-            return self.with_caller_bindings(index, span, |evaluator| {
-                pipeline.finish(evaluator, None)
-            });
-        }
-        let pulled = {
-            let call = &mut self.calls[index];
-            let program = std::ptr::from_ref(call.execution.program()) as usize;
-            pipeline.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
-        };
-        self.refresh_caller_bindings(index, span)?;
-        match pulled {
-            Ok(IndexedSerialStep::Item(Some(item))) => {
-                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
-                self.calls[index].slots[slot] = item;
-                self.calls[index].work.push(FrameWork::ForPipeline {
-                    slot,
-                    pipeline,
-                    body,
-                    span,
-                });
-                self.push_statement_block(index, body, span)
-            }
-            Ok(IndexedSerialStep::Item(None)) => {
-                if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", false); }
-                self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
-                })
-            }
-            Ok(IndexedSerialStep::Expr(expression)) => {
-                self.calls[index].work.push(FrameWork::ForPipeline {
-                    slot,
-                    pipeline,
-                    body,
-                    span,
-                });
-                self.push_expr(index, expression, span, FrameContinuation::StageResult);
-                Ok(())
-            }
-            Ok(IndexedSerialStep::Block(block)) => {
-                self.calls[index].work.push(FrameWork::ForPipeline {
-                    slot,
-                    pipeline,
-                    body,
-                    span,
-                });
-                self.push_statement_block(index, block, span)
-            }
-            Ok(IndexedSerialStep::Break(value)) => {
-                self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, None)
-                })?;
-                self.complete_call(index, StmtFlow::Return(value))
-            }
-            Err(error) => {
-                let stage_item = pipeline
-                    .pending_map_error_item()
-                    .map(|item_index| ("map", item_index));
-                let error = self.observe_immediate_map_error(stage_item, error);
-                if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
-                    pipeline.finish(evaluator, Some(&error))
-                }) {
-                    if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
-                        return Err(cleanup);
+        self.calls[index].work.push(FrameWork::ForPipeline {
+            binding,
+            pipeline,
+            body,
+            span,
+        });
+        self.drive_for_pipeline(index, body, span, false)
+    }
+
+    /// Pulls the next item of a pipeline loop on top of the work stack,
+    /// binds it, and runs a body the driver executes itself, or hands the
+    /// body to frames and returns.
+    fn drive_for_pipeline(
+        &mut self,
+        index: usize,
+        body: u32,
+        span: Span,
+        mut polled: bool,
+    ) -> Result<(), RuntimeError> {
+        loop {
+            if !polled {
+                if let Err(error) = self.evaluator.service_pending_signal(span) {
+                    let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
+                        current.finish(evaluator, Some(&error))
+                    }) {
+                        if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
+                            return Err(cleanup);
+                        }
+                        let contexts = self.evaluator.cleanup_error_contexts.clone();
+                        self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
                     }
-                    let contexts = self.evaluator.cleanup_error_contexts.clone();
-                    self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
+                    return Err(error);
                 }
-                Err(match stage_item {
-                    Some((stage, item_index)) => self
-                        .evaluator
-                        .stream_item_runtime_error_before_unwind(stage, item_index, error),
-                    None => error,
-                })
+                if self.evaluator.shutting_down() {
+                    let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    return self.with_caller_bindings(index, span, |evaluator| {
+                        current.finish(evaluator, None)
+                    });
+                }
+            }
+            let pulled = {
+                let call = &mut self.calls[index];
+                let Some(FrameWork::ForPipeline { pipeline: current, .. }) = call.work.last_mut() else {
+                    unreachable!("pipeline loop work is on top")
+                };
+                let program = std::ptr::from_ref(call.execution.program()) as usize;
+                current.next_frame(&mut StreamConsumerGuard::new(self.evaluator, program), &call.execution, &mut call.slots)
+            };
+            self.refresh_caller_bindings(index, span)?;
+            match pulled {
+                Ok(IndexedSerialStep::Item(Some(item))) => {
+                    if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", true); }
+                    let call = &mut self.calls[index];
+                    let Some(FrameWork::ForPipeline { binding, .. }) = call.work.last_mut() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    if let Err(error) = bind_pipeline_loop_target(binding, item, &mut call.slots, span) {
+                        let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                            unreachable!("pipeline loop work is on top")
+                        };
+                        let _ = self.with_caller_bindings(index, span, |evaluator| {
+                            current.finish(evaluator, None)
+                        });
+                        return Err(error);
+                    }
+                    if !(self.calls[index].execution.is_immediate_block(body) && self.scalar_fast_path_ready()) {
+                        return self.push_statement_block(index, body, span);
+                    }
+                    if !self.run_immediate_block(index, body, span, polled)? {
+                        return Ok(());
+                    }
+                    polled = true;
+                    self.refresh_root_slots(index)?;
+                }
+                Ok(IndexedSerialStep::Item(None)) => {
+                    if self.evaluator.coverage.is_some() { self.evaluator.coverage_decision(self.calls[index].execution.sources(), span, "loop", false); }
+                    let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    return self.with_caller_bindings(index, span, |evaluator| {
+                        current.finish(evaluator, None)
+                    });
+                }
+                Ok(IndexedSerialStep::Expr(expression)) => {
+                    self.push_expr(index, expression, span, FrameContinuation::StageResult);
+                    return Ok(());
+                }
+                Ok(IndexedSerialStep::Block(block)) => {
+                    return self.push_statement_block(index, block, span);
+                }
+                Ok(IndexedSerialStep::Break(value)) => {
+                    let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    self.with_caller_bindings(index, span, |evaluator| {
+                        current.finish(evaluator, None)
+                    })?;
+                    return self.complete_call(index, StmtFlow::Return(value));
+                }
+                Err(error) => {
+                    let Some(FrameWork::ForPipeline { pipeline: mut current, .. }) = self.calls[index].work.pop() else {
+                        unreachable!("pipeline loop work is on top")
+                    };
+                    let stage_item = current
+                        .pending_map_error_item()
+                        .map(|item_index| ("map", item_index));
+                    let error = self.observe_immediate_map_error(stage_item, error);
+                    if let Err(cleanup) = self.with_caller_bindings(index, span, |evaluator| {
+                        current.finish(evaluator, Some(&error))
+                    }) {
+                        if cleanup.abort.as_ref().is_some_and(|signal| signal.force) {
+                            return Err(cleanup);
+                        }
+                        let contexts = self.evaluator.cleanup_error_contexts.clone();
+                        self.report_cleanup_error_with_contexts(&cleanup, span, &contexts);
+                    }
+                    return Err(match stage_item {
+                        Some((stage, item_index)) => self
+                            .evaluator
+                            .stream_item_runtime_error_before_unwind(stage, item_index, error),
+                        None => error,
+                    });
+                }
             }
         }
     }
+
 
     fn step_stage_value(
         &mut self,
@@ -15071,6 +15264,40 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
             span,
         )?;
         self.publish_slot_assignment(index, slot, span)
+    }
+
+    /// `slot.field = value` for a value already evaluated in place: the frame
+    /// route's `AssignPath` arm for one field, without boxing the path state.
+    #[inline(always)]
+    fn assign_slot_field_in_place(
+        &mut self,
+        index: usize,
+        slot: usize,
+        field: Name,
+        value: LoweredValue,
+        span: Span,
+        transfers_resource: bool,
+    ) -> Result<(), RuntimeError> {
+        self.check_context_assignment(index, slot, &value, span)?;
+        let (source_scope, owner_scope) = (self.evaluator.current_scope_id(), self.calls[index].slot_scope(slot));
+        let incoming = (transfers_resource && owner_scope != source_scope).then(|| value.clone());
+        let selectors = [ResolvedAssignStep::Field(field)];
+        if let Some(value) = self.update_root_path(index, slot, &selectors, AssignOp::Set, value, false, None, span)? {
+            let frame = &mut self.calls[index];
+            apply_indexed_path_assignment(
+                &mut frame.slots[slot], &selectors, AssignOp::Set, value, false,
+                None, span,
+            )?;
+            self.publish_slot_assignment(index, slot, span)?;
+        }
+        if let Some(incoming) = incoming {
+            self.evaluator
+                .transfer_owned_host_resources_in_lowered_value(
+                    &incoming,
+                    owner_scope,
+                );
+        }
+        Ok(())
     }
 
     fn advance_assign_path(

@@ -350,6 +350,8 @@ pub struct LintConfig {
     pub prefer_set: bool,
     /// On only when `prefer-text-pattern = true`.
     pub prefer_text_pattern: bool,
+    /// On only when `enum-test-chain = true`.
+    pub enum_test_chain: bool,
     pub runless_except: Vec<String>,
 }
 
@@ -364,6 +366,7 @@ impl Default for LintConfig {
             prefer_inferred_proc_returns: false,
             prefer_set: false,
             prefer_text_pattern: false,
+            enum_test_chain: false,
             runless_except: Vec::new(),
         }
     }
@@ -544,6 +547,8 @@ fn parse_lint_ini(fields: &xsh::execution::value::RecordMap) -> Result<LintConfi
         prefer_set: take_ini_string(&mut remaining, "prefer-set")
             .is_some_and(|value| value == "true"),
         prefer_text_pattern: take_ini_string(&mut remaining, "prefer-text-pattern")
+            .is_some_and(|value| value == "true"),
+        enum_test_chain: take_ini_string(&mut remaining, "enum-test-chain")
             .is_some_and(|value| value == "true"),
         runless_except: take_ini_string_list(&mut remaining, "runless-except")
             .unwrap_or_default(),
@@ -1296,6 +1301,7 @@ mod tests {
             ("prefer-inferred-proc-returns", false),
             ("prefer-set", false),
             ("prefer-text-pattern", false),
+            ("enum-test-chain", false),
             ("prefer-inferred-private-effects", true),
             ("prefer-env-string", true),
             ("prefer-item-shorthand", true),

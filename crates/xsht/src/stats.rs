@@ -47,7 +47,11 @@ process CPU across all XSH threads at the same boundaries, excluding descendants
 and blocking or scheduled-out time. Parallel CPU may exceed wall time; their
 difference is not wait time. Combined check/solve/fact-build
 and lower/verify/install phases are not split. Null means a phase was not reached.
-These instrumented durations are not performance samples or first-output latency.
+The allocation_by_phase object charges the construction allocation requests to
+the same preparation phases when they were made on the preparing thread;
+preparation_other_exclusive is the remainder of construction that no preparation
+phase covers. These instrumented durations are not performance samples or
+first-output latency.
 ";
 
 /// Runs the statistics command the process was started as and returns its exit

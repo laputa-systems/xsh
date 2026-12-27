@@ -313,6 +313,57 @@ exit with 2.
     },
 ];
 
+pub(crate) const SURFACE: &[HelpSection] = &[
+    HelpSection {
+        title: "Output",
+        text: r#"
+`xsht surface --format jsonl FILE...` writes one JSON object per input file on
+stdout, in the order given; `--root DIR` discovers `*.xsh` files under DIR as
+`xsht check` does and prints rows in sorted path order. `jsonl` is the only
+format and the default. Fields:
+
+- `file`: the input path as given or discovered.
+- `status`: `ok`, `parse_error` or `check_error`.
+- `diagnostics`: each diagnostic's `code` and `severity`, matching
+`xsht check --format json`; a diagnostic without a code uses
+`diagnostic.uncoded`. A file that cannot be read yields `parse_error` with code
+`io.read-error`.
+- `imports`: direct resolved import source paths. `deps`: their transitive
+closure, direct imports included, without the file itself. Paths are relative
+to the working directory when below it. Embedded standard-library modules are
+not file paths and are omitted.
+- `api`: sorted canonical `xsht api` ids used by the file, each with `id`,
+`kind` and `count`. Module calls, methods, records, enums, error families and
+language references use the catalog ids. A module call emits
+`module.MODULE.FUNCTION` and `module.MODULE`; a method call emits
+`method.RECEIVER.METHOD` from the checker's receiver type. When that type is
+unavailable, a method id is emitted only when exactly one receiver defines the
+method name.
+- `language`: sorted language construct tags (`language.control.if`,
+`language.expr.pipe`, `language.decl.record`, and so on) with kind `construct`,
+and effect tags (`language.effect.fs`) with kind `effect`.
+- `effects`: capability families written in effect clauses or required by
+resolved API calls and command forms.
+- `type_forms`: type forms referenced by annotations, declarations and checked
+expression types (`record`, `enum`, `error`, `Result`, `Optional`, `List`,
+`Map`, `Set`, `Str`, `Int`, and so on).
+
+A parsed file whose check fails still yields the syntactic surface. A parse
+failure yields diagnostics and whatever syntactic surface the recovered arena
+still exposes; a file that could not be read yields an empty surface.
+`repo` is not derived and is omitted.
+"#,
+    },
+    HelpSection {
+        title: "Exit status",
+        text: r#"
+0 emits a row for every input file, including files with parse or check
+errors. 2 reports bad arguments, configuration or discovery failures on
+stderr.
+"#,
+    },
+];
+
 pub(crate) const PROFILE: &[HelpSection] = &[
     HelpSection {
         title: "Script mode",
@@ -678,7 +729,7 @@ exist.
 retired switches, are errors. `true` turns on a rule that is off by default
 and `false` turns off one that is on. Off by default:
 `prefer-inferred-pure-returns`, `prefer-inferred-proc-returns`, `prefer-set`,
-`prefer-text-pattern`. On by default: `prefer-inferred-private-effects`,
+`prefer-text-pattern`, `enum-test-chain`. On by default: `prefer-inferred-private-effects`,
 `prefer-env-string`, `prefer-item-shorthand`, `prefer-tempdir-scope`.
 - `[lint] runless-except`: commands that `xsht lint --runless` permits.
 - `[lint.RULE] exclude`: globs where one rule does not apply; RULE must be a

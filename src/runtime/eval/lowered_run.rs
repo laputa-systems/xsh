@@ -937,6 +937,18 @@ pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
     value
 }
 
+/// The value a record field holds. A list is shared whatever its length, so
+/// reading the field clones one Arc rather than the elements, and a write
+/// copies only while another holder shares the list.
+pub(super) fn lowered_held_record_field_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    match value {
+        LoweredValue::List(items) => LoweredValue::SharedList(Arc::new(items)),
+        value => value,
+    }
+}
+
+
 #[cfg(test)]
 mod held_value_tests {
     use super::*;
@@ -5210,7 +5222,7 @@ pub(super) struct CheckedRecordArguments {
 }
 
 #[derive(Debug)]
-enum CheckedRecord {
+pub(super) enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
     List(std::sync::Weak<Vec<LoweredValue>>),
@@ -5291,7 +5303,13 @@ impl CheckedRecord {
 
 /// Containers shorter than this are cheaper to check again than to remember.
 const ACCEPTED_CONTAINER_MIN_LEN: usize = 8;
-const ACCEPTED_CONTAINERS: usize = 64;
+const ACCEPTED_CONTAINERS: usize = 256;
+const ACCEPTED_SETS: usize = 64;
+/// The accepted table is set-associative: two live containers whose addresses
+/// share a set both stay remembered, so a loop that alternates between large
+/// lists does not re-validate each one on every call. A full set replaces
+/// its entries round-robin.
+const ACCEPTED_WAYS: usize = ACCEPTED_CONTAINERS / ACCEPTED_SETS;
 
 /// A shared list or map that matched a type. The weak reference pins its
 /// address and makes every write move it, so the address names the contents
@@ -5312,34 +5330,60 @@ impl AcceptedContainer {
     }
 }
 
+struct AcceptedTable {
+    entries: [Option<AcceptedContainer>; ACCEPTED_CONTAINERS],
+    next: [u8; ACCEPTED_SETS],
+}
+
 thread_local! {
-    static ACCEPTED: std::cell::RefCell<[Option<AcceptedContainer>; ACCEPTED_CONTAINERS]> =
-        const { std::cell::RefCell::new([const { None }; ACCEPTED_CONTAINERS]) };
+    static ACCEPTED: std::cell::RefCell<AcceptedTable> =
+        const { std::cell::RefCell::new(AcceptedTable {
+            entries: [const { None }; ACCEPTED_CONTAINERS],
+            next: [0; ACCEPTED_SETS],
+        }) };
+}
+
+fn accepted_set(address: usize) -> usize {
+    super::allocation_slot(address, ACCEPTED_SETS) * ACCEPTED_WAYS
 }
 
 fn container_was_accepted(address: usize, ty: &Type) -> bool {
-    ACCEPTED.with_borrow(|accepted| accepted[(address >> 4) % ACCEPTED_CONTAINERS].as_ref()
-        .is_some_and(|entry| entry.address() == address && entry.ty == *ty))
+    let base = accepted_set(address);
+    ACCEPTED.with_borrow(|table| table.entries[base..base + ACCEPTED_WAYS].iter().flatten()
+        .any(|entry| entry.address() == address && entry.ty == *ty))
 }
 
-fn remember_accepted(container: CheckedRecord, ty: &Type) {
+pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
     let mut entry = AcceptedContainer { container, ty: Type::Null };
-    let slot = (entry.address() >> 4) % ACCEPTED_CONTAINERS;
-    ACCEPTED.with_borrow_mut(|accepted| {
-        entry.ty = match accepted[slot].take() {
+    let base = accepted_set(entry.address());
+    ACCEPTED.with_borrow_mut(|table| {
+        let AcceptedTable { entries, next } = table;
+        let set = &mut entries[base..base + ACCEPTED_WAYS];
+        let way = if let Some(way) = set.iter().position(|slot| slot.as_ref().is_some_and(|known| known.address() == entry.address())) {
+            way
+        } else if let Some(free) = set.iter().position(Option::is_none) {
+            free
+        } else {
+            let way = usize::from(next[base / ACCEPTED_WAYS]) % ACCEPTED_WAYS;
+            next[base / ACCEPTED_WAYS] = ((way + 1) % ACCEPTED_WAYS) as u8;
+            way
+        };
+        entry.ty = match set[way].take() {
             Some(previous) if previous.ty == *ty => previous.ty,
             _ => ty.clone(),
         };
-        accepted[slot] = Some(entry);
+        set[way] = Some(entry);
     });
 }
 
 /// Gives up what the container at `address` was accepted as, so that a write
 /// can change it where it stands.
-fn release_accepted(address: usize) -> Option<Type> {
-    ACCEPTED.with_borrow_mut(|accepted| {
-        let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
-        slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
+pub(super) fn release_accepted(address: usize) -> Option<Type> {
+    let base = accepted_set(address);
+    ACCEPTED.with_borrow_mut(|table| {
+        let set = &mut table.entries[base..base + ACCEPTED_WAYS];
+        let way = set.iter().position(|slot| slot.as_ref().is_some_and(|entry| entry.address() == address))?;
+        set[way].take().map(|entry| entry.ty)
     })
 }
 
@@ -5372,7 +5416,7 @@ pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, 
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
-fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
+pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),
@@ -5398,7 +5442,7 @@ fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
         (LoweredValue::DenseList(dense), Type::List(item)) => {
             let int = LoweredValue::Int(0);
             let null = LoweredValue::Null;
-            lowered_value_fits(&int, item) && (!dense.has_null() || lowered_value_fits(&null, item))
+            (!dense.has_int() || lowered_value_fits(&int, item)) && (!dense.has_null() || lowered_value_fits(&null, item))
         }
         (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
         (LoweredValue::SharedList(items), Type::List(item)) => {
@@ -7251,6 +7295,61 @@ impl Evaluator {
                     crypto_module::pbkdf2_hmac_sha256(password, salt, iterations, length, span).map(Value::Bytes),
                     span,
                 )?
+            }
+            callable; RuntimeOp::CryptoP256Public if values.len() == 1 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_public", span)?;
+                lowered_runtime_result(crypto_module::p256_public(&secret, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaSign if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_sign", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_sign", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_sign(&secret, &message, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoP256EcdsaVerify if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.p256_ecdsa_verify", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.p256_ecdsa_verify", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.p256_ecdsa_verify", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdsa_verify(&public_key, &message, &signature, span).map(Value::Bool), span)?
+            }
+            callable; RuntimeOp::CryptoP256Ecdh if values.len() == 2 => {
+                let secret = lowered_bytes_arg(&values[0], "crypto.p256_ecdh", span)?;
+                let peer_public = lowered_bytes_arg(&values[1], "crypto.p256_ecdh", span)?;
+                lowered_runtime_result(crypto_module::p256_ecdh(&secret, &peer_public, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmSeal if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_seal", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_seal", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_seal", span)?;
+                let plaintext = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_seal", span)?;
+                lowered_runtime_result(crypto_module::aes128_gcm_seal(&key, &nonce, &aad, &plaintext, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoAes128GcmOpen if values.len() == 4 => {
+                let key = lowered_bytes_arg(&values[0], "crypto.aes128_gcm_open", span)?;
+                let nonce = lowered_bytes_arg(&values[1], "crypto.aes128_gcm_open", span)?;
+                let aad = lowered_bytes_arg(&values[2], "crypto.aes128_gcm_open", span)?;
+                let sealed = lowered_bytes_arg(&values[3], "crypto.aes128_gcm_open", span)?;
+                lowered_runtime_result(
+                    crypto_module::aes128_gcm_open(&key, &nonce, &aad, &sealed, span)
+                        .map(|plaintext| plaintext.map_or(Value::Null, Value::Bytes)),
+                    span,
+                )?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Extract if values.len() == 2 => {
+                let salt = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_extract", span)?;
+                let ikm = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_extract", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_extract(&salt, &ikm, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoHkdfSha256Expand if values.len() == 3 => {
+                let prk = lowered_bytes_arg(&values[0], "crypto.hkdf_sha256_expand", span)?;
+                let info = lowered_bytes_arg(&values[1], "crypto.hkdf_sha256_expand", span)?;
+                let length = lowered_int_arg(values.get(2).cloned(), "crypto.hkdf_sha256_expand", span)?;
+                lowered_runtime_result(crypto_module::hkdf_sha256_expand(&prk, &info, length, span).map(Value::Bytes), span)?
+            }
+            callable; RuntimeOp::CryptoRsaVerifyPkcs1Sha256 if values.len() == 3 => {
+                let public_key = lowered_bytes_arg(&values[0], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let message = lowered_bytes_arg(&values[1], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                let signature = lowered_bytes_arg(&values[2], "crypto.rsa_verify_pkcs1_sha256", span)?;
+                lowered_runtime_result(crypto_module::rsa_verify_pkcs1_sha256(&public_key, &message, &signature, span).map(Value::Bool), span)?
             }
             callable; RuntimeOp::HashDigestFile if (2..=3).contains(&values.len()) => {
                 let algorithm = lowered_str_arg_owned(values.get(1).cloned(), "", "hash.digest_file", span)?;
@@ -10280,7 +10379,7 @@ mod record_binding_tests {
         let accepted = Arc::downgrade(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(3)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), Some(2));
-        let slot = |items: &Arc<Vec<LoweredValue>>| (Arc::as_ptr(items) as usize >> 4) % super::super::LIST_EXTENSION_CACHE;
+        let slot = |items: &Arc<Vec<LoweredValue>>| super::super::allocation_slot(Arc::as_ptr(items) as usize, super::super::LIST_EXTENSION_CACHE);
         let first = slot(&items);
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(4), LoweredValue::Int(5)]);
         assert_eq!(super::super::shared_list_extension(&accepted, &items), (slot(&items) != first).then_some(2));
@@ -10305,6 +10404,76 @@ mod record_binding_tests {
         assert!(!call(&grown));
         super::super::append_shared_list(&mut items, &mut vec![LoweredValue::Int(2)]);
         assert!(!cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(&items)), &Type::List(Box::new(Type::Str))));
+    }
+
+    #[test]
+    fn an_accepted_list_stays_remembered_while_another_list_parameter_is_checked() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let set = |items: &Arc<Vec<LoweredValue>>| super::accepted_set(Arc::as_ptr(items) as usize);
+        let mut lists: Vec<Arc<Vec<LoweredValue>>> = (0..8)
+            .map(|value| Arc::new(vec![LoweredValue::Int(value); super::ACCEPTED_CONTAINER_MIN_LEN]))
+            .collect();
+        // Lists that share a set fill it together; pick a pair in different sets
+        // so both are checked.
+        let other = (1..lists.len())
+            .find(|&index| set(&lists[index]) != set(&lists[0]))
+            .expect("two of eight lists land in different sets");
+        let second = lists.swap_remove(other);
+        let first = lists.swap_remove(0);
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        assert!(call(&first));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
+        assert!(call(&first));
+        assert!(super::container_was_accepted(Arc::as_ptr(&first) as usize, &positive));
+        assert!(call(&second));
+        assert!(super::container_was_accepted(Arc::as_ptr(&second) as usize, &positive));
+    }
+
+    #[test]
+    fn lists_in_one_accepted_set_are_remembered_together() {
+        let positive = Type::List(Box::new(Type::UInt));
+        let cache = CheckedRecordArguments::default();
+        let call = |items: &Arc<Vec<LoweredValue>>| cache.accepts(0, 1, &LoweredValue::SharedList(Arc::clone(items)), &positive);
+        let mut lists: Vec<Arc<Vec<LoweredValue>>> = Vec::new();
+        let mut sets: std::collections::BTreeMap<usize, Vec<usize>> = std::collections::BTreeMap::new();
+        let mut full = None;
+        for value in 0..1024usize {
+            lists.push(Arc::new(vec![LoweredValue::Int((value % 7) as i64); super::ACCEPTED_CONTAINER_MIN_LEN]));
+            let index = lists.len() - 1;
+            let members = sets.entry(super::accepted_set(Arc::as_ptr(&lists[index]) as usize)).or_default();
+            members.push(index);
+            if members.len() == super::ACCEPTED_WAYS { full = Some(members.clone()); break; }
+        }
+        let members = full.expect("1024 allocations fill a 4-way set");
+        for &index in &members { assert!(call(&lists[index])); }
+        // Interleaved checks find every one of them remembered.
+        for _ in 0..2 {
+            for &index in &members {
+                assert!(super::container_was_accepted(Arc::as_ptr(&lists[index]) as usize, &positive));
+                assert!(call(&lists[index]));
+            }
+        }
+        // The next list in the same set takes one way and leaves the others.
+        // Lists that land elsewhere stay alive so the allocator hands out new
+        // addresses instead of reusing one freed address.
+        let target = super::accepted_set(Arc::as_ptr(&lists[members[0]]) as usize);
+        let mut extra = None;
+        for value in 0..1024usize {
+            let list: Arc<Vec<LoweredValue>> = Arc::new(vec![LoweredValue::Int((value % 5) as i64); super::ACCEPTED_CONTAINER_MIN_LEN]);
+            if super::accepted_set(Arc::as_ptr(&list) as usize) == target {
+                extra = Some(list);
+                break;
+            }
+            lists.push(list);
+        }
+        let extra = extra.expect("another allocation lands in the same set");
+        assert!(call(&extra));
+        let kept = members.iter().filter(|&&index| super::container_was_accepted(Arc::as_ptr(&lists[index]) as usize, &positive)).count();
+        assert_eq!(kept, super::ACCEPTED_WAYS - 1, "one way rotated, the rest of the set stays remembered");
+        assert!(super::container_was_accepted(Arc::as_ptr(&extra) as usize, &positive));
     }
 
     #[test]

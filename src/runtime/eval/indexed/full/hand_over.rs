@@ -5,8 +5,8 @@
 //! second one behind in a slot that nothing reads again, so every step copied
 //! the collections in `state`.
 
+use super::decode::CallArgView;
 use super::schema::{ExprView, PatternView, StmtView};
-use super::static_calls::StaticArgument;
 use super::wire_shape::{PayloadShape, WordRole};
 use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
 use crate::modules::RuntimeOp;
@@ -57,9 +57,23 @@ impl FullExecution<'_> {
             // can run only once, has no other reader.
             let view = self.program().function_view_at(function.index())?;
             let params = view.header().ok()?.params.len();
-            for (instruction, slot) in self.reads_outside_loops(function.index())? {
-                if (slot as usize) < params && slot_words(store, self.instruction_range.clone(), slot)? == 1 {
-                    found.push(instruction);
+            let reads = self.reads_outside_loops(function.index())?;
+            for (instruction, slot) in &reads {
+                if (*slot as usize) < params && slot_words(store, self.instruction_range.clone(), *slot)? == 1 {
+                    found.push(*instruction);
+                }
+            }
+            // A parameter that `bytes.with_bytes(data, ...) ?? data` names
+            // twice hands its receiver over: the fallback only runs when the
+            // write failed, which puts the receiver back in its slot.
+            for slot in 0..params as u32 {
+                if slot_words(store, self.instruction_range.clone(), slot)? != 2 {
+                    continue;
+                }
+                let Some((receiver, missing)) = self.bytes_with_optional_fallback_reads(slot) else { continue };
+                let outside = |instruction: u32| reads.iter().any(|&(read, read_slot)| read == instruction && read_slot == slot);
+                if outside(receiver) && outside(missing) {
+                    found.push(receiver);
                 }
             }
         }
@@ -86,12 +100,11 @@ impl FullExecution<'_> {
             if !store.tags.get(call as usize)?.is_static_call() { continue; }
             if !self.only_reader_is_owner(slot)? { continue; }
             let slot = slot as u32;
-            for argument in &self.static_call(call).ok()?.arguments {
-                if let StaticArgument::Expression { instruction, splice: false } = argument
-                    && self.parameter_read(*instruction) == Some(slot)
+            for instruction in self.static_call_argument_values(call)? {
+                if self.parameter_read(instruction) == Some(slot)
                     && only_reader_before_write(store, call, slot)?
                 {
-                    found.push(*instruction);
+                    found.push(instruction);
                 }
             }
         }
@@ -104,6 +117,55 @@ impl FullExecution<'_> {
             found.push(present);
         }
         Some(found)
+    }
+
+    /// The instruction of each single-expression argument of a static call
+    /// in this function, from the call's encoded view. Scanning a body for the
+    /// calls that can hand a slot over must not prepare a call site for a
+    /// callee nothing runs: `static_call` also decodes the callee's header and
+    /// parameter types, which a large record parameter makes costly.
+    fn static_call_argument_values(&self, call: u32) -> Option<Vec<u32>> {
+        let (tag, payload) = self.instruction_id(call).ok()?;
+        let args = match ExprView::decode(self, tag, payload).ok()? {
+            ExprView::Call { args, .. }
+            | ExprView::DirectPureCall { args, .. }
+            | ExprView::ExternalCall { args, .. }
+            | ExprView::SelfCall { args, .. } => args,
+            _ => return None,
+        };
+        let mut values = Vec::new();
+        for argument in args {
+            if let CallArgView::Single(value) = argument.ok()? { values.push(value.raw()); }
+        }
+        Some(values)
+    }
+
+    /// The receiver read and the `null` arm read of a parameter that
+    /// `bytes.with_bytes(data, ...) ?? data` names: the receiver read takes
+    /// the parameter's bytes, and a failed write restores them before the
+    /// `null` arm reads it.
+    fn bytes_with_optional_fallback_reads(&self, slot: u32) -> Option<(u32, u32)> {
+        for instruction in self.instruction_range.clone() {
+            let index = u32::try_from(instruction).ok()?;
+            let (tag, payload) = self.instruction_id(index).ok()?;
+            if tag != FullTag::ExprMatch {
+                continue;
+            }
+            let Some((subject, missing, _)) = self.optional_fallback_parts(tag, payload) else { continue };
+            let (subject_tag, subject_payload) = self.instruction_id(subject).ok()?;
+            if subject_tag != FullTag::ExprModuleCall {
+                continue;
+            }
+            let Ok(ExprView::ModuleCall { op, mut args, .. }) = ExprView::decode(self, subject_tag, subject_payload) else { continue };
+            if !matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes) {
+                continue;
+            }
+            let Some(Ok(Some(receiver))) = args.next() else { continue };
+            if self.parameter_read(receiver.raw()) == Some(slot) && self.parameter_read(missing) == Some(slot) {
+                return Some((receiver.raw(), missing));
+            }
+        }
+        None
     }
 
     /// Whether no code outside this function or script step can read `slot`,
@@ -352,6 +414,65 @@ proc write_fields(count: Int) -> Bytes {
         }
         assert_eq!(receivers.len(), 1, "{receivers:?}");
         assert!(receivers[0].2, "the byte write receiver read is handed over: {receivers:?}");
+    }
+
+    #[test]
+    fn scanning_hand_overs_prepares_no_call_in_dead_code() {
+        let program = crate::symbol::SymbolOwner::new().with_current(|| noncompletion_tests::checked_program(
+            "dead-assignment-calls.xsh",
+            r#"
+type State = {a: Int, b: Int, c: Int}
+pure reset(state: State) -> State { state }
+pure parse(state: State, n: Int) -> Int {
+  var current = state
+  var total = 0
+  while false {
+    current = reset(current)
+  }
+  for i in range(n) { total += i }
+  total + current.a
+}
+"#,
+        ));
+        let function = noncompletion_tests::function_index(&program, "parse");
+        program.symbol_owner().with_current(|| {
+            let execution = program.function_view_at(function).unwrap().execution().unwrap();
+            let assign = execution.instruction_range.clone()
+                .find(|&instruction| program.store.tags[instruction] == FullTag::StmtAssign)
+                .expect("the dead assignment is in the body");
+            execution.hands_over(assign as u32);
+            assert_eq!(program.store.static_calls.prepared_count(), 0, "the scan reads call arguments without preparing dead call sites");
+        });
+    }
+
+    #[test]
+    fn bytes_with_parameter_fallback_hands_over_receiver() {
+        let program = noncompletion_tests::checked_program(
+            "byte-write-parameter-fallback.xsh",
+            r#"
+pure write_at(data: Bytes, patch: Bytes, at: Int) -> Bytes {
+  bytes.with_bytes(data, at, patch) ?? data
+}
+"#,
+        );
+        let function = noncompletion_tests::function_index(&program, "write_at");
+        let execution = program.function_view_at(function).unwrap().execution().unwrap();
+        let mut receivers = Vec::new();
+        for instruction in execution.instruction_range.clone() {
+            let Ok((tag, payload)) = execution.instruction_id(instruction as u32) else { continue };
+            if tag != FullTag::ExprModuleCall {
+                continue;
+            }
+            let Ok(ExprView::ModuleCall { op, args, .. }) = ExprView::decode(&execution, tag, payload) else { continue };
+            if !matches!(op, RuntimeOp::BytesWithLe | RuntimeOp::BytesWithBe | RuntimeOp::BytesWithBytes) {
+                continue;
+            }
+            let mut args = args;
+            let Some(receiver) = args.next().and_then(|arg| arg.ok()).flatten() else { continue };
+            receivers.push((receiver.raw(), execution.hands_over(receiver.raw())));
+        }
+        assert_eq!(receivers.len(), 1, "{receivers:?}");
+        assert!(receivers[0].1, "the parameter receiver read is handed over: {receivers:?}");
     }
 }
 

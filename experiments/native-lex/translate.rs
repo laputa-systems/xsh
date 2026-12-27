@@ -612,7 +612,7 @@ impl Translator<'_> {
     }
 
     fn constant(&mut self, expr: &Expr) -> Option<String> {
-        literal(expr).map(|code| format!("image.constant{}", entry(&mut self.tables.constants, code)))
+        literal(expr).map(|code| format!("image.constants[{}]", entry(&mut self.tables.constants, code)))
     }
 
     /// An operand of an operation that already borrows the runtime.
@@ -1024,6 +1024,13 @@ impl Translator<'_> {
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
             Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
+                (None, Expr::List(items)) if items.len() > 4 => {
+                    let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
+                    for item in self.items(items)? {
+                        let _ = write!(code, "let item = {item}; items.push(item); ");
+                    }
+                    format!("{code}V::list(items) }}")
+                }
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
@@ -1120,7 +1127,7 @@ impl Translator<'_> {
                     }
                     Expr::Require { value, id, at: span, .. } => {
                         let check = entry(&mut self.tables.checks, (self.function.index, *id));
-                        format!("{{ let value = {}; rt.require(value, &image.check{check}, {}) }}", self.value(value, &Ty::Any)?, at(*span))
+                        format!("{{ let value = {}; rt.require(value, &image.checks[{check}], {}) }}", self.value(value, &Ty::Any)?, at(*span))
                     }
                     Expr::Decode { text, at: span } => {
                         if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
@@ -1547,7 +1554,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
         let args: String = own.params.iter().zip(&own.defaults).enumerate().map(|(slot, (ty, default))| {
             let own = if handed.iter().any(|taken| taken.param == slot) { ".to_owned()" } else { part(ty) };
             match default.as_ref().and_then(literal) {
-                Some(code) => format!(", args.or({slot}, &image.constant{}){}", entry(&mut tables.constants, code), own),
+                Some(code) => format!(", args.or({slot}, &image.constants[{}]){own}", entry(&mut tables.constants, code)),
                 None => format!(", args.at({slot}){own}"),
             }
         }).collect();
@@ -1565,21 +1572,31 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     let mut fields = String::new();
     let mut values = String::new();
+    let mut init = String::new();
     for (index, shape) in tables.shapes.iter().enumerate() {
         let _ = writeln!(fields, "    shape{index}: Shape<{}>,", shape.len());
-        let _ = writeln!(values, "            shape{index}: rt.shape({shape:?}),");
+        let _ = writeln!(init, "        let shape{index} = rt.shape({shape:?});");
+        let _ = writeln!(values, "            shape{index},");
     }
-    for (index, constant) in tables.constants.iter().enumerate() {
-        let _ = writeln!(fields, "    constant{index}: V,");
-        let _ = writeln!(values, "            constant{index}: {constant},");
+    if !tables.constants.is_empty() {
+        fields.push_str("    constants: Vec<V>,\n");
+        let _ = writeln!(init, "        let mut constants = Vec::with_capacity({});", tables.constants.len());
+        for constant in &tables.constants {
+            let _ = writeln!(init, "        constants.push({constant});");
+        }
+        values.push_str("            constants,\n");
     }
-    for (index, (function, id)) in tables.checks.iter().enumerate() {
-        let _ = writeln!(fields, "    check{index}: Requirement,");
-        let _ = writeln!(values, "            check{index}: rt.requirement({function}, {id})?,");
+    if !tables.checks.is_empty() {
+        fields.push_str("    checks: Vec<Requirement>,\n");
+        let _ = writeln!(init, "        let mut checks = Vec::with_capacity({});", tables.checks.len());
+        for (function, id) in &tables.checks {
+            let _ = writeln!(init, "        checks.push(rt.requirement({function}, {id})?);");
+        }
+        values.push_str("            checks,\n");
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,

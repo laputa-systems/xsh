@@ -175,7 +175,7 @@ fn copied_cache(cache: &Path) -> PathBuf {
 /// and change nothing.
 fn assert_promoted_then_trusted(label: &str, script: &Path, args: &[&str], cache: &Path, expected: &Output) {
     let before = stored_entries(cache);
-    if !cfg!(target_os = "linux") {
+    if !cfg!(any(target_os = "linux", target_os = "macos")) {
         for hit in ["first default hit", "second default hit"] {
             let (output, line) = xsh_in(script, args, cache, &[], None);
             assert_same_run(&format!("{label} ({hit})"), expected, &output);
@@ -2763,7 +2763,7 @@ fn prepared_cache_receipt_counts_each_image_load_phase() {
     };
     assert_eq!(counts("cold"), expected(0, 0, 0, 0));
     assert_eq!(counts("first hit"), expected(1, 1, 0, 1));
-    let trusted = if cfg!(target_os = "linux") { expected(1, 1, 1, 0) } else { expected(1, 1, 0, 1) };
+    let trusted = if cfg!(any(target_os = "linux", target_os = "macos")) { expected(1, 1, 1, 0) } else { expected(1, 1, 0, 1) };
     assert_eq!(counts("trusted hit"), trusted);
 }
 
@@ -2822,12 +2822,12 @@ fn phase_count(line: &str, phase: &str) -> u32 {
     phase_counts(line).into_iter().find(|(name, _)| name == phase).map(|(_, count)| count).unwrap_or_else(|| panic!("receipt lacks phase {phase}: {line}"))
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn image_entries(entries: &BTreeMap<String, StoredEntry>) -> Vec<&String> {
     entries.keys().filter(|name| name.ends_with(".whole.xshprep") || name.contains(".command-")).collect()
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after() {
     let fixture = Fixture::new();
@@ -2868,7 +2868,7 @@ fn prepared_cache_promotes_an_entry_image_on_its_first_hit_and_trusts_it_after()
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_trusted_and_forced_full_hits_match_uncached_runs_under_the_oracle() {
     let fixture = Fixture::new();
@@ -2934,7 +2934,7 @@ print score("other", [1, 2, 3, 4], 4, false)
 }
 
 /// A cache whose one entry image was promoted by a first hit.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 struct Promoted<'a> {
     script: &'a Path,
     args: &'a [&'a str],
@@ -2945,7 +2945,7 @@ struct Promoted<'a> {
     entries: BTreeMap<String, StoredEntry>,
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 impl<'a> Promoted<'a> {
     fn new(script: &'a Path, args: &'a [&'a str], cache: PathBuf) -> Self {
         let expected = xsh(script, args, None);
@@ -3001,14 +3001,14 @@ impl<'a> Promoted<'a> {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const REFUSED: (&str, &str, &str) = ("hit", "none", "refused");
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 const TRUSTED: (&str, &str, &str) = ("hit", "none", "trusted");
 
 /// `bytes` with a payload that `edit` changed, under a correct length and
 /// seal.
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn with_payload(bytes: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     let layout = envelope(bytes);
     let mut payload = bytes[layout.payload.clone()].to_vec();
@@ -3020,7 +3020,7 @@ fn with_payload(bytes: &[u8], edit: impl FnOnce(&mut Vec<u8>)) -> Vec<u8> {
     reseal(sealed)
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() {
     let fixture = Fixture::new();
@@ -3058,7 +3058,7 @@ fn prepared_cache_refuses_damaged_promoted_entries_and_proofs_bound_elsewhere() 
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_derives_a_missing_proof_again() {
     let fixture = Fixture::new();
@@ -3072,7 +3072,7 @@ fn prepared_cache_derives_a_missing_proof_again() {
     promoted.assert_runs("restored proof", TRUSTED);
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_holds_a_proof_that_outlived_its_image_to_the_next_image() {
     let fixture = Fixture::new();
@@ -3088,7 +3088,7 @@ fn prepared_cache_holds_a_proof_that_outlived_its_image_to_the_next_image() {
     promoted.assert_proof_replaced("an image stored beside the proof of another");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_never_trusts_a_proof_beside_an_image_it_is_not_of() {
     let fixture = Fixture::new();
@@ -3113,7 +3113,7 @@ fn prepared_cache_never_trusts_a_proof_beside_an_image_it_is_not_of() {
     promoted.assert_proof_replaced("the first image beside the proof of the second");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_refuses_the_proof_file_of_another_entry() {
     let fixture = Fixture::new();
@@ -3136,7 +3136,7 @@ fn prepared_cache_refuses_the_proof_file_of_another_entry() {
     promoted.assert_honest("a proof file as the image");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_refuses_writable_and_linked_proofs() {
     let fixture = Fixture::new();
@@ -3159,7 +3159,7 @@ fn prepared_cache_refuses_writable_and_linked_proofs() {
     assert_eq!(std::fs::read(&outside).expect("read link target"), promoted.proof(), "the link target was written");
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_evicts_a_proof_with_its_image_and_counts_both() {
     let fixture = Fixture::new();
@@ -3198,7 +3198,7 @@ fn prepared_cache_evicts_a_proof_with_its_image_and_counts_both() {
     promoted.assert_runs("after the eviction", ("miss", "stored", "none"));
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_reports_a_promotion_it_could_not_store() {
     let fixture = Fixture::new();
@@ -3264,7 +3264,7 @@ fn prepared_cache_never_trusts_the_proof_of_another_executable() {
     }
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 #[test]
 fn prepared_cache_concurrent_first_hits_publish_one_valid_promotion() {
     let fixture = Fixture::new();

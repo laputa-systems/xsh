@@ -564,6 +564,63 @@ fn list_append_forms_scale_linearly_in_allocation_and_time() {
     }
 }
 
+fn shared_list_write_cost(size: usize, writes: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/shared-list-write-scaling.xsh");
+    let report = temp_path(&format!("shared-list-write-{size}-{writes}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_SHARED_LIST_SIZE", size.to_string())
+        .env("XSH_SHARED_LIST_WRITES", writes.to_string())
+        .output()
+        .expect("run shared list write scaling fixture");
+    assert!(
+        output.status.success(),
+        "size={size} writes={writes} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let cpu = json_u64(json_field(
+        json_field(&report_json, "cpu_time_ns"),
+        "execution_exclusive",
+    ));
+    let _ = std::fs::remove_file(&report);
+    (cpu, cpu, String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"))
+}
+
+/// An indexed field write into a shared record list, followed by a typed call
+/// that checks the list, must not walk the whole list per write. The same
+/// writes therefore cost the same at a list sixteen times longer.
+#[test]
+fn shared_list_nested_writes_cost_the_same_at_any_list_size() {
+    let small = 2_000;
+    let large = 32_000;
+    let writes = 500;
+    let idle_small = least_disturbed(|| shared_list_write_cost(small, 0));
+    let idle_large = least_disturbed(|| shared_list_write_cost(large, 0));
+    let busy_small = least_disturbed(|| shared_list_write_cost(small, writes));
+    let busy_large = least_disturbed(|| shared_list_write_cost(large, writes));
+    assert_eq!(idle_small.2, format!("{small} 0 0 0\n"));
+    assert_eq!(idle_large.2, format!("{large} 0 0 0\n"));
+    assert_eq!(busy_small.2, format!("{small} {writes} {} {}\n", writes - 1, writes * small));
+    assert_eq!(busy_large.2, format!("{large} {writes} {} {}\n", writes - 1, writes * large));
+    let small_increment = busy_small.0.saturating_sub(idle_small.0);
+    let large_increment = busy_large.0.saturating_sub(idle_large.0);
+    eprintln!(
+        "shared-list-write-scaling small_increment_ns={small_increment} large_increment_ns={large_increment}"
+    );
+    assert!(
+        large_increment <= small_increment * 4 + 40_000_000,
+        "writes grew with list size: {small} items cost {small_increment} ns, {large} items cost {large_increment} ns for {writes} writes"
+    );
+}
+
 /// A published top-level list and a procedure-local list both keep the copies
 /// taken before later appends, in every append form.
 #[test]
@@ -906,6 +963,76 @@ fn in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop() {
     );
 }
 
+fn byte_write_helper_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-with-helper-scaling.xsh");
+    let report = temp_path(&format!("byte-write-helper-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_WRITE_HELPER_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte write helper fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// A byte write through a helper proc must hand its receiver over, not copy
+/// the buffer on every call.
+#[test]
+fn byte_writes_through_a_helper_proc_allocate_within_a_constant_of_an_empty_loop() {
+    let short_size = 500;
+    let long_size = 1500;
+    let iterations = (long_size - short_size) as u64;
+    let empty_short = byte_write_helper_allocations("2", short_size);
+    let empty_long = byte_write_helper_allocations("2", long_size);
+    let direct_short = byte_write_helper_allocations("0", short_size);
+    let direct_long = byte_write_helper_allocations("0", long_size);
+    let helper_short = byte_write_helper_allocations("1", short_size);
+    let helper_long = byte_write_helper_allocations("1", long_size);
+    assert_eq!(direct_short.2, helper_short.2);
+    assert_eq!(direct_long.2, helper_long.2);
+    assert!(direct_long.2.ends_with(" 1024
+"), "{}", direct_long.2);
+    eprintln!(
+        "byte-with-helper-scaling short={short_size} long={long_size} empty={}/{} direct={}/{} helper={}/{}",
+        empty_short.0, empty_short.1, direct_short.0, direct_short.1, helper_short.0, helper_short.1
+    );
+    let empty_bytes = empty_long.0.saturating_sub(empty_short.0);
+    let empty_count = empty_long.1.saturating_sub(empty_short.1);
+    for (name, short, long) in [("direct", direct_short, direct_long), ("helper", helper_short, helper_long)] {
+        let bytes = long.0.saturating_sub(short.0);
+        let count = long.1.saturating_sub(short.1);
+        assert!(
+            bytes <= empty_bytes + 4096 && count <= empty_count + 16,
+            "{name} byte writes added {} bytes / {} allocations over {} iterations (empty loop {} / {})",
+            bytes.saturating_sub(empty_bytes),
+            count.saturating_sub(empty_count),
+            iterations,
+            empty_bytes,
+            empty_count
+        );
+    }
+}
+
 #[test]
 fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
@@ -1038,6 +1165,219 @@ fn scalar_list_comprehensions_use_dense_storage() {
         table.1 < cells * 32,
         "{rows} x 40 Int? rows peaked at {} bytes for {cells} cells",
         table.1
+    );
+}
+
+fn for_index_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/for-index-scaling.xsh");
+    let report = temp_path(&format!("for-index-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_FOR_INDEX_SIZE", size.to_string())
+        .env("XSH_FOR_INDEX_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the for-index fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// `for index, item in list` counts the position itself instead of building
+/// the `{index, value}` record an `enumerate` stage allocates per item.
+#[test]
+fn for_index_loops_allocate_within_a_constant_of_plain_loops() {
+    let short = 200;
+    let long = 600;
+    let iterations = (long - short) as u64;
+    let items = 64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let plain_short = for_index_traffic(0, short);
+    let plain_long = for_index_traffic(0, long);
+    let indexed_short = for_index_traffic(1, short);
+    let indexed_long = for_index_traffic(1, long);
+    let record_short = for_index_traffic(2, short);
+    let record_long = for_index_traffic(2, long);
+    assert_eq!(total(&plain_long.2), total(&indexed_long.2));
+    assert_eq!(total(&indexed_long.2), total(&record_long.2));
+    assert_eq!(total(&plain_short.2), total(&indexed_short.2));
+    assert_eq!(total(&indexed_short.2), total(&record_short.2));
+    let plain_bytes = plain_long.0.saturating_sub(plain_short.0);
+    let plain_count = plain_long.1.saturating_sub(plain_short.1);
+    let indexed_bytes = indexed_long.0.saturating_sub(indexed_short.0);
+    let indexed_count = indexed_long.1.saturating_sub(indexed_short.1);
+    let record_bytes = record_long.0.saturating_sub(record_short.0);
+    let record_count = record_long.1.saturating_sub(record_short.1);
+    eprintln!(
+        "for-index-scaling iterations={iterations} items={items} plain={plain_bytes}/{plain_count} indexed={indexed_bytes}/{indexed_count} record={record_bytes}/{record_count}",
+    );
+    let inner_iterations = iterations * items as u64;
+    let extra_bytes = indexed_bytes.saturating_sub(plain_bytes);
+    let extra_count = indexed_count.saturating_sub(plain_count);
+    assert!(
+        extra_bytes <= inner_iterations * 128 && extra_count <= inner_iterations / 4,
+        "for-index added {extra_bytes} bytes / {extra_count} allocations over {inner_iterations} items (plain {plain_bytes}/{plain_count})",
+    );
+    assert!(
+        record_bytes > indexed_bytes + inner_iterations * 256
+            && record_count > indexed_count + inner_iterations,
+        "enumerate records no longer cost more than the counted loop: record {record_bytes}/{record_count} indexed {indexed_bytes}/{indexed_count}",
+    );
+}
+
+fn enum_value_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/enum-value-scaling.xsh");
+    let report = temp_path(&format!("enum-value-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_ENUM_VALUE_SIZE", size.to_string())
+        .env("XSH_ENUM_VALUE_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the enum value fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Enum values built by `if` expressions and matched by helpers stay on the
+/// immediate driver instead of handing every iteration to frames.
+#[test]
+fn enum_value_expressions_stay_on_the_immediate_driver() {
+    let short = 200;
+    let long = 2000;
+    let iterations = (long - short) as u64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let control_short = enum_value_traffic(0, short);
+    let control_long = enum_value_traffic(0, long);
+    let control_bytes = control_long.0.saturating_sub(control_short.0);
+    let control_count = control_long.1.saturating_sub(control_short.1);
+    assert_eq!(total(&control_long.2).as_deref(), Some("1000"));
+    let mut per_iteration = Vec::new();
+    for mode in 1..=3usize {
+        let short_run = enum_value_traffic(mode, short);
+        let long_run = enum_value_traffic(mode, long);
+        assert!(short_run.2.starts_with(&format!("{short} ")), "mode {mode}: {}", short_run.2);
+        assert!(long_run.2.starts_with(&format!("{long} ")), "mode {mode}: {}", long_run.2);
+        if mode < 3 {
+            assert_eq!(total(&long_run.2), total(&control_long.2), "mode {mode} computed another total");
+        } else {
+            assert_eq!(total(&long_run.2).as_deref(), Some("2000"), "mode {mode} computed another total");
+        }
+        let bytes = long_run.0.saturating_sub(short_run.0);
+        let count = long_run.1.saturating_sub(short_run.1);
+        per_iteration.push((mode, bytes, count));
+        assert!(
+            bytes <= control_bytes + iterations * 256 && count <= control_count + iterations * 4,
+            "mode {mode} added {} bytes / {} allocations over {iterations} iterations (control {control_bytes}/{control_count})",
+            bytes.saturating_sub(control_bytes),
+            count.saturating_sub(control_count),
+        );
+    }
+    eprintln!(
+        "enum-value-scaling iterations={iterations} control={control_bytes}/{control_count} per_iteration={per_iteration:?}"
+    );
+}
+
+fn lazy_boolean_traffic(mode: usize, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/lazy-boolean-scaling.xsh");
+    let report = temp_path(&format!("lazy-boolean-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_LAZY_BOOLEAN_SIZE", size.to_string())
+        .env("XSH_LAZY_BOOLEAN_MODE", mode.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the lazy boolean fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// Lazy `and`/`or` inside an `if` expression or a match arm in a helper stays
+/// on the in-place driver instead of falling to frames.
+#[test]
+fn lazy_boolean_expressions_stay_on_the_in_place_driver() {
+    let short = 200;
+    let long = 2000;
+    let iterations = (long - short) as u64;
+    let total = |output: &str| output.split_whitespace().nth(1).map(str::to_owned);
+    let control_short = lazy_boolean_traffic(4, short);
+    let control_long = lazy_boolean_traffic(4, long);
+    let control_bytes = control_long.0.saturating_sub(control_short.0);
+    let control_count = control_long.1.saturating_sub(control_short.1);
+    for mode in [0usize, 1, 2, 3] {
+        let short_run = lazy_boolean_traffic(mode, short);
+        let long_run = lazy_boolean_traffic(mode, long);
+        assert_eq!(total(&long_run.2), total(&control_long.2), "mode {mode} computed another total");
+        let bytes = long_run.0.saturating_sub(short_run.0);
+        let count = long_run.1.saturating_sub(short_run.1);
+        assert!(
+            bytes <= control_bytes + iterations * 256 && count <= control_count + iterations * 4,
+            "mode {mode} added {} bytes / {} allocations over {iterations} iterations (control {control_bytes}/{control_count})",
+            bytes.saturating_sub(control_bytes),
+            count.saturating_sub(control_count),
+        );
+    }
+    let arm_short = lazy_boolean_traffic(5, short);
+    let arm_long = lazy_boolean_traffic(5, long);
+    assert_eq!(total(&arm_long.2).as_deref(), Some("667"));
+    let arm_bytes = arm_long.0.saturating_sub(arm_short.0);
+    let arm_count = arm_long.1.saturating_sub(arm_short.1);
+    eprintln!(
+        "lazy-boolean-scaling iterations={iterations} control={control_bytes}/{control_count} arm-or={arm_bytes}/{arm_count}",
+    );
+    assert!(
+        arm_bytes <= iterations * 256 && arm_count <= iterations * 4,
+        "a match arm with `or` added {arm_bytes} bytes / {arm_count} allocations over {iterations} iterations",
     );
 }
 

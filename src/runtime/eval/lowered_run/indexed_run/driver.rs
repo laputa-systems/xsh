@@ -612,8 +612,8 @@ impl Evaluator {
                         }
                     }
                 }
-                Arc::make_mut(items).append(&mut internal);
-                Arc::make_mut(&mut prefix).append(&mut suffix);
+                crate::runtime::eval::make_mut_shared_list(items).0.append(&mut internal);
+                crate::runtime::eval::make_mut_shared_list(&mut prefix).0.append(&mut suffix);
                 slots[slot] = LoweredValue::SharedList(prefix);
             }
             stored.revision = stored.revision.wrapping_add(1);

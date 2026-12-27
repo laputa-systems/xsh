@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 718
+Next: 724
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,56 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-719 · P1 · A TUN device cannot be opened without an ioctl number outside the guarded catalogue
+
+- **Area:** Linux network primitives, ioctl guard
+- **Where:** `CATALOGUE` in `src/modules/linux/net_prims/ioctl.rs`; `src/modules/linux/real/net.rs`, `unsupported.rs`; `crates/xsh-registry/src/signature/modules.rs` (`linux` module)
+- **Problem:** xnet N0 (`xnet dev/probe/tun_real.xsh`) opens `/dev/net/tun` and calls `linux.ioctl(fd, 0x400454ca, ifreq, 16)`, which the guarded catalogue refuses with `invalid-argument`. TUNSETIFF takes a pointer to a caller-filled `struct ifreq` on a character device; the guard admits only fixed-shape requests whose buffers the kernel may not follow, so the number does not belong in it.
+- **Recommendation:** Add one narrow primitive `linux.tun_open(name: Str) -> Result[Int]`: open `/dev/net/tun` with `O_RDWR|O_CLOEXEC`, fill a 16-byte interface name in `struct ifreq`, set `ifr_flags` to `IFF_TUN|IFF_NO_PI`, issue `TUNSETIFF`, and return the descriptor for `unix.read_fd`/`write_fd`/`poll_fd`/`close_fd`. Add its `RuntimeOp`, signature, docs and an unsupported-target stub like `set_ipv4_address`.
+- **Acceptance:** With CAP_NET_ADMIN a script creates a named tun device, reads and writes packets on the descriptor, and closing the fd removes the device; without the capability the call fails with the kernel errno; `xsht lint` and the linux native tests pass.
+- **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-720 · P1 · Ed25519 signing and public-key derivation are absent while the verifier exists
+
+- **Area:** Crypto module
+- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `CryptoEd25519Verify` in `src/runtime/eval/lowered_run`; `crates/oxish-client/vendor/graviola/src/high/ed25519.rs`
+- **Problem:** `crypto.ed25519_verify` exists but there is no `crypto.ed25519_sign` or public-key derivation, so xnet cannot sign device control-key challenges in XSH (`xsht api api:crypto.ed25519_sign` is missing). The vendored graviola already implements `Ed25519SigningKey` (`PureEd25519`), so the operation is available.
+- **Recommendation:** Add `crypto.ed25519_public(secret: Bytes) -> Result[Bytes]` (32-byte seed to 32-byte public key) and `crypto.ed25519_sign(secret: Bytes, message: Bytes) -> Result[Bytes]` (64-byte RFC 8032 signature) beside the verifier, with the same `crypto-ed25519-*` error kinds and hardware feature reporting. A keypair is seed from `random.secure_bytes(32)` plus `ed25519_public`.
+- **Acceptance:** RFC 8032 test vectors sign and verify, `ed25519_public(seed)` matches the vector public key, a modified message fails verification, and the module docs list both functions.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-721 · P2 · X25519 and ChaCha20-Poly1305 exist in graviola but not in the crypto module
+
+- **Area:** Crypto module
+- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `crates/oxish-client/vendor/graviola/src/mid/{x25519,chacha20poly1305,xchacha20poly1305}.rs`
+- **Problem:** xnet N0 reports no X25519 or ChaCha20-Poly1305 surface. `crypto` has P-256 key agreement and AES-128-GCM, but not the Curve25519/ChaCha primitives WireGuard-style protocols use; graviola already implements X25519, ChaCha20Poly1305 and XChaCha20Poly1305.
+- **Recommendation:** Expose `crypto.x25519_public(secret) -> Result[Bytes]`, `crypto.x25519_shared(secret, peer_public) -> Result[Bytes]`, and `crypto.chacha20poly1305_seal`/`open` with the same key/nonce/aad/plaintext shapes as the AES-GCM pair, plus the XChaCha variant for 24-byte nonces. BLAKE2s is absent from graviola; file it separately if a consumer needs more than the kernel support xnet plans to use.
+- **Acceptance:** RFC 7748 X25519 vectors and RFC 8439 ChaCha20-Poly1305 vectors pass through the sealed/open pair; a tampered ciphertext returns null from `open`.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-722 · P2 · tls_accept cannot request client certificates
+
+- **Area:** Network sockets, TLS
+- **Where:** `tls_accept` in `crates/xsh-registry/src/signature/methods.rs`; `net_tcp_tls_accept` in `src/runtime/eval/lowered_run/module_net_socket.rs`; `laputa-rustls-graviola`
+- **Problem:** `TcpConnection.tls_accept(cert_chain, key, ...)` builds a server config with no client verifier, so a per-device authenticated control channel cannot use mTLS; xnet has to fall back to an in-session signed challenge.
+- **Recommendation:** Add an optional `client_ca: Path?` parameter to `tls_accept`. When given, install a `WebPkiClientVerifier` rooted at that CA and require a client certificate. Check first whether `laputa-rustls-graviola` 0.4.0 exposes the verifier; if not, that crate change blocks this ticket.
+- **Acceptance:** A client with a certificate signed by `client_ca` connects and one without, or signed by another CA, is refused; the existing `tls_accept` callers without `client_ca` behave as before.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-723 · P3 · IPv6 addresses have no helper beside linux.set_ipv4_address
+
+- **Area:** Linux network primitives
+- **Where:** `linux` module in `crates/xsh-registry/src/signature/modules.rs`; `set_ipv4_address` in `src/modules/linux/real/net.rs`
+- **Problem:** `linux.set_ipv4_address(interface, address, netmask)` configures IPv4 only. `linux.netlink_route_request` already accepts RTM_NEWADDR (20) and returns the kernel errno, so a script can add an IPv6 address today, but there is no parity helper and no typed parse of the ifaddrmsg payload.
+- **Recommendation:** Add `linux.set_ipv6_address(interface, address, prefix_len)` mirroring the IPv4 helper (or write it in XSH over `netlink_route_request`), handle EEXIST as the IPv4 helper does, and add the unsupported-target stub.
+- **Acceptance:** On a veth pair an IPv6 address added by the helper appears in `linux.network_dump` with the requested prefix, and a duplicate add answers as the IPv4 helper answers for an existing address.
+- **Fix with:** os-boundaries
+- **Effort:** S
 
 ### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
 
@@ -111,6 +161,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `enter_untyped_items` in `src/sema/check/local_inference.rs`
 - **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
 - **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-718 · P4 · A counted repeat inside another repeat can match too much
+
+- **Area:** Regular expressions
+- **Where:** `tre_expand_ast` and `tre_copy_ast` in `third_party/musl-regex/regcomp.c`; `native_pattern` in `core/lib/gnu_regex.xsh`
+- **Problem:** `echo abbb | grep -oE '((b{2})?.){2}.'` prints `abbb`. GNU grep prints `abb`, the only possible match. The matcher writes a counted repeat out as copies, and the copies of an inner one probably share position numbers. Unproven. Upstream musl has the same fault. Of 2,000 random patterns with counted repeats, two answered differently from GNU grep; of 3,000 without, none did.
+- **Recommendation:** Number the copies apart in the expansion, or keep such patterns off the C matcher in `native_pattern`.
+- **Acceptance:** The pattern above prints `abb`, and random patterns with counted repeats answer as in GNU grep.
 - **Fix with:** none
 - **Effort:** S
 

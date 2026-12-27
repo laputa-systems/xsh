@@ -245,6 +245,17 @@ fn compare(paths: &[String]) -> Result<(), String> {
     ] {
         if translated != committed { return Err(format!("the committed translation of {name} is out of date")); }
     }
+    // Long dynamic lists must not reintroduce a single fallible vec! aggregate.
+    for (source, expected) in [
+        ("pure f(n: Int) -> List[Int] { [] }", "V::empty_list()"),
+        ("pure f(n: Int) -> List[Int] { [n, n, n, n] }", "V::list(vec!["),
+        ("pure f(n: Int) -> List[Int] { [n, n + 1, n + 2, n + 3, n + 4] }", "let mut items = Vec::with_capacity(5);"),
+    ] {
+        let (code, refusals) = translate_roots("list-emission.xsh", source, |name| name == "f")?;
+        if !refusals.is_empty() || !code.contains(expected) {
+            return Err(format!("unexpected list emission for {source}: {refusals:?}"));
+        }
+    }
     for (source, construct) in REFUSED {
         let (_, refusals) = translate_roots("refused.xsh", source, |name| name == "f")?;
         if !refusals.iter().any(|refusal| refusal.contains(construct)) {

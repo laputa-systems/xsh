@@ -976,6 +976,9 @@ struct InstructionMarks {
     in_place: Vec<bool>,
     immediate: ImmediateRows,
     plain_factories: Box<[std::sync::atomic::AtomicU64]>,
+    /// For each instruction, whether the value a `StmtValue` gives is plain
+    /// data: 0 unknown, 1 no, 2 yes.
+    plain_values: Box<[std::sync::atomic::AtomicU8]>,
     inline_exprs: Box<[std::sync::atomic::AtomicU8]>,
     hand_overs: Box<[std::sync::atomic::AtomicU8]>,
     captures_variables: std::sync::OnceLock<bool>,
@@ -1003,8 +1006,8 @@ impl InstructionMarks {
         let words = in_place.len().div_ceil(64);
         let plain_factories = (0..words).map(|_| std::sync::atomic::AtomicU64::new(0)).collect();
         let unknown = || (0..in_place.len()).map(|_| std::sync::atomic::AtomicU8::new(0)).collect();
-        let (inline_exprs, hand_overs) = (unknown(), unknown());
-        Self { in_place, immediate, plain_factories, inline_exprs, hand_overs, captures_variables: std::sync::OnceLock::new(), field_spellings }
+        let (plain_values, inline_exprs, hand_overs) = (unknown(), unknown(), unknown());
+        Self { in_place, immediate, plain_factories, plain_values, inline_exprs, hand_overs, captures_variables: std::sync::OnceLock::new(), field_spellings }
     }
 
     #[inline]
@@ -1026,7 +1029,7 @@ impl InstructionMarks {
         self.in_place.capacity() * size_of::<bool>()
             + self.immediate.retained_bytes()
             + self.plain_factories.len() * size_of::<std::sync::atomic::AtomicU64>()
-            + (self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
+            + (self.plain_values.len() + self.inline_exprs.len() + self.hand_overs.len()) * size_of::<std::sync::atomic::AtomicU8>()
             + self.field_spellings.0.capacity() * size_of::<(Name, NameText)>()
     }
 }
@@ -5788,6 +5791,40 @@ impl FullBuilder {
                 }
             }
         }
+        let mut tag_variants: Vec<(CheckedPatternVariantKey, Vec<Type>)> = Vec::new();
+        for (variant, info) in &declarations.tag_variants_by_name {
+            tag_variants.push((
+                CheckedPatternVariantKey { kind: CheckedPatternVariantKind::Tag, owner: info.type_name, variant: *variant },
+                info.field_types.clone(),
+            ));
+        }
+        for (name, info) in &declarations.qualified_tag_variants {
+            tag_variants.push((
+                CheckedPatternVariantKey { kind: CheckedPatternVariantKind::Tag, owner: info.type_name, variant: name.member },
+                info.field_types.clone(),
+            ));
+        }
+        for (key, field_types) in tag_variants {
+            let mut full_fields = Vec::with_capacity(field_types.len());
+            for ty in &field_types {
+                full_fields.push(FullPatternFieldType { name: None, type_id: self.intern_executable_type(ty)? });
+            }
+            let schema = FullPatternVariantSchema { fields: full_fields };
+            match self.store.declared_pattern_variants.get(&key) {
+                Some(existing) if existing == &schema => {}
+                Some(_) => {
+                    return Err(IrBuildError::format(
+                        "checked_pattern_variant_conflict",
+                        None,
+                        0,
+                        self.store.tags.len(),
+                    ));
+                }
+                None => {
+                    self.store.declared_pattern_variants.insert(key, schema);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -8796,6 +8833,35 @@ impl<'p> FullExecution<'p> {
             .expect("verified resource-transfer instruction ID is in bounds")
     }
 
+    /// Whether the value a `StmtValue` statement gives is plain data, even
+    /// when the checker recorded a possible resource transfer for it: an
+    /// enum whose every declared variant holds plain data moves no handle.
+    /// The answer is kept on the installed proof, so it is computed once per
+    /// statement.
+    pub(in crate::runtime::eval) fn statement_value_is_plain_data(&self, statement: u32) -> bool {
+        let marks = self.store().in_place.get();
+        if let Some(mark) = marks.and_then(|marks| marks.plain_values.get(statement as usize)) {
+            match mark.load(std::sync::atomic::Ordering::Relaxed) {
+                1 => return false,
+                2 => return true,
+                _ => {}
+            }
+        }
+        let decoder = self.decoder();
+        let plain = (|| {
+            let schema::StmtView::Value { value } = decoder.statement_view(statement as usize).ok()? else {
+                return None;
+            };
+            let ty = decoder.derive_checked_expression_type(value.raw() as usize).ok()??;
+            Some(decoder.holds_plain_data(&ty, &mut Vec::new()))
+        })()
+        .unwrap_or(false);
+        if let Some(mark) = marks.and_then(|marks| marks.plain_values.get(statement as usize)) {
+            mark.store(if plain { 2 } else { 1 }, std::sync::atomic::Ordering::Relaxed);
+        }
+        plain
+    }
+
     pub(in crate::runtime::eval) fn mutable_outer_slot_name(&self, slot: usize) -> Result<Option<&str>, IrVerifyError> {
         self.store().mutable_outer_slot(self.owner, slot)?
             .map(|(name, _)| self.store().string(name)).transpose()
@@ -9763,7 +9829,7 @@ impl<'a> FullDecoder<'a> {
             };
             let scheduled_binary = tag == FullTag::ExprBinary && matches!(
                 self.expression_view(index)?,
-                schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or | BinaryOp::ResultFallback, .. }
+                schema::ExprView::Binary { op: BinaryOp::ResultFallback, .. }
             );
             let class = if tag == FullTag::ExprParam
                 && self.store.call_instantiations.binary_search_by_key(&(index as u32), |instance| instance.instruction).is_ok()
@@ -9802,8 +9868,7 @@ impl<'a> FullDecoder<'a> {
                 }
             } else {
                 let immediate = proof.borrow().entering_driven_body() && !self.carries_scheme_callable_contract(index)?;
-                let lazy = immediate && scheduled_binary && matches!(self.expression_view(index)?, schema::ExprView::Binary { op: BinaryOp::And | BinaryOp::Or, .. });
-                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, lazy);
+                proof.borrow_mut().enter(index, tag.kind(), class, immediate, looping, false);
             }
         }
         Ok((index, tag, self.cursor(self.store.payload(data.range())?)))
@@ -9819,7 +9884,17 @@ impl<'a> FullDecoder<'a> {
         if body.len() != 1 { return Ok(false); }
         let Some(statement) = body.next().transpose()? else { return Ok(false) };
         let statement = statement.raw() as usize;
-        Ok(self.store.tags.get(statement) == Some(&FullTag::StmtValue) && self.store.resource_transfers.get(statement) == Some(&false))
+        if self.store.tags.get(statement) != Some(&FullTag::StmtValue) { return Ok(false); }
+        if self.store.resource_transfers.get(statement) == Some(&false) { return Ok(true); }
+        let schema::StmtView::Value { value } = self.statement_view(statement)? else {
+            unreachable!("value statement tag and generated view disagree")
+        };
+        let ty = match self.checked_expression_type(value.raw() as usize)? {
+            Some(ty) => Some(ty),
+            None => self.derive_checked_expression_type(value.raw() as usize)?,
+        };
+        let Some(ty) = ty else { return Ok(false) };
+        Ok(self.holds_plain_data(&ty, &mut Vec::new()))
     }
 
     /// The row the immediate driver runs for a statement it may admit, with
@@ -10004,32 +10079,62 @@ impl<'a> FullDecoder<'a> {
     /// release it.
     fn slot_holds_plain_data(&self, slot: usize) -> Result<bool, IrVerifyError> {
         Ok(match self.slot_type_fact(slot)? {
-            Some(fact) => Self::holds_plain_data(&self.semantic_type(fact)?),
+            Some(fact) => self.holds_plain_data(&self.semantic_type(fact)?, &mut Vec::new()),
             None => false,
         })
     }
 
-    fn holds_scoped_value(ty: &Type) -> bool {
+    fn holds_scoped_value(&self, ty: &Type, enums: &mut Vec<Name>) -> bool {
         match ty {
             Type::Stream(_) | Type::Module(_) | Type::DynamicModule | Type::Function(_) | Type::Callable(_) | Type::SchemeCallable(_)
             | Type::ProcessHandle | Type::NetJob | Type::FsRoot | Type::FsFile | Type::SharedMap | Type::FsLock | Type::SshSession | Type::SqliteDb | Type::TcpListener
             | Type::TcpConnection | Type::UdpSocket | Type::HttpStream | Type::Http2Connection => true,
-            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_scoped_value(item),
-            Type::Map(key, value) | Type::Result(key, value) => Self::holds_scoped_value(key) || Self::holds_scoped_value(value),
-            Type::Record(fields) => fields.values().any(Self::holds_scoped_value),
-            Type::Union(members) => members.iter().any(Self::holds_scoped_value),
-            Type::Validated(validated) => Self::holds_scoped_value(validated.base()),
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => self.holds_scoped_value(item, enums),
+            Type::Map(key, value) | Type::Result(key, value) => self.holds_scoped_value(key, enums) || self.holds_scoped_value(value, enums),
+            Type::Record(fields) => fields.values().any(|field| self.holds_scoped_value(field, enums)),
+            Type::Union(members) => members.iter().any(|member| self.holds_scoped_value(member, enums)),
+            Type::Validated(validated) => self.holds_scoped_value(validated.base(), enums),
+            Type::Tag(name) => {
+                if enums.contains(name) { return true; }
+                enums.push(*name);
+                let scoped = !self.tag_variants_have(name, &mut |field| !self.holds_scoped_value(field, enums));
+                enums.pop();
+                scoped
+            }
             _ => false,
         }
     }
 
-    fn holds_plain_data(ty: &Type) -> bool {
+    /// Whether every declared variant of the enum `name` satisfies `accept`
+    /// over all its field types; false when no variant is declared or a
+    /// variant's field types disagree.
+    fn tag_variants_have(&self, name: &Name, accept: &mut dyn FnMut(&Type) -> bool) -> bool {
+        let mut found = false;
+        for (key, schema) in &self.store.declared_pattern_variants {
+            if key.kind != CheckedPatternVariantKind::Tag || key.owner != *name { continue; }
+            found = true;
+            for field in &schema.fields {
+                let Ok(field_type) = self.semantic_type(field.type_id) else { return false };
+                if !accept(&field_type) { return false; }
+            }
+        }
+        found
+    }
+
+    fn holds_plain_data(&self, ty: &Type, enums: &mut Vec<Name>) -> bool {
         match ty {
             Type::Null | Type::Unit | Type::Bool | Type::Int | Type::UInt | Type::Float | Type::Duration | Type::Str | Type::Bytes | Type::Digest | Type::FsTree
             | Type::Path => true,
-            Type::List(item) | Type::Set(item) | Type::Optional(item) => Self::holds_plain_data(item),
-            Type::Map(key, value) => Self::holds_plain_data(key) && Self::holds_plain_data(value),
-            Type::Record(fields) => fields.values().all(Self::holds_plain_data),
+            Type::List(item) | Type::Set(item) | Type::Optional(item) => self.holds_plain_data(item, enums),
+            Type::Map(key, value) => self.holds_plain_data(key, enums) && self.holds_plain_data(value, enums),
+            Type::Record(fields) => fields.values().all(|field| self.holds_plain_data(field, enums)),
+            Type::Tag(name) => {
+                if enums.contains(name) { return false; }
+                enums.push(*name);
+                let plain = self.tag_variants_have(name, &mut |field| self.holds_plain_data(field, enums));
+                enums.pop();
+                plain
+            }
             _ => false,
         }
     }
@@ -10168,6 +10273,17 @@ impl<'a> FullDecoder<'a> {
                 schema::ExprView::Int(value) | schema::ExprView::UInt(value) => ImmediateNode::Int(value),
                 schema::ExprView::Bool(value) => ImmediateNode::Bool(value),
                 schema::ExprView::Str(value) => ImmediateNode::Str(Arc::from(value)),
+                _ => return None,
+            },
+            FullTag::ExprTag if kind == NodeKind::Value => match self.expression_view(index).ok()? {
+                schema::ExprView::Tag { type_name, name, wire, fields } => {
+                    let mut decoded = Vec::with_capacity(fields.len());
+                    for field in fields {
+                        let field = field.ok()?;
+                        decoded.push(self.decoded_operand(field.raw(), NodeKind::Value, None, height)?);
+                    }
+                    ImmediateNode::Tag { type_name, name: Arc::from(name), wire: wire.cloned(), fields: decoded }
+                }
                 _ => return None,
             },
             _ => return None,
@@ -19172,8 +19288,8 @@ impl<'a> FullDecoder<'a> {
         let Some(writer_type) = writer_type else { return Ok(()) };
         let Some(fact) = self.slot_type_fact(slot)? else { return Ok(()) };
         let slot_type = self.semantic_type(fact)?;
-        let fits = if Self::holds_plain_data(&slot_type) {
-            !Self::holds_scoped_value(writer_type)
+        let fits = if self.holds_plain_data(&slot_type, &mut Vec::new()) {
+            !self.holds_scoped_value(writer_type, &mut Vec::new())
         } else {
             matches!(slot_type, Type::Module(_)) || !slot_type.reaches_module_callable_export()
                 || !writer_type.reaches_module_callable_export() || self.checked_type_fits(writer_type, &slot_type)
@@ -23014,7 +23130,9 @@ impl FullVerifier {
                 tables.semantic_type(field.type_id)?;
             }
         }
-        if store.checked_pattern_variants.len() != store.declared_pattern_variants.len() {
+        if store.checked_pattern_variants.len() > store.declared_pattern_variants.len()
+            || store.checked_pattern_variants.iter().any(|(key, schema)| store.declared_pattern_variants.get(key) != Some(schema))
+        {
             return Err(IrVerifyError::new(
                 "canonical nominal pattern declarations do not match checked pattern schemas",
             ));
@@ -25199,7 +25317,7 @@ lowered_value_schema! {
                     let LoweredTagValue { type_name, wire, name, fields } = value.as_ref();
                 }
             }
-            decode Self::Tag(Box::new(LoweredTagValue { type_name, wire, name, fields }))
+            decode Self::Tag(Arc::new(LoweredTagValue { type_name, wire, name, fields }))
         }
         ResultOk = 18 {
             fields { value: LoweredValue }
@@ -41836,6 +41954,7 @@ pure leaf() -> Int { return 7 }
 pure sum(left: Int, right: Int) -> Int { return left + right }
 pure with_call(value: Int) -> Int { return leaf() - value * 2 }
 pure short_circuit(left: Bool, right: Bool) -> Bool { return left and right }
+pure short_circuit_call(left: Bool) -> Bool { return left and leaf() == 7 }
 pure selected(flag: Bool) -> Int { return if flag { 1 } else { 2 } }
 pure selected_call(flag: Bool) -> Int { return if flag { leaf() } else { 2 } }
 pure two_statements(flag: Bool) -> Int { return if flag { let one = 1; one } else { 2 } }
@@ -41874,7 +41993,10 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
         assert_eq!(call_marks, [true, false]);
         let short_circuit = function_instruction_indices(&program, "short_circuit", FullTag::ExprBinary);
         assert_eq!(short_circuit.len(), 1);
-        assert!(!marks[short_circuit[0]]);
+        assert!(marks[short_circuit[0]], "lazy booleans over in-place operands stay in place");
+        let short_circuit_call = function_instruction_indices(&program, "short_circuit_call", FullTag::ExprBinary);
+        assert!(!short_circuit_call.is_empty());
+        assert!(short_circuit_call.iter().all(|&instruction| !marks[instruction]));
         let matched = function_instruction_indices(&program, "matched", FullTag::ExprMatch);
         assert_eq!(matched.len(), 1);
         assert!(marks[matched[0]]);
@@ -41885,6 +42007,10 @@ pure matched(value: Int) -> Int { return match value { 1 => 11, else => 12 } }
             ("sum", vec![Value::Int(4), Value::Int(5)], Value::Int(9)),
             ("with_call", vec![Value::Int(5)], Value::Int(-3)),
             ("short_circuit", vec![Value::Bool(true), Value::Bool(false)], Value::Bool(false)),
+            ("short_circuit", vec![Value::Bool(false), Value::Bool(true)], Value::Bool(false)),
+            ("short_circuit", vec![Value::Bool(true), Value::Bool(true)], Value::Bool(true)),
+            ("short_circuit_call", vec![Value::Bool(false)], Value::Bool(false)),
+            ("short_circuit_call", vec![Value::Bool(true)], Value::Bool(true)),
             ("selected", vec![Value::Bool(true)], Value::Int(1)),
             ("selected", vec![Value::Bool(false)], Value::Int(2)),
             ("matched", vec![Value::Int(1)], Value::Int(11)),
@@ -45159,7 +45285,7 @@ pure read(row) -> Int { let ignored = row.anchor; helper().bit_or(0) }
                     let words = [default];
                     let value = LoweredValue::decode(&decoder, &mut FullCursor::new(&words)).unwrap();
                     let LoweredValue::List(mut values) = value else { panic!("default has a list envelope") };
-                    if let LoweredValue::Tag(tag) = &mut values[0] { tag.fields[0] = LoweredValue::Bool(false); }
+                    if let LoweredValue::Tag(tag) = &mut values[0] { Arc::make_mut(tag).fields[0] = LoweredValue::Bool(false); }
                     else { values[0] = LoweredValue::Bool(false); }
                     let mut builder = FullBuilder::new(bad.store.source_id);
                     builder.store = bad.store;
@@ -47174,7 +47300,7 @@ pure foreign(payload, count: Int) {
             let constant = bad_tag.store.prepared_constants.iter_mut().find(|constant| matches!(&constant.0, LoweredValue::Record(fields) if fields.contains_key("build"))).unwrap();
             let LoweredValue::Record(fields) = &mut constant.0 else { unreachable!() };
             let LoweredValue::Tag(tag) = Arc::make_mut(fields).get_mut("state").unwrap() else { unreachable!() };
-            tag.fields[0] = LoweredValue::Bool(false);
+            Arc::make_mut(tag).fields[0] = LoweredValue::Bool(false);
             FullVerifier::verify(&bad_tag).expect_err("a prepared tag payload must satisfy its canonical declaration");
         });
     }
@@ -50707,6 +50833,55 @@ assert nearest(bad, different)? == bad
                 let error = FullVerifier::verify(&wrong).expect_err("capture authenticates its actual success payload and nearest nominal error family");
                 assert!(error.message.contains("contract") || error.message.contains("capture"), "{error:?}");
             }
+        });
+    }
+
+    #[test]
+    fn try_capture_authenticates_each_member_of_an_explicit_nominal_union() {
+        run_with_large_stack(|| {
+            let mut program = fixture("capture-explicit-union.xsh", r#"
+error First = Failed(message: Str)
+error Second = Failed(message: Str)
+error Third = Failed(message: Str)
+pure captured(first: Result[Int, First], second: Result[Int, Second], third: Result[Int, Third]) -> Result[Int, Union[First, Second]] {
+    let _ = third
+    try { let _ = first?; second? }
+}
+"#);
+            FullVerifier::verify(&program).unwrap();
+            program.store.checked_expr_types.retain(|fact| fact.is_contract());
+            FullVerifier::verify(&program).unwrap();
+            let owner = scheme_fixture_root_function(&program, "captured");
+            let decoder = function_view_decoder(&program.store, owner);
+            let mut instructions = program.store.function_instruction_range(owner).unwrap();
+            let second = instructions.clone().find(|&instruction| matches!(
+                decoder.expression_view(instruction), Ok(schema::ExprView::Param(1))
+            )).unwrap();
+            let mut forged_producer = program.clone();
+            let payload = forged_producer.store.data[second].range().bounds(forged_producer.store.extra.len()).unwrap();
+            assert_eq!(payload.len(), 1);
+            forged_producer.store.extra[payload.start] = 2;
+            let error = FullVerifier::verify(&forged_producer).expect_err("capture must reject the actual unadmitted third producer, not just trust the declared union");
+            assert!(error.message.contains("contract") || error.message.contains("capture"), "{error:?}");
+
+            let capture = instructions.find(|&instruction| program.store.tags[instruction] == FullTag::ExprCapture).unwrap();
+            let fact = program.store.checked_expr_types.iter().position(|fact| fact.instruction as usize == capture).unwrap();
+            let mut forged_contract = program.clone();
+            let _symbols = program.symbol_owner().enter();
+            let expected = program.store.semantic.to_type(program.store.checked_expr_types[fact].type_id).unwrap();
+            let Type::Result(ok, expected_error) = expected else { panic!("capture must have a checked Result") };
+            let Type::Union(members) = *expected_error else { panic!("capture must have the declared union") };
+            assert_eq!(members.len(), 2);
+            let FullCallableContract::Ground(signature) = program.store.functions[owner].contract else { panic!("capture must be ground") };
+            let third_parameter = program.store.semantic.signature_param(signature, 2).unwrap().1;
+            let Type::Result(_, third_error) = program.store.semantic.to_type(third_parameter).unwrap() else { panic!("third parameter must be a Result") };
+            let narrower = Type::Union(vec![members[0].clone(), *third_error]);
+            let mut semantic = SemanticPoolBuilder::default();
+            forged_contract.store.checked_expr_types[fact].type_id = semantic.intern_type(
+                &mut forged_contract.store.semantic, &Type::Result(ok, Box::new(narrower)),
+            ).unwrap();
+            let error = FullVerifier::verify(&forged_contract).expect_err("capture must reject a declared union leaving out an actual producer");
+            assert!(error.message.contains("contract") || error.message.contains("capture"), "{error:?}");
         });
     }
 
@@ -55069,7 +55244,7 @@ assert relay(nullable, 3) == null
                 .prepared_constants
                 .iter_mut()
                 .find_map(|value| match &mut value.0 {
-                    LoweredValue::Tag(tag) if tag.wire.is_some() => Some(tag),
+                    LoweredValue::Tag(tag) if tag.wire.is_some() => Some(Arc::make_mut(tag)),
                     _ => None,
                 })
                 .expect("prepared enum constant");

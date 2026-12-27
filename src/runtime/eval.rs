@@ -2670,6 +2670,15 @@ impl DenseList {
         }
     }
 
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<LoweredValue> {
         match self {
             Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
@@ -2851,7 +2860,7 @@ enum LoweredValue {
     DenseList(DenseList),
     Map(Arc<BTreeMap<MapKey, LoweredValue>>),
     Set(Arc<BTreeSet<MapKey>>),
-    Tag(Box<LoweredTagValue>),
+    Tag(Arc<LoweredTagValue>),
     ResultOk(Box<LoweredValue>),
     ResultErr(Box<Value>),
     UnavailableBinding,
@@ -2883,7 +2892,7 @@ fn retained_bytes(value: &LoweredValue, seen: &mut rustc_hash::FxHashSet<usize>)
         LoweredValue::RecordVec(v) if arc(v, seen) => (v.capacity() * std::mem::size_of::<(Name, LoweredValue)>()) as u64 + v.iter().map(|(_, v)| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::Map(v) if arc(v, seen) => v.iter().map(|(k, v)| std::mem::size_of::<(MapKey, LoweredValue)>() as u64 + key(k, seen) + retained_bytes(v, seen)).sum(),
         LoweredValue::Set(v) if arc(v, seen) => v.iter().map(|k| std::mem::size_of::<MapKey>() as u64 + key(k, seen)).sum(),
-        LoweredValue::Tag(v) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
+        LoweredValue::Tag(v) if arc(v, seen) => std::mem::size_of::<LoweredTagValue>() as u64 + (v.fields.capacity() * std::mem::size_of::<LoweredValue>()) as u64 + if arc(&v.name, seen) { v.name.len() as u64 } else { 0 } + v.fields.iter().map(|v| retained_bytes(v, seen)).sum::<u64>(),
         LoweredValue::ResultOk(v) => std::mem::size_of::<LoweredValue>() as u64 + retained_bytes(v, seen),
         _ => 0,
     }
@@ -2895,6 +2904,57 @@ struct LoweredTagValue {
     name: Arc<str>,
     fields: Vec<LoweredValue>,
     wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+}
+
+const UNIT_TAG_CACHE: usize = 64;
+
+struct UnitTagEntry {
+    type_name: Name,
+    name: Arc<str>,
+    wire: Option<Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    value: Arc<LoweredTagValue>,
+}
+
+thread_local! {
+    static UNIT_TAGS: std::cell::RefCell<Vec<UnitTagEntry>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// An enum value without fields. A fieldless variant carries only its type
+/// and name, so one shared value serves every construction of it: building
+/// one is a reference count bump instead of allocating the tag and its name.
+pub(in crate::runtime::eval) fn unit_tag_value(
+    type_name: Name,
+    wire: Option<&Arc<crate::sema::wire_enums::WireEnumMapping>>,
+    name: &str,
+) -> LoweredValue {
+    let same_wire = |entry: &UnitTagEntry| match (&entry.wire, wire) {
+        (None, None) => true,
+        (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+        _ => false,
+    };
+    let interned = UNIT_TAGS.with_borrow(|cache| cache.iter()
+        .find(|entry| entry.type_name == type_name && entry.name.as_ref() == name && same_wire(entry))
+        .map(|entry| Arc::clone(&entry.value)));
+    if let Some(value) = interned {
+        return LoweredValue::Tag(value);
+    }
+    let value = Arc::new(LoweredTagValue {
+        type_name,
+        name: Arc::from(name),
+        fields: Vec::new(),
+        wire: wire.cloned(),
+    });
+    UNIT_TAGS.with_borrow_mut(|cache| {
+        if cache.len() < UNIT_TAG_CACHE {
+            cache.push(UnitTagEntry {
+                type_name,
+                name: Arc::clone(&value.name),
+                wire: wire.cloned(),
+                value: Arc::clone(&value),
+            });
+        }
+    });
+    LoweredValue::Tag(value)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -3486,7 +3546,30 @@ mod semantic_float_equality_tests {
     }
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+/// The slot of an allocation address in a fixed-size cache. The address is
+/// scattered with the splitmix64 finalizer, so page-aligned allocations, whose
+/// low bits are all zero, spread over the whole table instead of colliding in
+/// its first slot.
+pub(super) fn allocation_slot(address: usize, slots: usize) -> usize {
+    let mut mixed = address as u64;
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    mixed ^= mixed >> 33;
+    mixed as usize % slots
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_slot_spreads_page_aligned_addresses() {
+    let slots = 256;
+    let mapped: std::collections::BTreeSet<usize> =
+        (0..slots).map(|page| allocation_slot((page + 1) * 0x1000, slots)).collect();
+    assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
+}
+
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3539,7 +3622,7 @@ fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
 
 fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
         .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
         .map_or_else(SharedListFacts::default, |known| known.facts))
@@ -3549,7 +3632,7 @@ fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
 /// entry exists, so a memoized identity always names the contents it proved.
 fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow_mut(|cache| {
         match &mut cache[entry] {
             Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
@@ -3561,7 +3644,78 @@ fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListF
     });
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+/// Drops every weak cache entry that names the list at `address`, except the
+/// accepted type, which [`make_mut_shared_list`] hands back to its caller.
+fn forget_shared_list_caches(address: *const Vec<LoweredValue>) {
+    SHARED_LIST_FACTS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|known| std::ptr::eq(known.items.as_ptr(), address)) {
+                *slot = None;
+            }
+        }
+    });
+    LIST_EXTENSIONS.with_borrow_mut(|cache| {
+        for slot in cache.iter_mut() {
+            if slot.as_ref().is_some_and(|entry| {
+                std::ptr::eq(entry.source.as_ptr(), address)
+                    || std::ptr::eq(entry.target.as_ptr(), address)
+            }) {
+                *slot = None;
+            }
+        }
+    });
+}
+
+/// What the caches proved about a shared list before a write, so the write can
+/// put back what its changed items still support.
+struct SharedListEvidence {
+    facts: SharedListFacts,
+    accepted: Option<Type>,
+}
+
+/// A mutable view of `items` for a write. A cache weak reference would make
+/// `Arc::make_mut` move the list to a new address, and the next fact or type
+/// check would then walk the whole list again. When the caller is the only
+/// strong owner, nothing else names the old contents, so the cache entries
+/// are dropped and the write stays in place; the returned evidence lets the
+/// caller re-establish them from the changed items. A list another strong
+/// holder still references copies on write.
+fn make_mut_shared_list(items: &mut Arc<Vec<LoweredValue>>) -> (&mut Vec<LoweredValue>, SharedListEvidence) {
+    let evidence = take_shared_list_evidence(items);
+    if std::sync::Arc::strong_count(items) == 1 && std::sync::Arc::weak_count(items) > 0 {
+        forget_shared_list_caches(Arc::as_ptr(items));
+    }
+    (Arc::make_mut(items), evidence)
+}
+
+fn take_shared_list_evidence(items: &Arc<Vec<LoweredValue>>) -> SharedListEvidence {
+    let facts = known_shared_list_facts(items);
+    let accepted = (std::sync::Arc::strong_count(items) == 1)
+        .then(|| crate::runtime::eval::lowered_run::release_accepted(Arc::as_ptr(items) as usize))
+        .flatten();
+    SharedListEvidence { facts, accepted }
+}
+
+/// Puts back the facts and accepted type of a shared list after one item
+/// changed in place, when the changed item still supports them.
+fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: SharedListEvidence, index: usize) {
+    let Some(item) = items.get(index) else { return; };
+    let inert = evidence.facts.inert && item.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && item.is_plain_data(true);
+    if context_plain {
+        remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted
+        && matches!(&ty, Type::List(item_ty) if crate::runtime::eval::lowered_run::lowered_value_fits(item, item_ty))
+    {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
+    }
+}
+
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
@@ -3581,14 +3735,36 @@ thread_local! {
 /// only examine the appended items. Both weak entries pin their addresses, and
 /// a list with a weak reference is moved by every write, so a recorded pair
 /// always names the old contents and a list that begins with them.
+///
+/// A list whose only strong reference is the slot being extended is owned by
+/// this write alone: cache weak entries cannot observe the old contents, so
+/// the append stays in place through [`make_mut_shared_list`].
 fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<LoweredValue>) {
-    if std::sync::Arc::weak_count(items) == 0 {
-        Arc::make_mut(items).append(suffix);
-        return;
+    let evidence = take_shared_list_evidence(items);
+    let inert = evidence.facts.inert && suffix.iter().all(LoweredValue::is_inert);
+    let context_plain = inert || evidence.facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
+    if std::sync::Arc::strong_count(items) == 1 {
+        if std::sync::Arc::weak_count(items) > 0 {
+            forget_shared_list_caches(Arc::as_ptr(items));
+        }
+        if std::sync::Arc::weak_count(items) == 0 {
+            let accepted_fits = matches!(
+                &evidence.accepted,
+                Some(Type::List(item_ty)) if suffix.iter().all(|value| crate::runtime::eval::lowered_run::lowered_value_fits(value, item_ty))
+            );
+            Arc::make_mut(items).append(suffix);
+            if context_plain {
+                remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+            }
+            if let Some(ty) = evidence.accepted && accepted_fits {
+                crate::runtime::eval::lowered_run::remember_accepted(
+                    crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+                    &ty,
+                );
+            }
+            return;
+        }
     }
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && suffix.iter().all(LoweredValue::is_inert);
-    let context_plain = inert || facts.context_plain && suffix.iter().all(|item| item.is_plain_data(true));
     let source = Arc::downgrade(items);
     let prefix = items.len();
     Arc::make_mut(items).append(suffix);
@@ -3596,18 +3772,30 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
-    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    let entry = allocation_slot(Arc::as_ptr(items) as usize, LIST_EXTENSION_CACHE);
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
 /// Replace one item of a shared list, keeping what is known of the others.
+/// Like [`append_shared_list`], a sole owner writes in place; a genuinely
+/// shared list copies on write.
 fn replace_shared_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, value: LoweredValue) {
-    let facts = known_shared_list_facts(items);
-    let inert = facts.inert && value.is_inert();
-    let context_plain = inert || facts.context_plain && value.is_plain_data(true);
-    Arc::make_mut(items)[index] = value;
+    let (list, evidence) = make_mut_shared_list(items);
+    let inert = evidence.facts.inert && value.is_inert();
+    let context_plain = inert || evidence.facts.context_plain && value.is_plain_data(true);
+    let accepted_fits = matches!(
+        &evidence.accepted,
+        Some(Type::List(item_ty)) if crate::runtime::eval::lowered_run::lowered_value_fits(&value, item_ty)
+    );
+    list[index] = value;
     if context_plain {
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
+    }
+    if let Some(ty) = evidence.accepted && accepted_fits {
+        crate::runtime::eval::lowered_run::remember_accepted(
+            crate::runtime::eval::lowered_run::CheckedRecord::List(Arc::downgrade(items)),
+            &ty,
+        );
     }
 }
 
@@ -3623,6 +3811,37 @@ fn a_replaced_item_keeps_only_the_facts_it_shares() {
     assert!(facts.context_plain && !facts.inert);
     replace_shared_list_item(&mut items, 1, LoweredValue::Int(3));
     assert!(!known_shared_list_facts(&items).inert);
+}
+
+#[cfg(test)]
+#[test]
+fn a_sole_owner_writes_a_pinned_list_in_place_and_a_shared_one_copies() {
+    let mut items = Arc::new(vec![LoweredValue::Int(1); SHARED_LIST_FACT_MIN_LEN]);
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list");
+    let address = Arc::as_ptr(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(2);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner writes in place");
+    assert_eq!(Arc::weak_count(&items), 0, "the write dropped the stale cache entry");
+    assert_eq!(items[0], LoweredValue::Int(2));
+    assert!(shared_list_is_context_plain(&items));
+    assert!(Arc::weak_count(&items) > 0, "the facts cache pins the list again");
+
+    replace_shared_list_item(&mut items, 0, LoweredValue::Int(3));
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner replaces in place");
+    assert!(known_shared_list_facts(&items).inert);
+    append_shared_list(&mut items, &mut vec![LoweredValue::Int(4)]);
+    assert_eq!(Arc::as_ptr(&items), address, "a sole owner appends in place");
+    assert_eq!(items.len(), SHARED_LIST_FACT_MIN_LEN + 1);
+    assert!(known_shared_list_facts(&items).inert);
+
+    let snapshot = Arc::clone(&items);
+    let (list, _) = make_mut_shared_list(&mut items);
+    list[0] = LoweredValue::Int(5);
+    assert_ne!(Arc::as_ptr(&items), Arc::as_ptr(&snapshot), "a shared list copies on write");
+    assert_eq!(snapshot[0], LoweredValue::Int(3));
+    assert_eq!(items[0], LoweredValue::Int(5));
 }
 
 #[cfg(test)]
@@ -3649,7 +3868,7 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3666,7 +3885,7 @@ fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: imp
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3714,7 +3933,7 @@ impl LoweredValue {
             LoweredValue::SharedList(values) => for value in Arc::make_mut(values) { visit(value); },
             LoweredValue::Map(values) => for value in Arc::make_mut(values).values_mut() { visit(value); },
             LoweredValue::Stream(stream) => for item in &mut stream.items { visit_runtime(&mut item.value); },
-            LoweredValue::Tag(tag) => for value in &mut tag.fields { visit(value); },
+            LoweredValue::Tag(tag) => for value in &mut Arc::make_mut(tag).fields { visit(value); },
             LoweredValue::ResultOk(value) => visit(value),
             LoweredValue::ResultErr(value) | LoweredValue::Error(value) => visit_runtime(value),
             _ => {}
@@ -3822,11 +4041,12 @@ impl LoweredValue {
             Self::Set(value) => Value::Set(crate::runtime::eval::lower::take_shared(value)),
             Self::Tag(value) => Value::Tag {
                 type_name: value.type_name,
-                wire: value.wire,
-                name: value.name,
+                wire: value.wire.clone(),
+                name: value.name.clone(),
                 fields: value
                     .fields
-                    .into_iter()
+                    .iter()
+                    .cloned()
                     .map(LoweredValue::into_value)
                     .collect(),
             },

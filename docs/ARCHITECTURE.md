@@ -1536,8 +1536,10 @@ derives, except a proof of another executable or proof format, which stays: two
 executables with one ELF build-id and different bytes share entries and would
 otherwise replace it on every hit. `XSH_PREPARED_CACHE_VERIFY=full` keeps the
 full verifier on every hit, and `XSH_PREPARED_CACHE_ORACLE=1` compares each
-trusted or derived proof with the full verifier's. Off Linux no executable
-digest binds a proof, so every hit keeps the full verifier. A trusted module or
+trusted or derived proof with the full verifier's. Linux and macOS bind a
+proof to the BLAKE3 of the running executable, read from `/proc/self/exe` and
+the executable path and memoized by its stat stamp; on a platform without a
+qualified digest every hit keeps the full verifier. A trusted module or
 unit is still held to its source and its importers: every hit derives the
 contract of each function from the parsed declaration and the program's own
 signature and schemas, both fixed by the image bytes the proof binds, and

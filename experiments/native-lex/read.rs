@@ -10,7 +10,7 @@ use super::super::indexed::full::decode::{
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
 use super::super::{
-    FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredTypeCheck, LoweredValue, RuntimeOp,
+    FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
 };
 use super::At;
 use crate::map_key::MapKey;
@@ -644,9 +644,7 @@ pub(super) fn prepared(program: &FullProgram, index: usize, id: u32) -> Result<L
         Ok(match ExprView::decode(&execution, tag, payload)? {
             ExprView::PreparedConstant(value) => Some(value.0.clone()),
             ExprView::PreparedRegex(value) => Some(LoweredValue::Regex(Box::new(value.clone()))),
-            ExprView::Tag { type_name, name, wire, fields } if fields.len() == 0 => Some(LoweredValue::Tag(Box::new(LoweredTagValue {
-                type_name, wire: wire.cloned(), name: name.into(), fields: Vec::new(),
-            }))),
+            ExprView::Tag { type_name, name, wire, fields } if fields.len() == 0 => Some(super::super::unit_tag_value(type_name, wire, name)),
             _ => None,
         })
     };
