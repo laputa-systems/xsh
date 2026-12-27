@@ -1121,6 +1121,8 @@ pub fn linux_open_file_type() -> Type {
         ("fd_label".to_string(), Type::Str),
         ("access".to_string(), Type::Str),
         ("dev".to_string(), Type::Optional(Box::new(Type::Int))),
+        ("rdev".to_string(), Type::Optional(Box::new(Type::Int))),
+        ("size".to_string(), Type::Optional(Box::new(Type::Int))),
     ]))
 }
 

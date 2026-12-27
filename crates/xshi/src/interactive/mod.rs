@@ -24,6 +24,7 @@ mod ported_tests;
 mod prompt;
 mod render;
 mod repl;
+mod resize;
 mod rmrf;
 mod scan;
 mod session;

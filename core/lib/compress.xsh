@@ -900,17 +900,25 @@ export proc execute(argv: List[Str], tool: Str, decoding: Bool, cat: Bool) [fs, 
     let source: Path? = if name == "-" { null } else { fp"{name}" }
     var destination: Path? = if testing { null } else { fixed }
     if ! to_stdout and ! testing and name != "-" {
-      guard let info = fs.stat(fp"{name}", follow_symlinks: force) else { |failure|
+      # xz -k leaves the file as it is, so another name for it doesn't matter.
+      let as_named = force or (keep and format in ["xz", "lzma"])
+      guard let info = fs.stat(fp"{name}", follow_symlinks: as_named) else { |failure|
         if show_errors { gnu.name_error(name, failure) }
         status = combined_status(status, 1, format)
         continue
       }
       # zstd compresses hard-linked files, and says so when it skips one.
-      if info.kind != "file" or (! force and info.nlink > 1 and format != "zstd") {
+      if info.kind != "file" or (! as_named and info.nlink > 1 and format != "zstd") {
         if format == "zstd" {
           if show_errors { gnu.error(f"{name} {if info.kind == "dir" { "is a directory" } else { "is not a regular file" }} -- ignored") }
         } else if show_warnings {
-          gnu.error(f"{name}: not a regular file with one link -- skipped")
+          let why = match info.kind {
+            "dir" => "is a directory"
+            "symlink" => "is a symbolic link"
+            "file" => f"has {info.nlink - 1} other name{if info.nlink == 2 { "" } else { "s" }}"
+            else => "is not a regular file"
+          }
+          gnu.error(f"{name}: {why} -- skipped")
         }
         status = combined_status(status, skip_status, format)
         continue

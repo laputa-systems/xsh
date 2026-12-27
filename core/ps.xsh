@@ -2,12 +2,21 @@
 use lib.columns as column_text
 use lib.procps
 
-type Options = {all: Bool, terminals: Bool, full: Bool, wide: Bool, pids: Str?, parents: Str?, users: Str?, commands: Str?, output: List[Str], sort: Str?, no_headers: Bool, help: Bool, operands: List[Str]}
+type Options = {all: Bool, terminals: Bool, full: Bool, wide: Bool, pids: Str?, parents: Str?, users: Str?, commands: Str?, output: List[Str], sort: Str?, forest: Bool, no_headers: Bool, help: Bool, operands: List[Str]}
 type Column = {field: Str, header: Str}
 
 const TEXT_FIELDS = ["user", "comm", "args", "cmd", "command", "stat", "tty", "state", "lstart"]
-const USAGE = """Usage: ps [-e] [-f] [-a] [-w] [-p PID,...] [--ppid PID,...] [-u USER,...] [-C NAME,...] [-o FIELD,...] [--sort FIELD]
-       ps [axuwf][o FIELD,...] [PID...]
+const FIELDS = ["pid", "ppid", "uid", "user", "comm", "args", "cmd", "command", "stat", "etime", "etimes", "start", "lstart", "time", "c", "pcpu", "%cpu", "pmem", "%mem", "rss", "vsz", "tty", "state", "ni", "pri", "nlwp", "pgid", "sid", "psr"]
+
+# Other names of these fields.
+const SAME_FIELD: Map[Str] = {
+  euid: "uid", euser: "user", ucmd: "comm", ucomm: "comm", cputime: "time", stime: "start", start_time: "start",
+  rssize: "rss", rsz: "rss", vsize: "vsz", tt: "tty", tname: "tty", s: "state", nice: "ni", thcount: "nlwp",
+  pgrp: "pgid", sess: "sid", session: "sid",
+}
+
+const USAGE = """Usage: ps [-e] [-f] [-a] [-w] [-p PID,...] [--ppid PID,...] [-u USER,...] [-C NAME,...] [-o FIELD,...] [--sort FIELD,...] [--forest]
+       ps [axujwf][o FIELD,...] [PID...]
 """
 
 proc columns(specs: List[Str]) [error] -> Result[List[Column]] {
@@ -15,48 +24,28 @@ proc columns(specs: List[Str]) [error] -> Result[List[Column]] {
     for spec in specs {
       for token in spec.split(",") {
         let parts = token.split("=")
-        let field = parts[0]
-        return Err(error.failure(f"ps: unsupported output field '{field}'")) when field not in [
-          "pid",
-          "ppid",
-          "uid",
-          "user",
-          "comm",
-          "args",
-          "cmd",
-          "command",
-          "stat",
-          "etime",
-          "etimes",
-          "start",
-          "lstart",
-          "time",
-          "c",
-          "pcpu",
-          "%cpu",
-          "pmem",
-          "%mem",
-          "rss",
-          "vsz",
-          "tty",
-          "state",
-          "ni",
-          "pri",
-          "nlwp",
-          "pgid",
-          "sid",
-        ]
+        let field = SAME_FIELD.get(parts[0]) ?? parts[0]
+        return Err(error.failure(f"ps: unsupported output field '{field}'")) when field not in FIELDS
         let header = if parts.len() > 1 {
           parts[1]
         } else {
-          match field {
+          match parts[0] {
             "pcpu" | "%cpu" => "%CPU"
             "pmem" | "%mem" => "%MEM"
-            "comm" | "args" | "cmd" | "command" => "COMMAND"
-            "etime" => "ELAPSED"
-            "start" => "START"
+            "comm" | "ucomm" | "args" | "command" => "COMMAND"
+            "ucmd" => "CMD"
+            "etime" | "etimes" => "ELAPSED"
             "lstart" => "STARTED"
-            else => field.upper()
+            "start_time" => "START"
+            "cputime" => "TIME"
+            "rssize" => "RSS"
+            "vsize" => "VSZ"
+            "tname" => "TTY"
+            "state" => "S"
+            "nice" => "NI"
+            "thcount" => "THCNT"
+            "session" => "SESS"
+            else => parts[0].upper()
           }
         }
         yield {field: field, header: header}
@@ -98,6 +87,7 @@ proc cell(row: LinuxProcessSample, field: Str, memory_total: Int) [time, error] 
     "ni" => f"{row.nice}"
     "pri" => f"{row.priority}"
     "nlwp" => f"{row.thread_count}"
+    "psr" => f"{row.processor}"
     "pgid" => f"{row.pgrp}"
     "sid" => f"{row.session}"
     "etimes" => f"{row.runtime_seconds}"
@@ -107,6 +97,68 @@ proc cell(row: LinuxProcessSample, field: Str, memory_total: Int) [time, error] 
   }
 }
 
+pure sort_field(sorting: Str) -> Str {
+  if sorting.starts_with("-") or sorting.starts_with("+") { sorting.byte_slice(1) } else { sorting }
+}
+
+pure sort_number(row: LinuxProcessSample, key: Str) -> Int {
+  match key {
+    "pid" => row.pid
+    "ppid" => row.parent_pid
+    "uid" => row.uid
+    "start" | "lstart" => row.start_time_ms
+    "etime" | "etimes" => row.runtime_seconds
+    "time" => row.cpu_ticks
+    "rss" | "pmem" | "%mem" => row.rss_bytes
+    "vsz" => row.vsize_bytes
+    "ni" => row.nice
+    "pri" => row.priority
+    "nlwp" => row.thread_count
+    "pgid" => row.pgrp
+    "sid" => row.session
+    "psr" => row.processor
+    else => if row.runtime_seconds <= 0 { 0 } else { row.cpu_ticks * 1000 / row.ticks_per_second / row.runtime_seconds }
+  }
+}
+
+# ROWS in the order of their keys. Rows with equal keys stay as they were, also backward.
+pure ordered(rows: List[LinuxProcessSample], keys: List[Str], backward: Bool) -> List[LinuxProcessSample] {
+  let last = rows.len() - 1
+  let places = [{at: at, key: f"{keys[at]}\0{if backward { last - at } else { at }:010}"} for at in range(rows.len())]
+  [rows[item.at] for item in places |> sort-by(desc: backward) .key]
+}
+
+type Branch = {row: LinuxProcessSample, prefix: Str}
+type Waiting = {row: LinuxProcessSample, prefix: Str, below: Str}
+
+# Every process below its parent, with the lines that lead to it.
+pure forest(rows: List[LinuxProcessSample]) -> List[Branch] {
+  let shown = [row.pid for row in rows]
+  var children: Map[List[LinuxProcessSample]] = {}
+  var waiting: List[Waiting] = []
+  for row in rows {
+    # What the first process has started or taken over stands beside it.
+    if row.parent_pid > 1 and row.parent_pid in shown {
+      let key = f"{row.parent_pid}"
+      children = children.set(key, [@children.get(key) ?? [], row])
+    } else {
+      waiting = [{row: row, prefix: "", below: ""}, @waiting]
+    }
+  }
+  var out: List[Branch] = []
+  while ! waiting.is_empty() {
+    let next = waiting[-1]
+    waiting = waiting[..-1]
+    out += [{row: next.row, prefix: next.prefix}]
+    let below = children.get(f"{next.row.pid}") ?? []
+    for at in range(below.len()) {
+      let from_end = below.len() - 1 - at
+      waiting += [{row: below[from_end], prefix: f"{next.below} \\_ ", below: f"{next.below}{if at == 0 { "    " } else { " |  " }}"}]
+    }
+  }
+  out
+}
+
 # The words of ps's old form, which has no dash, as options: `ps axo pid,comm 1` means `-e -o pid,comm -p 1`.
 # There `x` adds the processes without a terminal to one's own, and `a` those of other users.
 proc with_dashes(argv: List[Str]) [process, error] -> List[Str] {
@@ -114,13 +166,15 @@ proc with_dashes(argv: List[Str]) [process, error] -> List[Str] {
   let first = if argv[0] in ["-aux", "-auxw", "-auxww"] { argv[0].byte_slice(1) } else { argv[0] }
   return ["-p", first, @argv[1..]] when rx"^[0-9]+(,[0-9]+)*$".matches(first)
   return argv when first.starts_with("-") or first == ""
-  if ! rx"^[axuwfeo]+$".matches(first) { eprint f"ps: unsupported option '{first}'"; exit 2 }
+  if ! rx"^[axujwfeo]+$".matches(first) { eprint f"ps: unsupported option '{first}'"; exit 2 }
   let options = collect {
     yield "-e" when "a" in first and "x" in first
     yield @["-u", f"{applet.current_euid()}"] when "x" in first and "a" not in first
     yield "-a" when "a" in first and "x" not in first
     yield "-w" when "w" in first
     yield @["-o", "user,pid,pcpu,pmem,vsz,rss,tty,stat,start,time,args"] when "u" in first and "o" not in first
+    yield @["-o", "ppid,pid,pgid,sid,tty,stat,uid,time,args"] when "j" in first and "o" not in first and "u" not in first
+    yield "--forest" when "f" in first
     yield "-o" when "o" in first
   }
   let rest = argv[1..]
@@ -140,7 +194,7 @@ proc fitted(lines: List[Str], wide: Bool) [process, error] -> List[Str] {
 }
 
 proc main(...argv: List[Str]) [fs, process, time, error] {
-  let opts: Options = cli.applet(with_dashes(argv), {gnu: {status: 2}, all: {form: "-e -A --everyone", default: false}, terminals: {form: "-a", default: false}, full: {form: "-f -F --full", default: false}, wide: {form: "-w", default: false}, pids: {form: "-p -q --pid PID"}, parents: {form: "--ppid PID"}, users: {form: "-u -U --user USER"}, commands: {form: "-C NAME"}, output: {form: "-o --format FORMAT", repeated: true}, sort: {form: "--sort KEYS"}, no_headers: {form: "--no-headers --no-heading", default: false}, help: {form: "--help", default: false}, operands: {form: "...ARG"}})?
+  let opts: Options = cli.applet(with_dashes(argv), {gnu: {status: 2}, all: {form: "-e -A --everyone", default: false}, terminals: {form: "-a", default: false}, full: {form: "-f -F --full", default: false}, wide: {form: "-w", default: false}, pids: {form: "-p -q --pid PID"}, parents: {form: "--ppid PID"}, users: {form: "-u -U --user USER"}, commands: {form: "-C NAME"}, output: {form: "-o --format FORMAT", repeated: true}, sort: {form: "--sort KEYS"}, forest: {form: "-H --forest", default: false}, no_headers: {form: "--no-headers --no-heading", default: false}, help: {form: "--help", default: false}, operands: {form: "...ARG"}})?
   if opts.help { print USAGE.trim_end(); return }
   if ! opts.operands.is_empty() { eprint "ps: unexpected operand"; exit 2 }
   let snapshot = linux.sample()?
@@ -161,49 +215,32 @@ proc main(...argv: List[Str]) [fs, process, time, error] {
   }
   let specs = if opts.output.is_empty() { if opts.full { ["user,pid,ppid,c,start,tty,time,args"] } else { ["pid,tty,time,comm"] } } else { opts.output }
   let fields = columns(specs)?
-  var groups: List[List[LinuxProcessSample]] = [rows]
-  for sorting in (opts.sort ?? "pid").split(",") {
-    guard rx"^[+-]?(pid|ppid|uid|user|comm|start|rss|vsz|pcpu|%cpu)$".matches(sorting) else { eprint f"ps: unsupported sort key '{sorting}'"; exit 2 }
-    let reverse = sorting.starts_with("-")
-    let key = sorting.replace("-", with: "").replace("+", with: "")
-    var next_groups = []
-    for tied_rows in groups {
-      var ordered = tied_rows
-    match key {
-    "pid" => { ordered = ordered |> sort-by(desc: reverse) .pid }
-    "ppid" => { ordered = ordered |> sort-by(desc: reverse) .parent_pid }
-    "uid" => { ordered = ordered |> sort-by(desc: reverse) .uid }
-    "user" => { ordered = ordered |> sort-by(desc: reverse) .user }
-    "comm" => { ordered = ordered |> sort-by(desc: reverse) .command }
-    "start" => { ordered = ordered |> sort-by(desc: reverse) .start_time_ms }
-    "rss" => { ordered = ordered |> sort-by(desc: reverse) .rss_bytes }
-    "vsz" => { ordered = ordered |> sort-by(desc: reverse) .vsize_bytes }
-    "pcpu" | "%cpu" => { ordered = ordered |> sort-by(desc: reverse) (if .runtime_seconds <= 0 { 0 } else { .cpu_ticks * 1000 / .ticks_per_second / .runtime_seconds }) }
-    else => { eprint f"ps: unsupported sort key '{sorting}'"; exit 2 }
+  let keys = (opts.sort ?? "pid").split(",")
+  for sorting in keys {
+    let key = SAME_FIELD.get(sort_field(sorting)) ?? sort_field(sorting)
+    guard key in FIELDS else { eprint f"ps: unsupported sort key '{sorting}'"; exit 2 }
   }
-      var segment = []
-      var previous_value = null
-      for row in ordered {
-        let value = match key {
-          "start" => f"{row.start_time_ms}"
-          "rss" => f"{row.rss_bytes}"
-          "vsz" => f"{row.vsize_bytes}"
-          "pcpu" | "%cpu" => f"{if row.runtime_seconds <= 0 { 0 } else { row.cpu_ticks * 1000 / row.ticks_per_second / row.runtime_seconds }}"
-          else => cell(row, key, snapshot.memory.total)
-        }
-        if previous_value != null and previous_value != value { next_groups += [segment]; segment = [] }
-        segment += [row]
-        previous_value = value
-      }
-      if ! segment.is_empty() { next_groups += [segment] }
+  # The last key is sorted by first, and equal rows keep their order.
+  for sorting in ["pid", @[keys[keys.len() - 1 - at] for at in range(keys.len())]] {
+    let key = SAME_FIELD.get(sort_field(sorting)) ?? sort_field(sorting)
+    let backward = sorting.starts_with("-")
+    rows = if key in TEXT_FIELDS and key != "lstart" {
+      ordered(rows, [cell(row, key, snapshot.memory.total) for row in rows], backward)
+    } else {
+      ordered(rows, [f"{sort_number(row, key) + 4611686018427387904:020}" for row in rows], backward)
     }
-    groups = next_groups
   }
-  rows = []
-  for tied_rows in groups { rows = rows + tied_rows }
+  var branches: List[Str] = [" " for _ in rows]
+  if opts.forest {
+    let tree = forest(rows)
+    rows = [branch.row for branch in tree]
+    branches = [branch.prefix for branch in tree]
+  }
   let cells = collect {
     yield [field.header for field in fields] when ! opts.no_headers and ! (fields |> where .header != "").is_empty()
-    for row in rows { yield [cell(row, field.field, snapshot.memory.total) for field in fields] }
+    for index in range(rows.len()) {
+      yield [(if opts.forest and field.field in ["comm", "args", "cmd", "command"] { branches[index] } else { "" }) + cell(rows[index], field.field, snapshot.memory.total) for field in fields]
+    }
   }
   for line in fitted(column_text.aligned(cells, [at for at in range(fields.len()) if fields[at].field in TEXT_FIELDS]), opts.wide) { print $line }
   if rows.is_empty() { exit 1 }

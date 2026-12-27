@@ -9,6 +9,19 @@ use std::path::PathBuf;
 #[cfg(any(target_os = "linux", test))]
 use std::sync::Arc;
 
+/// How a loop device shows its file.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct LoopSetup {
+    pub(crate) read_only: bool,
+    /// Let go of the file with the last use of the device.
+    pub(crate) auto_clear: bool,
+    /// Look for a partition table.
+    pub(crate) partitions: bool,
+    pub(crate) offset: u64,
+    /// The bytes to show from the offset on, or zero for all of them.
+    pub(crate) limit: u64,
+}
+
 #[cfg(any(target_os = "linux", test))]
 const MODULE_EXTENSIONS: &[&str] = &[".ko", ".ko.gz", ".ko.xz", ".ko.bz2"];
 #[cfg(any(target_os = "linux", test))]
@@ -187,7 +200,7 @@ pub(crate) use api::{module_plan, modprobe};
 pub(crate) use unsupported::{module_plan, modprobe};
 pub(crate) use imp::{
     add_default_ipv4_route, blkid, block_devices, chroot, del_default_ipv4_route, depmod,
-    disk_usage, dmesg,
+    disk_usage, dmesg, find_device,
     file_attrs, file_version, file_project, set_file_project, flush_ipv4_addresses, fsck, halt, hwclock, insmod,
     is_mountpoint, kill_all, link_down, link_up, loop_attach, loop_detach, loop_list, meminfo,
     mknod, mkswap, modinfo, modinfo_path, modules, mount, mount_all, network_dump, open_files,

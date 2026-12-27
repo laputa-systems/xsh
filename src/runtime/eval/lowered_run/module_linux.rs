@@ -158,6 +158,11 @@ macro_rules! with_linux_call_rows {
                     let host_path = $this.host_path(&device);
                     linux_module::blkid(&host_path, $span)
                 }
+                callable; RuntimeOp::LinuxFindDevice => {
+                    let tag = lowered_str_arg_owned($values.first().cloned(), "", "linux.find_device", $span)?;
+                    let value = lowered_str_arg_owned($values.get(1).cloned(), "", "linux.find_device", $span)?;
+                    linux_module::find_device(&tag, &value, $span)
+                }
                 callable; RuntimeOp::LinuxModinfo => {
                     match unix_require_arg($values.first().cloned(), "linux.modinfo", $span)? {
                         LoweredValue::Path(path) => {
@@ -248,11 +253,19 @@ macro_rules! with_linux_call_rows {
                     let device = $values
                         .get(1)
                         .cloned()
+                        .filter(|value| !matches!(value, LoweredValue::Null))
                         .map(|value| lowered_path_arg(value, "linux.loop_attach", $span))
                         .transpose()?;
+                    let setup = linux_module::LoopSetup {
+                        read_only: lowered_bool_arg_or($values.get(2).cloned(), false, "linux.loop_attach", $span)?,
+                        offset: lowered_int_arg_or($values.get(3).cloned(), 0, "linux.loop_attach", $span)? as u64,
+                        limit: lowered_int_arg_or($values.get(4).cloned(), 0, "linux.loop_attach", $span)? as u64,
+                        partitions: lowered_bool_arg_or($values.get(5).cloned(), false, "linux.loop_attach", $span)?,
+                        auto_clear: false,
+                    };
                     let host_file = $this.host_path(&file);
                     let host_device = device.as_ref().map(|pv| $this.host_path(pv));
-                    linux_module::loop_attach(&host_file, host_device.as_deref(), $span)
+                    linux_module::loop_attach(&host_file, host_device.as_deref(), setup, $span)
                 }
                 callable; RuntimeOp::LinuxLoopDetach => {
                     let device = lowered_path_arg(
@@ -957,8 +970,8 @@ macro_rules! with_linux_call_rows {
                     $span,
                 )?;
                 let device = match $values.get(1).cloned() {
+                    None | Some(LoweredValue::Null) => "/dev/loop0".to_string(),
                     Some(value) => lowered_path_arg(value, "linux.loop_attach", $span)?.display(),
-                    None => "/dev/loop0".to_string(),
                 };
                 $this.linux_fake_log(
                     "loop_attach",
@@ -1032,6 +1045,12 @@ macro_rules! with_linux_call_rows {
                 )?;
                 $this.linux_fake_log("swapoff", &[("device", device.display())], $span)?;
                 Ok(Value::ok(Value::Unit))
+            }
+            RuntimeOp::LinuxFindDevice => {
+                let tag = lowered_str_arg_owned($values.first().cloned(), "", "linux.find_device", $span)?;
+                let value = lowered_str_arg_owned($values.get(1).cloned(), "", "linux.find_device", $span)?;
+                $this.linux_fake_log("find_device", &[("tag", tag), ("value", value)], $span)?;
+                Ok(Value::ok(Value::Path(path_value_from_pathbuf(PathBuf::from("/dev/vda1"))?)))
             }
             RuntimeOp::LinuxBlkid => {
                 let device = lowered_path_arg(

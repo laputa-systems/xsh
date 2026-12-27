@@ -24,6 +24,8 @@ pub(crate) fn handles(op: RuntimeOp) -> bool {
             | RuntimeOp::UnixFdInfo
             | RuntimeOp::UnixFdStat
             | RuntimeOp::UnixSetFdFlags
+            | RuntimeOp::UnixTryLockFd
+            | RuntimeOp::UnixUnlockFd
             | RuntimeOp::UnixCloseFd
             | RuntimeOp::UnixOpenPty
             | RuntimeOp::UnixTtyTable
@@ -45,6 +47,8 @@ pub(crate) fn call(op: RuntimeOp, args: &Args<'_>) -> Result<Value, RuntimeError
         RuntimeOp::UnixFdInfo => fd_info(args),
         RuntimeOp::UnixFdStat => fd_stat(args),
         RuntimeOp::UnixSetFdFlags => set_fd_flags(args),
+        RuntimeOp::UnixTryLockFd => try_lock_fd(args),
+        RuntimeOp::UnixUnlockFd => unlock_fd(args),
         RuntimeOp::UnixCloseFd => close_fd(args),
         RuntimeOp::UnixOpenPty => open_pty(args),
         RuntimeOp::UnixTtyTable => Ok(tty_table()),
@@ -223,6 +227,21 @@ fn set_fd_flags(args: &Args<'_>) -> Result<Value, RuntimeError> {
         flags |= open_flag(&name, args.span())?;
     }
     rustix::fs::fcntl_setfl(fd, flags).map_err(|e| host_error("unix-set-fd-flags", e, args.span()))?;
+    ok(Value::Unit)
+}
+
+/// Takes the flock(2) lock of the open file behind a descriptor, which other
+/// processes that inherited it share, unless another open file holds it.
+fn try_lock_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let fd = borrow(fd_arg(args, 0, 0)?);
+    let shared = args.bool_or(1, false)?;
+    ok(Value::Bool(crate::modules::fs::try_lock_file(&fd, shared, args.span())?))
+}
+
+fn unlock_fd(args: &Args<'_>) -> Result<Value, RuntimeError> {
+    let fd = borrow(fd_arg(args, 0, 0)?);
+    rustix::fs::flock(fd, rustix::fs::FlockOperation::Unlock)
+        .map_err(|error| host_error("fs-lock", error, args.span()))?;
     ok(Value::Unit)
 }
 

@@ -65,6 +65,8 @@ impl LiveStream for OpenFilesStream {
                         .as_ref()
                         .map_or_else(|| link_inode(&target_text), |metadata| metadata.ino() as i64);
                     let device = metadata.as_ref().map(|metadata| metadata.dev());
+                    let special = metadata.as_ref().map(|metadata| metadata.rdev());
+                    let size = metadata.as_ref().map(|metadata| metadata.size());
                     // Only a descriptor that is itself a socket consults the socket tables:
                     // table rows with inode 0 (for example TCP connections in TIME_WAIT) must
                     // never leak onto descriptors of other kinds.
@@ -88,6 +90,8 @@ impl LiveStream for OpenFilesStream {
                             (Arc::from("path"), Value::Path(path_value(&target, span)?)),
                             (Arc::from("inode"), Value::Int(inode)),
                             (Arc::from("dev"), device.map(|device| Value::Int(device as i64)).unwrap_or(Value::Null)),
+                            (Arc::from("rdev"), special.map(|device| Value::Int(device as i64)).unwrap_or(Value::Null)),
+                            (Arc::from("size"), size.map(|size| Value::Int(size as i64)).unwrap_or(Value::Null)),
                             (Arc::from("protocol"), str_value(protocol)),
                             (Arc::from("local"), str_value(local)),
                             (Arc::from("remote"), str_value(remote)),

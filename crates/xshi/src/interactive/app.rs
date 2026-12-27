@@ -720,6 +720,7 @@ fn handle_submitted_line(
     let intercepted = !xsh_source && is_intercepted_line(&plan_line);
 
     let dollar_before = session.dollar_status;
+    session.live = true;
     let output = execute_line(session, &line);
     // A command stopped by Ctrl-Z never finished, so it leaves `$?` alone.
     let stopped = output.status == 148 && session.job.is_some();
@@ -1264,6 +1265,7 @@ pub fn run_one_command_with_options(source: &str, options: OneCommandOptions) ->
             None => session.last_status,
         };
     }
+    session.live = true;
     let output = execute_line(&mut session, source);
     let _ = io::stdout().write_all(&output.stdout);
     let _ = io::stderr().write_all(&output.stderr);
@@ -1317,6 +1319,15 @@ fn run_chains(
         policy_refused |= output.policy_refused;
         stdout.extend(output.stdout);
         stderr.extend(output.stderr);
+        if session.live {
+            // A program writes to the terminal itself, so what stood before it
+            // in the list has to be there first.
+            let _ = io::stdout().write_all(&stdout);
+            let _ = io::stdout().flush();
+            let _ = io::stderr().write_all(&stderr);
+            stdout.clear();
+            stderr.clear();
+        }
         last_status = output.status;
         last_process_status = output.process_status;
         session.last_status = last_status;

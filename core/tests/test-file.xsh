@@ -62,3 +62,17 @@ test test_file_lines_up_the_results { |ctx|
   assert invoke(ctx, args, cwd: root)?.stdout == "a:    ASCII text\nlong: broken symbolic link to nowhere\n"
   assert invoke(ctx, ["-N", @args], cwd: root)?.stdout == "a: ASCII text\nlong: broken symbolic link to nowhere\n"
 }
+
+test test_file_names_what_is_not_a_regular_file { |ctx|
+  let dir = test.temp_dir(ctx, name: "special")?
+  fp"{dir}/d".mkdir()
+  fs.mkfifo(fp"{dir}/pipe", mode: 0o600)
+  fp"{dir}/lost".symlink(to: fp"nowhere")
+  fp"{dir}/found".symlink(to: fp"d")
+  let names = ["d", "pipe", "lost", "found", "none", "/dev/null"]
+  # The descriptions stand in one column, unless -N or one name asks for less.
+  assert invoke(ctx, names, cwd: dir)?.stdout == "d:         directory\npipe:      fifo (named pipe)\nlost:      broken symbolic link to nowhere\nfound:     symbolic link to d\nnone:      cannot open 'none' (No such file or directory)\n/dev/null: character special (1/3)\n"
+  assert invoke(ctx, ["-N", "-i", @names], cwd: dir)?.stdout == "d: inode/directory; charset=binary\npipe: inode/fifo; charset=binary\nlost: inode/symlink; charset=binary\nfound: inode/symlink; charset=binary\nnone: cannot open 'none' (No such file or directory)\n/dev/null: inode/chardevice; charset=binary\n"
+  assert invoke(ctx, ["-b", @names[..2]], cwd: dir)?.stdout == "directory\nfifo (named pipe)\n"
+  assert invoke(ctx, ["-0", @names[..2]], cwd: dir)?.stdout == "d\0: directory\npipe\0: fifo (named pipe)\n"
+}

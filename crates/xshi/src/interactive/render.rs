@@ -19,7 +19,7 @@ impl RenderedRegion {
             return;
         }
         tw.restore_cursor();
-        tw.clear_to_end_of_screen();
+        tw.clear_rows_from_here();
     }
 
     /// Clear from the cursor position currently left by the renderer.
@@ -33,6 +33,24 @@ impl RenderedRegion {
             return;
         }
         clear_region_from_cursor(tw, self);
+    }
+}
+
+/// Clears from the row `above` the cursor down, for a region whose first row
+/// is no longer where it was drawn.
+pub fn clear_from_row_above(tw: &mut TermWriter, above: u16) {
+    tw.move_cursor_up(above);
+    tw.carriage_return();
+    tw.clear_rows_from_here();
+}
+
+/// Where the cursor of the prompt is when the terminal has `cols` columns.
+pub fn prompt_cursor(prompt_display_len: usize, line: &LineBuffer, cols: u16) -> RenderedRegion {
+    let cols = usize::from(cols).max(1);
+    if line.has_newlines() {
+        layout_multiline_prompt(prompt_display_len, line, cols).region
+    } else {
+        layout_single_line_prompt(prompt_display_len, line, 0, cols).region
     }
 }
 
@@ -52,7 +70,7 @@ fn clear_region_from_cursor(tw: &mut TermWriter, region: RenderedRegion) {
         tw.move_cursor_up(region.cursor_row);
     }
     tw.carriage_return();
-    tw.clear_to_end_of_screen();
+    tw.clear_rows_from_here();
 }
 
 fn begin_region_render(tw: &mut TermWriter, prev: RenderedRegion, region: RenderedRegion) {
@@ -1345,9 +1363,37 @@ mod tests {
         let buf = tw.as_bytes();
         assert_eq!(info.cursor_row, 1);
         assert!(
-            buf.windows(8).any(|w| w == b"\x1b[1A\r\x1b[J"),
+            buf.windows(8).any(|w| w == b"\x1b[1A\r\x1b[K"),
             "expected rerender to move to the top row and clear from there"
         );
+    }
+
+    /// Clearing from the top left corner makes tmux copy the screen to its
+    /// history, so no way of clearing a region starts in the first column.
+    #[test]
+    fn clearing_a_region_never_clears_the_screen_from_its_first_column() {
+        let region = RenderedRegion {
+            anchored: true,
+            painted_rows: 2,
+            cursor_row: 1,
+            cursor_col: 3,
+        };
+        let line = LineBuffer::new();
+        let cases: [(&str, &dyn Fn(&mut TermWriter)); 4] = [
+            ("anchor", &|tw| region.clear(tw)),
+            ("cursor", &|tw| region.clear_from_cursor(tw)),
+            ("row above", &|tw| clear_from_row_above(tw, 0)),
+            ("prompt", &|tw| {
+                render_line(tw, "$ ", 2, &line, 80, region, &RenderOpts::default());
+            }),
+        ];
+        for (name, clear) in cases {
+            let mut tw = TermWriter::new();
+            clear(&mut tw);
+            let text = String::from_utf8_lossy(tw.as_bytes()).into_owned();
+            assert!(text.contains("\x1b[K\x1b[C\x1b[J\r"), "{name}: {text:?}");
+            assert_eq!(text.matches("\x1b[J").count(), 1, "{name}: {text:?}");
+        }
     }
 
     #[test]

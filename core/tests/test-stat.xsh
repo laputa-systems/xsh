@@ -30,13 +30,40 @@ proc run_stat_with_path(ctx: TestContext, options: List[Path], name: Path) [fs, 
 test test_stat { |ctx|
   let target = test.temp_file(ctx, name: "stat.txt", contents: b"hello")?
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- $target
-  assert "kind file" in output
-  assert "size 5" in output
+  let meta = fs.stat(target)?
+  let changed = time.format(meta.ctime_ns, "%Y-%m-%d %H:%M:%S.%N %z")?
+  let lines = output.lines().collect()
+  assert lines[0] == f"  File: {target}"
+  assert lines[1] == f"  Size: 5         \tBlocks: {meta.blocks_512:<10} IO Block: {meta.blksize:<6} regular file"
+  assert lines[2].starts_with(f"Device: {fs.dev_major(meta.dev)},{fs.dev_minor(meta.dev)}\tInode: {meta.ino:<10}  Links: 1"), lines[2]
+  assert rx"^Access: \(0[0-7]{3}/-[rwx-]{9}\)  Uid: \( *[0-9]+/ *[^ ]+\)   Gid: \( *[0-9]+/ *[^ ]+\)$".matches(lines[3]), lines[3]
+  assert lines[6] == f"Change: {changed}"
+  assert lines.len() == 8 and lines[7].starts_with(" Birth: "), output
   let formatted = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -c "%s %F %n" $target
   assert "5 regular file" in formatted
   assert "stat.txt" in formatted
   let modes = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -c "%a %A %U %G" $target
   assert "rw" in modes
+}
+
+test test_stat_goes_on_after_a_missing_file { |ctx|
+  let first = test.temp_file(ctx, name: "stat-first", contents: b"1")?
+  let last = test.temp_file(ctx, name: "stat-last", contents: b"22")?
+  let gone = f"{first}-gone"
+  for options in [["-c", "%s"], ["-c", "%s", "-f"]] {
+    let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- @options $first $gone $last
+    assert result.status.exited_with(1)
+    assert result.stdout.count_lines() == 2, result.stdout
+    assert "-gone'" in result.stderr, result.stderr
+  }
+}
+
+test test_stat_file_system_fields_have_widths { |ctx|
+  let shown = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -f -c "%n|%5n|%-5n|%-12s|%012s|%%" /
+  let size = fs.statvfs(p"/")?.block_size
+  assert shown == f"/|    /|/    |{size:<12}|{size:012}|%\n", shown
+  let whole = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/stat.xsh" -- -f /).lines().collect()
+  assert whole.len() == 5 and whole[2] == f"Block size: {size:<10} Fundamental block size: {fs.statvfs(p"/")?.fragment_size}", whole.join("\n")
 }
 
 test test_stat_dash_uses_standard_input { |ctx|
@@ -243,7 +270,6 @@ test test_stat_preserves_non_utf8_names_in_output_bytes { |ctx|
   let default = run_stat_with_path(ctx, [], name)?
   assert default.status == 0, default.stderr
   assert default.stdout.starts_with(bytes.concat([b"  File: ", quoted_name, b"\n"]))
-  assert default.stdout.ends_with(bytes.concat([b"path ", name.bytes(), b"\n"]))
 
   let format = run_stat_with_path(ctx, [p"--format=%n"], name)?
   assert format.status == 0, format.stderr

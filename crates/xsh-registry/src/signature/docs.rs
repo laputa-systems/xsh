@@ -1455,7 +1455,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "mount") => Some((
             "Changes Linux mount or swap state.",
-            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary.",
+            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary. A source that is a file is mounted through a loop device, which goes with the unmount; the options loop, offset and sizelimit apply to that device. Options such as ro also hold for a bind.",
             &["linux", "mount", "privileged", "host-global"],
         )),
         (
@@ -1479,6 +1479,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads a Linux host-state record or inspection stream.",
             "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. Without a path it lists every mount whose statistics the host gives the process: a mount that refuses them with a permission error (EACCES, EPERM) is left out, as df leaves it out, and any other failure fails the listing at that row. With a path it names one mount and fails with the host's error when that mount refuses.",
             &["linux", "inspection", "host-state"],
+        )),
+        ("linux", "find_device") => Some((
+            "Finds the block device that carries a tag.",
+            "tag is LABEL, UUID, PARTLABEL or PARTUUID. The result is null when no device has the value, and an error that names them when several have it. A device that another one is made of, such as a disk of a RAID, does not count, neither does a whole disk when one of its partitions matches, and the disks of one btrfs filesystem count as one.",
+            &["linux", "inspection", "host-state", "storage"],
         )),
         ("linux", "modinfo") => Some((
             "Reads a Linux host-state record or inspection stream.",
@@ -1544,7 +1549,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "loop_attach" | "loop_detach") => Some((
             "Attaches or detaches a Linux loop device.",
-            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately.",
+            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately. Attachment fails when the file cannot be written, unless read_only is set. offset and limit are in bytes, and a limit of zero shows the rest of the file. With partitions the kernel reads a partition table from it.",
             &["linux", "loop", "ownership", "privileged"],
         )),
         ("linux", "mkswap") => Some((
@@ -1554,7 +1559,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "write_partition_table") => Some((
             "Writes a Linux partition table description.",
-            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4. Names permit at most 36 UTF-16 code units and no NUL.",
+            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4, and an empty DOS id a random one. Names permit at most 36 UTF-16 code units and no NUL. A partition may carry two more fields: bootable, a Bool that marks a DOS partition active, and attributes, the attribute bits of a GPT partition as a List[Int] from 0 to 2 and 48 to 63. The kernel is asked last to read the table of a block device again; when it refuses, with EBUSY or EINVAL, the table is on the disk all the same.",
             &["linux", "storage", "destructive", "privileged"],
         )),
         ("linux", "fsck") => Some((
@@ -2302,6 +2307,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Sets descriptor status flags by name.",
             "Uses F_SETFL with the open_fd vocabulary; the kernel determines which flags can change.",
             &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "try_lock_fd") => Some((
+            "Takes the lock of an open descriptor's file, or reports that another holds it.",
+            "Uses flock(2) without waiting: true means that the lock is held now, false that another open file holds one that conflicts. The lock belongs to the open file, so every process that inherited the descriptor shares it, and it stays after this script ends for as long as one of them keeps the descriptor open. shared defaults to false. Calling it again changes the kind of the lock. fs.lock is for a lock that this script owns.",
+            &["unix", "fd", "lock", "host-resource"],
+        )),
+        ("unix", "unlock_fd") => Some((
+            "Releases the lock of an open descriptor's file.",
+            "The lock is released for every process that shares the open file. Without a lock it does nothing.",
+            &["unix", "fd", "lock", "host-resource"],
         )),
         ("unix", "fadvise") => Some((
             "Tells the kernel how a byte range of an open descriptor will be used.",
