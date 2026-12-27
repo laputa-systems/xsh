@@ -15,6 +15,7 @@ test test_text_commands_pass_lines_on_while_the_input_stays_open { |ctx|
     {command: "grep", args: "a", take: 2, out: "a 1\na 2\n"},
     {command: "grep", args: "-v 1", take: 1, out: "a 2\n"},
     {command: "nl", args: "", take: 2, out: "     1\ta 1\n     2\ta 2\n"},
+    {command: "od", args: "-An -tx1", take: 1, out: " 61 20 31 0a 61 20 32 0a 61 20 33 0a 61 20 34 0a\n"},
     {command: "rg", args: "-n a", take: 2, out: "1:a 1\n2:a 2\n"},
     {command: "rg", args: "-b 2", take: 1, out: "4:a 2\n"},
     {command: "rg", args: "-m 2 a", take: 9, out: "a 1\na 2\n"},

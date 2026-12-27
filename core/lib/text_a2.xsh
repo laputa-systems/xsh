@@ -2,6 +2,9 @@
 use gnu
 use textio_a1 as tio
 
+# Text in which every byte takes one column.
+const PLAIN = rx"^[ -~]*$"
+
 # Combining and wide character ranges used by the byte-preserving renderers.
 const ZERO = rx"[\x{300}-\x{36f}\x{483}-\x{489}\x{591}-\x{5bd}\x{5bf}\x{5c1}\x{5c2}\x{5c4}\x{5c5}\x{5c7}\x{610}-\x{61a}\x{64b}-\x{65f}\x{670}\x{6d6}-\x{6dc}\x{6df}-\x{6e4}\x{6e7}\x{6e8}\x{6ea}-\x{6ed}\x{711}\x{730}-\x{74a}\x{7a6}-\x{7b0}\x{900}-\x{902}\x{93a}\x{93c}\x{941}-\x{948}\x{94d}\x{951}-\x{957}\x{962}\x{963}\x{e31}\x{e34}-\x{e3a}\x{e47}-\x{e4e}\x{200b}-\x{200f}\x{2060}-\x{2064}\x{20d0}-\x{20f0}\x{fe00}-\x{fe0f}\x{fe20}-\x{fe2f}\x{feff}\x{1ab0}-\x{1aff}\x{1dc0}-\x{1dff}]"
 const WIDE = rx"[\x{1100}-\x{115f}\x{231a}\x{231b}\x{2329}\x{232a}\x{23e9}-\x{23ec}\x{23f0}\x{23f3}\x{25fd}\x{25fe}\x{2614}\x{2615}\x{2648}-\x{2653}\x{267f}\x{2693}\x{26a1}\x{26aa}\x{26ab}\x{26bd}\x{26be}\x{26c4}\x{26c5}\x{26ce}\x{26d4}\x{26ea}\x{26f2}\x{26f3}\x{26f5}\x{26fa}\x{26fd}\x{2705}\x{270a}\x{270b}\x{2728}\x{274c}\x{274e}\x{2753}-\x{2755}\x{2757}\x{2795}-\x{2797}\x{27b0}\x{27bf}\x{2b1b}\x{2b1c}\x{2b50}\x{2b55}\x{2e80}-\x{303e}\x{3041}-\x{33ff}\x{3400}-\x{4dbf}\x{4e00}-\x{9fff}\x{a000}-\x{a4cf}\x{a960}-\x{a97f}\x{ac00}-\x{d7a3}\x{f900}-\x{faff}\x{fe10}-\x{fe19}\x{fe30}-\x{fe6f}\x{ff00}-\x{ff60}\x{ffe0}-\x{ffe6}\x{1f300}-\x{1f64f}\x{1f900}-\x{1f9ff}\x{20000}-\x{3fffd}]"
@@ -312,8 +315,31 @@ export proc expand(data: Bytes, spec: Tabs, initial = false, tab_byte = 9, gnu_c
   var leading = true
   var held = 0
   var at = 0
+  # The next tab, and the end of the data when there is none.
+  var tab = if tab_byte == 9 { -1 } else { data.len() }
   let out = collect {
     while at < data.len() {
+      if tab_byte == 9 and tab < at {
+        tab = data.find(b"\t", start: at) ?? data.len()
+        break when tab == data.len()
+      }
+      # What is left of a line without a tab stays as it is, and plain text
+      # before a tab needs no look at each character.
+      if tab_byte == 9 and at < tab {
+        let end = data.find(b"\n", start: at) ?? data.len()
+        if end < tab {
+          at = end + 1
+          column = 0
+          leading = true
+          continue
+        }
+        if PLAIN.matches(data[at..tab].utf8() ?? "\n") {
+          column += tab - at
+          if data[at..tab] != bytes.from_text(padding(tab - at)) { leading = false }
+          at = tab
+          continue
+        }
+      }
       let unit = if by_bytes { {size: 1, width: 1} } else { character(data, at) }
       let value = data.byte_at(at) ?? 0
       if value == tab_byte or value == 9 {
@@ -363,6 +389,18 @@ export proc unexpand(data: Bytes, spec: Tabs, all: Bool, column_start = 0, by_by
   var column = column_start
   var leading = true
   while at < data.len() {
+    # Only blanks change: those at the start of a line, or with `all` those
+    # that stand together.
+    if (! all and ! leading) or (all and column == 0 and leading) {
+      let end = data.find(b"\n", start: at) ?? data.len()
+      if ! all or (spec.interval == 8 and PLAIN.matches(data[at..end].utf8() ?? "\n") and data[at..end].find(b"  ") == null and data.byte_at(at) != 32) {
+        break when end == data.len()
+        at = end + 1
+        column = 0
+        leading = true
+        continue
+      }
+    }
     let value = data.byte_at(at) ?? 0
     if blank_size(data, at, by_bytes) > 0 and (leading or all) {
       out += [data[held..at]]

@@ -138,3 +138,14 @@ test test_fmt_trims_horizontal_blank_paragraph_separators { |ctx|
     assert output.stderr == b""
   }
 }
+
+test test_fmt_keeps_tabs_and_gives_the_rest_of_a_tagged_line_a_margin { |ctx|
+  let script = fp"{ctx.core_dir}/fmt.xsh"
+  let tabs = test.temp_file(ctx, name: "tabs", contents: b"\tone\t\ttwo\n\tthree\n")?
+  let kept = run.text ${ctx.xsh_bin} $script -- $tabs
+  assert kept == "\tone\t\ttwo three\n"
+  # A paragraph of one line takes the margin of the one before, or another than its own.
+  let tagged = test.temp_file(ctx, name: "tagged", contents: b"one two three four\n\ntag one\n  two\n\nfive six seven eight\n")?
+  let output = run.text ${ctx.xsh_bin} $script -- -t -w 12 $tagged
+  assert output == "one two\n   three\n   four\n\ntag one two\n\nfive six\n  seven\n  eight\n", output
+}

@@ -10,6 +10,9 @@ type Options = {width: Str, goal: Str, crown: Bool, tagged: Bool, split: Bool, u
 const MAX_BUFFER_WORDS = 998
 const MAX_BUFFER_CHARS = 5000
 
+# A line without tabs or other blanks than spaces.
+const PLAIN = rx"^[^\t-\r]*$"
+
 # Width limits report a numeric range error; goals report the selected width's
 # data-type bound. Both options use the same diagnostic name.
 proc size(value: Str, limit: Int, width: Bool) -> Int {
@@ -50,6 +53,17 @@ type Word = {data: Bytes, gap: Int, new_line: Bool}
 pure word_parts(line: Bytes) -> List[Word] {
   var at = 0
   var first = true
+  if PLAIN.matches(line.utf8() ?? "\t") {
+    var gap = 0
+    return collect {
+      for part in line.split(b" ") {
+        if part.is_empty() { gap += 1; continue }
+        yield {data: part, gap: gap, new_line: first}
+        first = false
+        gap = 1
+      }
+    }
+  }
   collect {
     while at < line.len() {
       let gap_start = at
@@ -98,14 +112,14 @@ type Flushed = {next_start: Int, last_length: Int}
 # Costs of the cheapest layout of words[begin..end) for every suffix, indexed by end - start.
 # A buffer's first line is measured with first_length and cannot be compared with the line
 # before it unless previous_length (the last line already written) is known.
-pure layout_buffer(words: List[Word], begin: Int, end: Int, width: Int, goal: Int, first_length: Int, later_length: Int, uniform: Bool, previous_length: Int) -> List[Layout] {
+pure layout_buffer(words: List[Word], sizes: List[Int], gaps: List[Int], begin: Int, end: Int, width: Int, goal: Int, first_length: Int, later_length: Int, previous_length: Int) -> List[Layout] {
   var layouts: List[Layout] = [{cost: 0, length: 0, next: end}]
   for offset in range(end - begin) {
     let start = end - offset - 1
     var length = if start == begin { first_length } else { later_length }
     var best = {cost: 9223372036854775807, length: 0, next: start + 1}
     for stop in range(start + 1, end + 1) {
-      length += words[stop - 1].data.len() + (if stop > start + 1 { spacing(words, stop - 1, uniform) } else { 0 })
+      length += sizes[stop - 1] + (if stop > start + 1 { gaps[stop - 1] } else { 0 })
       break when length > width and stop > start + 1
       let suffix = layouts[end - stop]
       var cost = suffix.cost
@@ -122,10 +136,29 @@ pure layout_buffer(words: List[Word], begin: Int, end: Int, width: Int, goal: In
   layouts
 }
 
+# The spaces of a line as tabs where they reach one, for input that has tabs.
+pure with_tabs(line: Bytes) -> Bytes {
+  var column = 0
+  var gap = 0
+  bytes.concat(collect {
+    for part in line.split(b" ") {
+      if part.is_empty() { gap += 1; continue }
+      let target = column + gap
+      if column + 1 < target / 8 * 8 {
+        while column < target / 8 * 8 { yield b"\t"; column = (column / 8 + 1) * 8 }
+      }
+      yield bytes.from_text(text.padding(target - column))
+      yield part
+      column = target + part.len()
+      gap = 1
+    }
+  })
+}
+
 # Writes words[begin..end) as lines. A flush instead cuts at the line start that GNU's
 # credit-biased comparison prefers and writes only the lines before that cut.
-proc emit_buffer(words: List[Word], begin: Int, end: Int, flushing: Bool, first: Str, later: Str, uniform: Bool, width: Int, goal: Int, previous_length: Int) -> Flushed {
-  let layouts = layout_buffer(words, begin, end, width, goal, first.byte_len(), later.byte_len(), uniform, previous_length)
+proc emit_buffer(words: List[Word], sizes: List[Int], gaps: List[Int], begin: Int, end: Int, flushing: Bool, first: Str, later: Str, tabs: Bool, width: Int, goal: Int, previous_length: Int) -> Flushed {
+  let layouts = layout_buffer(words, sizes, gaps, begin, end, width, goal, first.byte_len(), later.byte_len(), previous_length)
   var cut = end
   if flushing {
     var best_break = 9223372036854775807
@@ -145,10 +178,11 @@ proc emit_buffer(words: List[Word], begin: Int, end: Int, flushing: Bool, first:
     last_length = line.length
     var out: List[Bytes] = [bytes.from_text(if line_start == begin { first } else { later })]
     for index in range(line_start, line.next) {
-      if index > line_start { out += [bytes.from_text(text.padding(spacing(words, index, uniform)))] }
+      if index > line_start { out += [if gaps[index] == 1 { b" " } else { bytes.from_text(text.padding(gaps[index])) }] }
       out += [words[index].data]
     }
-    gnu.write_bytes(bytes.concat([@out, b"\n"]))
+    let line_text = bytes.concat(out)
+    gnu.write_bytes(bytes.concat([if tabs { with_tabs(line_text) } else { line_text }, b"\n"]))
     line_start = line.next
   }
   {next_start: cut, last_length: last_length}
@@ -156,7 +190,7 @@ proc emit_buffer(words: List[Word], begin: Int, end: Int, flushing: Bool, first:
 
 # Optimize each suffix once. Costs favor sentence boundaries, discourage
 # false sentence breaks after initials, and balance neighboring filled lines.
-proc paragraph(lines: List[Bytes], width: Int, goal: Int, quick: Bool, first: Str, later: Str, uniform: Bool) {
+proc paragraph(lines: List[Bytes], width: Int, goal: Int, quick: Bool, first: Str, later: Str, tabs: Bool, uniform: Bool) {
   let words = lines |> flat-map(word_parts)
   return when words.is_empty()
   if quick {
@@ -181,24 +215,27 @@ proc paragraph(lines: List[Bytes], width: Int, goal: Int, quick: Bool, first: St
         if item.index > 0 { out += [bytes.from_text(text.padding(spacing(words, line_start + item.index, uniform)))] }
         out += [item.value.data]
       }
-      gnu.write_bytes(bytes.concat([@out, b"\n"])); line_start = end
+      let line_text = bytes.concat(out)
+      gnu.write_bytes(bytes.concat([if tabs { with_tabs(line_text) } else { line_text }, b"\n"])); line_start = end
     }
   } else {
+    let sizes = [word.data.len() for word in words]
+    let gaps = [if index == 0 { 0 } else { spacing(words, index, uniform) } for index in range(words.len())]
     var begin = 0
     var previous_length = 0
     var chars = 0
     for index in range(words.len()) {
-      let word_size = words[index].data.len()
+      let word_size = sizes[index]
       if index > begin and (index - begin == MAX_BUFFER_WORDS or chars + word_size > MAX_BUFFER_CHARS) {
-        let flushed = emit_buffer(words, begin, index, true, first, later, uniform, width, goal, previous_length)
+        let flushed = emit_buffer(words, sizes, gaps, begin, index, true, first, later, tabs, width, goal, previous_length)
         begin = flushed.next_start
         previous_length = flushed.last_length
         chars = 0
-        for at in range(begin, index) { chars += words[at].data.len() }
+        for at in range(begin, index) { chars += sizes[at] }
       }
       chars += word_size
     }
-    let _ = emit_buffer(words, begin, words.len(), false, first, later, uniform, width, goal, previous_length)
+    let _ = emit_buffer(words, sizes, gaps, begin, words.len(), false, first, later, tabs, width, goal, previous_length)
   }
 }
 
@@ -215,6 +252,12 @@ proc modernize(argv: List[Str]) -> List[Str] {
     value = item.value in ["-w", "--width", "-g", "--goal", "-p", "--prefix", "-P", "--skip-prefix"]
   }
   argv
+}
+
+# The margin that a tagged paragraph of one line has for the rest, if it is
+# wrapped: that of the paragraph before, or another one where it is no other.
+pure tag_margin(first: Str, before: Str) -> Str {
+  if before != first { before } else if first == "" { "   " } else { "" }
 }
 
 proc main(...argv: List[Bytes]) {
@@ -251,6 +294,8 @@ proc main(...argv: List[Bytes]) {
   var prefix_core_end = prefix_bytes.len()
   while prefix_core_end > 0 and prefix_bytes.byte_at(prefix_core_end - 1) == 32 { prefix_core_end -= 1 }
   var failed = false
+  var tabs = false
+  var secondary = ""
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
   for name in paths {
     guard let data = text.read_operand_bytes(name) else { |failure| text.cannot_open_bytes(name, failure); failed = true; continue }
@@ -259,6 +304,7 @@ proc main(...argv: List[Bytes]) {
     var later = ""
     var paragraph_prefix_margin = 0
     for raw in text.records(data) {
+      if ! tabs and raw.find(b"\t") != null { tabs = true }
       let line = text.expand(raw, {stops: [], interval: 8, relative: false})
       let margin = indent(line)
       let prefix_start = if opts.exact_prefix { 0 } else { margin }
@@ -275,7 +321,9 @@ proc main(...argv: List[Bytes]) {
       let prefix_shift = ! opts.exact_prefix and ! prefix_bytes.is_empty() and ! lines.is_empty() and margin != paragraph_prefix_margin
       let boundary = blank or skipped or ! matches or prefix_shift or opts.split or (opts.tagged and lines.len() == 1 and current == first) or (! lines.is_empty() and current != later and ! ((opts.crown or opts.tagged) and lines.len() == 1))
       if boundary and ! lines.is_empty() {
-        paragraph(lines, width, goal, opts.quick, first, later, opts.uniform); lines = []
+        if opts.tagged and lines.len() == 1 { later = tag_margin(first, secondary) }
+        secondary = later
+        paragraph(lines, width, goal, opts.quick, first, later, tabs, opts.uniform); lines = []
       }
       if blank or skipped or ! matches {
         let content = if ! opts.exact_prefix and ! skipped and margin == line.len() {
@@ -291,7 +339,9 @@ proc main(...argv: List[Bytes]) {
       if lines.is_empty() { first = current; later = current; paragraph_prefix_margin = margin } else if lines.len() == 1 and (opts.crown or opts.tagged) { later = current }
       lines += [line[current.byte_len()..]]
     }
-    paragraph(lines, width, goal, opts.quick, first, later, opts.uniform)
+    if opts.tagged and lines.len() == 1 { later = tag_margin(first, secondary) }
+    secondary = later
+    paragraph(lines, width, goal, opts.quick, first, later, tabs, opts.uniform)
   }
   exit text.finish(failed)
 }

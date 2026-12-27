@@ -218,6 +218,19 @@ test test_head_leaves_unread_standard_input_for_the_next_reader { |ctx|
   assert output == "abc\ndef\n"
 }
 
+test test_head_leaves_the_lines_after_its_own_in_a_file_and_in_a_pipe { |ctx|
+  let root = test.temp_dir(ctx, name: "head")?
+  let input = fp"{root}/input"
+  let lines = [f"line {n}\n" for n in range(3000)].join("")
+  input.write(lines)
+  let script = fp"{ctx.core_dir}/head.xsh"
+  for {feed, count} in [{feed: "", count: 1}, {feed: "", count: 2500}, {feed: "cat |", count: 1}, {feed: "cat |", count: 100}] {
+    let argv = ["sh", "-c", f"{feed} {{ \"$1\" \"$2\" -n {count} && cat; }}", "sh", f"{ctx.xsh_bin}", f"{script}"]
+    let output = run.text @argv < $input
+    assert output == lines, f"{feed} {count}"
+  }
+}
+
 test test_head_elided_standard_input_is_rewound_to_the_unprinted_tail { |ctx|
   let root = test.temp_dir(ctx, name: "head")?
   let input = fp"{root}/input"
