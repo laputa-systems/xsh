@@ -5210,7 +5210,7 @@ pub(super) struct CheckedRecordArguments {
 }
 
 #[derive(Debug)]
-enum CheckedRecord {
+pub(super) enum CheckedRecord {
     Named(std::sync::Weak<BTreeMap<Arc<str>, LoweredValue>>),
     Indexed(std::sync::Weak<Vec<(Name, LoweredValue)>>),
     List(std::sync::Weak<Vec<LoweredValue>>),
@@ -5322,7 +5322,7 @@ fn container_was_accepted(address: usize, ty: &Type) -> bool {
         .is_some_and(|entry| entry.address() == address && entry.ty == *ty))
 }
 
-fn remember_accepted(container: CheckedRecord, ty: &Type) {
+pub(super) fn remember_accepted(container: CheckedRecord, ty: &Type) {
     let mut entry = AcceptedContainer { container, ty: Type::Null };
     let slot = (entry.address() >> 4) % ACCEPTED_CONTAINERS;
     ACCEPTED.with_borrow_mut(|accepted| {
@@ -5336,7 +5336,7 @@ fn remember_accepted(container: CheckedRecord, ty: &Type) {
 
 /// Gives up what the container at `address` was accepted as, so that a write
 /// can change it where it stands.
-fn release_accepted(address: usize) -> Option<Type> {
+pub(super) fn release_accepted(address: usize) -> Option<Type> {
     ACCEPTED.with_borrow_mut(|accepted| {
         let slot = &mut accepted[(address >> 4) % ACCEPTED_CONTAINERS];
         slot.take_if(|entry| entry.address() == address).map(|entry| entry.ty)
@@ -5372,7 +5372,7 @@ pub(super) fn store_list_item(items: &mut Arc<Vec<LoweredValue>>, index: usize, 
 /// `value_matches_static_type`, except that a long list or map inside `value`
 /// that already matched the same type is not read again. A record or container
 /// built around an unchanged list costs its own size, not the list's.
-fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
+pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
     match (value, ty) {
         (LoweredValue::Null, Type::Optional(_)) => true,
         (_, Type::Optional(inner)) => lowered_value_fits(value, inner),

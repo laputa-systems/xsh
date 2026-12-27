@@ -199,9 +199,72 @@ pub(super) fn apply_indexed_path_assignment(
     check: Option<&LoweredTypeCheck>,
     span: Span,
 ) -> Result<(), RuntimeError> {
+    let mut shared_list_write = None;
+    let result = apply_indexed_path_assignment_steps(
+        root,
+        path,
+        op,
+        value,
+        singleton,
+        check,
+        span,
+        &mut shared_list_write,
+    );
+    restore_shared_list_item_evidence(root, path, shared_list_write);
+    result
+}
+
+/// The index of the shared list step a path write descends into, the index of
+/// the item it changes, and the cache evidence the list had before the write.
+type SharedListWrite = (usize, usize, crate::runtime::eval::SharedListEvidence);
+
+fn restore_shared_list_item_evidence(
+    root: &LoweredValue,
+    path: &[ResolvedAssignStep],
+    shared_list_write: Option<SharedListWrite>,
+) {
+    let Some((position, index, evidence)) = shared_list_write else { return };
+    let mut node = root;
+    for step in &path[..position] {
+        let Some(next) = lower_indexed_path_step(node, step) else { return };
+        node = next;
+    }
+    let LoweredValue::SharedList(list) = node else { return };
+    crate::runtime::eval::restore_shared_list_item_evidence(list, evidence, index);
+}
+
+fn lower_indexed_path_step<'a>(
+    node: &'a LoweredValue,
+    step: &ResolvedAssignStep,
+) -> Option<&'a LoweredValue> {
+    match (step, node) {
+        (ResolvedAssignStep::Field(name), record) => lowered_record_field(record, *name),
+        (ResolvedAssignStep::Map(key), LoweredValue::Map(map)) => map.get(key),
+        (ResolvedAssignStep::Map(crate::map_key::MapKey::Str(key)), record)
+            if is_string_keyed_record(record) =>
+        {
+            lowered_record_field(record, Name::intern(key))
+        }
+        (ResolvedAssignStep::List(index), LoweredValue::Map(map)) => map.get(&MapKey::Int(*index)),
+        (ResolvedAssignStep::List(index), LoweredValue::List(list)) => list.get(*index as usize),
+        (ResolvedAssignStep::List(index), LoweredValue::SharedList(list)) => list.get(*index as usize),
+        _ => None,
+    }
+}
+
+fn apply_indexed_path_assignment_steps(
+    root: &mut LoweredValue,
+    path: &[ResolvedAssignStep],
+    op: AssignOp,
+    value: LoweredValue,
+    singleton: bool,
+    check: Option<&LoweredTypeCheck>,
+    span: Span,
+    shared_list_write: &mut Option<SharedListWrite>,
+) -> Result<(), RuntimeError> {
     if op != AssignOp::Set {
         let mut node = &mut *root;
-        for step in path {
+        for (position, step) in path.iter().enumerate() {
             node = match step {
                 ResolvedAssignStep::Field(name) => match super::super::super::lowered_ops::lowered_record_field_mut(node, *name, span) {
                     Ok(value) => value,
@@ -220,7 +283,11 @@ pub(super) fn apply_indexed_path_assignment(
                         None => break,
                     },
                     LoweredValue::SharedList(list) => {
-                        match Arc::make_mut(list).get_mut(*index as usize) {
+                        let (items, evidence) = crate::runtime::eval::make_mut_shared_list(list);
+                        if shared_list_write.is_none() {
+                            *shared_list_write = Some((position, *index as usize, evidence));
+                        }
+                        match items.get_mut(*index as usize) {
                             Some(value) => value,
                             None => break,
                         }
@@ -397,7 +464,11 @@ pub(super) fn apply_indexed_path_assignment(
                         store_list_item(list, *index as usize, value);
                         return Ok(());
                     }
-                    &mut Arc::make_mut(list)[*index as usize]
+                    let (items, evidence) = crate::runtime::eval::make_mut_shared_list(list);
+                    if shared_list_write.is_none() {
+                        *shared_list_write = Some((position, *index as usize, evidence));
+                    }
+                    &mut items[*index as usize]
                 }
                 LoweredValue::DenseList(dense) => {
                     if last && let Some(value) = replacement.take() {
