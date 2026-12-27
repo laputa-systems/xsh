@@ -8,7 +8,7 @@ Display how much memory is free and used.
       --kilo, --mega, --giga
                         in kB, MB or GB
   -h, --human           each number in the unit that fits it
-      --si              powers of 1000 with -h, not of 1024
+      --si              powers of 1000, not of 1024
   -t, --total           a line with the sum of memory and swap
   -w, --wide            buffers and cache in columns of their own
   -s, --seconds N       again every N seconds
@@ -66,7 +66,9 @@ proc main(...argv: List[Str]) [fs, process, env, time, error, io] {
   let count = if opts.count == null { if opts.seconds == null { 1 } else { 9223372036854775807 } } else { opts.count as Int }
   let delay = (opts.seconds ?? "1") as Float
   if delay <= 0.0 or count <= 0 { gnu.error("interval and count must be positive"); exit 1 }
-  let divisor = if opts.bytes { 1 } else if opts.gibi { 1073741824 } else if opts.mebi { 1048576 } else if opts.kilo { 1000 } else if opts.mega { 1000000 } else if opts.giga { 1000000000 } else { 1024 }
+  # --si counts in powers of 1000, whatever the unit.
+  let step = if opts.si or opts.kilo or opts.mega or opts.giga { 1000 } else { 1024 }
+  let divisor = if opts.bytes { 1 } else if opts.gibi or opts.giga { step * step * step } else if opts.mebi or opts.mega { step * step } else { step }
   let unit = Scale(divisor:, human: opts.human, base: if opts.si { 1000 } else { 1024 })
   let caches = if opts.wide { ["buffers", "cache"] } else { ["buff/cache"] }
   var iterations = 0

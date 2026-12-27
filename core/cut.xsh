@@ -1,6 +1,7 @@
 #!/bin/xsh
 use lib.gnu
 use lib.text_a2 as text
+use lib.textio_a1 as tio
 
 type Options = {bytes: List[Str], characters: List[Str], fields: List[Str], merged: List[Str], whitespace: Str?, delimiter: Str?, output: Str?, complement: Bool, separated: Bool, no_split: Bool, zero: Bool, help: Bool, version: Bool, paths: List[Str]}
 type Span = {first: Int, last: Int}
@@ -148,6 +149,8 @@ proc main(...argv: List[Bytes]) {
   }
   let joiner = if let value = opts.output { if value == "" { b"\0" } else { text.argument_bytes(arguments, value) } } else if ! opts.merged.is_empty() { b" " } else { delimiter_bytes }
   let mark = if opts.zero { b"\0" } else { b"\n" }
+  let end_byte = if opts.zero { 0 } else { 10 }
+  let whole = fields and delimiter == end_byte
   let unicode = encoding != SingleByte
   let byte_fields = fields and ! whitespace and (encoding == SingleByte or (encoding == Utf8 and delimiter < 128))
   let character_positions = ! opts.characters.is_empty() and unicode
@@ -155,90 +158,115 @@ proc main(...argv: List[Bytes]) {
   var failed = false
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
   for name in paths {
-    guard let data = text.read_operand_bytes(name) else { |failure|
-      text.name_error_bytes(name, failure); failed = true; continue
-    }
-    let final_delimiter = fields and ! data.is_empty() and data[data.len() - 1..] == mark and delimiter == (if opts.zero { 0 } else { 10 })
-    let records = if fields and delimiter == (if opts.zero { 0 } else { 10 }) { if data.is_empty() { [] } else { [if data[data.len() - 1..] == mark { data[..data.len() - 1] } else { data }] } } else { text.records(data, if opts.zero { 0 } else { 10 }) }
-    for raw_line in records {
-      var line = raw_line
-      if whitespace and trimmed {
-        var begin = 0
-        var end = line.len()
-        while begin < end and blank_size(line, begin, unicode) > 0 { begin += blank_size(line, begin, unicode) }
-        var cursor = begin
-        end = begin
-        while cursor < line.len() {
-          let size = if unicode { char_width(line, cursor, encoding) } else { 1 }
-          if blank_size(line, cursor, unicode) == 0 { end = cursor + size }
-          cursor += size
-        }
-        line = line[begin..end]
+    # A delimiter that also ends the lines makes one record of the whole input.
+    var feed: tio.Feed? = null
+    if ! whole {
+      guard let opened = tio.open_feed(name, mark: end_byte) else { |failure|
+        text.name_error_bytes(name, failure); failed = true; continue
       }
-      var chunks = []
-      if fields {
-        var parts = []
-        if byte_fields {
-          parts = line.split(delimiter_bytes)
-        } else {
-          var start = 0
-          var at = 0
-          while at < line.len() {
-            let separator = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
-            if separator > 0 {
-              parts += [line[start..at]]
-              at += separator
-              if whitespace {
-                while at < line.len() {
-                  let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
-                  break when size == 0
-                  at += size
-                }
-              }
-              start = at
-            } else { at += if unicode { char_width(line, at, encoding) } else { 1 } }
-          }
-          parts += [line[start..]]
+      feed = opened
+    }
+    var ended = false
+    while ! ended {
+      var data = b""
+      if let current = feed {
+        guard let step = tio.next_records(current) else { |failure|
+          text.name_error_bytes(name, failure); failed = true; break
         }
-        if parts.len() == 1 and ! final_delimiter {
-          if ! opts.separated { gnu.write_bytes(bytes.concat([line, mark])) }
-          continue
-        }
-        for item in parts |> enumerate() {
-          if selected(item.index + 1, spans, opts.complement) {
-            if ! chunks.is_empty() { chunks += [joiner] }
-            chunks += [item.value]
-          }
-        }
+        data = step.data
+        feed = step.feed
+        ended = step.ended
       } else {
-        var at = 0
-        var character_index = 1
-        while at < line.len() {
-          let width = if multibyte { char_width(line, at, encoding) } else { 1 }
-          let position = if character_positions { character_index } else { at + width }
-          var take = selected(position, spans, opts.complement)
-          var first_selected = position
-          if multibyte and ! character_positions {
-            # Retain a character only if its selected bytes form a suffix.
-            # The first selected byte, not the last, marks its output boundary.
-            var begun = false
-            for byte_position in range(at + 1, at + width + 1) {
-              let included = selected(byte_position, spans, opts.complement)
-              if included and ! begun {
-                first_selected = byte_position
-                begun = true
-              } else if ! included and begun { take = false }
+        guard let all = text.read_operand_bytes(name) else { |failure|
+          text.name_error_bytes(name, failure); failed = true; break
+        }
+        data = all
+        ended = true
+      }
+      let final_delimiter = fields and ! data.is_empty() and data[data.len() - 1..] == mark and delimiter == end_byte
+      let records = if whole { if data.is_empty() { [] } else { [if data[data.len() - 1..] == mark { data[..data.len() - 1] } else { data }] } } else { text.records(data, end_byte) }
+      var out = []
+      for raw_line in records {
+        var line = raw_line
+        if whitespace and trimmed {
+          var begin = 0
+          var end = line.len()
+          while begin < end and blank_size(line, begin, unicode) > 0 { begin += blank_size(line, begin, unicode) }
+          var cursor = begin
+          end = begin
+          while cursor < line.len() {
+            let size = if unicode { char_width(line, cursor, encoding) } else { 1 }
+            if blank_size(line, cursor, unicode) == 0 { end = cursor + size }
+            cursor += size
+          }
+          line = line[begin..end]
+        }
+        var chunks = []
+        if fields {
+          var parts = []
+          if byte_fields {
+            parts = line.split(delimiter_bytes)
+          } else {
+            var start = 0
+            var at = 0
+            while at < line.len() {
+              let separator = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
+              if separator > 0 {
+                parts += [line[start..at]]
+                at += separator
+                if whitespace {
+                  while at < line.len() {
+                    let size = if whitespace { blank_size(line, at, unicode) } else if line.byte_at(at) == delimiter and line[at..at + delimiter_bytes.len()] == delimiter_bytes { delimiter_bytes.len() } else { 0 }
+                    break when size == 0
+                    at += size
+                  }
+                }
+                start = at
+              } else { at += if unicode { char_width(line, at, encoding) } else { 1 } }
+            }
+            parts += [line[start..]]
+          }
+          if parts.len() == 1 and ! final_delimiter {
+            if ! opts.separated { out += [line, mark] }
+            continue
+          }
+          for item in parts |> enumerate() {
+            if selected(item.index + 1, spans, opts.complement) {
+              if ! chunks.is_empty() { chunks += [joiner] }
+              chunks += [item.value]
             }
           }
-          if take {
-            if opts.output != null and ! chunks.is_empty() and starts_selected_span(first_selected, spans, opts.complement) { chunks += [joiner] }
-            chunks += [line[at..at + width]]
+        } else {
+          var at = 0
+          var character_index = 1
+          while at < line.len() {
+            let width = if multibyte { char_width(line, at, encoding) } else { 1 }
+            let position = if character_positions { character_index } else { at + width }
+            var take = selected(position, spans, opts.complement)
+            var first_selected = position
+            if multibyte and ! character_positions {
+              # Retain a character only if its selected bytes form a suffix.
+              # The first selected byte, not the last, marks its output boundary.
+              var begun = false
+              for byte_position in range(at + 1, at + width + 1) {
+                let included = selected(byte_position, spans, opts.complement)
+                if included and ! begun {
+                  first_selected = byte_position
+                  begun = true
+                } else if ! included and begun { take = false }
+              }
+            }
+            if take {
+              if opts.output != null and ! chunks.is_empty() and starts_selected_span(first_selected, spans, opts.complement) { chunks += [joiner] }
+              chunks += [line[at..at + width]]
+            }
+            at += width; character_index += 1
           }
-          at += width; character_index += 1
         }
+        continue when fields and opts.separated and delimiter == end_byte and chunks.is_empty()
+        out += [@chunks, mark]
       }
-      if fields and opts.separated and delimiter == (if opts.zero { 0 } else { 10 }) and chunks.is_empty() { continue }
-      gnu.write_bytes(bytes.concat([@chunks, mark]))
+      if ! out.is_empty() { gnu.write_bytes(bytes.concat(out)) }
     }
   }
   exit text.finish(failed)

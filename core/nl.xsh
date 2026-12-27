@@ -4,6 +4,7 @@
 ##! count UTF-8 characters, and each malformed byte is a unit of its own.
 use lib.gnu
 use lib.text_a2 as text
+use lib.textio_a1 as tio
 
 type Options = {body: Str, header: Str, footer: Str, delimiter: Str, increment: Str, blanks: Str, format: Str, no_reset: Bool, separator: Str, start: Str, width: Str, help: Bool, version: Bool, paths: List[Str]}
 
@@ -96,14 +97,6 @@ proc main(...argv: List[Bytes]) {
   let separator_count = separator.len()
   var failed = false
   let paths = if opts.paths.is_empty() { [b"-"] } else { text.argument_bytes_list(arguments, opts.paths) }
-  let lines = collect {
-    for name in paths {
-      match text.read_operand_bytes(name) {
-        Ok(data) => { yield @text.records(data) }
-        Err(failure) => { text.name_error_bytes(name, failure); failed = true }
-      }
-    }
-  }
   var value = start
   var overflow = false
   var style = opts.body
@@ -111,36 +104,52 @@ proc main(...argv: List[Bytes]) {
   var empty = 0
   let body_section = bytes.concat([delimiter, delimiter])
   let header_section = bytes.concat([body_section, delimiter])
-  for line in lines {
-    if delimiter != b"" and line in [delimiter, body_section, header_section] {
-      style = if line == delimiter { opts.footer } else if line == body_section { opts.body } else { opts.header }
-      pattern = if line == delimiter { footer_pattern } else if line == body_section { body_pattern } else { header_pattern }
-      if ! opts.no_reset { value = start; overflow = false }
-      gnu.write_text("\n")
-      continue
+  let gap = bytes.from_text(text.padding(width + separator_count))
+  for name in paths {
+    guard let opened = tio.open_feed(name) else { |failure|
+      text.name_error_bytes(name, failure); failed = true; continue
     }
-    var numbered = style == "t" and ! line.is_empty()
-    # GNU counts blank groups only in all-lines sections, retaining an
-    # unfinished group across section switches and other numbering styles.
-    if style == "a" {
-      if blanks <= 1 or ! line.is_empty() {
-        empty = 0
-        numbered = true
-      } else {
-        empty += 1
-        numbered = empty == blanks
-        if numbered { empty = 0 }
+    var feed = opened
+    var ended = false
+    while ! ended {
+      guard let step = tio.next_records(feed) else { |failure|
+        text.name_error_bytes(name, failure); failed = true; break
       }
+      feed = step.feed
+      ended = step.ended
+      var out = []
+      for line in text.records(step.data) {
+        if delimiter != b"" and line in [delimiter, body_section, header_section] {
+          style = if line == delimiter { opts.footer } else if line == body_section { opts.body } else { opts.header }
+          pattern = if line == delimiter { footer_pattern } else if line == body_section { body_pattern } else { header_pattern }
+          if ! opts.no_reset { value = start; overflow = false }
+          out += [b"\n"]
+          continue
+        }
+        var numbered = style == "t" and ! line.is_empty()
+        # GNU counts blank groups only in all-lines sections, retaining an
+        # unfinished group across section switches and other numbering styles.
+        if style == "a" {
+          if blanks <= 1 or ! line.is_empty() {
+            empty = 0
+            numbered = true
+          } else {
+            empty += 1
+            numbered = empty == blanks
+            if numbered { empty = 0 }
+          }
+        }
+        if let selected = pattern { numbered = selected.matches(line.utf8() ?? "") }
+        if numbered {
+          if overflow { gnu.write_bytes(bytes.concat(out)); gnu.error("line number overflow"); exit 1 }
+          out += [bytes.from_text(formatted(value, width, opts.format)), separator]
+          overflow = (increment > 0 and value > 9223372036854775807 - increment) or (increment < 0 and value < -9223372036854775807 - 1 - increment)
+          if ! overflow { value += increment }
+        } else { out += [gap] }
+        out += [line, b"\n"]
+      }
+      if ! out.is_empty() { gnu.write_bytes(bytes.concat(out)) }
     }
-    if let selected = pattern { numbered = selected.matches(line.utf8() ?? "") }
-    if numbered {
-      if overflow { gnu.error("line number overflow"); exit 1 }
-      gnu.write_bytes(bytes.concat([bytes.from_text(formatted(value, width, opts.format)), separator]))
-      overflow = (increment > 0 and value > 9223372036854775807 - increment) or (increment < 0 and value < -9223372036854775807 - 1 - increment)
-      if ! overflow { value += increment }
-    } else { gnu.write_text(text.padding(width + separator_count)) }
-    gnu.write_bytes(line)
-    gnu.write_text("\n")
   }
   exit text.finish(failed)
 }

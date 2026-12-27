@@ -30,7 +30,8 @@ proc main(...argv: List[Bytes]) {
     break when arg == "--"
     if arg.starts_with("-t") or arg.starts_with("--t") { explicit_tabs = true }
   }
-  let input = text.read_arguments(arguments, opts.paths)
-  gnu.write_bytes(text.unexpand(input.data, stops, ! opts.first and (opts.all or explicit_tabs), by_bytes: text.byte_columns()))
-  exit text.finish(input.failed)
+  let everywhere = ! opts.first and (opts.all or explicit_tabs)
+  let by_bytes = text.byte_columns()
+  let failed = text.write_tabs(arguments, opts.paths, {to_spaces: false, stops: stops, every: everywhere, by_bytes: by_bytes})
+  exit text.finish(failed)
 }

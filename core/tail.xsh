@@ -296,9 +296,32 @@ proc file_start(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, proces
   last_lines_start(source, spec.value, zero, fd)
 }
 
-proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int) [fs, process, net, error, io] -> Result[Plan] {
+# Writes standard input from the wanted line or byte on, as it comes.
+proc pass_from_start(spec: Spec, zero: Bool, flush: Bool) [process, env, error, io] {
+  # How many lines or bytes are still to be left out.
+  var skip = if spec.value > 1 { spec.value - 1 } else { 0 }
+  loop {
+    let chunk = io.stdin_read(operand_io.CHUNK)?
+    break when chunk.is_empty()
+    var from = 0
+    if skip > 0 and spec.bytes {
+      from = if skip < chunk.len() { skip } else { chunk.len() }
+      skip -= from
+    } else if skip > 0 {
+      let ends = tio.line_ends(chunk, zero)
+      if ends.len() >= skip { from = ends[skip - 1]; skip = 0 } else { from = chunk.len(); skip -= ends.len() }
+    }
+    if from < chunk.len() { write_output(chunk[from..], flush) }
+  }
+}
+
+proc prepare(source: tio.Source, spec: Spec, zero: Bool, fd: Int, flush: Bool) [fs, process, net, error, io] -> Result[Plan] {
   if source.mode == "file" {
     return Ok({data: b"", start: file_start(source, spec, zero, fd)?})
+  }
+  if source.mode == "stdin" and spec.from_start and fd < 0 {
+    pass_from_start(spec, zero, flush)
+    return Ok({data: b"", start: 0})
   }
 
   var offset = 0
@@ -933,7 +956,7 @@ proc main(...argv: List[Str]) [fs, process, net, env, error, io, time] {
       last = label
     }
 
-    guard let plan = prepare(source, spec, opts.zero, name_fd) else { |failure|
+    guard let plan = prepare(source, spec, opts.zero, name_fd, ! buffer_initial) else { |failure|
       if tio.is_directory(failure) {
         if headers {
           write_banner(label, last, ! buffer_initial)

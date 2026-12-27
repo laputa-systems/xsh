@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.search
+use lib.textio_a1 as tio
 
 const USAGE = """Usage: rg [OPTION]... PATTERN [PATH]...
        rg [OPTION]... -e PATTERN... [PATH]...
@@ -311,6 +312,8 @@ pure hits_in(text: Str, query: Query, opts: RgOptions) -> Hits {
 
 type Look = {
   color: Bool, heading: Bool, numbers: Bool, column: Bool, names: Bool, before: Int, after: Int, contexts: Bool,
+  # How many lines and bytes of the input came before these lines.
+  lines_above: Int, bytes_above: Int,
 }
 
 pure painted(text: Str, code: Str, look: Look) -> Str {
@@ -335,7 +338,7 @@ pure marked(line: Str, query: Query, opts: RgOptions, look: Look) -> Str {
 pure line_front(path: Str, number: Int, column: Int?, offset: Int?, sign: Str, look: Look) -> Str {
   let parts = collect {
     yield path when look.names and ! look.heading
-    yield painted(f"{number}", "\x1b[32m", look) when look.numbers
+    yield painted(f"{number + look.lines_above}", "\x1b[32m", look) when look.numbers
     if let at = column { yield painted(f"{at}", "", look) when look.column }
     if let at = offset { yield painted(f"{at}", "", look) }
   }
@@ -363,7 +366,7 @@ pure report(label: Str, hits: Hits, query: Query, opts: RgOptions, look: Look) -
   let path = painted(label, "\x1b[35m", look)
   var starts: Map[Int, Int] = {}
   if opts.byte_offset {
-    var offset = 0
+    var offset = look.bytes_above
     for index, line in lines { starts[index + 1] = offset; offset += line.byte_len() + 1 }
   }
   var last = 0
@@ -458,10 +461,74 @@ proc options_of(argv: List[Str]) [process, env, error, io] -> RgOptions {
   })?
 }
 
+# Writes TEXT, and ends without a word when nobody reads it any more.
+proc put(text: Str) [io, error] {
+  let written = io.write_stdout(text)
+  let outcome = if written is Ok(_) { io.flush_stdout() } else { written }
+  if let Err(failure) = outcome {
+    if failure.errno == 32 { exit 141 }
+    fail failure.message
+  }
+}
+
+type Searched = {matched: Bool, printed: Bool}
+
+# Searches standard input part by part, and stops reading once the answer is known.
+proc search_stream(name: Str, query: Query, opts: RgOptions, look: Look, names: Bool, spaced: Bool) [fs, error, io] -> Searched {
+  let label = painted(name, "\x1b[35m", look)
+  let name_end = if opts.null_names { "\0" } else { "\n" }
+  let only_counts = opts.count or opts.count_matches
+  let one_is_enough = opts.quiet or opts.list_files or opts.list_others
+  var feed = tio.open_feed(b"-")?
+  var view = look
+  var left = opts.max_count
+  var total = 0
+  var some = false
+  var printed = spaced
+  var ended = left == 0
+  while ! ended {
+    let step = tio.next_records(feed)?
+    feed = step.feed
+    ended = step.ended
+    let zero = if opts.as_text { null } else { step.data.find(b"\0") }
+    let text = step.data.utf8() ?? step.data.decode_lossy()
+    let hits = hits_in(text, query, {...opts, max_count: if one_is_enough { 1 } else { left }})
+    if ! hits.numbers.is_empty() {
+      some = true
+      break when one_is_enough
+      if left > 0 { left -= hits.numbers.len(); ended = true when left <= 0 }
+      if only_counts {
+        if opts.count_matches and ! opts.invert {
+          for number in hits.numbers { total += spans_in(query, hits.lines[number - 1]).len() }
+        } else {
+          total += hits.numbers.len()
+        }
+      } else if let position = zero {
+        put(f"{if names { f"{label}: " } else { "" }}binary file matches (found \"\\0\" byte around offset {position + view.bytes_above})\n")
+        break
+      } else {
+        if look.heading and ! printed { put(f"{label}\n") }
+        put(report(name, hits, query, opts, view))
+        printed = true
+      }
+    }
+    view.lines_above += newlines(text)
+    view.bytes_above += step.data.len()
+  }
+  if ! opts.quiet {
+    if opts.list_files or opts.list_others {
+      put(f"{label}{name_end}") when some != opts.list_others
+    } else if only_counts and (total > 0 or opts.include_zero) {
+      put(if names { f"{label}{if opts.null_names { "\0" } else { ":" }}{total}\n" } else { f"{total}\n" })
+    }
+  }
+  {matched: some != opts.list_others, printed: printed}
+}
+
 proc search_all(argv: List[Str]) [fs, process, env, error, io] {
   let opts = options_of(argv)
   let asks_help = opts.help or (opts.short_h and opts.operands.is_empty() and opts.patterns.is_empty() and ! opts.files)
-  if asks_help { io.write_stdout(USAGE); return }
+  if asks_help { put(USAGE); return }
   if opts.type_list {
     for kind in TYPES { print f"{kind.name}: {kind.globs.join(", ")}" }
     return
@@ -536,13 +603,15 @@ proc search_all(argv: List[Str]) [fs, process, env, error, io] {
     before: if opts.before >= 0 { opts.before } else { around },
     after: if opts.after >= 0 { opts.after } else { around },
     contexts: opts.before > 0 or opts.after > 0 or around > 0,
+    lines_above: 0,
+    bytes_above: 0,
   )
   let name_end = if opts.null_names { "\0" } else { "\n" }
 
   if opts.files {
     for target in targets {
       return when opts.quiet
-      io.write_stdout(f"{painted(target.label, "\x1b[35m", look)}{name_end}")
+      put(f"{painted(target.label, "\x1b[35m", look)}{name_end}")
     }
     if failed { exit 2 }
     if targets.is_empty() { exit 1 }
@@ -551,9 +620,18 @@ proc search_all(argv: List[Str]) [fs, process, env, error, io] {
 
   let only_names = opts.list_files or opts.list_others
   let only_counts = opts.count or opts.count_matches
+  # What a pipe brings is searched as it comes, if each line can be looked at by itself.
+  let by_line = ! opts.multiline and ! opts.passthru and ! look.contexts
   var matched = false
   var printed = false
   for target in targets {
+    if target.path == null and by_line {
+      let done = search_stream(target.label, query, opts, look, names, printed)
+      matched = true when done.matched
+      printed = true when done.printed
+      return when opts.quiet and matched
+      continue
+    }
     let source = if let path = target.path { path.read_bytes() } else { io.stdin_bytes() }
     let raw = source ?? { |failure|
       eprint f"rg: {target.label}: {gnu_text(failure)}" unless opts.no_messages
@@ -571,7 +649,7 @@ proc search_all(argv: List[Str]) [fs, process, env, error, io] {
     if opts.quiet {
       return when matched
     } else if only_names {
-      io.write_stdout(f"{label}{name_end}") when some != opts.list_others
+      put(f"{label}{name_end}") when some != opts.list_others
     } else if only_counts {
       var total = hits.numbers.len()
       if opts.multiline and ! opts.invert {
@@ -580,13 +658,13 @@ proc search_all(argv: List[Str]) [fs, process, env, error, io] {
         total = 0
         for number in hits.numbers { total += spans_in(query, hits.lines[number - 1]).len() }
       }
-      if total > 0 or opts.include_zero { io.write_stdout(if names { f"{label}{if opts.null_names { "\0" } else { ":" }}{total}\n" } else { f"{total}\n" }) }
+      if total > 0 or opts.include_zero { put(if names { f"{label}{if opts.null_names { "\0" } else { ":" }}{total}\n" } else { f"{total}\n" }) }
     } else if let position = zero {
-      if some { io.write_stdout(f"{if names { f"{label}: " } else { "" }}binary file matches (found \"\\0\" byte around offset {position})\n") }
+      if some { put(f"{if names { f"{label}: " } else { "" }}binary file matches (found \"\\0\" byte around offset {position})\n") }
     } else if some or opts.passthru {
       let block = report(target.label, hits, query, opts, look)
       let gap = if ! printed { "" } else if look.heading { "\n" } else if look.contexts { "--\n" } else { "" }
-      io.write_stdout(f"{gap}{if look.heading { f"{label}\n" } else { "" }}{block}")
+      put(f"{gap}{if look.heading { f"{label}\n" } else { "" }}{block}")
       printed = true
     }
   }

@@ -645,6 +645,8 @@ proc scan(ctx: Context, target: Path?, mode: Str, label: Bytes, show_name: Bool,
   while ! stopped {
     var chunk = b""
     if mode == "stdin" {
+      # What was found goes out before the wait for more from a pipe that stays open.
+      flush_stdout()
       let read = io.stdin_read(CHUNK)
       match read {
         Ok(data) => { chunk = data }
@@ -1181,7 +1183,7 @@ export proc grep_main(args: List[Bytes], flag: Str, wrapper: Str) [fs, io, proce
   settled.count = count
   let matcher = gnu_regex.matcher(programs, utf8, word, whole)
   let prefilter = gnu_regex.alternation(programs)
-  let ctx: Context = {o: settled, m: matcher, c: colors, utf8: utf8, prefilter: prefilter, quiet_output: quiet_output, report_binary: ! (count or o.quiet or (list != 0 and o.max_count == INTMAX)), done_on_match: done, eol: if o.null_data { 0 } else { 10 }, ctx_given: ctx_given, before: if before > 0 { before } else { 0 }, after: if after > 0 { after } else { 0 }}
+  let ctx: Context = Context(o: settled, m: matcher, c: colors, utf8:, prefilter:, quiet_output:, report_binary: ! (count or o.quiet or (list != 0 and o.max_count == INTMAX)), done_on_match: done, eol: if o.null_data { 0 } else { 10 }, ctx_given:, before: if before > 0 { before } else { 0 }, after: if after > 0 { after } else { 0 })
   var targets = operands
   var implicit_root = false
   if targets.is_empty() {

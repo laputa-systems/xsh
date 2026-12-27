@@ -1,5 +1,6 @@
 ##! Byte-preserving arguments, input, and text operations for core text applets.
 use gnu
+use textio_a1 as tio
 
 # Combining and wide character ranges used by the byte-preserving renderers.
 const ZERO = rx"[\x{300}-\x{36f}\x{483}-\x{489}\x{591}-\x{5bd}\x{5bf}\x{5c1}\x{5c2}\x{5c4}\x{5c5}\x{5c7}\x{610}-\x{61a}\x{64b}-\x{65f}\x{670}\x{6d6}-\x{6dc}\x{6df}-\x{6e4}\x{6e7}\x{6e8}\x{6ea}-\x{6ed}\x{711}\x{730}-\x{74a}\x{7a6}-\x{7b0}\x{900}-\x{902}\x{93a}\x{93c}\x{941}-\x{948}\x{94d}\x{951}-\x{957}\x{962}\x{963}\x{e31}\x{e34}-\x{e3a}\x{e47}-\x{e4e}\x{200b}-\x{200f}\x{2060}-\x{2064}\x{20d0}-\x{20f0}\x{fe00}-\x{fe0f}\x{fe20}-\x{fe2f}\x{feff}\x{1ab0}-\x{1aff}\x{1dc0}-\x{1dff}]"
@@ -130,6 +131,47 @@ export proc read_arguments(arguments: RawArguments, paths: List[Str]) [fs, proce
     }
   }
   {data: bytes.concat(chunks), failed: failed}
+}
+
+## How `expand` (`to_spaces`) or `unexpand` changes blanks. `every` takes in the
+## blanks behind the first other character of a line.
+export type TabChange = {to_spaces: Bool, stops: Tabs, every: Bool, by_bytes: Bool}
+
+proc changed_tabs(data: Bytes, change: TabChange) [process, env, error, io] -> Bytes {
+  if change.to_spaces { expand(data, change.stops, ! change.every, gnu_controls: true) } else { unexpand(data, change.stops, change.every, by_bytes: change.by_bytes) }
+}
+
+## Writes the input with its blanks changed, in whole lines and as they come.
+## The operands follow each other as one text, so a last line without an end
+## goes on in the next one. Returns whether one of them could not be read.
+export proc write_tabs(arguments: RawArguments, paths: List[Str], change: TabChange) [fs, process, env, error, io] -> Bool {
+  var failed = false
+  var open_end = []
+  for value in if paths.is_empty() { ["-"] } else { paths } {
+    let name = argument_bytes(arguments, value)
+    guard let opened = tio.open_feed(name) else { |failure|
+      name_error_bytes(name, failure)
+      failed = true
+      continue
+    }
+    var feed: tio.Feed = {...opened, held: open_end}
+    open_end = []
+    loop {
+      guard let step = tio.next_records(feed) else { |failure|
+        name_error_bytes(name, failure)
+        failed = true
+        break
+      }
+      feed = step.feed
+      if step.ended {
+        open_end = if step.data.is_empty() { [] } else { [step.data] }
+        break
+      }
+      gnu.write_bytes(changed_tabs(step.data, change))
+    }
+  }
+  if ! open_end.is_empty() { gnu.write_bytes(changed_tabs(bytes.concat(open_end), change)) }
+  failed
 }
 
 ## Report a failed open with a byte-preserving file name.

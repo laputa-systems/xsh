@@ -139,6 +139,39 @@ proc read_block_device(path: Path, offset: Int, count: Int) [fs, error] -> Resul
   Ok(bytes.concat(parts))
 }
 
+## An input that is taken in whole records, ended by the byte `mark`, as they
+## come. `held` is the start of a record whose end has not been read yet.
+export type Feed = {source: Source, offset: Int, held: List[Bytes], mark: Int}
+
+## The records that one step brought, and whether the input is at its end.
+export type Fed = {feed: Feed, data: Bytes, ended: Bool}
+
+## Opens an operand by its bytes for `next_records`; `-` is standard input.
+export proc open_feed(name: Bytes, mark = 10) [fs, error] -> Result[Feed, Error] {
+  let source = if name == b"-" { open_source("-")? } else { source_of("", followed(name as Path)?)? }
+  Ok({source: source, offset: 0, held: [], mark: mark})
+}
+
+## Waits for whole records and returns all that are there, up to about one
+## chunk, so that what a pipe brings is passed on while the pipe stays open.
+## The last step returns the record without its end, if there is one.
+export proc next_records(feed: Feed) [fs, error, io] -> Result[Fed, Error] {
+  var held = feed.held
+  var offset = feed.offset
+  loop {
+    let chunk = read_chunk(feed.source, offset)?
+    if chunk.is_empty() { return Ok({feed: {...feed, offset: offset, held: []}, data: bytes.concat(held), ended: true}) }
+    offset += chunk.len()
+    var end = chunk.len()
+    while end > 0 and chunk.byte_at(end - 1) != feed.mark { end -= 1 }
+    if end > 0 {
+      let rest = if end < chunk.len() { [chunk[end..]] } else { [] }
+      return Ok({feed: {...feed, offset: offset, held: rest}, data: bytes.concat([@held, chunk[..end]]), ended: false})
+    }
+    held += [chunk]
+  }
+}
+
 ## Whether a read failed because the operand is a directory.
 export pure is_directory(failure: Error) -> Bool {
   gnu.errno(failure) == 21

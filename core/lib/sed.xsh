@@ -6,6 +6,7 @@
 ##! only as far as GNU sed does. Regular expressions use the host POSIX matcher
 ##! with GNU syntax adjustments applied before matching.
 use gnu
+use textio_a1 as tio
 
 error SedError = Invalid : Usage
 
@@ -1034,7 +1035,7 @@ type Outputs = {bufs: List[List[Bytes]], missing: List[Bool]}
 # Where the stream stands in its input files. The records of the current file
 # live beside the cursor, not inside it, because a record holding a long list
 # is copied whenever it is passed or updated.
-type Cursor = {next_name: Int, position: Int, count: Int, trailing: Bool, current: Str, line: Int, bad: Int, fatal: Bool}
+type Cursor = {next_name: Int, position: Int, count: Int, trailing: Bool, current: Str, line: Int, bad: Int, fatal: Bool, feed: tio.Feed?}
 type Loaded = {cursor: Cursor, records: List[Bytes]}
 type Machine = {hold: Space, out: Outputs, last_regex: RegexSpec?, status: Int, quit: Bool, bad: Int, rdata: Map[Bytes], roffset: Map[Int]}
 # FILE_TARGETS maps each command to its w-file output target (-1 if none).
@@ -1447,13 +1448,28 @@ pure split_records(data: Bytes, delim: Int) -> List[Bytes] {
   records
 }
 
-# Open the next named input. A missing or unreadable file is reported and
-# skipped (status 2 at exit); a directory ends the run.
-proc open_next(cursor: Cursor, name: Str, delim: Int) [fs, io, error, process, env] -> Loaded {
-  let next: Cursor = Cursor(next_name: cursor.next_name + 1, position: 0, count: 0, trailing: cursor.trailing, current: cursor.current, line: cursor.line, bad: cursor.bad, fatal: cursor.fatal)
+# The next records of standard input, which is read as it comes, or of the next
+# named input. A missing or unreadable file is reported and skipped (status 2
+# at exit); a directory ends the run.
+proc open_next(cursor: Cursor, names: List[Str], delim: Int) [fs, io, error, process, env] -> Loaded {
+  if let feed = cursor.feed {
+    guard let step = tio.next_records(feed) else { |failure|
+      gnu.error(f"read error on {cursor.current}: {gnu.strerror(failure)}")
+      return {cursor: {...cursor, fatal: true}, records: []}
+    }
+    let records = split_records(step.data, delim)
+    let trailing = if step.data.is_empty() { cursor.trailing } else { step.data.byte_at(step.data.len() - 1) == delim }
+    return {cursor: {...cursor, position: 0, count: records.len(), trailing: trailing, feed: if step.ended { null } else { step.feed }}, records: records}
+  }
+  let name = names[cursor.next_name]
+  let next: Cursor = Cursor(next_name: cursor.next_name + 1, position: 0, count: 0, trailing: cursor.trailing, current: cursor.current, line: cursor.line, bad: cursor.bad, fatal: cursor.fatal, feed: null)
   if name == "" {
     gnu.error("can't read : No such file or directory")
     return {cursor: {...next, bad: next.bad + 1}, records: []}
+  }
+  if name == "-" {
+    let feed = tio.open_feed(b"-", mark: delim)?
+    return {cursor: {...next, trailing: true, current: name, feed: feed}, records: []}
   }
   match gnu.read_operand(name) {
     Ok(data) => {
@@ -1471,9 +1487,9 @@ proc open_next(cursor: Cursor, name: Str, delim: Int) [fs, io, error, process, e
   }
 }
 
-# Whether the current file is exhausted while another input remains to open.
+# Whether what has been read is used up while there may be more.
 pure needs_file(cursor: Cursor, names: Int) -> Bool {
-  cursor.position >= cursor.count and cursor.next_name < names and !cursor.fatal
+  cursor.position >= cursor.count and (cursor.feed != null or cursor.next_name < names) and !cursor.fatal
 }
 
 # Write buffered standard output.
@@ -1597,7 +1613,7 @@ proc runtime_failure(m: Machine, ctx: Context, failure: Error) [fs, io, error, p
 # regex persist in the machine across streams (separate files).
 proc run_stream(machine: Machine, names: List[Str], ctx: Context) [fs, io, error, process, env] -> Machine {
   var m = machine
-  var cursor: Cursor = Cursor(next_name: 0, position: 0, count: 0, trailing: true, current: "-", line: 0, bad: 0, fatal: false)
+  var cursor: Cursor = Cursor(next_name: 0, position: 0, count: 0, trailing: true, current: "-", line: 0, bad: 0, fatal: false, feed: null)
   var records = []
   let name_count = names.len()
   let commands = ctx.program.commands
@@ -1622,7 +1638,8 @@ proc run_stream(machine: Machine, names: List[Str], ctx: Context) [fs, io, error
       }
       replaced = false
       while needs_file(cursor, name_count) {
-        let loaded = open_next(cursor, names[cursor.next_name], delim)
+        if cursor.feed != null { m = flush_stdout(m) }
+        let loaded = open_next(cursor, names, delim)
         cursor = loaded.cursor
         records = loaded.records
       }
@@ -1648,7 +1665,8 @@ proc run_stream(machine: Machine, names: List[Str], ctx: Context) [fs, io, error
         let needs_last = command.first == .Last or command.last == .Last
         if needs_last {
           while needs_file(cursor, name_count) {
-            let loaded = open_next(cursor, names[cursor.next_name], delim)
+            if cursor.feed != null { m = flush_stdout(m) }
+            let loaded = open_next(cursor, names, delim)
             cursor = loaded.cursor
             records = loaded.records
           }
@@ -1721,7 +1739,8 @@ proc run_stream(machine: Machine, names: List[Str], ctx: Context) [fs, io, error
         110 => {
           if !ctx.program.quiet { m = {...m, out: emit(m.out, MAIN, in_place, line.text, line.chomped, ctx.delim_bytes)} }
           while needs_file(cursor, name_count) {
-            let loaded = open_next(cursor, names[cursor.next_name], delim)
+            if cursor.feed != null { m = flush_stdout(m) }
+            let loaded = open_next(cursor, names, delim)
             cursor = loaded.cursor
             records = loaded.records
           }
@@ -1744,7 +1763,8 @@ proc run_stream(machine: Machine, names: List[Str], ctx: Context) [fs, io, error
         }
         78 => {
           while needs_file(cursor, name_count) {
-            let loaded = open_next(cursor, names[cursor.next_name], delim)
+            if cursor.feed != null { m = flush_stdout(m) }
+            let loaded = open_next(cursor, names, delim)
             cursor = loaded.cursor
             records = loaded.records
           }

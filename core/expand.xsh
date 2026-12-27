@@ -16,7 +16,6 @@ proc main(...argv: List[Bytes]) {
   if opts.help { gnu.help("Usage: expand [OPTION]... [FILE]...\n  -t, --tabs=LIST   set tab stops\nWith no FILE, or when FILE is -, read standard input."); return }
   if opts.version { gnu.version("expand"); return }
   let stops = text.tabs(opts.tabs)
-  let input = text.read_arguments(arguments, opts.paths)
-  gnu.write_bytes(text.expand(input.data, stops, opts.initial, gnu_controls: true))
-  exit text.finish(input.failed)
+  let failed = text.write_tabs(arguments, opts.paths, {to_spaces: true, stops: stops, every: ! opts.initial, by_bytes: false})
+  exit text.finish(failed)
 }

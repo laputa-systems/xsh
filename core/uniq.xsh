@@ -302,11 +302,6 @@ proc source_for(name: Bytes) -> Result[tio.Source, Error] {
   tio.source_of(target.display(), target)
 }
 
-proc read_operand(name: Bytes) -> Result[Bytes, Error] {
-  if let Ok(text) = name.utf8() { return gnu.read_operand(text) }
-  (name as Path).read_bytes()
-}
-
 proc name_error(name: Bytes, failure: Error) {
   if let Ok(text) = name.utf8() { gnu.name_error(text, failure) } else { gnu.error(f"{gnu.quote_bytes(name, always: false)}: {gnu.strerror(failure)}") }
 }
@@ -495,67 +490,91 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
     return
   }
 
-  guard let data = read_operand(input_name) else { |failure|
+  guard let source = source_for(input_name) else { |failure|
     name_error(input_name, failure)
     exit 1
   }
 
-  let records = split_records(data, sep)
+  # A line goes out once it is known whether it is wanted, so that `uniq` keeps
+  # up with a pipe that stays open. Without an option that asks for the end of a
+  # group, that is with its first line.
+  let at_once = select.unique and select.first and ! select.later and ! select.group and ! select.counts
+  let keeps_all = select.group or select.later
+  let to_output = output_name == b"-"
+  var feed: tio.Feed = tio.Feed(source:, offset: 0, held: [], mark: sep)
   var out = []
   var bunch = []
+  var size = 0
   var group_key = b""
   var printed = 0
+  var ended = false
 
-  for index in range(records.len() + 1) {
-    let line = if index < records.len() { records[index] } else { b"" }
-    let same = index < records.len() and ! bunch.is_empty() and key_of(line, key) == group_key
-
-    if same {
-      bunch += [line]
-      continue
+  while ! ended {
+    guard let step = tio.next_records(feed) else { |failure|
+      name_error(input_name, failure)
+      exit 1
     }
+    feed = step.feed
+    ended = step.ended
+    let records = split_records(step.data, sep)
 
-    if ! bunch.is_empty() {
-      let size = bunch.len()
-      var lines = []
+    for index in range(records.len() + (if ended { 1 } else { 0 })) {
+      let line = if index < records.len() { records[index] } else { b"" }
+      let same = index < records.len() and size > 0 and key_of(line, key) == group_key
 
-      if select.group {
-        lines = bunch
-      } else if select.later {
-        if size > 1 {
-          lines = if select.first { bunch } else { bunch[..size - 1] }
-        }
-      } else if (size == 1 and select.unique) or (size > 1 and select.first) {
-        lines = [bunch[0]]
+      if same {
+        size += 1
+        if keeps_all { bunch += [line] }
+        continue
       }
 
-      if ! lines.is_empty() {
-        let before = select.delimit == "prepend" or select.delimit == "both" or (select.delimit == "separate" and printed > 0)
+      if size > 0 and ! at_once {
+        var lines = []
 
-        if before {
-          out += [mark]
+        if select.group {
+          lines = bunch
+        } else if select.later {
+          if size > 1 {
+            lines = if select.first { bunch } else { bunch[..size - 1] }
+          }
+        } else if (size == 1 and select.unique) or (size > 1 and select.first) {
+          lines = [bunch[0]]
         }
 
-        for item in lines {
-          if select.counts {
-            out += [bytes.from_text(number_prefix(size))]
+        if ! lines.is_empty() {
+          let before = select.delimit == "prepend" or select.delimit == "both" or (select.delimit == "separate" and printed > 0)
+
+          if before {
+            out += [mark]
           }
 
-          out += [item]
-          out += [mark]
-        }
+          for item in lines {
+            if select.counts {
+              out += [bytes.from_text(number_prefix(size))]
+            }
 
-        if select.delimit == "append" {
-          out += [mark]
-        }
+            out += [item, mark]
+          }
 
-        printed += 1
+          if select.delimit == "append" {
+            out += [mark]
+          }
+
+          printed += 1
+        }
+      }
+
+      if index < records.len() {
+        bunch = [line]
+        size = 1
+        group_key = key_of(line, key)
+        if at_once { out += [line, mark] }
       }
     }
 
-    if index < records.len() {
-      bunch = [line]
-      group_key = key_of(line, key)
+    if to_output and ! out.is_empty() {
+      gnu.write_bytes(bytes.concat(out))
+      out = []
     }
   }
 
@@ -565,8 +584,8 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
 
   let result = bytes.concat(out)
 
-  if output_name == b"-" {
-    gnu.write_bytes(result)
+  if to_output {
+    if ! result.is_empty() { gnu.write_bytes(result) }
     return
   }
 
