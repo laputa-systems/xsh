@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 use xsh::native_lex::At;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, Part, Pattern, Returns, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, PackEndian, Part, Pattern, Returns, Step, Stmt, Ty};
 
 type Emit<T = String> = Result<T, String>;
 
@@ -86,6 +86,16 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
         Expr::Field { base, .. } | Expr::FromEnd { base, .. } | Expr::Decode { text: base, .. } => vec![base],
+        Expr::ReadBytes { data, width, offset, .. } => {
+            let mut values = vec![&**data, &**width];
+            if let Some(offset) = offset { values.push(offset); }
+            values
+        }
+        Expr::PackBytes { value, width, endian, .. } => {
+            let mut values = vec![&**value, &**width];
+            if let PackEndian::Signed(endian) = endian { values.push(endian); }
+            values
+        }
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
         Expr::If { branches, otherwise } => {
@@ -103,7 +113,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Clause::For { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
-        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
         | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
     }
 }
@@ -247,6 +257,7 @@ fn literal(expr: &Expr) -> Option<String> {
         Expr::Int(value) => Some(format!("V::int({value}_i64)")),
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
+        Expr::Bytes(value) => Some(format!("V::bytes(&{value:?})")),
         Expr::Tag { function, id, .. } | Expr::Prepared { function, id, .. } => Some(format!("rt.prepared({function}, {id})?")),
         Expr::List(items) if !items.is_empty() => {
             Some(format!("V::list(vec![{}])", items.iter().map(literal).collect::<Option<Vec<_>>>()?.join(", ")))
@@ -360,6 +371,9 @@ impl Translator<'_> {
             Expr::Int(_) => Ty::Int,
             Expr::Bool(_) => Ty::Bool,
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
+            Expr::Bytes(_) => Ty::Bytes,
+            Expr::ReadBytes { .. } => optional(Ty::Int),
+            Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
             Expr::Tag { family, .. } => Ty::Tag(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
@@ -419,6 +433,9 @@ impl Translator<'_> {
                 (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
                 (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
+                (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
+                (Ty::Bytes, "is_empty", 0) => Ty::Bool,
+                (Ty::Bytes, "byte_at", 1) => optional(Ty::Int),
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -512,6 +529,7 @@ impl Translator<'_> {
         if matches!(iter, Expr::Range { .. }) { return self.learn(slot, &Ty::Int); }
         match self.ty(iter)? {
             Ty::List(item) => self.learn(slot, &item),
+            Ty::Bytes => self.learn(slot, &Ty::Int),
             other => refuse(format!("a loop over {other:?}")),
         }
     }
@@ -633,7 +651,7 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
+            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
             Expr::List(_) => literal(expr).is_some(),
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
@@ -670,7 +688,7 @@ impl Translator<'_> {
         }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -728,6 +746,17 @@ impl Translator<'_> {
 
     /// An Option of what the expression finds, for a caller that replaces a failure.
     fn option(&mut self, expr: &Expr) -> Emit<(String, Found)> {
+        if let Expr::ReadBytes { data, width, offset, big, .. } = expr {
+            if self.ty(data)? != Ty::Bytes || self.ty(width)? != Ty::Int { return refuse("bytes.read of arguments that are not Bytes and Int"); }
+            let offset = match offset {
+                Some(offset) if self.ty(offset)? == Ty::Int => self.value(offset, &Ty::Int)?,
+                Some(_) => return refuse("bytes.read with an offset that is not Int"),
+                None => "(0_i64)".into(),
+            };
+            let call = if *big { "bytes_read_be" } else { "bytes_read_le" };
+            let width = self.value(width, &Ty::Int)?;
+            return Ok((format!("rt.{call}({}, {width}, {offset})", self.read(data)?), Found::Int));
+        }
         if let Expr::Method { receiver, name, args, .. } = expr {
             match (self.ty(receiver)?, name.as_str(), &args[..]) {
                 (Ty::List(_), "get", [index]) => {
@@ -743,6 +772,9 @@ impl Translator<'_> {
                 }
                 (Ty::Str, "find" | "byte_at", [arg]) => {
                     return Ok((format!("{name}({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
+                }
+                (Ty::Bytes, "byte_at", [arg]) => {
+                    return Ok((format!("rt.byte_at({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
                 }
                 (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
                 _ => {}
@@ -973,7 +1005,8 @@ impl Translator<'_> {
                 ("is_empty", []) if self.ty(receiver)? == Ty::Str => format!("{}.is_empty()", self.read(receiver)?),
                 ("is_empty", []) => format!("({}.count() == 0)", self.read(receiver)?),
                 ("count_chars", []) => format!("count_chars({})", self.read(receiver)?),
-                ("byte_len", []) => format!("({}.len() as i64)", self.read(receiver)?),
+                ("byte_len", []) if self.ty(receiver)? == Ty::Str => format!("({}.len() as i64)", self.read(receiver)?),
+                ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
@@ -1043,7 +1076,7 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) if items.len() > 4 => {
                     let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
@@ -1066,6 +1099,8 @@ impl Translator<'_> {
                 format!("V::concat(&[{}])", texts.join(", "))
             }
             Expr::Method { name, .. } if matches!(name.as_str(), "find" | "byte_at" | "ord") => format!("V::optional({})", self.option(expr)?.0),
+            Expr::ReadBytes { .. } => format!("V::optional({})", self.option(expr)?.0),
+            Expr::PackBytes { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
             Expr::Record(fields) => {
                 let (shape, names) = self.shape(&ty)?;
                 let mut code = String::from("{ ");
@@ -1153,6 +1188,19 @@ impl Translator<'_> {
                     Expr::Decode { text, at: span } => {
                         if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
                         format!("{{ let text = {}; rt.decode(text.text(), {}) }}", self.value(text, &Ty::Str)?, at(*span))
+                    }
+                    Expr::PackBytes { value, width, endian, at: span } => {
+                        if self.ty(value)? != Ty::Int || self.ty(width)? != Ty::Int { return refuse("bytes.pack of a value that is not Int"); }
+                        let width = self.value(width, &Ty::Int)?;
+                        let value = self.value(value, &Ty::Int)?;
+                        match endian {
+                            PackEndian::Little => format!("rt.bytes_pack_le({value}, {width}, {})", at(*span)),
+                            PackEndian::Big => format!("rt.bytes_pack_be({value}, {width}, {})", at(*span)),
+                            PackEndian::Signed(endian) => {
+                                if self.ty(endian)? != Ty::Str { return refuse("bytes.pack_signed with an endian that is not Str"); }
+                                format!("{{ let endian = {}; rt.bytes_pack_signed({value}, {width}, endian.text(), {}) }}", self.value(endian, &Ty::Str)?, at(*span))
+                            }
+                        }
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
@@ -1243,6 +1291,13 @@ impl Translator<'_> {
             return Ok(format!(
                 "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; let mut s{slot} = value; ",
                 self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            if self.slots[slot] != Ty::Int { return refuse("a loop over bytes into a slot that is not Int"); }
+            return Ok(format!(
+                "{{ let bytes = {}; for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
+                self.read(iter)?, at(span),
             ));
         }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
