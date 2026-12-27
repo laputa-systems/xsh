@@ -24,10 +24,11 @@ const NATIVE_END_YEAR = 2262
 const CYCLE_YEARS = 400
 const CYCLE_SECONDS = 12622780800
 const CYCLE_ANCHOR_YEAR = 1862
+# The largest year, forward and back, whose seconds fit an Int with room for a zone.
+const MAX_YEAR = 292000000000
 
 type Civil = {year: Int, month: Int, day: Int}
 type Clock = {hour: Int, minute: Int, second: Int, nanosecond: Int}
-type Zoned = {text: Str, offset: Int?}
 ## Seconds since the Unix epoch and a nanosecond part in [0, NANOS).
 export type Instant = {seconds: Int, nanoseconds: Int}
 type Calendar = {year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, nanosecond: Int, weekday: Int}
@@ -164,24 +165,31 @@ pure weekday(text: Str) -> Int? {
 pure timezone(text: Str) -> Int? {
   let name = text.upper()
   match name {
-    "UTC" | "GMT" | "WET" | "Z" => return 0
-    "WEST" | "CET" | "MET" | "MEZ" => return 3600
-    "CEST" | "MEST" | "MESZ" => return 7200
+    "UTC" | "UT" | "GMT" | "WET" | "Z" => return 0
+    "WEST" | "BST" | "CET" | "MET" | "MEZ" | "WAT" => return 3600
+    "CEST" | "MEST" | "MESZ" | "EET" | "CAT" | "SAST" => return 7200
+    "EEST" | "EAT" | "MSK" => return 10800
+    "MSD" => return 14400
     "IST" => return 19800
+    "AWST" | "SGT" => return 28800
     "KST" | "JST" => return 32400
-    "AWST" => return 28800
     "ACST" => return 34200
+    "AEST" | "GST" => return 36000
     "ACDT" => return 37800
-    "AEST" => return 36000
     "AEDT" => return 39600
-    "EST" => return -18000
-    "EDT" => return -14400
-    "CST" => return -21600
-    "CDT" => return -18000
-    "MST" => return -25200
-    "MDT" => return -21600
-    "PST" => return -28800
-    "PDT" => return -25200
+    "NZST" => return 43200
+    "NZDT" => return 46800
+    "BRST" => return -7200
+    "NDT" => return -9000
+    "ART" | "BRT" | "CLST" | "ADT" => return -10800
+    "NST" => return -12600
+    "AST" | "CLT" | "EDT" => return -14400
+    "EST" | "CDT" => return -18000
+    "CST" | "MDT" => return -21600
+    "MST" | "PDT" => return -25200
+    "PST" | "AKDT" => return -28800
+    "AKST" | "HADT" => return -32400
+    "HST" | "HAST" => return -36000
     else => {}
   }
   return null when name.byte_len() != 1
@@ -192,28 +200,6 @@ pure timezone(text: Str) -> Int? {
   let west = "NOPQRSTUVWXY".find(name) ?? -1
   return -(west + 1) * 3600 when west >= 0
   null
-}
-
-pure zone_suffix(text: Str) -> Result[Zoned] {
-  let words = text.replace("\t", with: " ").split(" ") |> where . != ""
-  if ! words.is_empty() {
-    let word = words[-1]
-    let offset = timezone(word)
-    if offset != null { return Ok({text: text.byte_slice(0, text.byte_len() - word.byte_len()).trim(), offset: offset}) }
-  }
-  if text.lower().ends_with("z") { return Ok({text: text.byte_slice(0, text.byte_len() - 1).trim(), offset: 0}) }
-  let fields = rx"^(.*[0-9])\s*([+-])([0-9]{1,2})(?::?([0-9]{2}))?(?::?([0-9]{2}))?$".captures(text)
-  # A bare clock such as "21:04 +0100" is short, so it is recognised by its shape;
-  # any longer prefix is taken as a zone offset regardless of its form.
-  if ! fields.is_empty() and (fields[1].byte_len() > 9 or rx"[0-9]:[0-9]{2}$".matches(fields[1])) {
-    let hours = decimal(fields[3])?
-    let minutes = optional_decimal(fields[4])?
-    let seconds = optional_decimal(fields[5])?
-    return Err(invalid(text)) when hours > 23 or minutes > 59 or seconds > 59
-    let sign = if fields[2] == "-" { -1 } else { 1 }
-    return Ok({text: fields[1].trim(), offset: sign * (hours * 3600 + minutes * 60 + seconds)})
-  }
-  Ok({text: text, offset: null})
 }
 
 ## Days since 1970-01-01 of a proleptic Gregorian date. Shared with date's calendar
@@ -244,6 +230,7 @@ pure civil_from_days(days: Int) -> Civil {
 # instant that already fits the native range keeps the host's zone rules.
 pure cycles_for_instant(instant: Instant) -> Result[Int, Error] {
   return Ok(0) when instant_ns(instant) is Ok(_)
+  return Err(invalid("time out of range")) when instant.seconds / CYCLE_SECONDS * CYCLE_YEARS > MAX_YEAR or instant.seconds / CYCLE_SECONDS * CYCLE_YEARS < -MAX_YEAR
   let shifted = add(instant.seconds, -days_from_civil(CYCLE_ANCHOR_YEAR, 1, 1) * 86400)?
   Ok(floor_div(shifted, CYCLE_SECONDS))
 }
@@ -275,23 +262,10 @@ export proc calendar(instant: Instant, utc: Bool) [time, error] -> Result[Calend
 # Converts calendar fields to an instant. Years outside the native window convert
 # through a shifted year with the same leap-year and weekday pattern.
 proc civil_instant(year: Int, month: Int, day: Int, hour: Int, minute: Int, second: Int, utc: Bool, normalize = false) -> Result[Instant] {
+  return Err(invalid("year out of range")) when year > MAX_YEAR or year < -MAX_YEAR
   let cycles = cycles_for_year(year)
   let ns = time.from_calendar(year - cycles * CYCLE_YEARS, month, day, hour, minute, second, utc:, normalize:)?
   Ok({seconds: floor_div(ns, NANOS) + cycles * CYCLE_SECONDS, nanoseconds: positive_mod(ns, NANOS)})
-}
-
-proc relative(base: Instant, unit: Str, count: Int, utc: Bool) -> Result[Instant] {
-  let duration = match unit { "sec" | "second" => 1; "min" | "minute" => 60; "hour" => 3600; else => 0 }
-  return instant_add(base, multiply(count, duration)?, 0) when duration != 0
-  if count < -1000000 or count > 1000000 { return Err(invalid("relative date out of range")) }
-  let fields = calendar(base, utc)?
-  let months = fields.month - 1 + (if unit == "month" { count } else { 0 })
-  let year = fields.year + floor_div(months, 12) + (if unit == "year" { count } else { 0 })
-  let month = positive_mod(months, 12) + 1
-  let days = if unit == "day" { count } else if unit == "week" { count * 7 } else if unit == "fortnight" { count * 14 } else { 0 }
-  let civil = civil_from_days(days_from_civil(year, month, fields.day) + days)
-  let result = civil_instant(civil.year, civil.month, civil.day, fields.hour, fields.minute, fields.second, utc, normalize: true)?
-  instant_add(result, 0, fields.nanosecond)
 }
 
 pure unit_name(text: Str) -> Str {
@@ -300,97 +274,384 @@ pure unit_name(text: Str) -> Str {
   if value in ["sec", "second", "min", "minute", "hour", "day", "week", "fortnight", "month", "year"] { value } else { "" }
 }
 
-pure clock(text: Str) -> Result[Clock] {
-  return Ok({hour: 0, minute: 0, second: 0, nanosecond: 0}) when text == ""
-  let normalized = text.lower().replace("a.m.", with: "am").replace("p.m.", with: "pm")
-  let fields = rx"^([0-9]{1,2})(?::([0-9]{1,2}))?(?::([0-9]{1,2})(?:[.,]([0-9]{1,9}))?)?\s*([ap]m)?$".captures(normalized)
-  return Err(invalid(text)) when fields.is_empty()
-  var hour = decimal(fields[1])?
-  let minute = optional_decimal(fields[2])?
-  let second = optional_decimal(fields[3])?
-  if fields[5] != "" {
-    return Err(invalid(text)) when hour < 1 or hour > 12
-    hour = hour % 12 + (if fields[5] == "pm" { 12 } else { 0 })
-  }
-  return Err(invalid(text)) when hour > 23 or minute > 59 or second > 59
-  Ok({hour: hour, minute: minute, second: second, nanosecond: fraction(fields[4])?})
-}
+# What the input is made of: numbers, words and the signs between them. DIGITS counts the digits before the decimal
+# point and NANOS is the part after it. A sign in front of a number belongs to it, and GLUED says that nothing stood
+# between the number and what came before.
+enum TokenKind { Number, Signed, Word, Mark, End }
+type Token = {kind: TokenKind, text: Str, value: Int, digits: Int, nanos: Int?, glued: Bool}
+const NO_TOKEN = Token(kind: End, text: "", value: 0, digits: 0, nanos: null, glued: false)
 
-proc civil_epoch(year: Int, month: Int, day: Int, clock_text: Str, utc: Bool, offset: Int?) -> Result[Instant] {
-  let parsed = clock(clock_text)?
-  let value = civil_instant(year, month, day, parsed.hour, parsed.minute, parsed.second, utc or offset != null)?
-  instant_add(value, -(offset ?? 0), parsed.nanosecond)
-}
-
-proc absolute(text: Str, utc: Bool, base: Instant) -> Result[Instant] {
-  let zone = zone_suffix(text)?
-  let body = zone.text
-  if body == "" and zone.offset != null {
-    let today = calendar(base, true)?
-    return civil_epoch(today.year, today.month, today.day, "", true, zone.offset)
-  }
-  for word in ["today", "yesterday", "tomorrow"] {
-    if body.lower().starts_with(f"{word} ") {
-      let zone_utc = utc or zone.offset != null
-      let midnight = parse_instant(word, utc: zone_utc, base:)?
-      let today = calendar(midnight, zone_utc)?
-      return civil_epoch(today.year, today.month, today.day, body.byte_slice(word.byte_len() + 1), zone_utc, zone.offset)
-    }
-    if body.lower().ends_with(f" {word}") {
-      let zone_utc = utc or zone.offset != null
-      let midnight = parse_instant(word, utc: zone_utc, base:)?
-      let day = calendar(midnight, zone_utc)?
-      return civil_epoch(day.year, day.month, day.day, body.byte_slice(0, body.byte_len() - word.byte_len() - 1), zone_utc, zone.offset)
+pure tokens_of(input: Str) -> Result[List[Token], Error] {
+  var tokens: List[Token] = []
+  var rest = input
+  while rest != "" {
+    let glued = ! rest.starts_with(" ")
+    rest = rest.trim()
+    let number = rx"^(?:([+-]) ?)?([0-9]+)(?:[.,]([0-9]+))?".captures(rest)
+    let word = rx"^[A-Za-z][A-Za-z.]*".captures(rest)
+    if ! number.is_empty() {
+      let value = decimal(number[2])?
+      let nanos: Int? = if number[3] == "" { null } else { fraction(number[3])? }
+      let negative = number[1] == "-"
+      tokens += [Token(
+        kind: if number[1] == "" { Number } else { Signed },
+        text: number[2],
+        value: if negative { -value } else { value },
+        digits: number[2].byte_len(),
+        nanos: if nanos != null and negative { -nanos } else { nanos },
+        glued:,
+      )]
+      rest = rest.byte_slice(number[0].byte_len())
+    } else if ! word.is_empty() {
+      tokens += [{...NO_TOKEN, kind: Word, text: word[0].lower().replace(".", with: ""), glued: glued}]
+      rest = rest.byte_slice(word[0].byte_len())
+    } else if rest.starts_with("-") or rest.starts_with("+") {
+      # A sign that no number follows says nothing, as in "5-Jan-2024".
+      rest = rest.byte_slice(1)
+    } else {
+      let mark = rx"^[,/:]".captures(rest)
+      return Err(invalid(input)) when mark.is_empty()
+      tokens += [{...NO_TOKEN, kind: Mark, text: mark[0], glued: glued}]
+      rest = rest.byte_slice(1)
     }
   }
-  let current = calendar(base, utc)?
-  let iso = rx"^([0-9]{4,})[-/]([0-9]{1,2})[-/]([0-9]{1,2})(?:[Tt ](.+))?$".captures(body)
-  if ! iso.is_empty() { return civil_epoch(decimal(iso[1])?, decimal(iso[2])?, decimal(iso[3])?, iso[4], utc, zone.offset) }
-  let us = rx"^([0-9]{1,2})/([0-9]{1,2})/([0-9]{4})(?:\s+(.+))?$".captures(body)
-  if ! us.is_empty() { return civil_epoch(decimal(us[3])?, decimal(us[1])?, decimal(us[2])?, us[4], utc, zone.offset) }
-  let compact = rx"^([0-9]{8}|[0-9]{10}|[0-9]{12})(?:\.([0-9]{2}))?$".captures(body)
-  if ! compact.is_empty() {
-    let digits = compact[1]
-    let length = digits.byte_len()
-    if length == 8 and compact[2] == "" {
-      let year = decimal(digits.byte_slice(0, 4))?
-      if year >= 1677 and year <= 2262 {
-        return civil_epoch(year, decimal(digits.byte_slice(4, 2))?, decimal(digits.byte_slice(6, 2))?, "", utc, zone.offset)
+  return Err(invalid(input)) when tokens.is_empty() and input != ""
+  Ok(tokens)
+}
+
+pure token_at(tokens: List[Token], index: Int) -> Token {
+  tokens.get(index) ?? NO_TOKEN
+}
+
+pure is_mark(token: Token, text: Str) -> Bool {
+  token.kind == Mark and token.text == text
+}
+
+# "last", "next" and the counting words, in front of a weekday or a unit. "second" is the unit.
+pure count_word(text: Str) -> Int? {
+  match text {
+    "last" => -1
+    "this" => 0
+    "next" | "first" => 1
+    "third" => 3
+    "fourth" => 4
+    "fifth" => 5
+    "sixth" => 6
+    "seventh" => 7
+    "eighth" => 8
+    "ninth" => 9
+    "tenth" => 10
+    "eleventh" => 11
+    "twelfth" => 12
+    else => null
+  }
+}
+
+pure day_shift(text: Str) -> Int? {
+  match text {
+    "yesterday" => -1
+    "today" | "now" => 0
+    "tomorrow" => 1
+    else => null
+  }
+}
+
+pure is_half(token: Token) -> Bool {
+  token.kind == Word and token.text in ["am", "pm"]
+}
+
+pure is_unit(token: Token) -> Bool {
+  token.kind == Word and unit_name(token.text) != ""
+}
+
+pure short_year(value: Int) -> Int {
+  value + (if value >= 69 { 1900 } else { 2000 })
+}
+
+pure full_year(token: Token) -> Int {
+  let value = if token.value < 0 { -token.value } else { token.value }
+  if token.digits == 2 { short_year(value) } else { value }
+}
+
+# The offset in seconds of "+2", "+02", "+0200", "+02:00" or "+02:00:00", and how many tokens it takes.
+type ZoneOffset = {seconds: Int, tokens: Int}
+pure zone_offset(tokens: List[Token], index: Int) -> Result[ZoneOffset, Error] {
+  let sign = token_at(tokens, index)
+  let bad = invalid(sign.text)
+  return Err(bad) when sign.nanos != null or sign.digits > 6
+  let given = if sign.value < 0 { -sign.value } else { sign.value }
+  let scale = if sign.digits <= 2 { 1 } else if sign.digits <= 4 { 100 } else { 10000 }
+  var hours = given / scale
+  var minutes = if scale == 1 { 0 } else { given / (scale / 100) % 100 }
+  var seconds = if scale == 10000 { given % 100 } else { 0 }
+  var used = 1
+  if scale == 1 and is_mark(token_at(tokens, index + 1), ":") and token_at(tokens, index + 2).kind == Number {
+    minutes = token_at(tokens, index + 2).value
+    used = 3
+    if is_mark(token_at(tokens, index + 3), ":") and token_at(tokens, index + 4).kind == Number {
+      seconds = token_at(tokens, index + 4).value
+      used = 5
+    }
+  }
+  return Err(bad) when hours > 23 or minutes > 59 or seconds > 59
+  let total = hours * 3600 + minutes * 60 + seconds
+  Ok({seconds: if sign.value < 0 { -total } else { total }, tokens: used})
+}
+
+# What the items of the input say. YEAR, MONTH and DAY start as today and the clock as null.
+type Items = {
+  year: Int, month: Int, day: Int, year_given: Bool,
+  clock: Clock?, offset: Int?, weekday: Int?, week: Int,
+  years: Int, months: Int, days: Int, seconds: Int, nanoseconds: Int,
+  dates: Int, times: Int, zones: Int, weekdays: Int, relatives: Int,
+}
+
+type Part = {unit: Str, count: Int, nanos: Int}
+
+# Adds COUNT units, and NANOS of a second. The units of a day and longer move the calendar, the others the clock.
+pure add_unit(found: Items, unit: Str, count: Int, nanos: Int) -> Result[Items, Error] {
+  let next = {...found, relatives: found.relatives + 1}
+  let duration = match unit { "sec" | "second" => 1; "min" | "minute" => 60; "hour" => 3600; else => 0 }
+  if duration != 0 {
+    let total = instant_normalized(add(found.seconds, multiply(count, duration)?)?, found.nanoseconds + nanos)?
+    return Ok({...next, seconds: total.seconds, nanoseconds: total.nanoseconds})
+  }
+  return Err(invalid("relative date out of range")) when count < -1000000 or count > 1000000
+  Ok(match unit {
+    "year" => {...next, years: found.years + count}
+    "month" => {...next, months: found.months + count}
+    else => {...next, days: found.days + count * (if unit == "week" { 7 } else if unit == "fortnight" { 14 } else { 1 })}
+  })
+}
+
+pure with_date(found: Items, year: Int?, month: Int, day: Int) -> Items {
+  {...found, year: year ?? found.year, year_given: year != null, month: month, day: day, dates: found.dates + 1}
+}
+
+pure with_clock(found: Items, hour: Int, minute: Int, second: Int, nanosecond: Int, half: Str) -> Result[Items, Error] {
+  let bad = invalid(f"{hour}:{minute}:{second}{half}")
+  return Err(bad) when minute > 59 or second > 59 or hour > (if half == "" { 23 } else { 12 }) or (half != "" and hour < 1)
+  let at = if half == "" { hour } else { hour % 12 + (if half == "pm" { 12 } else { 0 }) }
+  Ok({...found, clock: Clock(hour: at, minute:, second:, nanosecond:), times: found.times + 1})
+}
+
+# Reads the items of an input in any order, as GNU date does. Two rules differ from it, because its answer isn't what
+# the words say: a signed number after a time is a zone only when no unit follows ("10:00 +1 day"), and "ago" turns
+# round all units right in front of it ("2 hours 3 minutes ago").
+pure items_of(input: Str, today: Calendar) -> Result[Items, Error] {
+  let tokens = tokens_of(input)?
+  let bad = invalid(input)
+  var found = Items(
+    year: today.year, month: today.month, day: today.day, year_given: false,
+    clock: null, offset: null, weekday: null, week: 0,
+    years: 0, months: 0, days: 0, seconds: 0, nanoseconds: 0,
+    dates: 0, times: 0, zones: 0, weekdays: 0, relatives: 0,
+  )
+  var index = 0
+  var after_date = false
+  var after_clock = false
+  while index < tokens.len() {
+    let token = tokens[index]
+    let next = token_at(tokens, index + 1)
+    let third = token_at(tokens, index + 2)
+    let follows_date = after_date
+    after_date = false
+    let follows_clock = after_clock
+    after_clock = false
+
+    # One or more units with their counts, and "ago" behind the last.
+    if is_unit(token) or (is_unit(next) and token.kind != Mark and (token.kind != Word or count_word(token.text) != null)) {
+      let parts: List[Part] = collect {
+        loop {
+          let head = token_at(tokens, index)
+          let unit = token_at(tokens, index + 1)
+          if is_unit(head) {
+            yield {unit: unit_name(head.text), count: 1, nanos: 0}
+            index += 1
+          } else if is_unit(unit) and head.kind != Mark and (head.kind != Word or count_word(head.text) != null) {
+            let name = unit_name(unit.text)
+            return Err(bad) when head.nanos != null and name not in ["sec", "second"]
+            yield {unit: name, count: if head.kind == Word { count_word(head.text) ?? 0 } else { head.value }, nanos: head.nanos ?? 0}
+            index += 2
+          } else { break }
+        }
       }
+      let ago = token_at(tokens, index).kind == Word and token_at(tokens, index).text == "ago"
+      if ago { index += 1 }
+      for part in parts {
+        return Err(bad) when ago and part.count == MIN_INT
+        found = add_unit(found, part.unit, if ago { -part.count } else { part.count }, if ago { -part.nanos } else { part.nanos })?
+      }
+      continue
     }
-    var year = current.year
-    var at = 0
-    if length == 12 { year = decimal(digits.byte_slice(0, 4))?; at = 4 }
-    if length == 10 { let short_year = decimal(digits.byte_slice(0, 2))?; year = short_year + (if short_year >= 69 { 1900 } else { 2000 }); at = 2 }
-    let month = decimal(digits.byte_slice(at, 2))?
-    let day = decimal(digits.byte_slice(at + 2, 2))?
-    let hour = digits.byte_slice(at + 4, 2)
-    let minute = digits.byte_slice(at + 6, 2)
-    let second = if compact[2] == "" { "00" } else { compact[2] }
-    return civil_epoch(year, month, day, f"{hour}:{minute}:{second}", utc, zone.offset)
+
+    if token.kind == Word {
+      let shift = day_shift(token.text)
+      let month = month_number(token.text)
+      let named = weekday(token.text)
+      let which = count_word(token.text)
+      let zone = timezone(token.text)
+      if shift != null {
+        found = {...found, days: found.days + shift, relatives: found.relatives + 1}
+        index += 1
+      } else if month != null {
+        return Err(bad) when next.nanos != null
+        if next.kind == Signed and third.kind == Signed and next.value < 0 and third.value < 0 and third.glued {
+          found = with_date(found, full_year(third), month, -next.value)
+          index += 3
+        } else {
+          return Err(bad) unless next.kind == Number
+          index += 2
+          found = with_date(found, null, month, next.value)
+          if is_mark(third, ",") {
+            let year = token_at(tokens, index + 1)
+            index += 1
+            if year.kind == Number and ! is_mark(token_at(tokens, index + 1), ":") {
+              found = {...found, year: full_year(year), year_given: true}
+              index += 1
+            }
+          }
+        }
+      } else if named != null {
+        found = {...found, weekday: named, week: 0, weekdays: found.weekdays + 1}
+        index += if is_mark(next, ",") { 2 } else { 1 }
+      } else if which != null {
+        let day = if next.kind == Word { weekday(next.text) } else { null }
+        return Err(bad) when day == null
+        found = {...found, weekday: day, week: which, weekdays: found.weekdays + 1}
+        index += 2
+      } else if token.text == "t" and follows_date and next.kind == Number {
+        index += 1
+      } else if token.text == "j" {
+        # The military letter of the local zone.
+        found = {...found, zones: found.zones + 1}
+        index += 1
+      } else {
+        return Err(bad) when zone == null
+        found = {...found, offset: zone, zones: found.zones + 1}
+        index += 1
+        if next.kind == Signed and ! is_unit(third) {
+          let further = zone_offset(tokens, index)?
+          found = {...found, offset: zone + further.seconds}
+          index += further.tokens
+        } else if next.kind == Word and next.text == "dst" {
+          found = {...found, offset: zone + 3600}
+          index += 1
+        }
+      }
+    } else if token.kind == Number and token.nanos == null {
+      let month = if next.kind == Word { month_number(next.text) } else { null }
+      let named = if next.kind == Word { weekday(next.text) } else { null }
+      if is_mark(next, ":") and third.kind == Number {
+        var second = 0
+        var nanosecond = 0
+        index += 3
+        if is_mark(token_at(tokens, index), ":") and token_at(tokens, index + 1).kind == Number {
+          return Err(bad) when third.nanos != null
+          second = token_at(tokens, index + 1).value
+          nanosecond = token_at(tokens, index + 1).nanos ?? 0
+          index += 2
+        } else { return Err(bad) when third.nanos != null }
+        let half = token_at(tokens, index)
+        if is_half(half) { index += 1 }
+        found = with_clock(found, token.value, third.value, second, nanosecond, if is_half(half) { half.text } else { "" })?
+        after_clock = true
+      } else if is_mark(next, "/") and third.kind == Number {
+        return Err(bad) when third.nanos != null
+        index += 3
+        if is_mark(token_at(tokens, index), "/") and token_at(tokens, index + 1).kind == Number {
+          let last = token_at(tokens, index + 1)
+          return Err(bad) when last.nanos != null
+          index += 2
+          found = if token.digits >= 4 { with_date(found, full_year(token), third.value, last.value) } else { with_date(found, full_year(last), token.value, third.value) }
+        } else { found = with_date(found, null, token.value, third.value) }
+        after_date = true
+      } else if next.kind == Signed and third.kind == Signed and next.value <= 0 and third.value <= 0 and next.glued and third.glued and next.nanos == null and third.nanos == null {
+        found = with_date(found, full_year(token), -next.value, -third.value)
+        index += 3
+        after_date = true
+      } else if month != null {
+        index += 2
+        let year = third
+        let behind = token_at(tokens, index + 1)
+        let is_glued_year = year.kind == Signed and year.value < 0 and year.glued
+        let is_year = (is_glued_year or (year.kind == Number and ! is_mark(behind, ":") and ! is_half(behind))) and ! is_unit(behind)
+        found = with_date(found, if is_year { full_year(year) } else { null }, month, token.value)
+        if is_year { return Err(bad) when year.nanos != null; index += 1 }
+      } else if is_half(next) {
+        found = with_clock(found, token.value, 0, 0, 0, next.text)?
+        index += 2
+      } else if found.dates > 0 and ! found.year_given and found.relatives == 0 and (found.times > 0 or token.digits > 2) {
+        found = {...found, year: full_year(token), year_given: true}
+        index += 1
+      } else if named != null {
+        found = {...found, weekday: named, week: token.value, weekdays: found.weekdays + 1}
+        index += 2
+      } else if token.digits > 4 {
+        found = with_date(found, full_year({...token, value: token.value / 10000, digits: token.digits - 4}), token.value / 100 % 100, token.value % 100)
+        index += 1
+        after_date = true
+      } else {
+        let short = token.digits <= 2
+        found = with_clock(found, if short { token.value } else { token.value / 100 }, if short { 0 } else { token.value % 100 }, 0, 0, "")?
+        index += 1
+      }
+    } else if token.kind == Signed and follows_clock {
+      let zone = zone_offset(tokens, index)?
+      found = {...found, offset: zone.seconds, zones: found.zones + 1}
+      index += zone.tokens
+    } else { return Err(bad) }
   }
-  var named = body
-  let words = body.replace("\t", with: " ").split(" ") |> where . != ""
-  if ! words.is_empty() and weekday(words[0].replace(",", with: "")) != null {
-    let remaining = words |> drop(1)
-    named = remaining.join(" ")
+  return Err(bad) when found.dates > 1 or found.times > 1 or found.zones > 1 or found.weekdays > 1
+  Ok(found)
+}
+
+proc instant_of(found: Items, base: Instant, now: Calendar, utc: Bool) -> Result[Instant] {
+  let keeps_clock = found.relatives > 0 and found.dates == 0 and found.weekdays == 0
+  let start = if keeps_clock {
+    Clock(hour: now.hour, minute: now.minute, second: now.second, nanosecond: base.nanoseconds)
+  } else {
+    Clock(hour: 0, minute: 0, second: 0, nanosecond: 0)
   }
-  let month_first = rx"^([A-Za-z]+)\s+([0-9]{1,2}),?\s+([0-9]{4})(?:\s+(.+))?$".captures(named)
-  if ! month_first.is_empty() {
-    let number = month_number(month_first[1])
-    if number != null { return civil_epoch(decimal(month_first[3])?, number, decimal(month_first[2])?, month_first[4], utc, zone.offset) }
+  let at = found.clock ?? start
+  # Refuses a day that the calendar doesn't have. Below, moving it may pass the end of a month.
+  var value = civil_instant(found.year, found.month, found.day, at.hour, at.minute, at.second, utc)?
+  var day = found
+  if found.dates == 0 {
+    if let wanted = found.weekday {
+      let ahead = positive_mod(wanted - now.weekday, 7)
+      return Err(invalid("relative date out of range")) when found.week < -1000000 or found.week > 1000000
+      let weeks = found.week - (if found.week > 0 and ahead != 0 { 1 } else { 0 })
+      let moved = civil_from_days(days_from_civil(found.year, found.month, found.day) + ahead + 7 * weeks)
+      day = {...found, year: moved.year, month: moved.month, day: moved.day}
+    }
   }
-  let day_first = rx"^([0-9]{1,2})\s+([A-Za-z]+)\s+([0-9]{4})(?:\s+(.+))?$".captures(named)
-  if ! day_first.is_empty() {
-    let number = month_number(day_first[2])
-    if number != null { return civil_epoch(decimal(day_first[3])?, number, decimal(day_first[1])?, day_first[4], utc, zone.offset) }
+  if found.weekdays != 0 or found.days != 0 or found.months != 0 or found.years != 0 {
+    let months = day.month - 1 + found.months
+    let year = day.year + found.years + floor_div(months, 12)
+    let civil = civil_from_days(days_from_civil(year, positive_mod(months, 12) + 1, day.day) + found.days)
+    value = civil_instant(civil.year, civil.month, civil.day, at.hour, at.minute, at.second, utc, normalize: true)?
   }
-  let asctime = rx"^([A-Za-z]+)\s+([0-9]{1,2})\s+(.+)\s+([0-9]{4})$".captures(named)
-  if ! asctime.is_empty() {
-    let number = month_number(asctime[1])
-    if number != null { return civil_epoch(decimal(asctime[4])?, number, decimal(asctime[2])?, asctime[3], utc, zone.offset) }
+  instant_add(instant_add(value, -(found.offset ?? 0), at.nanosecond)?, found.seconds, found.nanoseconds)
+}
+
+## Parse the digits of touch -t: month, day, hour and minute, with the year or its last two digits in front and seconds
+## behind a dot. Without a year the current one counts. YEAR_LAST reads the order of date's operand, with the year behind
+## the minute.
+export proc parse_stamp(text: Str, utc = false, year_last = false) [time, error] -> Result[Instant, Error] {
+  let digits = if year_last { rx"^([0-9]{8})([0-9]{2}|[0-9]{4})(\.[0-9]{2})?$".replace(text, with: "$2$1$3") } else { text }
+  let fields = rx"^([0-9]{2}|[0-9]{4})?([0-9]{2})([0-9]{2})([0-9]{2})([0-9]{2})(?:\.([0-9]{2}))?$".captures(digits)
+  return Err(invalid(text)) when fields.is_empty()
+  let year = match fields[1].byte_len() {
+    0 => calendar(instant_from_ns(time.now() * 1000000), utc)?.year
+    2 => short_year(decimal(fields[1])?)
+    else => decimal(fields[1])?
   }
-  civil_epoch(current.year, current.month, current.day, body, utc, zone.offset)
+  let hour = decimal(fields[4])?
+  let minute = decimal(fields[5])?
+  let second = optional_decimal(fields[6])?
+  return Err(invalid(text)) when hour > 23 or minute > 59 or second > 59
+  civil_instant(year, decimal(fields[2])?, decimal(fields[3])?, hour, minute, second, utc)
 }
 
 ## Parse date or touch input into an instant, using base as the sole relative baseline
@@ -399,75 +660,13 @@ export proc parse_instant(text: Str, utc = false, base: Instant? = null) [time, 
   let input = uncomment(text)
   return Err(invalid(input)) when input.find("\0") != null
   return epoch(input.byte_slice(1)) when input.starts_with("@")
-  let origin_base = base ?? instant_from_ns(time.now() * 1000000)
-  let lower = input.lower()
-  return Ok(origin_base) when lower == "now"
-  if lower == "" or lower == "today" or lower == "yesterday" or lower == "tomorrow" {
-    let today = calendar(origin_base, utc)?
-    let midnight = civil_instant(today.year, today.month, today.day, 0, 0, 0, utc)?
-    return relative(midnight, "day", -1, utc) when lower == "yesterday"
-    return relative(midnight, "day", 1, utc) when lower == "tomorrow"
-    return Ok(midnight)
-  }
-  let words = input.replace("\t", with: " ").split(" ") |> where . != ""
-  let weekday_value = weekday(words[-1])
-  if weekday_value != null and words.len() <= 2 and (words.len() == 1 or words[0].lower() in ["last", "this", "next"]) {
-    let today = calendar(origin_base, utc)?
-    var days = positive_mod(weekday_value - today.weekday, 7)
-    if words[0].lower() == "last" { days -= 7 }
-    if days == 0 and words[0].lower() == "next" { days = 7 }
-    let midnight = civil_instant(today.year, today.month, today.day, 0, 0, 0, utc)?
-    return relative(midnight, "day", days, utc)
-  }
-  let clock_digits = rx"^([0-9]{1,4})[jJ]?$".captures(input)
-  if ! clock_digits.is_empty() or lower == "j" {
-    let digits = if lower == "j" { "0" } else { clock_digits[1] }
-    let value = decimal(digits)?
-    let hour = if digits.byte_len() <= 2 { value } else { value / 100 }
-    let minute = if digits.byte_len() <= 2 { 0 } else { value % 100 }
-    let today = calendar(origin_base, utc)?
-    return civil_instant(today.year, today.month, today.day, hour, minute, 0, utc)
-  }
-  let military = rx"^([A-Za-z])([0-9]{1,2})$".captures(input)
-  if ! military.is_empty() and timezone(military[1]) != null {
-    let hours = decimal(military[2])?
-    return Err(invalid(input)) when hours > 23
-    return instant_add(parse_instant(military[1], utc:, base: origin_base)?, hours * 3600, 0)
-  }
-  let ago = words[-1].lower() == "ago"
-  let end = words.len() - (if ago { 1 } else { 0 })
-  let unit = if end > 0 { unit_name(words[end - 1]) } else { "" }
-  if unit != "" {
-    var count = 1
-    var prefix_end = end - 1
-    if end >= 2 {
-      let previous = words[end - 2].lower()
-      if let Ok(number) = decimal(previous) {
-        count = number
-        prefix_end = end - 2
-      } else {
-        # A signed count attached to its number, as in "today -2 days".
-        if rx"^[+-][0-9]+$".matches(previous) {
-          count = decimal(previous.byte_slice(1))? * (if previous.starts_with("-") { -1 } else { 1 })
-          prefix_end = end - 2
-        } else if previous in ["next", "last", "this"] { count = if previous == "last" { -1 } else if previous == "this" { 0 } else { 1 }; prefix_end = end - 2 }
-      }
-    }
-    if prefix_end > 0 and words[prefix_end - 1] in ["+", "-"] {
-      if words[prefix_end - 1] == "-" { return Err(invalid(input)) when count == MIN_INT; count = -count }
-      prefix_end -= 1
-    }
-    if ago { return Err(invalid(input)) when count == MIN_INT; count = -count }
-    let prefix_words = words[0..prefix_end]
-    let prefix = prefix_words.join(" ")
-    var origin = origin_base
-    if prefix != "" {
-      let invert_prefix = ago and unit_name(prefix_words[-1]) != ""
-      origin = parse_instant(if invert_prefix { f"{prefix} ago" } else { prefix }, utc:, base: origin_base)?
-    }
-    return relative(origin, unit, count, utc)
-  }
-  absolute(input, utc, origin_base)
+  return parse_stamp(input, utc:) when rx"^([0-9]{10}|[0-9]{12})(\.[0-9]{2})?$".matches(input)
+  let origin = base ?? instant_from_ns(time.now() * 1000000)
+  let local = calendar(origin, utc)?
+  let found = items_of(input, local)?
+  return instant_of(found, origin, local, utc) when found.offset == null
+  let now = calendar(origin, true)?
+  instant_of(items_of(input, now)?, origin, now, true)
 }
 
 ## Parse date or touch input into nanoseconds since the Unix epoch, using base_ns as the

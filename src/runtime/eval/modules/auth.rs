@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use super::crypt::try_crypt;
+use super::crypt::{former_sha512_crypt, try_crypt};
 
 const DEFAULT_PATH: &str = "/usr/bin:/sbin:/bin";
 const DEFAULT_SHELL: &str = "/bin/sh";
@@ -34,10 +34,8 @@ pub(crate) fn verify_password(password: &str, hash: &str) -> bool {
     if hash.is_empty() || hash.starts_with('!') || hash.starts_with('*') {
         return false;
     }
-    match try_crypt(password, hash) {
-        Some(computed) => computed.as_bytes() == hash.as_bytes(),
-        None => false,
-    }
+    let matches = |computed: Option<String>| computed.is_some_and(|text| text.as_bytes() == hash.as_bytes());
+    matches(try_crypt(password, hash)) || matches(former_sha512_crypt(password, hash))
 }
 
 pub(crate) fn hash_password(password: &str, algorithm: &str) -> Result<String, String> {

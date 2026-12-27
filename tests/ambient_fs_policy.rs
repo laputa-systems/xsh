@@ -222,6 +222,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "Linux real filesystem helpers intentionally operate on host filesystems",
     ),
     (
+        "src/modules/linux/real/fstab.rs",
+        "fstab mounting intentionally reads the fstab, /proc and /sys, and resolves the host's own mount points",
+    ),
+    (
         "src/modules/linux/real/kernel.rs",
         "Linux real kernel helpers intentionally operate on host kernel state",
     ),

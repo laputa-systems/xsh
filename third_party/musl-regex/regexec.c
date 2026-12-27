@@ -73,11 +73,9 @@ tre_fill_pmatch(size_t nmatch, regmatch_t pmatch[], int cflags,
    || ((assertions & ASSERT_AT_EOW)					      \
        && (!IS_WORD_CHAR(prev_c) || IS_WORD_CHAR(next_c)))		      \
    || ((assertions & ASSERT_AT_WB)					      \
-       && (pos != 0 && next_c != L'\0'					      \
-	   && IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c)))		      \
+       && IS_WORD_CHAR(prev_c) == IS_WORD_CHAR(next_c))		      \
    || ((assertions & ASSERT_AT_WB_NEG)					      \
-       && (pos == 0 || next_c == L'\0'					      \
-	   || IS_WORD_CHAR(prev_c) != IS_WORD_CHAR(next_c))))
+       && IS_WORD_CHAR(prev_c) != IS_WORD_CHAR(next_c)))
 
 #define CHECK_CHAR_CLASSES(trans_i, tnfa, eflags)                             \
   (((trans_i->assertions & ASSERT_CHAR_CLASS)                                 \
@@ -281,6 +279,8 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
   for (i = 0; i < tnfa->num_states; i++)
     reach_pos[i].pos = -1;
 
+  if (eflags & REG_AFTER)
+    mbtowc(&next_c, (const char *)string - 1, 1);
   GET_NEXT_WCHAR();
   pos = 0;
 
@@ -700,6 +700,9 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 	  goto error_exit;
 	}
     }
+
+  if (eflags & REG_AFTER)
+    mbtowc(&next_c, (const char *)string - 1, 1);
 
  retry:
   {

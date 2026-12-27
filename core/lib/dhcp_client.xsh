@@ -135,6 +135,7 @@ const MAX_SETTLE_ROUNDS = 8
 const MAX_INCOMING = 64
 const RESYNC_MS = 500
 const BROADCAST = 4294967295
+const NO_CARRIER = "no-carrier"
 
 pure unaddressed(kind: machine.PacketKind) -> Bool {
   match kind {
@@ -379,11 +380,28 @@ pure command_event(command: Request) -> machine.Event {
   }
 }
 
+# Takes the interface's servers out of the resolver file while its link has no
+# carrier, although the lease is kept, and puts them back when it returns.
+# The file has room for few servers, so those of a pulled cable could keep out
+# the servers of the interface that is in use.
+proc follow_carrier(host: ClientIo, ctx: Context, session: Session) [fs, process, net, time, error] -> Result[Session, Error] {
+  let held = session.machine.lease
+  guard let lease = held else { return Ok(session) }
+  let away = session.machine.state == .NoLink
+  return Ok(session) when away == (session.resolver == NO_CARRIER)
+  let offered: dns_owner.Contribution? = if away { null } else { dns_owner.contribution_for(ctx.settings.interface, lease) }
+  let standing = host.apply(ctx, .Dns(offered))?
+  let resolver = if away { NO_CARRIER } else if let .Resolver(published) = standing { standing_name(published) } else { session.resolver }
+  let current = {...session, resolver: resolver}
+  let _ = host.apply(ctx, .Publish(status_text(current, machine.status(current.machine), host.wall(ctx)?)))?
+  Ok(current)
+}
+
 proc observed_change(host: ClientIo, ctx: Context, session: Session, now: Int) [fs, process, net, time, error] -> Result[Session, Error] {
   let observation = host.observe(ctx)
   if let Err(failure) = observation {
     let missing = {...bump_session(session, "observe_failed"), resync: true, trouble: failure.message}
-    let settled = settle(host, ctx, feed(missing, .OnLinkDown, now), now)?
+    let settled = follow_carrier(host, ctx, settle(host, ctx, feed(missing, .OnLinkDown, now), now)?)?
     if failure.message != session.trouble {
       let _ = host.apply(ctx, .Publish(status_text(settled, machine.status(settled.machine), host.wall(ctx)?)))?
     }
@@ -401,6 +419,7 @@ proc observed_change(host: ClientIo, ctx: Context, session: Session, now: Int) [
   for event in link_events(session.machine.state, session.observed, fresh) {
     current = settle(host, bound, feed(current, event, now), now)?
   }
+  current = follow_carrier(host, bound, current)?
   if needs_repair(current, fresh) {
     if let lease = current.machine.lease {
       let repaired = configure(host, bound, bump_session(current, "repaired"), lease, now)?

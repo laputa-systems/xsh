@@ -77,6 +77,16 @@ test test_free_renders_memory_units_and_bounded_samples { |ctx|
   let samples = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h -s 0.01 -c 2
   assert samples.split("Mem:").len() == 3
   assert "Gi" in samples or "Mi" in samples
+
+  # The total is the sum of the two lines above it, and buffers and cache can stand apart.
+  let summed = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -b -t -w).lines()
+  assert summed[0].words() == ["total", "used", "free", "shared", "buffers", "cache", "available"]
+  assert summed[1].words().len() == 8 and summed[3].words()[0] == "Total:"
+  for column in [1, 2, 3] {
+    assert summed[1].words()[column] as Int + summed[2].words()[column] as Int == summed[3].words()[column] as Int, summed.join("\n")
+  }
+  # A number of three digits has no decimal place.
+  assert rx"^Mem: +([0-9]|[0-9]\.[0-9]|[0-9]{2,4})[KMGT]i ".matches((run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h).lines()[1])
 }
 
 
@@ -714,9 +724,75 @@ test test_watch_chgexit_stops_with_success_when_output_changes { |ctx|
   assert changed.stdout == "\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jchanged\n"
 }
 
+test test_watch_runs_a_line_of_shell_without_x { |ctx|
+  let once = watch(ctx, ["-q", "1", "-t", "-n", "0.1", "echo one | tr a-z A-Z; echo two >&2"])?
+  assert once.status.exited_with(0), once.stderr
+  assert once.stdout == "\u{1b}[H\u{1b}[2JONE\ntwo\n".repeat(2)?, once.stdout
+  let marked = watch(ctx, ["-d", "-q", "1", "-n", "0.1", "echo", "same"])?
+  assert "Every 0.1s: echo same\n\nsame\n" in marked.stdout, marked.stdout
+}
+
 test test_watch_rejects_unusable_invocations_with_status_one { |ctx|
   assert watch(ctx, ["-x"])?.status.exited_with(1)
   let bad_interval = watch(ctx, ["-x", "-n", "soon", "true"])?
   assert bad_interval.status.exited_with(1) and "failed to parse argument: 'soon'" in bad_interval.stderr
   assert watch(ctx, ["--no-such-option", "true"])?.status.exited_with(1)
+}
+
+test test_ps_takes_the_words_of_its_old_form { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  for words in [["axo", "pid,comm"], ["ax"], ["aux"], ["-aux"], ["auxww"], ["-ef"], ["x"]] {
+    let lines = (run.text ${ctx.xsh_bin} $script -- @words).lines()
+    assert "PID" in lines[0], words.join(" ")
+    let shown = lines |> where f"{own}" in .words()
+    assert ! shown.is_empty(), words.join(" ")
+  }
+  assert (run.text ${ctx.xsh_bin} $script -- $own).lines().len() == 2
+  let refused = run.capture --text ${ctx.xsh_bin} $script -- axz
+  assert refused.status.exited_with(2)
+  assert refused.stderr == "ps: unsupported option 'axz'\n"
+}
+
+test test_ps_selects_by_user_and_name_and_aligns_its_columns { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let name = [entry.command for entry in linux.sample()?.processes if entry.pid == own][0]
+  for words in [["-C", name], ["-u", f"{applet.current_euid()}"]] {
+    let found = run.text ${ctx.xsh_bin} $script -- @words -o pid=
+    assert f"{own}" in found.words(), words.join(" ")
+  }
+  let lines = (run.text ${ctx.xsh_bin} $script -- -eo user,pid,stat,comm).lines()
+  let end = (lines[0].find("PID") ?? 0) + 3
+  for line in lines { assert line.byte_at(end) == 32 and line.byte_at(end - 1) != 32, line }
+}
+
+# A new pseudo-terminal has 0 rows and 0 columns, as a serial line does.
+test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
+  # The host and the time, which take the more room the longer the host's name is.
+  let least = (system.hostname() ?? "").count_chars() + 26
+  for case in [
+    {env: {LINES: "", COLUMNS: ""}, shown: 21, width: 80},
+    {env: {LINES: "6", COLUMNS: f"{least}"}, shown: 4, width: least},
+    {env: {LINES: "6", COLUMNS: f"{least + 2}"}, shown: 4, width: least + 2},
+    {env: {LINES: "6", COLUMNS: f"{least + 9}"}, shown: 4, width: least + 9},
+    {env: {LINES: "none", COLUMNS: "-3"}, shown: 21, width: 80},
+  ] {
+    let pty = unix.open_pty()?
+    defer unix.close_fd(pty.master)
+    defer unix.close_fd(pty.replica)
+    let side = fp"{pty.name}"
+    let line = "i=1; while [ $i -le 21 ]; do echo row$i; i=$((i + 1)); done; exit 1"
+    let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/watch.xsh".display(), "--", "-e", line]
+    let plan = process.command_argv(ctx.xsh_bin, argv, env: {...case.env, LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, stdin: p"/dev/null", stdout: side, stderr: side, timeout: 20s)
+    assert process.run(plan)?.exit_code()? == 1
+    let text = unix.read_fd(pty.master, 65536)?.decode_lossy().replace("\r\n", with: "\n")
+    assert f"row{case.shown}" in text, text
+    assert f"row{case.shown + 1}\x1b" not in text, text
+    # The title is as wide as the screen, or left out where it has no room.
+    let title = rx"\x1b\[[0-9;?]*[A-Za-z]".replace(text.lines()[0], with: "")
+    assert title.count_chars() == (if case.width < least { 0 } else { case.width }), title
+  }
 }

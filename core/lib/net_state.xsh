@@ -98,6 +98,7 @@ export enum Change {
   ReplaceAddress(Address),
   RemoveAddress(Address),
   AddRoute(Route),
+  ReplaceRoute(Route),
   RemoveRoute(Route),
 }
 
@@ -211,6 +212,13 @@ export pure addresses_of(state: State, ifindex: Int) -> List[Address] {
   [address for address in state.addresses if address.ifindex == ifindex]
 }
 
+## The addresses that others can use: those of links that are up, without the
+## loopback and the ones that hold on a single link only.
+export pure reachable_addresses(state: State) -> List[Str] {
+  let links = [link.ifindex for link in state.links if is_up(link) and "LOOPBACK" not in link_flag_names(link.flags)]
+  [item.local for item in state.addresses if item.ifindex in links and !item.local.starts_with("fe80:")]
+}
+
 ## The unspecified address of a family, as the kernel prints it.
 export pure unspecified(family: Family) -> Str {
   if family == .Inet { "0.0.0.0" } else { "::" }
@@ -238,7 +246,7 @@ pure family_of(text: Str) -> Family? {
 }
 
 pure count_unmodeled(object: Str, families: List[Str]) -> List[Unmodeled] {
-  var seen: List[Str] = []
+  var seen = []
   for family in families {
     seen += [family] unless family in seen
   }
@@ -283,7 +291,7 @@ pure route_record(entry: LinuxNetworkRoute, family: Family) -> Route {
   } else {
     [{ifindex: hop.ifindex, gateway: hop.gateway} for hop in entry.nexthops]
   }
-  var other: List[Int] = []
+  var other = []
   for route_attribute in entry.attributes {
     other += [route_attribute.kind] unless route_attribute.kind in MODELED_ROUTE_ATTRIBUTES or route_attribute.kind in other
   }
@@ -321,7 +329,7 @@ export pure project(dump: LinuxNetworkDump) -> Result[State, ObserveFailure] {
   }
   let links = [link_record(entry)? for entry in dump.links]
   var addresses: List[Address] = []
-  var other_addresses: List[Str] = []
+  var other_addresses = []
   for entry in dump.addresses {
     if let family = family_of(entry.family) {
       addresses += [address_record(entry, family)?]
@@ -330,7 +338,7 @@ export pure project(dump: LinuxNetworkDump) -> Result[State, ObserveFailure] {
     }
   }
   var routes: List[Route] = []
-  var other_routes: List[Str] = []
+  var other_routes = []
   for entry in dump.routes {
     if let family = family_of(entry.family) {
       routes += [route_record(entry, family)]
@@ -348,8 +356,8 @@ export proc observe() [process, env, error] -> Result[State, ObserveFailure] {
     Ok(dump) => project(dump)
     Err(failure) => {
       let linux_host = if let Ok(host) = system.uname() { host.sysname == "Linux" } else { true }
-      return Err(ObserveFailure.Unsupported(object: "backend", message: "route netlink is only available on Linux"), cause: failure) unless linux_host
-      Err(ObserveFailure.Failed(object: "socket", errno: failure.errno, message: failure.message), cause: failure)
+      return Err(.Unsupported(object: "backend", message: "route netlink is only available on Linux"), cause: failure) unless linux_host
+      Err(.Failed(object: "socket", errno: failure.errno, message: failure.message), cause: failure)
     }
   }
 }
@@ -428,7 +436,7 @@ pure address_request(item: Address, add: Bool) -> Result[Request, Error] {
   })
 }
 
-pure route_request(item: Route, add: Bool) -> Result[Request, Error] {
+pure route_request(item: Route, add: Bool, disposition: Int) -> Result[Request, Error] {
   let c = linux.net_constants()
   fail "a multipath route cannot be changed through this library" when item.hops.len() != 1
   fail f"route attribute kinds {[f"{kind}" for kind in item.other_attributes].join(",")} cannot be encoded" when add and !item.other_attributes.is_empty()
@@ -459,7 +467,7 @@ pure route_request(item: Route, add: Bool) -> Result[Request, Error] {
   let base = c.NLM_F_REQUEST.bit_or(c.NLM_F_ACK)
   Ok({
     message_type: if add { c.RTM_NEWROUTE } else { c.RTM_DELROUTE },
-    flags: if add { base.bit_or(c.NLM_F_CREATE).bit_or(c.NLM_F_EXCL) } else { base },
+    flags: if add { base.bit_or(c.NLM_F_CREATE).bit_or(disposition) } else { base },
     payload: bytes.concat([header, bytes.concat(attributes)]),
   })
 }
@@ -473,7 +481,10 @@ pure route_request(item: Route, add: Bool) -> Result[Request, Error] {
 ## its single hop, a non-zero priority and the table, with the record's
 ## protocol, scope and type, so a removal deletes exactly the observed route.
 ## An addition is exclusive and fails with EEXIST when the object exists, while
-## `ReplaceAddress` also renews the lifetimes of an address that is there.
+## `ReplaceAddress` also renews the lifetimes of an address that is there and
+## `ReplaceRoute` puts the route in the place of the one with its destination
+## and priority. The kernel does that in one step: when it refuses the new
+## route, the old one stays.
 export pure request(change: Change) -> Result[Request, ChangeFailure] {
   let c = linux.net_constants()
   if let AddAddress(item) | ReplaceAddress(item) = change {
@@ -485,12 +496,13 @@ export pure request(change: Change) -> Result[Request, ChangeFailure] {
     AddAddress(item) => address_addition(item, c.NLM_F_EXCL)
     ReplaceAddress(item) => address_addition(item, c.NLM_F_REPLACE)
     RemoveAddress(item) => address_request(item, false)
-    AddRoute(item) => route_request(item, true)
-    RemoveRoute(item) => route_request(item, false)
+    AddRoute(item) => route_request(item, true, c.NLM_F_EXCL)
+    ReplaceRoute(item) => route_request(item, true, c.NLM_F_REPLACE)
+    RemoveRoute(item) => route_request(item, false, 0)
   }
   match encoded {
     Ok(value) => Ok(value)
-    Err(failure) => Err(ChangeFailure.Unencodable(failure.message), cause: failure)
+    Err(failure) => Err(.Unencodable(failure.message), cause: failure)
   }
 }
 
@@ -502,7 +514,7 @@ export proc apply(change: Change) [process, net, error] -> Result[Unit, ChangeFa
       fail .Refused(errno: ack.errno, message: errno_text(ack.errno)) when ack.errno != 0
       Ok()
     }
-    Err(failure) => Err(ChangeFailure.Transport(failure.message), cause: failure)
+    Err(failure) => Err(.Transport(failure.message), cause: failure)
   }
 }
 

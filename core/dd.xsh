@@ -18,6 +18,9 @@ const BUFFER_LIMIT = 68719476736
 # that one write.
 const DIRECT_SECTOR = 512
 
+# How much one call copies when there is progress to show between them.
+const PROGRESS_CHUNK = 67108864
+
 pure amount(text: Str) -> Int? {
   let factors = text.split("x")
   var result = 1
@@ -85,6 +88,7 @@ proc parse(argv: List[Bytes]) [process, env, io, error] -> Options {
   var opts: Options = Options(input: null, output: null, ibs: 512, obs: 512, cbs: 0, count: -1, skip: 0, seek: 0, count_bytes: false, skip_bytes: false, seek_bytes: false, conv: [], status: "default", fullblock: false, input_directory: false, bs: 0, input_flags: [], output_flags: [], input_nocache: false, output_nocache: false)
   for arg_index in range(argv.len()) {
     let raw_arg = argv[arg_index]
+    continue when arg_index == 0 and raw_arg == b"--"
     let separator = assignment_separator(raw_arg)
     let byte_key = if let at = separator { raw_arg[0..at].utf8() ?? "" } else { "" }
     if let at = separator {
@@ -121,12 +125,11 @@ proc parse(argv: List[Bytes]) [process, env, io, error] -> Options {
       if key == "bs" { opts = {...opts, ibs: n, obs: n, bs: n} } else if key == "ibs" { opts = {...opts, ibs: n} } else if key == "obs" { opts = {...opts, obs: n} } else if key == "cbs" { opts = {...opts, cbs: n} } else if key == "count" { opts = {...opts, count: n, count_bytes: byte_count} } else if key in ["skip", "iseek"] { opts = {...opts, skip: n, skip_bytes: byte_count} } else { opts = {...opts, seek: n, seek_bytes: byte_count} }
     } else if key == "status" {
       if ! (text in ["none", "noxfer", "progress"]) { gnu.usage_error(f"invalid status level: {gnu.quote(text)}") }
-      if text == "progress" { gnu.usage_error("unsupported status level progress: interruptible transfer reporting required") }
       opts = {...opts, status: text}
     } else if key in ["conv", "iflag", "oflag"] {
       for flag in text.split(",") {
         if key == "conv" {
-          if flag in ["lcase", "ucase", "swab", "sync", "block", "unblock", "notrunc", "nocreat", "ascii", "ebcdic", "ibm", "sparse"] { opts = {...opts, conv: opts.conv.extend([flag])} } else if flag in ["excl", "noerror", "fdatasync", "fsync"] { gnu.usage_error(f"unsupported conversion {gnu.quote(flag)}: native descriptor support required") } else {
+          if flag in ["lcase", "ucase", "swab", "sync", "block", "unblock", "notrunc", "nocreat", "ascii", "ebcdic", "ibm", "sparse", "excl", "fdatasync", "fsync"] { opts = {...opts, conv: opts.conv.extend([flag])} } else if flag == "noerror" { gnu.usage_error(f"unsupported conversion {gnu.quote(flag)}: native descriptor support required") } else {
             var start = key.byte_len() + 1
             for list_flag in text.split(",") {
               break when list_flag == flag
@@ -156,6 +159,7 @@ proc parse(argv: List[Bytes]) [process, env, io, error] -> Options {
   if ("block" in opts.conv or "unblock" in opts.conv) and opts.cbs == 0 { gnu.usage_error("conversion block size must be specified") }
   let sets = [name for name in opts.conv if name in ["ascii", "ebcdic", "ibm"]]
   if sets.len() > 1 { gnu.usage_error("cannot combine any two of {ascii,ebcdic,ibm}") }
+  if "excl" in opts.conv and "nocreat" in opts.conv { gnu.usage_error("cannot combine excl and nocreat") }
   if opts.cbs > 0 and "ascii" in opts.conv and ! ("block" in opts.conv or "unblock" in opts.conv) { opts = {...opts, conv: opts.conv.extend(["unblock"])} }
   if opts.cbs > 0 and ("ebcdic" in opts.conv or "ibm" in opts.conv) and ! ("block" in opts.conv or "unblock" in opts.conv) { opts = {...opts, conv: opts.conv.extend(["block"])} }
   if opts.bs > 0 { opts = {...opts, ibs: opts.bs, obs: opts.bs} }
@@ -164,8 +168,8 @@ proc parse(argv: List[Bytes]) [process, env, io, error] -> Options {
 
 # Keep dd's path operands byte-native while matching textio's source classification.
 proc open_dd_source(source_path: Path) [fs, error] -> Result[tio.Source] {
-  let target = source_path.resolve()?
-  let entry = target.metadata()?
+  let target = tio.followed(source_path)?
+  let entry = fs.stat(target, follow_symlinks: true)?
   let kind = entry.mode / 4096 % 16
   let mode = if kind == 8 and entry.size > 0 { "file" } else if kind == 2 or kind == 6 { "device" } else { "whole" }
   Ok({name: target.display(), path: target, mode: mode, kind: kind, size: entry.size})
@@ -279,7 +283,10 @@ pure human_size(size: Int, base: Int, binary: Bool) -> Str {
 }
 
 type WriteOutcome = {written: Int, failure: Str?}
-type Copied = {complete: Int, partial: Int, written: Int, failure: Str?, discard_failed: Bool}
+type Copied = {complete: Int, partial: Int, written: Int, failure: Str?, discard_failed: Bool, progress: Progress}
+
+# How far status=progress has got: when it last wrote, in seconds since the start, and how wide its line was.
+type Progress = {seconds: Int, width: Int}
 
 proc write_fd_all(fd: Int, data: Bytes) [process, net] -> WriteOutcome {
   var offset = 0
@@ -414,6 +421,7 @@ proc skip_stdin_block(offset: Int, opts: Options, started: monotonic.Reading) [f
 
 proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monotonic.Reading) [fs, error, io, process, env, time] -> Result[Copied] {
   let dest = if let output = opts.output { output } else { fp"/dev/stdout" }
+  var progress: Progress = Progress(seconds: 0, width: 0)
   var output_fd = null
   var output_kind = 0
   if opts.output != null {
@@ -450,8 +458,18 @@ proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monoto
       let available = if size > skip { size - skip } else { 0 }
       let length = if available < limit { available } else { limit }
       if let fd = output_fd { unix.close_fd(fd); output_fd = null }
-      let copied = bytes.copy_file(file.path, dest.resolve()?, source_offset: skip, dest_offset: seek, length:, create: ! ("nocreat" in opts.conv))?
-      return Ok({complete: copied.bytes / opts.ibs, partial: if copied.bytes % opts.ibs == 0 { 0 } else { 1 }, written: copied.bytes, failure: null, discard_failed: discard_caches(opts)})
+      let target = dest.resolve()?
+      var copied = 0
+      # The kernel copies the whole file in one call, and in pieces when there is progress to show between them.
+      loop {
+        let rest = length - copied
+        let width = if opts.status == "progress" and rest > PROGRESS_CHUNK { PROGRESS_CHUNK } else { rest }
+        let part = bytes.copy_file(file.path, target, source_offset: skip + copied, dest_offset: seek + copied, length: width, create: ! ("nocreat" in opts.conv))?.bytes
+        copied += part
+        progress = show_progress(opts, copied, started, progress)
+        break when part < width or copied >= length
+      }
+      return Ok({complete: copied / opts.ibs, partial: if copied % opts.ibs == 0 { 0 } else { 1 }, written: copied, failure: null, discard_failed: discard_caches(opts), progress})
     }
   }
   let large_input = if let file = source { opts.ibs > 67108864 and file.kind != 1 } else { false }
@@ -559,6 +577,7 @@ proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monoto
       written += outcome.written
       failure = outcome.failure
     }
+    progress = show_progress(opts, written, started, progress)
   }
   if let fd = output_fd {
     if output_length > 0 and failure == null {
@@ -587,7 +606,7 @@ proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monoto
   }
   if let fd = input_fd { unix.close_fd(fd) }
   if let fd = output_fd { if fd != 1 { unix.close_fd(fd) } }
-  Ok({complete: complete, partial: partial, written: written, failure: failure, discard_failed: discard_caches(opts)})
+  Ok({complete: complete, partial: partial, written: written, failure: failure, discard_failed: discard_caches(opts), progress})
 }
 
 ## iflag=directory has no XSH open flag. Checking the file type before any read
@@ -623,7 +642,7 @@ proc joined_records(blocks: List[BlockOutput]) [error] -> Result[Bytes] {
 }
 
 proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
-  if b"--help" in argv { gnu.help("Usage: dd [OPERAND]...\nCopy a file, converting and formatting according to the operands.\n\nOperands:\n  bs=BYTES ibs=BYTES obs=BYTES cbs=BYTES if=FILE of=FILE\n  count=N skip=N seek=N status=none|noxfer|progress\n\nEach CONV symbol may be:\n  conv=ascii,ebcdic,ibm,block,unblock,lcase,ucase,swab,sync,sparse,notrunc,nocreat\n  iflag=count_bytes,skip_bytes,fullblock,direct,noatime,dsync,sync,nofollow,nocache\n  oflag=seek_bytes,direct,noatime,dsync,sync,nofollow,nocache\nOther descriptor flags are not supported."); return }
+  if b"--help" in argv { gnu.help("Usage: dd [OPERAND]...\nCopy a file, converting and formatting according to the operands.\n\nOperands:\n  bs=BYTES ibs=BYTES obs=BYTES cbs=BYTES if=FILE of=FILE\n  count=N skip=N seek=N status=none|noxfer|progress\n\nEach CONV symbol may be:\n  conv=ascii,ebcdic,ibm,block,unblock,lcase,ucase,swab,sync,sparse,notrunc,nocreat,\n       excl,fdatasync,fsync\n  iflag=count_bytes,skip_bytes,fullblock,direct,noatime,dsync,sync,nofollow,nocache\n  oflag=seek_bytes,direct,noatime,dsync,sync,nofollow,nocache\nOther descriptor flags are not supported."); return }
   if b"--version" in argv { gnu.version("dd"); return }
   let started = monotonic.now()?
   let opts = parse(argv)
@@ -655,14 +674,21 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
   if let output = opts.output {
     if output.bytes().is_empty() { gnu.error("failed to open '': No such file or directory"); exit 1 }
     if "nocreat" in opts.conv and ! output.exists() { gnu.error(f"failed to open {quoted_path(output)}: No such file or directory"); exit 1 }
+    if "excl" in opts.conv {
+      # Made here and at once, so that no other program can make it in between.
+      if let Err(failure) = output.write_new(b"") { gnu.error(f"failed to open {quoted_path(output)}: {gnu.strerror(failure)}"); exit 1 }
+    }
   }
   if opts.input_directory { require_directory_input(opts.input) }
-  let plain = [flag for flag in opts.conv if ! (flag in ["notrunc", "nocreat", "sparse"])].is_empty()
+  let plain = [flag for flag in opts.conv if ! (flag in ["notrunc", "nocreat", "sparse", "excl", "fdatasync", "fsync"])].is_empty()
   if plain {
     guard let copied = plain_copy(opts, skip, seek, limit, started) else { |failure| gnu.error(gnu.strerror(failure)); exit 1 }
+    # What was written reaches the disk before dd says that it is done.
+    let unsynced = copied.failure == null and ! reaches_disk(opts)
+    io.write_stderr("\n") when copied.progress.width > 0
     report(opts, copied.written, copied.complete, copied.partial, 0, started, output_failed: copied.failure != null)
     if let failure = copied.failure { gnu.error(failure); exit 1 }
-    if copied.discard_failed { exit 1 }
+    if copied.discard_failed or unsynced { exit 1 }
     return
   }
     var records = []
@@ -869,9 +895,44 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
     }
   }
   let discard_failed = discard_caches(opts)
+  let unsynced = write_failure == null and ! reaches_disk(opts)
   report(opts, written, complete, records.len() - complete, converted.truncated, started, output_failed: write_failure != null)
   if let failure = write_failure { gnu.error(failure); exit 1 }
-  if discard_failed { exit 1 }
+  if discard_failed or unsynced { exit 1 }
+}
+
+# With conv=fsync or conv=fdatasync, waits until the output is on the disk.
+proc reaches_disk(opts: Options) [fs, process, env] -> Bool {
+  return true when ! ("fsync" in opts.conv or "fdatasync" in opts.conv)
+  let call = if "fsync" in opts.conv { "fsync" } else { "fdatasync" }
+  if let Err(failure) = fs.fsync(opts.output ?? p"/dev/stdout") {
+    let label = if let output = opts.output { quoted_path(output) } else { gnu.quote("standard output") }
+    gnu.error(f"{call} failed for {label}: {gnu.strerror(failure)}")
+    return false
+  }
+  true
+}
+
+# With status=progress, writes how much is copied over the line before it, once in each second.
+proc show_progress(opts: Options, size: Int, started: monotonic.Reading, last: Progress) [time, io, process, env, error] -> Progress {
+  return last when opts.status != "progress"
+  let millis = monotonic.since_ms(started, monotonic.now()?)
+  return last when millis / 1000 <= last.seconds
+  let line = f"{copied_text(size)} copied, {millis / 1000} s, {rate_text(size, millis)}"
+  let left = if last.width > line.byte_len() { last.width - line.byte_len() } else { 0 }
+  if let Err(failure) = io.write_stderr(f"\r{line}{[" " for _ in range(left)].join("")}") { gnu.write_failed(failure) }
+  if let Err(failure) = io.flush_stderr() { gnu.write_failed(failure) }
+  {seconds: millis / 1000, width: line.byte_len()}
+}
+
+pure copied_text(size: Int) -> Str {
+  let si = if size >= 1000 { human_size(size, 1000, false) } else { "" }
+  let iec = if size >= 1024 { human_size(size, 1024, true) } else { "" }
+  f"{size} bytes{if si == "" { "" } else if iec == "" { f" ({si})" } else { f" ({si}, {iec})" }}"
+}
+
+pure rate_text(size: Int, millis: Int) -> Str {
+  f"{if size == 0 { "0.0 kB" } else { human_size(size * 1000 / millis, 1000, false) }}/s"
 }
 
 # The status report is the only output after the copy, so a failed write to
@@ -891,10 +952,7 @@ proc report(opts: Options, size: Int, complete: Int, partial: Int, truncated: In
     if opts.status != "noxfer" {
       let elapsed = monotonic.since_ms(started, monotonic.now()?)
       let millis = if elapsed < 1 { 1 } else { elapsed }
-      let si = if size >= 1000 { human_size(size, 1000, false) } else { "" }
-      let iec = if size >= 1024 { human_size(size, 1024, true) } else { "" }
-      let units = if si == "" { "" } else if iec == "" { f" ({si})" } else { f" ({si}, {iec})" }
-      status_line(f"{size} bytes{units} copied, {millis / 1000}.{millis % 1000:03} s, {if size == 0 { "0.0 kB" } else { human_size(size * 1000 / millis, 1000, false) }}/s")
+      status_line(f"{copied_text(size)} copied, {millis / 1000}.{millis % 1000:03} s, {rate_text(size, millis)}")
     }
   }
 }
