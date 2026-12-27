@@ -2670,6 +2670,15 @@ impl DenseList {
         }
     }
 
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<LoweredValue> {
         match self {
             Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),

@@ -5442,7 +5442,7 @@ pub(super) fn lowered_value_fits(value: &LoweredValue, ty: &Type) -> bool {
         (LoweredValue::DenseList(dense), Type::List(item)) => {
             let int = LoweredValue::Int(0);
             let null = LoweredValue::Null;
-            lowered_value_fits(&int, item) && (!dense.has_null() || lowered_value_fits(&null, item))
+            (!dense.has_int() || lowered_value_fits(&int, item)) && (!dense.has_null() || lowered_value_fits(&null, item))
         }
         (LoweredValue::List(items), Type::List(item)) => items.iter().all(|value| lowered_value_fits(value, item)),
         (LoweredValue::SharedList(items), Type::List(item)) => {
