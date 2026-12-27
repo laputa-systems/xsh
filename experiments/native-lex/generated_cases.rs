@@ -1,6 +1,6 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,
-    ord, parse_int, present, raise, same, text_in, unwrap,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
 pub struct Image {
@@ -26,7 +26,7 @@ impl Image {
         let shape5 = rt.shape(["flag", "left", "right", "word"]);
         let shape6 = rt.shape(["first", "rows"]);
         let shape7 = rt.shape(["extra", "left"]);
-        let mut constants = Vec::with_capacity(42);
+        let mut constants = Vec::with_capacity(43);
         constants.push(V::str("low"));
         constants.push(V::str("none"));
         constants.push(rt.prepared(25, 408)?);
@@ -69,6 +69,7 @@ impl Image {
         constants.push(V::bytes(&[102, 97, 108, 108, 98, 97, 99, 107]));
         constants.push(V::str("middle"));
         constants.push(V::bytes(&[111, 100, 100]));
+        constants.push(V::list(vec![V::int(5_i64), V::int(6_i64), V::int(7_i64)]));
         let mut checks = Vec::with_capacity(3);
         checks.push(rt.requirement(40, 831)?);
         checks.push(rt.requirement(41, 852)?);
@@ -581,6 +582,35 @@ let mut s6 = match { let endian = s5.clone(); rt.bytes_pack_signed(s0, (4_i64), 
 return Ok({ let mut items = Vec::with_capacity(6); let item = V::int(s3.borrow().count()); items.push(item); let item = V::int(s4.borrow().count()); items.push(item); let item = match rt.byte_at(s4.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (1_i64), At(0, 16299, 16301))?), Some(value) => { let s7 = value; V::int(s7) } }; items.push(item); let item = match rt.byte_at(s4.borrow(), (7_i64)) { None => V::int(rt.sub((0_i64), (2_i64), At(0, 16324, 16326))?), Some(value) => { let s8 = value; V::int(s8) } }; items.push(item); let item = V::int(s6.borrow().count()); items.push(item); let item = match rt.byte_at(s6.borrow(), (0_i64)) { None => V::int(rt.sub((0_i64), (3_i64), At(0, 16363, 16365))?), Some(value) => { let s9 = value; V::int(s9) } }; items.push(item); V::list(items) });
 }
 
+fn xsh_69_error_make(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+return Ok(error_value("Case", "Case", "Failed", vec![("message", V::str(s1)), ("code", V::int(s0))]));
+}
+
+fn xsh_70_case_error_raised(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+return Err::<i64, Exit>({ let error = { let a0 = rt.add(s0, (1_i64), At(0, 16528, 16533))?; let a1 = s1; let prior = rt.enter_call(69, At(0, 16517, 16540)); let result = xsh_69_error_make(rt, image, a0, a1); rt.leave_call(prior); result }?; raise_value(error) });
+}
+
+fn xsh_71_case_error_branch(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+if (s0 < (0_i64)) { return Err::<i64, Exit>({ let s3 = V::str(s1); { let s4 = s0; raise("Case", "Case", "Failed", vec![("message", s3), ("code", V::int(s4))]) } });
+ } else { return Ok::<i64, Exit>(rt.mul(s0, (2_i64), At(0, 16670, 16675))?);
+ }
+unreachable!("a body without a value")
+}
+
+fn xsh_72_case_error_fallback(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = match { let a0 = s0; let a1 = s1; let prior = rt.enter_call(70, At(0, 16749, 16775)); let result = xsh_70_case_error_raised(rt, image, a0, a1); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 70, At(0, 16749, 16775))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; rt.sub((0_i64), (7_i64), At(0, 16779, 16781))? } };
+let mut s4 = match { let a0 = s0; let a1 = s1; let prior = rt.enter_call(71, At(0, 16797, 16823)); let result = xsh_71_case_error_branch(rt, image, a0, a1); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 71, At(0, 16797, 16823))) } { Ok(value) => value, Err(exit) => { rt.caught(exit)?; rt.sub((0_i64), (9_i64), At(0, 16827, 16829))? } };
+return Ok(rt.add(s3, s4, At(0, 16832, 16846))?);
+}
+
+fn xsh_73_case_discard_comp(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<V, Exit> {
+let mut s3 = { let mut items = Vec::new(); { let start = (0_i64); let end = (6_i64); let range = rt.range(start, end, At(0, 16939, 16947))?; for _ in range { rt.poll(At(0, 16930, 16947))?; let item = V::int(s0); items.push(item); } } V::list(items) };
+let mut s4 = { let mut items = Vec::new(); { let bytes = image.constants[35].borrow(); for _ in bytes.bytes() { rt.poll(At(0, 16984, 17005))?; let item = V::int((s1.len() as i64)); items.push(item); } } V::list(items) };
+let mut s6 = { let mut items = Vec::new(); { let start = (0_i64); let end = (10_i64); let range = rt.range(start, end, At(0, 17044, 17053))?; for value in range { rt.poll(At(0, 17031, 17053))?; let mut s5 = value; if (rt.rem(s5, (2_i64), At(0, 17057, 17066))? == (1_i64)) { let item = V::int(s5); items.push(item); } } } V::list(items) };
+let mut s8 = { let mut items = Vec::new(); { let list = image.constants[42].borrow(); let mut position = 0; while let Some(value) = list.get(position) { rt.poll(At(0, 17094, 17116))?; position += 1; let mut s7 = value.int(); let item = V::int(s7); items.push(item); } } V::list(items) };
+return Ok(V::list(vec![s3, s4, s6, s8]));
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| xsh_0_case_copies(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int) },
@@ -649,4 +679,9 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 66, name: "case_bytes_sum", depth: 1, fallible: false, run: |rt, image, args| xsh_66_case_bytes_sum(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
     Native { index: 67, name: "case_bytes_pack", depth: 1, fallible: true, run: |rt, image, args| xsh_67_case_bytes_pack(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 68, name: "case_bytes_pack_errors", depth: 1, fallible: false, run: |rt, image, args| xsh_68_case_bytes_pack_errors(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 69, name: "error_make", depth: 1, fallible: false, run: |rt, image, args| xsh_69_error_make(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 70, name: "case_error_raised", depth: 2, fallible: true, run: |rt, image, args| xsh_70_case_error_raised(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 71, name: "case_error_branch", depth: 1, fallible: true, run: |rt, image, args| xsh_71_case_error_branch(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 72, name: "case_error_fallback", depth: 3, fallible: false, run: |rt, image, args| xsh_72_case_error_fallback(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 73, name: "case_discard_comp", depth: 1, fallible: false, run: |rt, image, args| xsh_73_case_discard_comp(rt, image, args.at(0).int(), args.at(1).text()) },
 ];

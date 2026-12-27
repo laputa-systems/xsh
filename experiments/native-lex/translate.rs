@@ -43,6 +43,7 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
         (Ty::Unknown, other) | (other, Ty::Unknown) => other.clone(),
         (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
         (left, right) if left == right => left.clone(),
+        (Ty::Error(left), Ty::Error(right)) if error_family(left) == error_family(right) => Ty::Error(left.clone()),
         (Ty::Null, other) | (other, Ty::Null) => optional(other.clone()),
         (Ty::Optional(value), Ty::Optional(other)) => optional(join(value, other)?),
         (Ty::Optional(value), other) | (other, Ty::Optional(value)) => optional(join(value, other)?),
@@ -61,10 +62,17 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
     })
 }
 
+/// The last segment of an error family name: a signature names the family `LinkError` where an
+/// expression names it with its module path.
+fn error_family(name: &str) -> &str {
+    name.rsplit(['.', '/']).next().unwrap_or(name)
+}
+
 /// Whether a value of type `from` needs no check to be used as `want`. The checker has narrowed an optional.
 fn fits(from: &Ty, want: &Ty) -> bool {
     match (from, want) {
         (Ty::Unknown, _) | (_, Ty::Any | Ty::Unknown) => true,
+        (Ty::Error(a), Ty::Error(b)) => error_family(a) == error_family(b),
         (Ty::Null, Ty::Optional(_)) => true,
         (Ty::Optional(from), Ty::Optional(want)) => fits(from, want),
         (Ty::Optional(from), want) => fits(from, want),
@@ -110,7 +118,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Part::Text(_) => None,
         }).collect(),
         Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
-            Clause::For { iter, .. } => iter,
+            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
@@ -232,7 +240,7 @@ fn items(body: &[Stmt]) -> Vec<usize> {
         Node::Stmt(Stmt::For { slot, .. }) => items.push(*slot),
         Node::Expr(Expr::Comprehension { clauses, .. }) => items.extend(clauses.iter().filter_map(|clause| match clause {
             Clause::For { slot, .. } => Some(*slot),
-            Clause::If(_) => None,
+            Clause::ForDiscard { .. } | Clause::If(_) => None,
         })),
         _ => {}
     });
@@ -375,6 +383,7 @@ impl Translator<'_> {
             Expr::ReadBytes { .. } => optional(Ty::Int),
             Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
             Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+            Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
             Expr::Omitted(_) => return refuse("a default outside a call"),
@@ -468,7 +477,7 @@ impl Translator<'_> {
                 Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
                 _ => Ty::Unit,
             },
-            Expr::Error { .. } | Expr::Failure(_) => return refuse("an error outside Err"),
+            Expr::Failure(_) => return refuse("an error outside Err"),
             Expr::Refused(construct) => return refuse(construct),
         })
     }
@@ -515,9 +524,13 @@ impl Translator<'_> {
         }
         if let Expr::Comprehension { clauses, .. } = expr {
             for clause in clauses {
-                if let Clause::For { slot, iter, .. } = clause {
-                    changed |= self.infer_expr(iter)?;
-                    changed |= self.learn_item(*slot, iter)?;
+                match clause {
+                    Clause::For { slot, iter, .. } => {
+                        changed |= self.infer_expr(iter)?;
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
+                    Clause::If(_) => {}
                 }
             }
         }
@@ -1089,6 +1102,12 @@ impl Translator<'_> {
                 _ => return refuse("a text that changes"),
             },
             Expr::EmptyMap => "V::empty_map()".into(),
+            Expr::Error { family, identity, variant, fields } => {
+                let fields = fields.iter()
+                    .map(|(name, value)| Ok(format!("({name:?}, {})", self.value(value, &Ty::Any)?)))
+                    .collect::<Emit<Vec<_>>>()?;
+                format!("error_value({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", "))
+            }
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
             Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
                 let mut texts = Vec::new();
@@ -1133,11 +1152,12 @@ impl Translator<'_> {
                 for clause in clauses {
                     match clause {
                         Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
+                        Clause::ForDiscard { iter, at: span } => code.push_str(&self.loop_head_discard(iter, *span)?),
                         Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
                     }
                 }
                 let _ = write!(code, "let item = {}; items.push(item); ", self.value(value, &Ty::Any)?);
-                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. }) { "} } " } else { "} " }); }
+                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
                 format!("{code}V::list(items) }}")
             }
             Expr::Method { receiver, name, args, at: span } => match (name.as_str(), &args[..]) {
@@ -1272,6 +1292,10 @@ impl Translator<'_> {
                     .collect::<Emit<Vec<_>>>()?;
                 Ok(format!("raise({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", ")))
             }
+            Expr::Call { function, args, at: span } if matches!(self.functions[*function].returns, Returns::Plain(Ty::Error(_))) => {
+                let call = self.call(*function, args, *span)?;
+                Ok(format!("{{ let error = {call}?; raise_value(error) }}"))
+            }
             _ => refuse("an error that is not a constructor"),
         }
     }
@@ -1311,6 +1335,28 @@ impl Translator<'_> {
         };
         Ok(format!(
             "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
+            at(span),
+        ))
+    }
+
+    /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
+    fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
+        if let Expr::Range { start, end, at: bounds } = iter {
+            return Ok(format!(
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ rt.poll({})?; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            return Ok(format!("{{ let bytes = {}; for _ in bytes.bytes() {{ rt.poll({})?; ", self.read(iter)?, at(span)));
+        }
+        let Ty::List(_) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        let (list, borrow) = match self.place(iter)? {
+            true => (self.borrow_place(iter, "")?, ""),
+            false => (self.value(iter, &Ty::Any)?, ".borrow()"),
+        };
+        Ok(format!(
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.count() {{ rt.poll({})?; position += 1; ",
             at(span),
         ))
     }
@@ -1516,7 +1562,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
         Returns::Plain(ty) | Returns::Result(ty) => ty,
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
-    if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_) | Ty::Bytes)) {
+    if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
         return refuse(format!("a parameter of {}", described(ty)));
     }
     let mut slots = vec![Ty::Unknown; function.slots];
@@ -1713,7 +1759,7 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,

@@ -871,6 +871,28 @@ pub fn raise(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>
 #[cold]
 pub fn failure(message: &str) -> Exit { Exit::raised(error_constructor("validation", message)) }
 
+/// A value of an error family: `Family.Variant(field: value, ..)`.
+pub fn error_value(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>) -> V {
+    let mut payload = RecordMap::new();
+    for (name, value) in fields {
+        payload.insert(Arc::from(name), value.0.into_value());
+    }
+    let message = match payload.get("message") {
+        Some(Value::Str(message)) => message.to_string(),
+        _ => format!("{family}.{variant}"),
+    };
+    V(LoweredValue::Error(Box::new(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message))))
+}
+
+/// `Err(error)` of an error value that a call returned.
+#[cold]
+pub fn raise_value(value: V) -> Exit {
+    match value.0 {
+        LoweredValue::Error(error) => Exit::raised(*error),
+        other => unreachable!("a checked error value, not {}", other.type_name()),
+    }
+}
+
 /// What a `Result` value holds.
 pub fn unwrap(result: V) -> Result<V, Exit> {
     match result.0 {
