@@ -77,6 +77,16 @@ test test_free_renders_memory_units_and_bounded_samples { |ctx|
   let samples = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h -s 0.01 -c 2
   assert samples.split("Mem:").len() == 3
   assert "Gi" in samples or "Mi" in samples
+
+  # The total is the sum of the two lines above it, and buffers and cache can stand apart.
+  let summed = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -b -t -w).lines()
+  assert summed[0].words() == ["total", "used", "free", "shared", "buffers", "cache", "available"]
+  assert summed[1].words().len() == 8 and summed[3].words()[0] == "Total:"
+  for column in [1, 2, 3] {
+    assert summed[1].words()[column] as Int + summed[2].words()[column] as Int == summed[3].words()[column] as Int, summed.join("\n")
+  }
+  # A number of three digits has no decimal place.
+  assert rx"^Mem: +([0-9]|[0-9]\.[0-9]|[0-9]{2,4})[KMGT]i ".matches((run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h).lines()[1])
 }
 
 
