@@ -26,8 +26,18 @@ use crate::trace::{TracebackFrame, TracebackRenderer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Calls that entered compiled code from the interpreter, and the wall nanoseconds they took:
+/// argument and result passing included.
+static NATIVE_BOUNDARY_CALLS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_BOUNDARY_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The boundary calls made so far, and the wall time spent in them.
+pub fn native_boundary_stats() -> (u64, u64) {
+    (NATIVE_BOUNDARY_CALLS.load(Ordering::Relaxed), NATIVE_BOUNDARY_NS.load(Ordering::Relaxed))
+}
 
 /// An owned XSH value, in the evaluator's own representation.
 #[derive(Clone, Debug)]
@@ -186,6 +196,14 @@ impl Entry {
 
     /// Runs the call whose frame is the innermost of the evaluator's call stack.
     pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
+        let started = std::time::Instant::now();
+        let ran = self.run_inner(evaluator, program, slots, call_span);
+        NATIVE_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
+        NATIVE_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
+        ran
+    }
+
+    fn run_inner(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
         let mut runtime = Runtime::new(evaluator, program);
         runtime.call_span = Some(call_span);
         if runtime.witness { self.witness(); }
@@ -716,6 +734,16 @@ impl<'a> R<'a> {
     /// `map.get(key)` for a `Str` key.
     #[inline]
     pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R::borrow) }
+
+    /// A field of a record or a `Str`-keyed entry of a map, as a decoded JSON object holds.
+    pub fn field_entry(self, key: &str) -> Option<R<'a>> {
+        match self.borrowed() {
+            LoweredValue::Record(fields) => fields.get(key).map(R::borrow),
+            LoweredValue::RecordVec(fields) => fields.iter().find(|(name, _)| name.as_str().as_str() == key).map(|(_, value)| R::borrow(value)),
+            LoweredValue::Map(_) => MapKeyRef::Str(key).get(self.entries()).map(R::borrow),
+            _ => None,
+        }
+    }
 
     /// `map.get(key)` for an `Int` key.
     #[inline]
