@@ -270,6 +270,18 @@ fn validate_ancestors(
     create_missing: bool,
     span: Span,
 ) -> Result<(), RuntimeError> {
+    validate_ancestors_with_mkdir(root, relative, create_missing, span, |root, path| {
+        root.mkdir(path, 0o777)
+    })
+}
+
+fn validate_ancestors_with_mkdir(
+    root: &Root,
+    relative: &Path,
+    create_missing: bool,
+    span: Span,
+    mut mkdir: impl FnMut(&Root, &Path) -> io::Result<()>,
+) -> Result<(), RuntimeError> {
     let mut current = PathBuf::new();
     let mut components = relative.components().peekable();
     while let Some(component) = components.next() {
@@ -291,8 +303,14 @@ fn validate_ancestors(
                 );
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound && create_missing => {
-                root.mkdir(&current, 0o777)
-                    .map_err(|error| ancestor_error("patch-create-dir", error, span))?;
+                match mkdir(root, &current) {
+                    Ok(()) => {}
+                    // A concurrent creator may win after our metadata lookup.
+                    // Accept only a real directory, without following symlinks.
+                    Err(error) if error.kind() == io::ErrorKind::AlreadyExists
+                        && root.open_dir_strict(&current).is_ok() => {}
+                    Err(error) => return Err(ancestor_error("patch-create-dir", error, span)),
+                }
             }
             Err(error) => return Err(ancestor_error("patch-path", error, span)),
         }
@@ -597,6 +615,93 @@ mod tests {
         let fixture = Fixture::new();
         fixture.apply(&create("a/b/c"), false).unwrap();
         assert_eq!(fs::read_to_string(fixture.tree.join("a/b/c")).unwrap(), "created\n");
+        fixture.assert_outside_unchanged();
+    }
+
+    #[test]
+    fn a_concurrently_created_directory_is_accepted() {
+        let fixture = Fixture::new();
+        let root = open_root(&fixture.tree, span()).unwrap();
+        let mut attempted = Vec::new();
+        let mut winner_mode = None;
+        validate_ancestors_with_mkdir(
+            &root,
+            Path::new("a/b/file"),
+            true,
+            span(),
+            |root, path| {
+                attempted.push(path.to_path_buf());
+                if path == Path::new("a") {
+                    root.mkdir(path, 0o700)?;
+                    winner_mode = Some(fs::metadata(fixture.tree.join(path))?.mode() & 0o777);
+                    let result = root.mkdir(path, 0o777);
+                    assert_eq!(result.as_ref().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                    result
+                } else {
+                    root.mkdir(path, 0o777)
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(attempted, [PathBuf::from("a"), PathBuf::from("a/b")]);
+        assert_eq!(
+            fs::metadata(fixture.tree.join("a")).unwrap().mode() & 0o777,
+            winner_mode.unwrap()
+        );
+        fixture.apply(&create("a/b/file"), false).unwrap();
+        assert_eq!(fs::read_to_string(fixture.tree.join("a/b/file")).unwrap(), "created\n");
+        fixture.assert_outside_unchanged();
+    }
+
+    #[test]
+    fn a_concurrently_created_file_is_refused() {
+        let fixture = Fixture::new();
+        let root = open_root(&fixture.tree, span()).unwrap();
+        let result = validate_ancestors_with_mkdir(
+            &root,
+            Path::new("a/b/file"),
+            true,
+            span(),
+            |root, path| {
+                assert_eq!(path, Path::new("a"));
+                fs::write(fixture.tree.join(path), "winner\n").unwrap();
+                let result = root.mkdir(path, 0o777);
+                assert_eq!(result.as_ref().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                result
+            },
+        );
+        assert_eq!(
+            result.expect_err("file winner must be refused").into_data().kind,
+            "patch-create-dir"
+        );
+        assert_eq!(fs::read_to_string(fixture.tree.join("a")).unwrap(), "winner\n");
+        fixture.assert_outside_unchanged();
+    }
+
+    #[test]
+    fn a_concurrently_created_symlink_is_refused() {
+        let fixture = Fixture::new();
+        let root = open_root(&fixture.tree, span()).unwrap();
+        fs::create_dir(fixture.tree.join("target")).unwrap();
+        let result = validate_ancestors_with_mkdir(
+            &root,
+            Path::new("a/b/file"),
+            true,
+            span(),
+            |root, path| {
+                assert_eq!(path, Path::new("a"));
+                symlink("target", fixture.tree.join(path)).unwrap();
+                let result = root.mkdir(path, 0o777);
+                assert_eq!(result.as_ref().unwrap_err().kind(), io::ErrorKind::AlreadyExists);
+                result
+            },
+        );
+        assert_eq!(
+            result.expect_err("symlink winner must be refused").into_data().kind,
+            "patch-create-dir"
+        );
+        assert_eq!(fs::read_link(fixture.tree.join("a")).unwrap(), PathBuf::from("target"));
+        assert!(!fixture.tree.join("target/b").exists());
         fixture.assert_outside_unchanged();
     }
 
