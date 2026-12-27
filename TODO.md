@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 724
+Next: 725
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -59,6 +59,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Recommendation:** Add `linux.set_ipv6_address(interface, address, prefix_len)` mirroring the IPv4 helper (or write it in XSH over `netlink_route_request`), handle EEXIST as the IPv4 helper does, and add the unsupported-target stub.
 - **Acceptance:** On a veth pair an IPv6 address added by the helper appears in `linux.network_dump` with the requested prefix, and a duplicate add answers as the IPv4 helper answers for an existing address.
 - **Fix with:** os-boundaries
+- **Effort:** S
+
+### XSH-724 · P2 · The util-linux timeout tests race the fake docker script against their 200 ms limit
+
+- **Area:** Test infrastructure, util-linux harness
+- **Where:** `test_timeout_removes_a_container_the_daemon_creates_after_the_first_removal` and `test_timeout_without_a_late_container_still_cleans_up` in `dev/tests/test-util-linux-check.xsh`; `run_container` in `dev/util_linux.xsh`
+- **Problem:** Both tests give `util_linux.container` a `timeout_ms: 200` and then read `calls(fixture)` or `later_verbs(fixture)` made by the fake `docker` shell script. On a loaded Darwin runner the timeout fired before the first `sh` invocation appended its line to `calls`, so the assertions saw `[]`: `Package aarch64-apple-darwin` in release run 52120475909 (12ec751eb) failed `later_verbs(fixture)? == ["rm --force", "container inspect", "container inspect", "rm --force"]` with `left: []` after 17,618 passing tests. The companion test expects `calls(fixture)?.len() == 152` under the same 200 ms limit, so either can fail the same way.
+- **Recommendation:** Do not rely on wall time to produce the timeout: let the fake `docker` block on a file or sleep long enough (for example a large `delay` on the first response, or a marker the test writes after the log line exists) so the timeout always fires with the log already written, and keep the delay short enough for the suite. Alternatively raise `timeout_ms` to several seconds and have the fake `docker` sleep for longer.
+- **Acceptance:** On a loaded host both tests pass repeatedly, and the timeout path (`cleanup(rt, owned, scratch, late: true)`) still runs its four-verb sequence: `rm --force`, two `container inspect`, `rm --force`.
+- **Fix with:** none
 - **Effort:** S
 
 ### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
