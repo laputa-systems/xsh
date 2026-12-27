@@ -5787,7 +5787,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::TempDirScope { path, block, .. } => {
                 let mut domain = control::ScopeLoweringDomain::Generalized { facts, visited, types: lowered_types };
-                self.lower_tempdir_scope_in_domain(path, block, span, slots, Some(current_function), None, &mut domain)?
+                self.lower_tempdir_scope_in_domain(path, block, span, slots, Some(current_function), None, false, &mut domain)?
             }
             ArenaExprKind::ResourceScope { bindings, block, .. } => {
                 let mut domain = control::ScopeLoweringDomain::Generalized { facts, visited, types: lowered_types };
@@ -10303,6 +10303,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             // `?` on a plain value is the value.
             ArenaExprKind::Try(expr) if self.bodies.plain_propagations.contains(&id) => {
                 self.lower_expr(expr, slots, current_function, item_slot)
+            }
+            ArenaExprKind::Try(expr)
+                if matches!(self.program.arena.expr_kind(expr), ArenaExprKind::TempDirScope { block, .. } if self.block_cannot_fall_through(block)) =>
+            {
+                let ArenaExprKind::TempDirScope { path, block, .. } = self.program.arena.expr_kind(expr) else { unreachable!() };
+                self.lower_diverging_tempdir_propagation(path, block, self.program.arena.expr_span(expr), slots, current_function, item_slot)
             }
             ArenaExprKind::Try(expr) => {
                 if let ArenaExprKind::Call { args, .. } = self.program.arena.expr_kind(expr)

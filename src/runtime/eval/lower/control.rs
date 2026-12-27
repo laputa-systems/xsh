@@ -5,7 +5,7 @@ use super::{
     cleanup_lowered_pattern_slots,
 };
 
-enum ResourceScopeBody {
+enum LoweredScopeBody {
     Completes(BuildExprId),
     Diverges(BuildExprId),
 }
@@ -1152,7 +1152,19 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
     ) -> Option<BuildExprId> {
         self.lower_tempdir_scope_in_domain(path, block, span, slots, current_function, item_slot,
-            &mut ScopeLoweringDomain::Ordinary)
+            false, &mut ScopeLoweringDomain::Ordinary)
+    }
+
+    /// `tempdir ... { ... }?` whose body always leaves the function: only a
+    /// failure to make the directory is left to propagate, so no value follows.
+    pub(super) fn lower_diverging_tempdir_propagation(
+        &mut self, path: Option<ExprId>, block: BlockId, span: Span,
+        slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
+    ) -> Option<BuildExprId> {
+        let scope = self.lower_tempdir_scope_in_domain(path, block, span, slots, current_function, item_slot,
+            true, &mut ScopeLoweringDomain::Ordinary)?;
+        let scope = push_build_row!(self, stmt, BuildStmtRow::Expr { value: scope, span });
+        Some(push_build_row!(self, expr, BuildExprRow::ValueBlock { body: vec![scope], span }))
     }
 
     fn scope_expression(&mut self, row: BuildExprRow, ty: super::SchemeType,
@@ -1173,12 +1185,15 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         declaration
     }
 
-    fn tempdir_failure(&mut self, slots: &mut SlotScope, ty: super::SchemeType,
+    fn tempdir_failure(&mut self, slots: &mut SlotScope, ty: super::SchemeType, propagated: Option<Span>,
         domain: &mut ScopeLoweringDomain<'_>) -> (super::BuildPatternId, Option<BuildExprId>, BuildExprId) {
         let slot = slots.reserve("tempdir.failed");
         let pattern = push_build_row!(self, pattern, BuildPatternRow::ResultErr { slot: Some(slot), unit_only: false });
         let value = self.scope_expression(BuildExprRow::Param(slot), super::SchemeType::Ground(Type::Error), domain);
-        let failure = self.scope_expression(BuildExprRow::Err { value, cause: None }, ty, domain);
+        let mut failure = self.scope_expression(BuildExprRow::Err { value, cause: None }, ty, domain);
+        if let Some(span) = propagated {
+            failure = push_build_row!(self, expr, BuildExprRow::Try { value: failure, span });
+        }
         (pattern, None, failure)
     }
 
@@ -1201,7 +1216,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
         domain: &mut ScopeLoweringDomain<'_>) -> Option<BuildExprId> {
         let (tail, ty) = match domain {
-            ScopeLoweringDomain::Ordinary => return self.lower_tempdir_body(block, body, span, slots, current_function, item_slot),
+            ScopeLoweringDomain::Ordinary => return match self.lower_scope_body(block, body, span, slots, current_function, item_slot)? {
+                LoweredScopeBody::Completes(scope) | LoweredScopeBody::Diverges(scope) => Some(scope),
+            },
             ScopeLoweringDomain::Generalized { facts, visited, types } => {
                 let statements = self.program.arena.stmt_ids(self.program.arena.block(block).statements).collect::<Vec<_>>();
                 let mut tail = None;
@@ -1235,8 +1252,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
 
     pub(super) fn lower_tempdir_scope_in_domain(&mut self, path: Option<ExprId>, block: BlockId, span: Span,
         slots: &mut SlotScope, current_function: Option<Name>, item_slot: Option<usize>,
-        domain: &mut ScopeLoweringDomain<'_>) -> Option<BuildExprId> {
+        propagates: bool, domain: &mut ScopeLoweringDomain<'_>) -> Option<BuildExprId> {
         use super::SchemeType;
+        let propagated = propagates.then_some(span);
         let ground = SchemeType::Ground;
         let unit_result = SchemeType::Result(Box::new(ground(Type::Unit)), Box::new(ground(Type::Error)));
         let path = match path {
@@ -1297,14 +1315,14 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 let path_value = at(self, domain);
                 let created = self.scope_expression(BuildExprRow::FsMkdir { path: path_value, parents: None, span }, unit_result.clone(), domain);
                 let publish = push_build_row!(self, stmt, BuildStmtRow::Assign { slot: acquired_slot, op: AssignOp::Set, value: created, check: None, span });
-                let failure = self.tempdir_failure(slots, ty.clone(), domain);
+                let failure = self.tempdir_failure(slots, ty.clone(), propagated, domain);
                 let entered = self.scope_expression(BuildExprRow::MatchExpr {
                     value: acquired, arms: vec![(done, None, scope), failure], span,
                 }, ty.clone(), domain);
                 let entered = push_build_row!(self, stmt, BuildStmtRow::Value { value: entered });
                 let entered = self.scope_expression(BuildExprRow::ValueBlock { body: vec![publish, entered], span }, ty.clone(), domain);
                 let cleared = remove(self, domain);
-                let failure = self.tempdir_failure(slots, ty.clone(), domain);
+                let failure = self.tempdir_failure(slots, ty.clone(), propagated, domain);
                 let outcome = self.scope_expression(BuildExprRow::MatchExpr { value: cleared, arms: vec![(done, None, entered), failure], span }, ty.clone(), domain);
                 let body = vec![self.scope_declaration(at_slot, path, ground(Type::Path), slots, domain), acquisition, cleanup,
                     push_build_row!(self, stmt, BuildStmtRow::Value { value: outcome })];
@@ -1327,7 +1345,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 body.push(self.scope_declaration(path_slot, path, ground(Type::Path), slots, domain));
                 let scope = self.scope_body_in_domain(block, body, span, slots, current_function, item_slot, domain)?;
                 let ty = match domain { ScopeLoweringDomain::Generalized { types, .. } => types.get(&scope)?.clone(), _ => ground(Type::Unit) };
-                let failure = self.tempdir_failure(slots, ty.clone(), domain);
+                let failure = self.tempdir_failure(slots, ty.clone(), propagated, domain);
                 Some(self.scope_expression(BuildExprRow::MatchExpr { value: created, arms: vec![(opened, None, scope), failure], span }, ty, domain))
             }
         })();
@@ -1405,9 +1423,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 held.push((slot, kind));
             }
             let finished = match domain {
-                ScopeLoweringDomain::Ordinary => match self.lower_resource_body(block, span, slots, current_function, item_slot)? {
-                    ResourceScopeBody::Completes(finished) => finished,
-                    ResourceScopeBody::Diverges(scope) => {
+                ScopeLoweringDomain::Ordinary => match self.lower_scope_body(block, Vec::new(), span, slots, current_function, item_slot)? {
+                    LoweredScopeBody::Completes(finished) => finished,
+                    LoweredScopeBody::Diverges(scope) => {
                         body.push(push_build_row!(self, stmt, BuildStmtRow::Expr { value: scope, span }));
                         return Some(push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span }));
                     }
@@ -1489,7 +1507,20 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some((body, tail))
     }
 
-    fn lower_tempdir_body(
+    pub(super) fn block_cannot_fall_through(&self, block: BlockId) -> bool {
+        crate::sema::check::block_callable_body_cannot_fall_through_arena(
+            self.program,
+            block,
+            false,
+            &self.bodies.expr_types,
+            &self.bodies.conversions,
+            &self.bodies.argument_bindings,
+            &self.bodies.checked_control_flow,
+            &self.bodies.resolved_bindings,
+        )
+    }
+
+    fn lower_scope_body(
         &mut self,
         block: BlockId,
         prefix: Vec<BuildStmtId>,
@@ -1497,40 +1528,10 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         slots: &mut SlotScope,
         current_function: Option<Name>,
         item_slot: Option<usize>,
-    ) -> Option<BuildExprId> {
+    ) -> Option<LoweredScopeBody> {
         let (mut body, tail) =
             self.lower_scope_statements(block, prefix, slots, current_function, item_slot)?;
-        let tail = tail.unwrap_or_else(|| push_build_row!(self, expr, BuildExprRow::Unit));
-        let value = push_build_row!(self, expr, BuildExprRow::Ok(tail));
-        body.push(push_build_row!(self, stmt, BuildStmtRow::Value { value }));
-        Some(push_build_row!(
-            self,
-            expr,
-            BuildExprRow::ValueBlock { body, span }
-        ))
-    }
-
-    fn lower_resource_body(
-        &mut self,
-        block: BlockId,
-        span: Span,
-        slots: &mut SlotScope,
-        current_function: Option<Name>,
-        item_slot: Option<usize>,
-    ) -> Option<ResourceScopeBody> {
-        let (mut body, tail) =
-            self.lower_scope_statements(block, Vec::new(), slots, current_function, item_slot)?;
-        let cannot_fall_through = tail.is_none()
-            && crate::sema::check::block_callable_body_cannot_fall_through_arena(
-                self.program,
-                block,
-                false,
-                &self.bodies.expr_types,
-                &self.bodies.conversions,
-                &self.bodies.argument_bindings,
-                &self.bodies.checked_control_flow,
-                &self.bodies.resolved_bindings,
-            );
+        let cannot_fall_through = tail.is_none() && self.block_cannot_fall_through(block);
         if !cannot_fall_through {
             let tail = tail.unwrap_or_else(|| push_build_row!(self, expr, BuildExprRow::Unit));
             let value = push_build_row!(self, expr, BuildExprRow::Ok(tail));
@@ -1538,9 +1539,9 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         }
         let scope = push_build_row!(self, expr, BuildExprRow::ValueBlock { body, span });
         Some(if cannot_fall_through {
-            ResourceScopeBody::Diverges(scope)
+            LoweredScopeBody::Diverges(scope)
         } else {
-            ResourceScopeBody::Completes(scope)
+            LoweredScopeBody::Completes(scope)
         })
     }
 
