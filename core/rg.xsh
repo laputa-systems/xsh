@@ -150,7 +150,7 @@ pure glob_verdict(rules: List[GlobRule], rel: Str, shown: Str) -> Bool? {
   let name = rel.split("/")[-1]
   var verdict = null
   for rule in rules {
-    let fits = if rule.whole { rule.expression.matches(rel) or rule.expression.matches(shown) } else { rule.expression.matches(name) }
+    let fits = if rule.whole { rule.expression.matches(shown) } else { rule.expression.matches(name) }
     verdict = rule.keeps when fits
   }
   verdict
@@ -181,29 +181,51 @@ pure is_selected(rel: Str, shown: Str, choice: Selection) -> Bool {
   false
 }
 
-# The files below ROOT, whose names start with FRONT.
-proc files_below(root: Path, front: Str, choice: Selection, seen: List[Str]) [fs, error] -> List[Target] {
+# Whether the directory REL, which a link leads to, is one to look into. What
+# leaves out a directory above it leaves out the link as well.
+pure is_entered(rel: Str, front: Str, choice: Selection) -> Bool {
+  let parts = rel.split("/")
+  return false when choice.max_depth >= 0 and parts.len() >= choice.max_depth
+  return false when ! choice.hidden and (parts |> any { |part| part.starts_with(".") })
+  for count in range(1, parts.len() + 1) {
+    let above = parts[..count].join("/")
+    return false when glob_verdict(choice.globs, above, f"{front}{above}") == false
+  }
+  true
+}
+
+# The files below ROOT, whose names start with FRONT. ABOVE leads from the directory that was named to ROOT, when links led there, and CHAIN
+# holds the directories on that way, so that a link back to one of them isn't followed.
+proc files_below(root: Path, front: Str, above: Str, choice: Selection, chain: List[Path]) [fs, error] -> List[Target] {
   let looks_hidden = choice.hidden or ! (choice.globs |> where .keeps |> collect()).is_empty()
   let entries = fs.walk(root, gitignore: choice.tracked, hidden: looks_hidden, stat: false)? |> sort-by .path
   # The walk names each entry below the directory's own whole path.
   let base = if entries.is_empty() { "" } else { bare_path(entries[0].path.display()) }
   let skip = if base == "/" { 1 } else { base.byte_len() + 1 }
+  # A glob with a slash is matched from the current directory.
+  let here = f"{fs.cwd()?}/"
+  let start = if front.starts_with("./") { front.byte_slice(2) } else if front.starts_with(here) { front.byte_slice(here.byte_len()) } else { front }
   collect {
     for entry in entries {
       let raw = entry.path.display()
       continue when raw.byte_len() <= skip
-      let rel = raw.byte_slice(skip)
-      let shown = f"{front}{rel}"
+      let below = raw.byte_slice(skip)
+      let rel = f"{above}{below}"
       var kind = entry.kind
       if kind == "symlink" and choice.follow {
         guard let info = fs.stat(entry.path, follow_symlinks: true) else { continue }
-        let itself = f"{info.dev}:{info.ino}"
-        if info.kind == "dir" and itself not in seen {
-          yield @files_below(entry.path, f"{shown}/", {...choice, max_depth: if choice.max_depth < 0 { -1 } else { choice.max_depth - rel.split("/").len() }}, seen.push(itself))
+        if info.kind == "dir" and is_entered(rel, start, choice) {
+          var holder = root.resolve()?
+          var holders = chain.push(holder)
+          for part in below.split("/")[..-1] {
+            holder = holder / part
+            holders += [holder]
+          }
+          if entry.path.resolve()? not in holders { yield @files_below(entry.path, front, f"{rel}/", choice, holders) }
         }
         kind = info.kind
       }
-      yield Target(path: entry.path, label: shown, found: true) when kind == "file" and is_selected(rel, if shown.starts_with("./") { shown.byte_slice(2) } else { shown }, choice)
+      yield Target(path: entry.path, label: f"{front}{rel}", found: true) when kind == "file" and is_selected(rel, f"{start}{rel}", choice)
     }
   }
 }
@@ -489,7 +511,7 @@ proc search_all(argv: List[Str]) [fs, process, env, error, io] {
     if info.kind != "dir" { targets += [Target(path:, label: root, found: false)]; continue }
     several = true
     let front = if root == "" { "" } else if root.ends_with("/") { root } else { f"{root}/" }
-    targets += files_below(path, front, choice, [f"{info.dev}:{info.ino}"])
+    targets += files_below(path, front, "", choice, [])
   }
   let key = if opts.sortr != "" { opts.sortr } else { opts.sort }
   if key not in ["", "none", "path", "modified"] { fail f"'{key}' is not a key to sort by: use path or modified" }

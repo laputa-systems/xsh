@@ -171,3 +171,35 @@ test test_rg_ignores_the_case_of_letters_outside_ascii { |ctx|
   assert rg(ctx, root, ["-S", "él", "-o", "u"])?.out == "Él\nél\n"
   assert rg(ctx, root, ["É", "u"])?.out == "Élan\n"
 }
+
+# What ripgrep 14.1.0 listed for the same tree. A link is only followed from a directory that is searched, and what is below it counts as
+# below the directory that was named.
+test test_rg_follows_links_only_where_it_searches { |ctx|
+  let root = test.temp_dir(ctx, name: "rg-links")?
+  for name in ["o/deep/a.md", "o/a.md", "o/b.txt", "t/d/x.md", "t/.h/y.md", "t/s/u/z.md"] {
+    let file = fp"{root}/{name}"
+    file.parent().mkdir()
+    file.write("hit\n")
+  }
+  for link in [{at: "t/l", to: "../o"}, {at: "t/d/l", to: "../../o"}, {at: "t/.h/l", to: "../../o"}, {at: "t/s/u/l", to: "../../../o"}, {at: "t/s/up", to: ".."}] {
+    fp"{root}/{link.at}".symlink(to: fp"{link.to}")
+  }
+  let direct = "t/d/x.md\nt/l/a.md\nt/l/b.txt\nt/s/u/z.md\n"
+  let whole = "t/d/l/a.md\nt/d/l/b.txt\nt/d/l/deep/a.md\nt/d/x.md\nt/l/a.md\nt/l/b.txt\nt/l/deep/a.md\nt/s/u/l/a.md\nt/s/u/l/b.txt\nt/s/u/l/deep/a.md\nt/s/u/z.md\n"
+  for case in [
+    {words: ["-d", "1"], out: ""},
+    {words: ["-d", "2"], out: "t/d/x.md\nt/l/a.md\nt/l/b.txt\n"},
+    {words: ["-d", "3", "-g", "!t/d/l", "-g", "!t/l/deep"], out: direct},
+    {words: [], out: whole},
+    {words: ["-g", "!d", "-g", "!s"], out: "t/l/a.md\nt/l/b.txt\nt/l/deep/a.md\n"},
+    {words: ["-g", "*.md", "-g", "!s"], out: "t/d/l/a.md\nt/d/l/deep/a.md\nt/d/x.md\nt/l/a.md\nt/l/deep/a.md\n"},
+    {words: ["-g", "!l"], out: "t/d/x.md\nt/s/u/z.md\n"},
+    {words: ["-g", "!*.md", "-g", "!s"], out: "t/d/l/b.txt\nt/l/b.txt\n"},
+    {words: ["--hidden", "-g", "!s", "-g", "!d", "-g", "!t/l"], out: "t/.h/l/a.md\nt/.h/l/b.txt\nt/.h/l/deep/a.md\nt/.h/y.md\n"},
+  ] {
+    let ran = rg(ctx, root, ["-L", "-l", "--sort", "path", @case.words, "hit", "t"])?
+    assert ran.out == case.out, f"{case.words.join(" ")}: {ran.out}{ran.err}"
+  }
+  let named = rg(ctx, root, ["-l", "-g", "!d/x.md", "-g", "!/t/s", "hit", f"{root}/t"])?
+  assert named.out == f"{root}/t/d/x.md\n", named.out
+}
