@@ -17,11 +17,13 @@ const TYPE_PAX = 120
 const TYPE_GLOBAL_PAX = 103
 const LONG_RECORD_NAME = "././@LongLink"
 
-const USAGE = """Usage: tar {c|t|x}[vOkmophazjJ]f ARCHIVE [-C DIR] [-X FILE] [-T FILE] [FILE...]
+const USAGE = """Usage: tar {c|r|u|t|x}[vOkmophazjJ]f ARCHIVE [-C DIR] [-X FILE] [-T FILE] [FILE...]
 Create, list or extract a tar archive. A missing ARCHIVE, or '-', uses standard
 input for reading and standard output for writing.
 
   c, --create           create an archive from FILE...
+  r, --append           add FILE... to the end of an archive that is not packed
+  u, --update           the same, for files newer than their copy in the archive
   t, --list             list the archive members
   x, --extract          extract the archive members
   -f, --file ARCHIVE    archive name, or '-' for standard input or output
@@ -65,6 +67,8 @@ type Options = {
   dereference: Bool,
   touch: Bool,
   auto_compress: Bool,
+  # For update, the time of the newest copy of each name in the archive.
+  known: Map[Int],
   help: Bool,
   version: Bool,
 }
@@ -729,15 +733,18 @@ proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?
   let mode = info.mode.bit_and(0o7777)
   # A time before 1970 has no octal form.
   let mtime = if info.mtime_ns < 0 { 0 } else { info.mtime_ns / NANOS }
+  # A copy that is as new is kept, but a directory may hold newer files.
+  let current = opts.known.get(canonical(name)) ?? -1
+  return Ok(nothing) when info.kind != "dir" and current >= mtime
   let facts = HeaderFacts(flag: "0", mode:, uid: info.uid, gid: info.gid, size: 0, mtime:, device: null)
   match info.kind {
     "dir" => {
       let dir_name = if name.ends_with("/") { name } else { f"{name}/" }
       let children = fs.children(source) ?? { |failure| return Ok(unread(name, "open", failure)) }
-      show_name(dir_name, opts.archive_path == null) when opts.verbose
+      show_name(dir_name, opts.archive_path == null) when opts.verbose and current < mtime
       var failed = false
       let chunks: List[Bytes] = collect {
-        yield @member_header(dir_name, {...facts, flag: "5"}, "")?
+        yield @member_header(dir_name, {...facts, flag: "5"}, "")? unless current >= mtime
         for child in children {
           let packed = member_chunks(f"{dir_name}{child.name}", child.path, opts, archive_file, inside.push(itself))?
           failed = true when packed.failed
@@ -815,8 +822,8 @@ pure unsafe_prefix(name: Str) -> Str {
   name.byte_slice(0, length: end)
 }
 
-proc create_archive(opts: Options) [fs, io, error, process, env] {
-  if opts.members.is_empty() { return Err(TarError.Invalid("Cowardly refusing to create an empty archive")) }
+# The blocks of every name that was given, and whether something could not be read.
+proc packed_members(opts: Options) [fs, io, error, process, env] -> Result[Packed] {
   let existing = file_id(opts.archive_path)
   var failed = false
   var told = []
@@ -834,16 +841,52 @@ proc create_archive(opts: Options) [fs, io, error, process, env] {
       failed = true when packed.failed
       yield @packed.chunks
     }
-    yield bytes.zero(ZERO_BLOCKS)?
   }
-  write_archive(opts, bytes.concat(chunks))
-  return Err(TarError.Invalid("Exiting with failure status due to previous errors")) when failed
+  Ok({chunks, failed})
+}
+
+proc create_archive(opts: Options) [fs, io, error, process, env] {
+  if opts.members.is_empty() { return Err(TarError.Invalid("Cowardly refusing to create an empty archive")) }
+  let packed = packed_members(opts)?
+  write_archive(opts, bytes.concat([@packed.chunks, bytes.zero(ZERO_BLOCKS)?]))
+  return Err(TarError.Invalid("Exiting with failure status due to previous errors")) when packed.failed
+  Ok()
+}
+
+# Adds members behind the last one of an archive. The blocks before stay as
+# they are; only the zeros at the end move.
+proc append_archive(opts: Options) [fs, io, error, process, env] {
+  let name = opts.archive_path ?? ""
+  if name == "" { return Err(TarError.Invalid("an archive on standard input can't be added to")) }
+  let target = fp"{name}"
+  return create_archive({...opts, mode: "create"}) unless target.exists()
+  let data = target.read_bytes() ?? { |failure| return Err(TarError.Invalid(f"{name}: Cannot open: {gnu.strerror(failure)}")) }
+  if opts.compression != "" or detected_format(data) != "" { return Err(TarError.Invalid("Cannot update compressed archives")) }
+  refuse_unknown(data)
+  let members = if data.is_empty() { [] } else { read_members(data)? }
+  let end = if members.is_empty() { 0 } else { members[-1].data + padded(members[-1].size) }
+  var known: Map[Int] = {}
+  if opts.mode == "update" {
+    for member in members {
+      let key = canonical(member.name)
+      if member.mtime > (known.get(key) ?? -1) { known = known.set(key, member.mtime) }
+    }
+  }
+  let packed = packed_members({...opts, known})?
+  if ! packed.chunks.is_empty() {
+    let file = unix.open_fd(target, write: true)?
+    defer unix.close_fd(file)
+    let _ = unix.seek_fd(file, end)?
+    unix.write_all_fd(file, bytes.concat([@packed.chunks, bytes.zero(ZERO_BLOCKS)?]))
+  }
+  return Err(TarError.Invalid("Exiting with failure status due to previous errors")) when packed.failed
   Ok()
 }
 
 proc execute(opts: Options) [fs, io, error, process, env, time] -> Result[Unit] {
   match opts.mode {
     "create" => create_archive(opts)
+    "append" | "update" => append_archive(opts)
     "list" => list_members(opts)
     else => extract_members(opts)
   }
@@ -879,6 +922,8 @@ proc read_names(path_text: Str) [fs, error, process, env] -> List[Str] {
 pure letter_of(long_name: Str) -> Str {
   match long_name {
     "create" => "c"
+    "append" => "r"
+    "update" => "u"
     "list" => "t"
     "extract" | "get" => "x"
     "file" => "f"
@@ -916,6 +961,8 @@ proc with_letter(opts: Options, letter: Str, value: Str) [fs, error, process, en
     "X" => {...opts, excludes: [@opts.excludes, @read_names(value)]}
     "T" => with_members(opts, read_names(value))
     "c" => {...opts, mode: choose_mode(opts.mode, "create")}
+    "r" => {...opts, mode: choose_mode(opts.mode, "append")}
+    "u" => {...opts, mode: choose_mode(opts.mode, "update")}
     "t" => {...opts, mode: choose_mode(opts.mode, "list")}
     "x" => {...opts, mode: choose_mode(opts.mode, "extract")}
     "v" => {...opts, verbose: true}
@@ -938,7 +985,7 @@ proc with_letter(opts: Options, letter: Str, value: Str) [fs, error, process, en
 # Accepts the classic bundled form (`tar xvf ARCHIVE`) by treating a first word
 # without a dash as option letters, then parses long options and operands.
 proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
-  var opts: Options = Options(mode: "", verbose: false, archive_path: null, root: ".", compression: "", to_stdout: false, keep: false, overwrite: false, strip: 0, excludes: [], members: [], member_roots: [], dereference: false, touch: false, auto_compress: false, help: false, version: false)
+  var opts: Options = Options(mode: "", verbose: false, archive_path: null, root: ".", compression: "", to_stdout: false, keep: false, overwrite: false, strip: 0, excludes: [], members: [], member_roots: [], dereference: false, touch: false, auto_compress: false, known: {}, help: false, version: false)
   var words = argv
   if ! words.is_empty() and ! words[0].starts_with("-") {
     words = [f"-{words[0]}", @words[1..]]

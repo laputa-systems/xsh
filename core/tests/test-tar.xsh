@@ -505,3 +505,29 @@ test test_tar_reads_a_compressed_archive_from_a_named_pipe { |ctx|
   let status = process.run(process.command_argv(p"/bin/sh", [p"/bin/sh", p"-c", script, p"pipe", tarball, ctx.xsh_bin, fp"{ctx.core_dir}/tar.xsh"], stdout: output))?
   assert status.ok and output.read_text()? == "a"
 }
+
+proc names_in(ctx: TestContext, archive_name: Str) -> List[Str] {
+  tar(ctx, ["-tf", archive_name])?.out.lines().collect()
+}
+
+test test_tar_adds_to_an_archive_and_updates_it { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-append")?
+  let tarball = fp"{root}/o.tar".display()
+  fp"{root}/one".write("one")
+  fp"{root}/dir".mkdir()
+  fp"{root}/dir/two".write("two")
+  assert tar(ctx, ["-rf", tarball, "-C", root.display(), "one"])?.ok
+  assert tar(ctx, ["-rf", tarball, "-C", root.display(), "dir"])?.ok
+  assert names_in(ctx, tarball) == ["one", "dir/", "dir/two"]
+  assert tar(ctx, ["-uf", tarball, "-C", root.display(), "one", "dir"])?.ok
+  assert names_in(ctx, tarball) == ["one", "dir/", "dir/two"]
+  fp"{root}/dir/two".write("newer")
+  fs.set_times(fp"{root}/dir/two", mtime_ns: time.now() * 1000000 + 5000000000)
+  assert tar(ctx, ["--update", "-f", tarball, "-C", root.display(), "one", "dir/two"])?.ok
+  assert names_in(ctx, tarball) == ["one", "dir/", "dir/two", "dir/two"]
+  assert tar(ctx, ["-xOf", tarball, "dir/two"])?.out == "twonewer"
+  let packed = fp"{root}/o.tgz".display()
+  assert tar(ctx, ["-czf", packed, "-C", root.display(), "one"])?.ok
+  let refused = tar(ctx, ["-rf", packed, "-C", root.display(), "dir"])?
+  assert ! refused.ok and "Cannot update compressed archives" in refused.err, refused.err
+}
