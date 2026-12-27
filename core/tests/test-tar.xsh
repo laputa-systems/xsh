@@ -280,3 +280,136 @@ test test_tar_refuses_an_absolute_link_out_of_the_destination { |ctx|
   assert status.exited_with(1)
   assert ! fp"{base}/out-side/planted".exists()?
 }
+
+type Ran = {ok: Bool, out: Str, err: Str}
+
+proc tar(ctx: TestContext, words: List[Str]) [process, fs, error] -> Result[Ran] {
+  let result = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- @words
+  Ok({ok: result.status.exited_with(0), out: result.stdout, err: result.stderr})
+}
+
+pure sorted_lines(text: Str) -> List[Str] {
+  text.lines() |> sort
+}
+
+test test_tar_packs_absolute_names_without_their_leading_slash { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-absolute-src")?
+  fp"{root}/file".write("payload")
+  let tarball = test.temp_path(ctx, name: "absolute-names.tar").display()
+  let made = tar(ctx, ["-cf", tarball, root.display()])?
+  assert made.ok, made.err
+  assert made.err == "tar: Removing leading `/' from member names\n"
+  let inside = root.display().byte_slice(1)
+  assert tar(ctx, ["-tf", tarball])?.out == f"{inside}/\n{inside}/file\n"
+
+  let above = tar(ctx, ["-cf", tarball, "-C", root.display(), f"../{root.name()}/file"])?
+  assert above.err == "tar: Removing leading `../' from member names\n"
+  assert tar(ctx, ["-tf", tarball])?.out == f"{root.name()}/file\n"
+}
+
+test test_tar_keeps_names_and_links_that_a_header_cannot_hold { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-long-names")?
+  let long_name = ["x" for _ in range(150)].join("")
+  let accented = ["é" for _ in range(80)].join("")
+  fp"{root}/{long_name}".write("long")
+  fp"{root}/{accented}".write("accented")
+  fp"{root}/link".symlink(to: fp"{long_name}")
+  fp"{root}/last".write("last")
+  let tarball = test.temp_path(ctx, name: "long-names.tar").display()
+  let names = [accented, "link", "last", long_name]
+  let made = tar(ctx, ["-cf", tarball, "-C", root.display(), @names])?
+  assert made.ok, made.err
+  assert tar(ctx, ["-tf", tarball])?.out == [f"{name}\n" for name in names].join("")
+  let out = test.temp_dir(ctx, name: "tar-long-names-out")?
+  assert tar(ctx, ["-xf", tarball, "-C", out.display()])?.ok
+  assert fp"{out}/link".readlink()? == fp"{long_name}"
+  assert fp"{out}/{long_name}".read_text()? == "long"
+  assert fp"{out}/{accented}".read_text()? == "accented"
+  assert fp"{out}/last".read_text()? == "last"
+}
+
+test test_tar_packs_the_rest_when_something_cannot_be_packed { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-rest")?
+  fp"{root}/a".write("a")
+  fp"{root}/b".write("b")
+  let tarball = test.temp_path(ctx, name: "rest.tar").display()
+  let made = tar(ctx, ["-cf", tarball, "-C", root.display(), "a", "gone", "b"])?
+  assert ! made.ok
+  assert made.err == "tar: gone: Cannot stat: No such file or directory\ntar: Exiting with failure status due to previous errors\n"
+  assert tar(ctx, ["-tf", tarball])?.out == "a\nb\n"
+
+  # A second archive in the folder it packs leaves out the first.
+  let inside = fp"{root}/inside.tar".display()
+  assert tar(ctx, ["-cf", inside, "-C", root.display(), "."])?.ok
+  let again = tar(ctx, ["-cf", inside, "-C", root.display(), "."])?
+  assert again.ok and again.err == "tar: ./inside.tar: file is the archive; not dumped\n", again.err
+  assert sorted_lines(tar(ctx, ["-tf", inside])?.out) == ["./", "./a", "./b"]
+}
+
+test test_tar_leaves_out_what_a_pattern_matches { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-patterns")?
+  fp"{root}/d/sub".mkdir()
+  fp"{root}/d/sub/g".write("g")
+  fp"{root}/d/f.log".write("f")
+  fp"{root}/d/g.txt".write("g")
+  let tarball = test.temp_path(ctx, name: "patterns.tar").display()
+  for case in [
+    {options: ["--exclude=*.log"], left: ["d/", "d/g.txt", "d/sub/", "d/sub/g"]},
+    {options: ["--exclude", "sub"], left: ["d/", "d/f.log", "d/g.txt"]},
+    {options: ["--exclude=./d/sub", "--exclude=g.txt"], left: ["d/", "d/f.log"]},
+    {options: ["--exclude=d/*"], left: ["d/"]},
+    {options: ["--exclude=ub"], left: ["d/", "d/f.log", "d/g.txt", "d/sub/", "d/sub/g"]},
+  ] {
+    assert tar(ctx, ["-cf", tarball, "-C", root.display(), @case.options, "d"])?.ok
+    assert sorted_lines(tar(ctx, ["-tf", tarball])?.out) == case.left, case.options.join(" ")
+    assert tar(ctx, ["-cf", tarball, "-C", root.display(), "d"])?.ok
+    assert sorted_lines(tar(ctx, ["-tf", tarball, @case.options])?.out) == case.left, case.options.join(" ")
+  }
+}
+
+test test_tar_long_options_and_a_directory_for_each_name { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-long-options")?
+  fp"{root}/one".mkdir()
+  fp"{root}/two".mkdir()
+  fp"{root}/one/a".write("a")
+  fp"{root}/two/b".write("b")
+  let tarball = fp"{test.temp_dir(ctx, name: "tar-long-options-out")?}/long-options.tgz".display()
+  let made = tar(ctx, ["--create", "--auto-compress", f"--file={tarball}", "--directory", f"{root}/one", "a", "-C", "../two", "b"])?
+  assert made.ok, made.err
+  assert fp"{tarball}".read_bytes()?[..2] == b"\x1f\x8b"
+  assert tar(ctx, ["--list", "--gzip", "--file", tarball])?.out == "a\nb\n"
+  assert tar(ctx, ["--extract", "--to-stdout", f"--file={tarball}", "b"])?.out == "b"
+}
+
+test test_tar_names_go_to_stderr_when_stdout_holds_the_archive { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-verbose-stdout")?
+  fp"{root}/a".write("a")
+  let tarball = test.temp_path(ctx, name: "piped.tar")
+  let names = test.temp_path(ctx, name: "piped.err")
+  run ${ctx.xsh_bin} fp"{ctx.core_dir}/tar.xsh" -- cvf - -C $root a > $tarball 2> $names
+  assert names.read_text()? == "a\n"
+  assert tar(ctx, ["-tf", tarball.display()])?.out == "a\n"
+}
+
+test test_tar_keeps_named_pipes { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-special")?
+  fp"{root}/a".write("a")
+  if system.uname()?.sysname != "Linux" { test.skip("mkfifo fixture is Linux-specific") }
+  fs.mkfifo(fp"{root}/pipe", 0o600)
+  let tarball = test.temp_path(ctx, name: "special.tar").display()
+  let made = tar(ctx, ["-cf", tarball, "-C", root.display(), "."])?
+  assert made.ok, made.err
+  let listed = tar(ctx, ["-tvf", tarball])?.out
+  assert rx"(?m)^prw------- .* [.]/pipe$".matches(listed), listed
+}
+
+test test_tar_reads_a_compressed_archive_from_a_named_pipe { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-named-pipe")?
+  fp"{root}/a".write("a")
+  let tarball = test.temp_path(ctx, name: "piped.tgz").display()
+  assert tar(ctx, ["-czf", tarball, "-C", root.display(), "a"])?.ok
+  let script = p"""cat "$1" | "$2" "$3" -- -xOf /dev/stdin"""
+  let output = fp"{root}/output"
+  let status = process.run(process.command_argv(p"/bin/sh", [p"/bin/sh", p"-c", script, p"pipe", tarball, ctx.xsh_bin, fp"{ctx.core_dir}/tar.xsh"], stdout: output))?
+  assert status.ok and output.read_text()? == "a"
+}
