@@ -562,6 +562,14 @@ impl<'e> Runtime<'e> {
         map.entries().iter().map(|(key, value)| (V(lowered_ops::lowered_map_key_value(key)), V(value.clone()))).collect()
     }
 
+    /// `base[start..end]` over a List, Str or Bytes; negative bounds count from the end.
+    pub fn slice_value(&self, base: R<'_>, start: Option<i64>, end: Option<i64>, at: At) -> Result<V, Exit> {
+        let base = base.value().into_owned();
+        lowered_ops::lowered_slice_value(base, start.map(LoweredValue::Int), end.map(LoweredValue::Int), at.span())
+            .map(V)
+            .map_err(Exit::Fault)
+    }
+
     /// `bytes.zero(length)`
     pub fn bytes_zero(&self, length: i64, at: At) -> Result<V, Exit> {
         crate::modules::bytes::zero(length, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)

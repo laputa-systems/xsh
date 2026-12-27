@@ -88,6 +88,8 @@ pub enum Expr {
     Require { value: Box<Expr>, id: u32, ty: Ty, at: At },
     /// `bytes.read_le(data, width, offset)` or its big-endian sibling.
     ReadBytes { data: Box<Expr>, width: Box<Expr>, offset: Option<Box<Expr>>, big: bool, at: At },
+    /// `base[start..end]`, with either end left out.
+    Slice { base: Box<Expr>, start: Option<Box<Expr>>, end: Option<Box<Expr>>, at: At },
     /// `bytes.pack_le(value, width)`, `bytes.pack_be`, or `bytes.pack_signed(value, width, endian)`.
     PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
     /// `data |> enumerate()`, the iterable of `for index, item in data`
@@ -255,6 +257,7 @@ fn constant(value: &LoweredValue) -> Expr {
         LoweredValue::Str(value) => Expr::Str(value.to_string()),
         LoweredValue::List(items) => Expr::List(items.iter().map(constant).collect()),
         LoweredValue::SharedList(items) => Expr::List(items.iter().map(constant).collect()),
+        LoweredValue::DenseList(items) => Expr::List(items.to_values().iter().map(constant).collect()),
         LoweredValue::Bytes(value) => Expr::Bytes(value.to_vec()),
         LoweredValue::Map(entries) if entries.is_empty() => Expr::EmptyMap,
         other => Expr::Refused(format!("constant {}", other.type_name())),
@@ -285,6 +288,7 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
         LoweredValue::Tag(tag) => Ty::Tag(tag.type_name.to_string()),
         LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
+        LoweredValue::DenseList(items) => Ty::List(Box::new(shared(items.to_values().iter())?)),
         LoweredValue::Map(entries) if entries.is_empty() => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
         LoweredValue::Map(entries) if entries.keys().all(|key| matches!(key, MapKey::Str(_))) => {
             Ty::Map(Box::new(Ty::Str), Box::new(shared(entries.values())?))
@@ -367,6 +371,12 @@ impl Reader<'_, '_> {
             ExprView::Tag { type_name, name, fields, .. } if fields.len() == 0 => {
                 Expr::Tag { family: type_name.to_string(), variant: name.to_string(), function: self.function, id: raw }
             }
+            ExprView::Slice { base, start, end, span } => Expr::Slice {
+                base: Box::new(self.expr(base.raw())?),
+                start: start.map(|start| self.expr(start.raw()).map(Box::new)).transpose()?,
+                end: end.map(|end| self.expr(end.raw()).map(Box::new)).transpose()?,
+                at: at(span),
+            },
             ExprView::IndexFromEnd { base, distance, span } => {
                 Expr::FromEnd { base: Box::new(self.expr(base.raw())?), distance: distance.get(), at: at(span) }
             }
