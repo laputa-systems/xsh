@@ -443,6 +443,18 @@ pure case_long_checks_defaults(n: Int, text: Str) -> Result[List[Str]] {
   Ok([long_word(), long_word(n), long_word(n, label: text), names.get("a") ?? "", decoded, text])
 }
 
+pure case_word_ops(n: Int, text: Str) -> Int {
+  let base = n * 9 - 4
+  let mask = text.byte_len() + 7
+  let mixed = base.word_and(mask).word_or(n + 1).word_xor(base.word_shr(1)).word_sar(2)
+  mixed.word_shl(3).word_shr(1) + (n - 3).word_sar(4).word_and(-1)
+}
+
+pure case_word_shift_count(n: Int, text: Str) -> Int {
+  let count = if text == "" { n } else { 2 }
+  (n * 3).word_shl(count).word_xor((n + 1).word_shr(count))
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]

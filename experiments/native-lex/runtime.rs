@@ -497,6 +497,29 @@ impl<'e> Runtime<'e> {
         left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
     }
 
+    #[inline]
+    fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
+        u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))
+    }
+
+    /// `value.word_shl(count)`
+    #[inline]
+    pub fn word_shl(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(value << self.word_shift(count, at)?)
+    }
+
+    /// `value.word_shr(count)`
+    #[inline]
+    pub fn word_shr(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(((value as u64) >> self.word_shift(count, at)?) as i64)
+    }
+
+    /// `value.word_sar(count)`
+    #[inline]
+    pub fn word_sar(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(value >> self.word_shift(count, at)?)
+    }
+
     pub fn split(&self, text: &str, separator: &str) -> V {
         let parts = split_text(text, separator, None, |part| LoweredValue::Str(part.into()));
         V(lowered_run::lowered_held_value(LoweredValue::List(parts)))
