@@ -103,9 +103,16 @@ impl<I: Send + Sync> Embedded<I> {
         };
         let script = sources.files().first().map_or_else(String::new, |source| source.name().to_owned());
         let options = RunOptions { script, args, coverage_trace_dir: None };
-        match self.prepare(&options, sources) {
+        let mut output = match self.prepare(&options, sources) {
             Ok(prepared) => finish_run_attempt(&options, prepared.run()),
             Err(output) => output,
+        };
+        if std::env::var_os("XSH_NATIVE_BOUNDARY_STATS").is_some_and(|value| value != "0") {
+            let (calls, ns) = crate::runtime::eval::native_lex::native_boundary_stats();
+            let mut stderr = std::mem::take(&mut output.stderr);
+            stderr.extend_from_slice(format!("xsh-native-boundary calls={calls} ns={ns}\n").as_bytes());
+            output.stderr = stderr;
         }
+        output
     }
 }

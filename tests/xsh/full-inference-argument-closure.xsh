@@ -299,10 +299,8 @@ test test_an_item_of_an_empty_list_literal_needs_a_type { |ctx|
 test test_a_loop_that_needs_the_type_of_an_empty_list_literal_is_reported { |ctx|
   let put = "proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }\n"
   for {source, body} in [
-    {source: "[]", body: "let _ = put([\"a\", key])?"},
     {source: "[]", body: "let _ = put([\"a\", key.upper()])?; print $key"},
     {source: "[]", body: r"print ${[key].len()}"},
-    {source: "[]", body: "let xs = [key]; let _ = put(xs)?"},
     {source: "[]", body: "for part in key { let _ = put([part])? }"},
     {source: "([] |> where { |_| true })", body: "let _ = put([key])?"},
     {source: "[] + []", body: "let _ = put([key])?"},
@@ -330,12 +328,17 @@ test test_a_loop_that_needs_the_type_of_an_empty_list_literal_is_reported { |ctx
 test test_a_loop_over_an_empty_list_literal_runs_where_nothing_needs_the_type { |ctx|
   test.expect(ctx, r"""
 proc one(value: Str) -> Result[Int, Error] { Ok(1) }
+proc put(values: List[Str]) -> Result[Int, Error] { Ok(values.len()) }
 proc loops() [process, error] {
   for key in [] { let _ = one(key)? }
+  for key in [] { let _ = put(["a", key])? }
+  for key in [] { let xs = [key]; let _ = put(xs)? }
   for key in [] { print f"{key.name}" }
 }
 for key in [] { print $key }
 for key in [] { let _ = one(key)? }
+for key in [] { let _ = put(["a", key])? }
+for key in [] { let xs = [key]; let _ = put(xs)? }
 for key in [] { let texts: List[Str] = ["a", key]; let _ = texts }
 for key in [] { print ${key == "a"} }
 loops()?

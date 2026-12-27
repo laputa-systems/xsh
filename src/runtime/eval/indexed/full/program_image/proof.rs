@@ -15,7 +15,7 @@ use crate::runtime::eval::indexed::full::in_place::{
 
 /// The format of the proof section beside a stored image. A proof of
 /// another format is ignored and the hit runs the full verifier.
-pub(in crate::runtime::eval::indexed::full) const PROOF_FORMAT_VERSION: u32 = 1;
+pub(in crate::runtime::eval::indexed::full) const PROOF_FORMAT_VERSION: u32 = 2;
 
 const PROOF_MAGIC: &[u8; 8] = b"XSHPRF01";
 
@@ -68,6 +68,7 @@ image_enums! {
         Str(value) = 16,
         Param(slot) = 17,
         Binary { op, left, right, span } = 18,
+        Tag { type_name, name, wire, fields } = 19,
     }
 }
 

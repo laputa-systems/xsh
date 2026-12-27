@@ -345,3 +345,11 @@ test test_grep_files_without_match_status_follows_the_listing { |ctx|
   assert none.stdout == ""
   assert none.status.exited_with(1)
 }
+
+test test_grep_only_matching_takes_the_leftmost_match { |ctx|
+  let file = test.temp_file(ctx, name: "input", contents: b"baab\n")?
+  let first = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/grep.xsh" -- -oE "(b|a+)(ab|.)" $file
+  assert first == "ba\nab\n"
+  let last = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/grep.xsh" -- -oE "(.|a+)(.|ab)" $file
+  assert last == "ba\nab\n"
+}

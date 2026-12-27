@@ -3,14 +3,14 @@
 //! Whatever the reader does not cover becomes a `Refused` node that names the construct.
 
 use super::super::indexed::IrVerifyError;
-use super::super::indexed::full::FullExecution;
+use super::super::indexed::full::{FullExecution, FullStageTag};
 use super::super::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, ErrorExprView, FmtPartView, RecordEntryView, TypeRef,
     TypeCheckView, ValueCheckView,
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
 use super::super::{
-    FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTagValue, LoweredTypeCheck, LoweredValue, RuntimeOp,
+    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
 };
 use super::At;
 use crate::map_key::MapKey;
@@ -31,6 +31,7 @@ pub enum Ty {
     UInt,
     Bool,
     Str,
+    Bytes,
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Record(Vec<(String, Ty)>),
@@ -38,6 +39,8 @@ pub enum Ty {
     Result(Box<Ty>),
     /// The enum of that name.
     Tag(String),
+    /// A value of the error family of that name.
+    Error(String),
     Regex,
     Other(String),
 }
@@ -49,6 +52,7 @@ pub enum Expr {
     Int(i64),
     Bool(bool),
     Str(String),
+    Bytes(Vec<u8>),
     List(Vec<Expr>),
     EmptyMap,
     Slot(usize),
@@ -57,6 +61,8 @@ pub enum Expr {
     /// `left ?? right`
     Fallback { left: Box<Expr>, right: Box<Expr> },
     Record(Vec<(String, Expr)>),
+    /// `{...base, name: value, ...}`: the base's fields, then the named fields over them.
+    RecordSpread { base: Box<Expr>, fields: Vec<(String, Expr)> },
     Index { base: Box<Expr>, index: Box<Expr>, at: At },
     Field { base: Box<Expr>, name: String, at: At },
     Method { receiver: Box<Expr>, name: String, args: Vec<Expr>, at: At },
@@ -80,12 +86,32 @@ pub enum Expr {
     Decode { text: Box<Expr>, at: At },
     /// `value.require(T)`, whose check belongs to the instruction `id` of the program.
     Require { value: Box<Expr>, id: u32, ty: Ty, at: At },
+    /// `bytes.read_le(data, width, offset)` or its big-endian sibling.
+    ReadBytes { data: Box<Expr>, width: Box<Expr>, offset: Option<Box<Expr>>, big: bool, at: At },
+    /// `bytes.pack_le(value, width)`, `bytes.pack_be`, or `bytes.pack_signed(value, width, endian)`.
+    PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
+    /// `data |> enumerate()`, the iterable of `for index, item in data`
+    Enumerate { input: Box<Expr> },
+    /// `bytes.zero(length)`
+    ZeroBytes { length: Box<Expr>, at: At },
+    /// `bytes.from_ints(values)`
+    BytesFromInts { values: Box<Expr>, at: At },
+    /// `bytes.from_text(text)`
+    BytesFromText { text: Box<Expr> },
+    /// `bytes.concat(chunks)`
+    BytesConcat { chunks: Box<Expr>, at: At },
+    /// `bytes.with_bytes(data, offset, patch)`
+    BytesWith { data: Box<Expr>, offset: Box<Expr>, patch: Box<Expr>, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
     /// `range(start, end)`, which only a loop reads.
     Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
     Match { value: Box<Expr>, arms: Vec<(Pattern, Expr)> },
+    /// `if let slot = value { then } else { otherwise }` for a value that may be null.
+    IfLet { slot: usize, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
+    /// `if let Ok(slot) = value { then } else { otherwise }`, and the same for `Err`.
+    IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
     Checked { value: Box<Expr>, check: Check, at: At },
     Block(Vec<Stmt>),
     Refused(String),
@@ -94,16 +120,35 @@ pub enum Expr {
 #[derive(Clone, Debug)]
 pub enum Part { Text(String), Value(Expr, At) }
 
+/// The byte order a packed integer has.
+#[derive(Clone, Debug)]
+pub enum PackEndian { Little, Big, Signed(Box<Expr>) }
+
 /// `for slot in iter` or `if condition` in a comprehension.
 #[derive(Clone, Debug)]
-pub enum Clause { For { slot: usize, iter: Expr, at: At }, If(Expr) }
+pub enum Clause {
+    For { slot: usize, iter: Expr, at: At },
+    /// `for _ in iter` in a comprehension, which binds nothing.
+    ForDiscard { iter: Expr, at: At },
+    If(Expr),
+}
 
 /// The type a value must have, and the name a failure gives it.
 #[derive(Clone, Debug)]
 pub struct Check { pub ty: Ty, pub name: String }
 
 #[derive(Clone, Debug)]
-pub enum Pattern { Any, Bind(usize), Is(Expr), Tag(String), Refused(String) }
+pub enum Pattern {
+    Any,
+    Bind(usize),
+    Is(Expr),
+    Tag(String),
+    /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
+    ResultOk(Option<usize>, bool),
+    /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
+    ResultErr(Option<usize>, bool),
+    Refused(String),
+}
 
 /// What a call hands back.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -123,6 +168,8 @@ pub enum Stmt {
     Guard { slot: usize, value: Expr, otherwise: Vec<Stmt> },
     /// `if let slot = value { body } else { otherwise }` for a value that may be null.
     IfLet { slot: usize, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
+    /// `if let Ok(slot) = value { body } else { otherwise }`, and the same for `Err`.
+    IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
     /// The default of a parameter, for a call that omits it.
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
@@ -130,8 +177,14 @@ pub enum Stmt {
     Expr { value: Expr, at: At },
     Value(Expr),
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
+    /// `match value { pattern => body ... }`; a guard is refused.
+    Match { value: Expr, arms: Vec<(Pattern, Vec<Stmt>)>, at: At },
     While { condition: Expr, body: Vec<Stmt>, at: At },
     For { slot: usize, iter: Expr, body: Vec<Stmt>, at: At },
+    /// `for index, item in data`: `index` and `item` are slots, `None` for a discard.
+    ForEnumerate { index: Option<usize>, value: Option<usize>, iter: Expr, body: Vec<Stmt>, at: At },
+    /// `for {key, value} in map`: `key` and `value` are slots, `None` for a discard.
+    ForMap { key: Option<usize>, value: Option<usize>, iter: Expr, body: Vec<Stmt>, at: At },
     Return(Expr),
     Break,
     Continue,
@@ -143,6 +196,8 @@ pub struct Function {
     /// The place of the function in its program.
     pub index: usize,
     pub name: String,
+    /// The source file and byte range of the function's definition, when it has one.
+    pub definition: Option<(String, usize, usize)>,
     /// The functions that the body calls, in the order in which it names them.
     pub calls: Vec<usize>,
     /// The slots that hold values from outside the function, with their names.
@@ -172,6 +227,7 @@ fn ty(ty: &Type) -> Ty {
         Type::UInt => Ty::UInt,
         Type::Bool => Ty::Bool,
         Type::Str => Ty::Str,
+        Type::Bytes => Ty::Bytes,
         Type::List(item) => Ty::List(Box::new(self::ty(item))),
         Type::Map(key, value) => Ty::Map(Box::new(self::ty(key)), Box::new(self::ty(value))),
         Type::Optional(value) => Ty::Optional(Box::new(self::ty(value))),
@@ -180,6 +236,8 @@ fn ty(ty: &Type) -> Ty {
             Ty::Record(fields.iter().map(|(name, field)| (name.to_string(), self::ty(field))).collect())
         }
         Type::Tag(name) => Ty::Tag(name.to_string()),
+        Type::ErrorFamily(name) => Ty::Error(name.to_string()),
+        Type::ErrorVariant { family, .. } => Ty::Error(family.to_string()),
         Type::Regex => Ty::Regex,
         other => Ty::Other(format!("{other:?}")),
     }
@@ -197,6 +255,7 @@ fn constant(value: &LoweredValue) -> Expr {
         LoweredValue::Str(value) => Expr::Str(value.to_string()),
         LoweredValue::List(items) => Expr::List(items.iter().map(constant).collect()),
         LoweredValue::SharedList(items) => Expr::List(items.iter().map(constant).collect()),
+        LoweredValue::Bytes(value) => Expr::Bytes(value.to_vec()),
         LoweredValue::Map(entries) if entries.is_empty() => Expr::EmptyMap,
         other => Expr::Refused(format!("constant {}", other.type_name())),
     }
@@ -222,6 +281,8 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
         LoweredValue::Int(_) => Ty::Int,
         LoweredValue::Bool(_) => Ty::Bool,
         LoweredValue::Str(_) => Ty::Str,
+        LoweredValue::Bytes(_) => Ty::Bytes,
+        LoweredValue::Tag(tag) => Ty::Tag(tag.type_name.to_string()),
         LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::Map(entries) if entries.is_empty() => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
@@ -244,6 +305,15 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
 fn optional_binding(arms: &[(Pattern, Expr)]) -> Option<usize> {
     match arms {
         [(Pattern::Is(Expr::Null), Expr::Bool(false)), (Pattern::Bind(slot), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some(*slot),
+        _ => None,
+    }
+}
+
+/// The Result pattern that the condition of an `if let` tests: whether it is `Ok`, and its slot.
+fn result_binding(arms: &[(Pattern, Expr)]) -> Option<(bool, Option<usize>, bool)> {
+    match arms {
+        [(Pattern::ResultOk(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((true, *slot, *unit_only)),
+        [(Pattern::ResultErr(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((false, *slot, *unit_only)),
         _ => None,
     }
 }
@@ -288,6 +358,7 @@ impl Reader<'_, '_> {
             ExprView::Int(value) => Expr::Int(value),
             ExprView::Bool(value) => Expr::Bool(value),
             ExprView::Str(value) => Expr::Str(value.to_string()),
+            ExprView::Bytes(value) => Expr::Bytes(value.to_vec()),
             ExprView::PreparedConstant(value) => match (constant(&value.0), constant_ty(&value.0)) {
                 (written, Some(ty)) if refused(&written) => Expr::Prepared { ty, function: self.function, id: raw },
                 (written, _) => written,
@@ -321,13 +392,21 @@ impl Reader<'_, '_> {
             },
             ExprView::Record(entries) => {
                 let mut fields = Vec::new();
+                let mut base: Option<Expr> = None;
                 for entry in entries {
                     match entry? {
                         RecordEntryView::Field(name, value) => fields.push((name.to_string(), self.expr(value.raw())?)),
-                        RecordEntryView::Spread(_) => return Ok(Expr::Refused("record spread".into())),
+                        RecordEntryView::Spread(value) => {
+                            if base.is_some() { return Ok(Expr::Refused("a second record spread".into())); }
+                            if !fields.is_empty() { return Ok(Expr::Refused("a record spread after a field".into())); }
+                            base = Some(self.expr(value.raw())?);
+                        }
                     }
                 }
-                Expr::Record(fields)
+                match base {
+                    Some(base) => Expr::RecordSpread { base: Box::new(base), fields },
+                    None => Expr::Record(fields),
+                }
             }
             ExprView::MapLiteral(entries) if entries.len() == 0 => Expr::EmptyMap,
             ExprView::EmptyMap => Expr::EmptyMap,
@@ -385,6 +464,87 @@ impl Reader<'_, '_> {
                     _ => Expr::Refused("json.decode with options".into()),
                 }
             }
+            ExprView::ModuleCall { op, args, span, .. } if matches!(op, RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe) => {
+                let big = matches!(op, RuntimeOp::BytesReadBe);
+                let args = args.collect::<Read<Vec<_>>>()?;
+                let mut parts = args.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(data)), Some(Some(width)), offset, None) => Expr::ReadBytes {
+                        data: Box::new(self.expr(data.raw())?),
+                        width: Box::new(self.expr(width.raw())?),
+                        offset: match offset {
+                            Some(Some(offset)) => Some(Box::new(self.expr(offset.raw())?)),
+                            None => None,
+                            Some(None) => return Ok(Expr::Refused("bytes.read with a spliced offset".into())),
+                        },
+                        big,
+                        at: at(span),
+                    },
+                    _ => Expr::Refused("bytes.read with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op, args, span, .. } if matches!(op, RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned) => {
+                let args = args.collect::<Read<Vec<_>>>()?;
+                let mut parts = args.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(value)), Some(Some(width)), endian, None) => {
+                        let endian = match (op, endian) {
+                            (RuntimeOp::BytesPackSigned, Some(Some(endian))) => PackEndian::Signed(Box::new(self.expr(endian.raw())?)),
+                            (RuntimeOp::BytesPackSigned, _) => return Ok(Expr::Refused("bytes.pack_signed without its endian text".into())),
+                            (RuntimeOp::BytesPackBe, None) => PackEndian::Big,
+                            (_, None) => PackEndian::Little,
+                            _ => return Ok(Expr::Refused("bytes.pack with extra arguments".into())),
+                        };
+                        Expr::PackBytes {
+                            value: Box::new(self.expr(value.raw())?),
+                            width: Box::new(self.expr(width.raw())?),
+                            endian,
+                            at: at(span),
+                        }
+                    }
+                    _ => Expr::Refused("bytes.pack with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesZero, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(length)), None) => Expr::ZeroBytes { length: Box::new(self.expr(length.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.zero with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesFromInts, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(values)), None) => Expr::BytesFromInts { values: Box::new(self.expr(values.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.from_ints with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesFromText, args, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(text)), None) => Expr::BytesFromText { text: Box::new(self.expr(text.raw())?) },
+                    _ => Expr::Refused("bytes.from_text with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesConcat, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(chunks)), None) => Expr::BytesConcat { chunks: Box::new(self.expr(chunks.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.concat with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesWithBytes, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(data)), Some(Some(offset)), Some(Some(patch)), None) => Expr::BytesWith {
+                        data: Box::new(self.expr(data.raw())?),
+                        offset: Box::new(self.expr(offset.raw())?),
+                        patch: Box::new(self.expr(patch.raw())?),
+                        at: at(span),
+                    },
+                    _ => Expr::Refused("bytes.with_bytes with a spliced argument".into()),
+                }
+            }
             ExprView::Require { value, check, span, .. } => Expr::Require {
                 value: Box::new(self.expr(value.raw())?),
                 id: raw,
@@ -409,11 +569,24 @@ impl Reader<'_, '_> {
                         CompQualifierView::For { target: CompTargetView::Slot(slot), iter, span } => {
                             Clause::For { slot, iter: self.expr(iter.raw())?, at: at(span) }
                         }
-                        CompQualifierView::For { .. } => return Ok(Expr::Refused("a comprehension over a pattern".into())),
+                        CompQualifierView::For { target: CompTargetView::Discard, iter, span } => {
+                            Clause::ForDiscard { iter: self.expr(iter.raw())?, at: at(span) }
+                        }
+                        CompQualifierView::For { .. } => return Ok(Expr::Refused("a comprehension over a record pattern".into())),
                         CompQualifierView::If { condition, .. } => Clause::If(self.expr(condition.raw())?),
                     });
                 }
                 Expr::Comprehension { value: Box::new(self.expr(value.raw())?), clauses }
+            }
+            ExprView::ListPipeline { input, stages, .. } => {
+                let mut tags = Vec::new();
+                for stage in stages {
+                    tags.push(stage?.tag());
+                }
+                match &tags[..] {
+                    [FullStageTag::Enumerate] => Expr::Enumerate { input: Box::new(self.expr(input.raw())?) },
+                    _ => Expr::Refused("a pipeline whose stages are not enumerate".into()),
+                }
             }
             ExprView::Error(ErrorExprView::Structured { family, family_identity, variant, fields, facets }) => {
                 if facets.len() != 0 { return Ok(Expr::Refused("error facets".into())); }
@@ -422,6 +595,26 @@ impl Reader<'_, '_> {
                     Ok((name.to_string(), self.expr(value.raw())?))
                 }).collect::<Read<_>>()?;
                 Expr::Error { family: family.to_string(), identity: family_identity.to_string(), variant: variant.to_string(), fields }
+            }
+            ExprView::PatternIf { branches, else_value, .. } => {
+                let mut read = Vec::new();
+                for branch in branches {
+                    let (condition, value, _) = branch?;
+                    read.push((self.expr(condition.raw())?, self.expr(value.raw())?));
+                }
+                let otherwise = self.expr(else_value.raw())?;
+                read.into_iter().rev().fold(otherwise, |otherwise, (condition, then)| match condition {
+                    Expr::Match { value, arms } => {
+                        if let Some(slot) = optional_binding(&arms) {
+                            Expr::IfLet { slot, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
+                            Expr::IfLetResult { ok, slot, unit_only, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else {
+                            Expr::Refused("a condition with a pattern".into())
+                        }
+                    }
+                    condition => Expr::If { branches: vec![(condition, then)], otherwise: Box::new(otherwise) },
+                })
             }
             ExprView::MatchExpr { value, arms, .. } => {
                 let value = Box::new(self.expr(value.raw())?);
@@ -453,6 +646,8 @@ impl Reader<'_, '_> {
                 0 => Pattern::Tag(name.to_string()),
                 _ => Pattern::Refused("a pattern of a variant with fields".into()),
             },
+            PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
+            PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -555,10 +750,15 @@ impl Reader<'_, '_> {
                 }
                 let otherwise = else_body.map_or(Ok(Vec::new()), |body| self.block(body))?;
                 let mut chain = read.into_iter().rev().fold(otherwise, |otherwise, (condition, body)| vec![match condition {
-                    Expr::Match { value, arms } => match optional_binding(&arms) {
-                        Some(slot) => Stmt::IfLet { slot, value: *value, body, otherwise },
-                        None => Stmt::Refused("a condition with a pattern".into()),
-                    },
+                    Expr::Match { value, arms } => {
+                        if let Some(slot) = optional_binding(&arms) {
+                            Stmt::IfLet { slot, value: *value, body, otherwise }
+                        } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
+                            Stmt::IfLetResult { ok, slot, unit_only, value: *value, body, otherwise }
+                        } else {
+                            Stmt::Refused("a condition with a pattern".into())
+                        }
+                    }
                     condition => Stmt::If { branches: vec![(condition, body)], otherwise },
                 }]);
                 chain.pop().unwrap_or(Stmt::Refused("an if without a branch".into()))
@@ -608,6 +808,67 @@ impl Reader<'_, '_> {
             StmtView::For { slot, iter, body, span } => {
                 Stmt::For { slot, iter: self.expr(iter.raw())?, body: self.block(body)?, at: at(span) }
             }
+            StmtView::ForRecord { target, iter, body, span } => {
+                let iter = self.expr(iter.raw())?;
+                let target = target.materialize()?;
+                let LoweredCompTarget::Record { fields } = target else { return Ok(Stmt::Refused("a for record target that is not a record".into())) };
+                if let Expr::Enumerate { input } = iter {
+                    let (mut index, mut value) = (None, None);
+                    let mut names = 0;
+                    for (name, target, _) in fields.iter() {
+                        names += 1;
+                        let slot = match target.as_ref() {
+                            LoweredCompTarget::Slot(slot) => Some(*slot),
+                            LoweredCompTarget::Discard => None,
+                            LoweredCompTarget::Record { .. } => return Ok(Stmt::Refused("a nested record target in a for loop".into())),
+                        };
+                        match name.as_str().as_str() {
+                            "index" => index = Some(slot),
+                            "value" => value = Some(slot),
+                            other => return Ok(Stmt::Refused(format!("a for loop field {other} outside index and value"))),
+                        }
+                    }
+                    if names != 2 || index.is_none() || value.is_none() {
+                        return Ok(Stmt::Refused("a record target in a for loop that is not index and value".into()));
+                    }
+                    return Ok(Stmt::ForEnumerate {
+                        index: index.flatten(),
+                        value: value.flatten(),
+                        iter: *input,
+                        body: self.block(body)?,
+                        at: at(span),
+                    });
+                }
+                let (mut key, mut value) = (None, None);
+                let mut names = 0;
+                for (name, target, _) in fields.iter() {
+                    names += 1;
+                    let slot = match target.as_ref() {
+                        LoweredCompTarget::Slot(slot) => Some(*slot),
+                        LoweredCompTarget::Discard => None,
+                        LoweredCompTarget::Record { .. } => return Ok(Stmt::Refused("a nested record target in a for loop".into())),
+                    };
+                    match name.as_str().as_str() {
+                        "key" => key = Some(slot),
+                        "value" => value = Some(slot),
+                        other => return Ok(Stmt::Refused(format!("a for loop field {other} outside key and value"))),
+                    }
+                }
+                if names != 2 || key.is_none() || value.is_none() {
+                    return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
+                }
+                Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
+            }
+            StmtView::Match { value, arms, span } => {
+                let value = self.expr(value.raw())?;
+                let mut read = Vec::new();
+                for arm in arms {
+                    let (pattern, guard, body) = arm?;
+                    if guard.is_some() { return Ok(Stmt::Refused("match guard".into())); }
+                    read.push((self.pattern(pattern.raw())?, self.block(body)?));
+                }
+                Stmt::Match { value, arms: read, at: at(span) }
+            }
             StmtView::Return { value } => Stmt::Return(self.expr(value.raw())?),
             StmtView::Break => Stmt::Break,
             StmtView::Continue => Stmt::Continue,
@@ -644,9 +905,7 @@ pub(super) fn prepared(program: &FullProgram, index: usize, id: u32) -> Result<L
         Ok(match ExprView::decode(&execution, tag, payload)? {
             ExprView::PreparedConstant(value) => Some(value.0.clone()),
             ExprView::PreparedRegex(value) => Some(LoweredValue::Regex(Box::new(value.clone()))),
-            ExprView::Tag { type_name, name, wire, fields } if fields.len() == 0 => Some(LoweredValue::Tag(Box::new(LoweredTagValue {
-                type_name, wire: wire.cloned(), name: name.into(), fields: Vec::new(),
-            }))),
+            ExprView::Tag { type_name, name, wire, fields } if fields.len() == 0 => Some(super::super::unit_tag_value(type_name, wire, name)),
             _ => None,
         })
     };
@@ -669,9 +928,14 @@ fn function(program: &FullProgram, index: usize) -> Read<Function> {
     let (key, kind) = program.function_identity(index)?;
     let view = program.function_view_at(index).expect("the program has a function at each index");
     let header = view.header()?;
+    let definition = view.definition_span().ok().map(|span| {
+        let file = program.shared_sources().get(span.source_id).map(|source| source.name().to_string()).unwrap_or_default();
+        (file, span.start(), span.end())
+    });
     let mut read = Function {
         index,
         name: key.display_name(),
+        definition,
         calls: Vec::new(),
         captured: header.captures.iter().map(|capture| (capture.slot, capture.name.to_string())).collect(),
         params: Vec::new(),

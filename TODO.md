@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 718
+Next: 725
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,66 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-719 · P1 · A TUN device cannot be opened without an ioctl number outside the guarded catalogue
+
+- **Area:** Linux network primitives, ioctl guard
+- **Where:** `CATALOGUE` in `src/modules/linux/net_prims/ioctl.rs`; `src/modules/linux/real/net.rs`, `unsupported.rs`; `crates/xsh-registry/src/signature/modules.rs` (`linux` module)
+- **Problem:** xnet N0 (`xnet dev/probe/tun_real.xsh`) opens `/dev/net/tun` and calls `linux.ioctl(fd, 0x400454ca, ifreq, 16)`, which the guarded catalogue refuses with `invalid-argument`. TUNSETIFF takes a pointer to a caller-filled `struct ifreq` on a character device; the guard admits only fixed-shape requests whose buffers the kernel may not follow, so the number does not belong in it.
+- **Recommendation:** Add one narrow primitive `linux.tun_open(name: Str) -> Result[Int]`: open `/dev/net/tun` with `O_RDWR|O_CLOEXEC`, fill a 16-byte interface name in `struct ifreq`, set `ifr_flags` to `IFF_TUN|IFF_NO_PI`, issue `TUNSETIFF`, and return the descriptor for `unix.read_fd`/`write_fd`/`poll_fd`/`close_fd`. Add its `RuntimeOp`, signature, docs and an unsupported-target stub like `set_ipv4_address`.
+- **Acceptance:** With CAP_NET_ADMIN a script creates a named tun device, reads and writes packets on the descriptor, and closing the fd removes the device; without the capability the call fails with the kernel errno; `xsht lint` and the linux native tests pass.
+- **Fix with:** os-boundaries
+- **Effort:** M
+
+### XSH-720 · P1 · Ed25519 signing and public-key derivation are absent while the verifier exists
+
+- **Area:** Crypto module
+- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `CryptoEd25519Verify` in `src/runtime/eval/lowered_run`; `crates/oxish-client/vendor/graviola/src/high/ed25519.rs`
+- **Problem:** `crypto.ed25519_verify` exists but there is no `crypto.ed25519_sign` or public-key derivation, so xnet cannot sign device control-key challenges in XSH (`xsht api api:crypto.ed25519_sign` is missing). The vendored graviola already implements `Ed25519SigningKey` (`PureEd25519`), so the operation is available.
+- **Recommendation:** Add `crypto.ed25519_public(secret: Bytes) -> Result[Bytes]` (32-byte seed to 32-byte public key) and `crypto.ed25519_sign(secret: Bytes, message: Bytes) -> Result[Bytes]` (64-byte RFC 8032 signature) beside the verifier, with the same `crypto-ed25519-*` error kinds and hardware feature reporting. A keypair is seed from `random.secure_bytes(32)` plus `ed25519_public`.
+- **Acceptance:** RFC 8032 test vectors sign and verify, `ed25519_public(seed)` matches the vector public key, a modified message fails verification, and the module docs list both functions.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** S
+
+### XSH-721 · P2 · X25519 and ChaCha20-Poly1305 exist in graviola but not in the crypto module
+
+- **Area:** Crypto module
+- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `crates/oxish-client/vendor/graviola/src/mid/{x25519,chacha20poly1305,xchacha20poly1305}.rs`
+- **Problem:** xnet N0 reports no X25519 or ChaCha20-Poly1305 surface. `crypto` has P-256 key agreement and AES-128-GCM, but not the Curve25519/ChaCha primitives WireGuard-style protocols use; graviola already implements X25519, ChaCha20Poly1305 and XChaCha20Poly1305.
+- **Recommendation:** Expose `crypto.x25519_public(secret) -> Result[Bytes]`, `crypto.x25519_shared(secret, peer_public) -> Result[Bytes]`, and `crypto.chacha20poly1305_seal`/`open` with the same key/nonce/aad/plaintext shapes as the AES-GCM pair, plus the XChaCha variant for 24-byte nonces. BLAKE2s is absent from graviola; file it separately if a consumer needs more than the kernel support xnet plans to use.
+- **Acceptance:** RFC 7748 X25519 vectors and RFC 8439 ChaCha20-Poly1305 vectors pass through the sealed/open pair; a tampered ciphertext returns null from `open`.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-722 · P2 · tls_accept cannot request client certificates
+
+- **Area:** Network sockets, TLS
+- **Where:** `tls_accept` in `crates/xsh-registry/src/signature/methods.rs`; `net_tcp_tls_accept` in `src/runtime/eval/lowered_run/module_net_socket.rs`; `laputa-rustls-graviola`
+- **Problem:** `TcpConnection.tls_accept(cert_chain, key, ...)` builds a server config with no client verifier, so a per-device authenticated control channel cannot use mTLS; xnet has to fall back to an in-session signed challenge.
+- **Recommendation:** Add an optional `client_ca: Path?` parameter to `tls_accept`. When given, install a `WebPkiClientVerifier` rooted at that CA and require a client certificate. Check first whether `laputa-rustls-graviola` 0.4.0 exposes the verifier; if not, that crate change blocks this ticket.
+- **Acceptance:** A client with a certificate signed by `client_ca` connects and one without, or signed by another CA, is refused; the existing `tls_accept` callers without `client_ca` behave as before.
+- **Fix with:** api-surface-and-module-boundaries
+- **Effort:** M
+
+### XSH-723 · P3 · IPv6 addresses have no helper beside linux.set_ipv4_address
+
+- **Area:** Linux network primitives
+- **Where:** `linux` module in `crates/xsh-registry/src/signature/modules.rs`; `set_ipv4_address` in `src/modules/linux/real/net.rs`
+- **Problem:** `linux.set_ipv4_address(interface, address, netmask)` configures IPv4 only. `linux.netlink_route_request` already accepts RTM_NEWADDR (20) and returns the kernel errno, so a script can add an IPv6 address today, but there is no parity helper and no typed parse of the ifaddrmsg payload.
+- **Recommendation:** Add `linux.set_ipv6_address(interface, address, prefix_len)` mirroring the IPv4 helper (or write it in XSH over `netlink_route_request`), handle EEXIST as the IPv4 helper does, and add the unsupported-target stub.
+- **Acceptance:** On a veth pair an IPv6 address added by the helper appears in `linux.network_dump` with the requested prefix, and a duplicate add answers as the IPv4 helper answers for an existing address.
+- **Fix with:** os-boundaries
+- **Effort:** S
+
+### XSH-724 · P2 · The util-linux timeout tests race the fake docker script against their 200 ms limit
+
+- **Area:** Test infrastructure, util-linux harness
+- **Where:** `test_timeout_removes_a_container_the_daemon_creates_after_the_first_removal` and `test_timeout_without_a_late_container_still_cleans_up` in `dev/tests/test-util-linux-check.xsh`; `run_container` in `dev/util_linux.xsh`
+- **Problem:** Both tests give `util_linux.container` a `timeout_ms: 200` and then read `calls(fixture)` or `later_verbs(fixture)` made by the fake `docker` shell script. On a loaded Darwin runner the timeout fired before the first `sh` invocation appended its line to `calls`, so the assertions saw `[]`: `Package aarch64-apple-darwin` in release run 52120475909 (12ec751eb) failed `later_verbs(fixture)? == ["rm --force", "container inspect", "container inspect", "rm --force"]` with `left: []` after 17,618 passing tests. The companion test expects `calls(fixture)?.len() == 152` under the same 200 ms limit, so either can fail the same way.
+- **Recommendation:** Do not rely on wall time to produce the timeout: let the fake `docker` block on a file or sleep long enough (for example a large `delay` on the first response, or a marker the test writes after the log line exists) so the timeout always fires with the log already written, and keep the delay short enough for the suite. Alternatively raise `timeout_ms` to several seconds and have the fake `docker` sleep for longer.
+- **Acceptance:** On a loaded host both tests pass repeatedly, and the timeout path (`cleanup(rt, owned, scratch, late: true)`) still runs its four-verb sequence: `rm --force`, two `container inspect`, `rm --force`.
+- **Fix with:** none
+- **Effort:** S
 
 ### XSH-623 · P1 · The speed of Lean 4.37.1 against 4.35.0 is not measured
 
@@ -26,7 +86,7 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Area:** Prepared cache, IR verifier, performance
 - **Where:** `src/runtime/eval/indexed/full/program_image.rs` (image decode), `FullVerifier` in `src/runtime/eval/indexed/full.rs`
 - **Problem:** Stages 0-3 of the [RFC](docs/rfc/XSH-483-proof-carrying-prepared-images.md) landed: an entry, module or unit image runs the full verifier on its first hit, and every later hit runs the structural verifier and trusts the persisted proof. The full verifier's own cost remains for a cold preparation and a first hit, and decode is now most of a later hit.
-- **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
+- **Recommendation:** Stage 4: allocation work in `VerificationTables`, `MaterializedTypes` and `verify_schemes`, which helps cold preparation and first hits. A profile of a first hit of usr's sync entry (d99a097c9, x86_64, 867.6M user instructions, about 75% of them in the verifier) is flat, about 8,000 instructions for each IR instruction, and shows no quadratic scan. The largest single items are 312-byte `ExprView` clones where `expression_view_ref` would do (`verify_expression` 1.4%, `derive_checked_expression_type`, `contextual_argument`, `verify_call_instantiations`), the cloned signature list of `FullDecoder::method_signatures` (1%), the `Vec` stacks of `closed_type_contains_any` and `Type::contains_builtin_parameter`, and the maps `GroundProducerIndex::record` builds (2%). Keep every `SchemeInstantiationBudget` charge, because a program over budget is refused. Compare the output of the ignored test `write_forged_image_verdicts` in `full/formal_bridge/raw_full/image_round_trip.rs` before and after each change; it must be identical. Stage 5: decode cost (lazy or zero-copy sections), in its own RFC if needed. Qualify on native macOS arm64.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
@@ -39,22 +99,12 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** make-it-fast
 - **Effort:** L
 
-### XSH-717 · P2 · Dense scalar lists keep the plain List image alias and pay a materialization on every warm hit
-
-- **Area:** Runtime · prepared images, dense lists
-- **Where:** `src/runtime/eval/indexed/full.rs` (`lowered_value_schema!` alias `Self::DenseList(value) => List { fields { value.to_values() } }`), `src/runtime/eval/indexed/full/program_image.rs`, `tests/xsh/dense-list-values.xsh`
-- **Problem:** Dense scalar lists (`LoweredValue::DenseList`, `List[Int]` and `List[Int?]` of 16 or more elements) encode their prepared-image value through the plain `List` alias, so a warm hit decodes a dense constant as a `List` of 32-byte `LoweredValue`s and pays one full materialization. The alias is correct and round-trips (covered by `dense_lists_encode_through_the_plain_list_image_alias` and `test_dense_list_prepared_cache_round_trip`), but malformed dense payloads cannot be rejected by tag and warm-hit decode cost and image size still count the wide form.
-- **Recommendation:** Add a tagged dense-list image value with widths and presence-bitmap length validated by the verifier, refuse malformed widths or bitmap lengths and old-reader mismatch cleanly, and measure image size and warm-hit decode cost on the row fixture before making it the default.
-- **Acceptance:** A prepared image carrying a dense list decodes to dense storage on a warm hit with equal values; malformed width or bitmap payloads are rejected at verify time; images produced before the change still decode as plain lists; and the row-fixture warm-hit decode allocation drops from a `List` materialization to the dense buffer size.
-- **Fix with:** make-it-fast
-- **Effort:** M
-
-### XSH-313 · P3 · Forged cached IR passes the verifier in three places and is caught only at run time
+### XSH-313 · P3 · A forged slot type fact hides a handle from the block scope that would release it
 
 - **Area:** Runtime, IR verifier
-- **Where:** `slot_holds_plain_data` and `verify_slot_writer` in `src/runtime/eval/indexed/full.rs`; `ProducerDemand`, `GroundProducerIndex::new_with_types` and `verify` in `full/verify_schemes/producers.rs`
-- **Problem:** The verifier does not prove some facts of a stored image that no checked program can violate. A forged image can only be written by the owner of the 0700 cache directory, and every case below is caught by a later check or changes only a span or a scope, so these are gaps in the proof and not unsafe reads. A plain slot type fact with a stream, module, callable or handle writer, and a write to a driver local outside its declaring block in a program that needs the ground producer proof, are now refused. Left: (1) A positional argument with a path literal of the wrong path type is accepted when the call result is not demanded. (2) A program with no demanded operation skips the ground producer proof, so the arguments of an inlined call are not proved against its parameters, and the block check of driver locals does not run. (3) `declare_slot` records a `let` in a nested driver block under the enclosing scope; admission keeps context scopes off the driver, so no wrong answer is known. Measured 2026-12-25 on macOS arm64 with a debug build of 96df54baf: the proof was demanded for every program, in `ProducerDemand::for_declarations` and in `new_with_types`, and `verify` called `call_arguments` for every ground row of `checked_call_targets` that is not a generic application. It refused no program in `tests/xsh`: the 7 failures of 6,843 cases were time limits of the debug build and one signal test, all of which also fail without the change and pass in a release build. Cold preparation, median instructions: `core/wc.xsh` 1,301.2M to 1,302.1M; a three-line script that skips the proof today 116.1M to 116.5M, with a spread of 7%. Not done: the forged stores, so it is not shown that this refuses cases 1 and 2; a release build; the Laputa rows.
-- **Recommendation:** Demand the producer proof for a ground call argument whose parameter is validated, bounded or schema-bearing. Lowering and the verifier decide the demand separately and must change together. Start from the measured change, add one forged-store test for each of cases 1 and 2, then measure a release build on short scripts and on the Laputa rows. Case 3 needs its own change in `declare_slot`, which is in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`.
+- **Where:** `verify_slot_writer` and `slot_value_type` in `src/runtime/eval/indexed/full.rs`; `verify_callable_facts` and `verify_slot_writer` in `full/verify_schemes/producers.rs`; `declare_slot` in `src/runtime/eval/lowered_run/indexed_run/explicit_run.rs`
+- **Problem:** Every program now runs the ground producer proof, and the proof covers the arguments of every ground call. What is left concerns a `let` in a nested driver block. A driver admits such a `let` without a block scope when the slot's type fact is plain data, and `declare_slot` then records the enclosing scope. `verify_slot_writer` refuses a plain fact whose writer has a known scoped type, but accepts one whose writer type it does not derive, such as `let returned = opened()?` with `opened` returning `Result[ProcessHandle]`. A handle in that slot is then released with the enclosing scope and not with its block. The ignored test `a_plain_slot_fact_never_describes_a_handle` in `full/consumer_defect_tests.rs` forges these facts and fails. Only the owner of the 0700 cache directory can write such an image.
+- **Recommendation:** Do not refuse every plain slot with an underived writer: 805 checked programs have 29,833 of them (lists, binaries, comprehensions, value blocks). Proving each such slot with `ProducerProof::binding_slot` against its fact makes the ignored test pass, but it refuses 273 of 812 checked programs, most with `ground producer writer has no authenticated transfer contract`, because the producer proof types no source for some loops and patterns. Derive the writer's type there instead (`statement_binding_type`, `pattern_binding_type`, `comprehension_binding_type`, `declared_type` of a `let` value), refuse a type that `holds_scoped_value`, and first count the honest writers that still have no type.
 - **Fix with:** make-invalid-states-unrepresentable
 - **Effort:** M
 
@@ -111,6 +161,16 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Where:** `enter_untyped_items` in `src/sema/check/local_inference.rs`
 - **Problem:** The check reports an operation on an item of a literal `[]`, but not of a source that only contains one: `[n.len() for n in [[]]].len()`, `[x.y for x in [{y: []}]].len()`, `([] |> enumerate() |> map { |p| p.index + 1 } |> collect()).len()` and `((if c { [] } else { [] }) |> map { |n| n + 1 } |> collect()).len()` pass the check and are refused at load. Nobody writes these on purpose.
 - **Recommendation:** Carry the position of the empty list in the item type instead of the source expression, if another change needs that.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-718 · P4 · A counted repeat inside another repeat can match too much
+
+- **Area:** Regular expressions
+- **Where:** `tre_expand_ast` and `tre_copy_ast` in `third_party/musl-regex/regcomp.c`; `native_pattern` in `core/lib/gnu_regex.xsh`
+- **Problem:** `echo abbb | grep -oE '((b{2})?.){2}.'` prints `abbb`. GNU grep prints `abb`, the only possible match. The matcher writes a counted repeat out as copies, and the copies of an inner one probably share position numbers. Unproven. Upstream musl has the same fault. Of 2,000 random patterns with counted repeats, two answered differently from GNU grep; of 3,000 without, none did.
+- **Recommendation:** Number the copies apart in the expansion, or keep such patterns off the C matcher in `native_pattern`.
+- **Acceptance:** The pattern above prints `abb`, and random patterns with counted repeats answer as in GNU grep.
 - **Fix with:** none
 - **Effort:** S
 

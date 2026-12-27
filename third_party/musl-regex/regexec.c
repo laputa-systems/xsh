@@ -166,6 +166,23 @@ typedef struct {
 } tre_reach_pos_t;
 
 
+/* Returns 1 if a match can start before the character `c'.  Assertions are not
+   looked at, so a match need not start there. */
+static int
+tre_can_start(const tre_tnfa_t *tnfa, tre_cint_t c)
+{
+  tre_tnfa_transition_t *initial, *trans;
+  for (initial = tnfa->initial; initial->state; initial++)
+    {
+      if (initial->state == tnfa->final)
+	return 1;
+      for (trans = initial->state; trans->state; trans++)
+	if (trans->code_min <= c && trans->code_max >= c)
+	  return 1;
+    }
+  return 0;
+}
+
 static reg_errcode_t
 tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 		      regoff_t *match_tags, int eflags,
@@ -270,6 +287,11 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
   reach_next_i = reach_next;
   while (1)
     {
+      /* With no path under way, go on to where a match can start. */
+      if (match_eo < 0 && reach_next_i == reach_next)
+	while (next_c && !tre_can_start(tnfa, next_c))
+	  GET_NEXT_WCHAR();
+
       /* If no match found yet, add the initial states to `reach_next'. */
       if (match_eo < 0)
 	{
@@ -437,7 +459,9 @@ tre_tnfa_run_parallel(const tre_tnfa_t *tnfa, const void *string,
 			  /* The new path wins. */
 			  tmp_iptr = *reach_pos[trans_i->state_id].tags;
 			  *reach_pos[trans_i->state_id].tags = tmp_tags;
-			  if (trans_i->state == tnfa->final)
+			  if (trans_i->state == tnfa->final
+			      && (match_eo == -1
+				  || tmp_tags[0] <= match_tags[0]))
 			    {
 			      match_eo = pos;
 			      new_match = 1;

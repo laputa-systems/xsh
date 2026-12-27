@@ -102,13 +102,49 @@ assert holder.items.len() == 32 and pat.len() == 32
 print ${part.len() + total + doubled[31] + rows[1].len()}
 """
 
+# A list of sixteen or more nulls is dense storage with no integers in it, so
+# it fits any `List[T?]`, including one whose T is not Int. A block-local
+# constraint check against `List[Str?]` or an enum's optional list must accept it.
+const ALL_NULL = r"""enum Verdict { Pass, Fail }
+proc strings(n: Int) -> Int {
+  let xs: List[Str?] = [null for _ in range(n)]
+  let lit: List[Str?] = [null, null, null, null, null, null, null, null, null, null, null, null, null, null, null, null]
+  let collected: List[Str?] = collect {
+    for _ in range(n) { yield null }
+  }
+  let verdicts: List[Verdict?] = collect {
+    for _ in range(n) { yield null }
+  }
+  let mixed: List[Str?] = [if i % 4 == 0 { null } else { "x" } for i in range(n)]
+  if xs.len() != n or lit.len() != 16 or collected.len() != n or verdicts.len() != n or mixed.len() != n { return -1 }
+  if xs[0] != null or xs[n - 1] != null or verdicts[0] != null or mixed[0] != null or mixed[1] != "x" { return -2 }
+  n
+}
+proc guard_block(n: Int) -> Int {
+  if n > 0 {
+    let xs: List[Str?] = [null for _ in range(n)]
+    return xs.len()
+  }
+  0
+}
+print ${strings(300) + guard_block(16)}
+"""
+
 const CACHE_SCRIPT = r"""const FIXED: List[Int] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
+const MAYBE: List[Int?] = [null, 1, null, 3, null, 5, null, 7, null, 9, null, 11, null, 13, null, 15, 17, null]
 let built = [i for i in range(32)]
 assert built == FIXED
 assert json.decode(json.encode(built)?)?.require(List[Int])? == FIXED
 let opts: List[Int?] = [if i % 3 == 0 { null } else { i } for i in range(32)]
 let filled = [value ?? -1 for value in opts]
 assert filled.len() == 32 and filled[0] == -1 and filled[31] == 31
+assert MAYBE.len() == 18 and MAYBE[0] == null and MAYBE[1] == 1 and MAYBE[15] == 15 and MAYBE[16] == 17 and MAYBE[17] == null
+let want: List[Int?] = [null, 1, null, 3, null, 5, null, 7, null, 9, null, 11, null, 13, null, 15, 17, null]
+assert MAYBE == want
+assert json.decode(json.encode(MAYBE)?)?.require(List[Int?])? == MAYBE
+var copy = MAYBE
+copy[1] = -1
+assert copy[1] == -1 and MAYBE[1] == 1
 var grown = built
 grown += [32]
 assert grown.len() == 33 and FIXED.len() == 32 and grown[0] == 0
@@ -165,6 +201,13 @@ test test_dense_list_slices_negative_indices_and_nested_rows { |ctx|
   for source in [SLICES_NESTED, in_procedure(SLICES_NESTED)] {
     let output = test.expect(ctx, source, status: 0)?
     assert output.stdout == "615\n", output.stdout
+  }
+}
+
+test test_dense_list_all_null_fits_optional_heap_items { |ctx|
+  for source in [ALL_NULL] {
+    let output = test.expect(ctx, source, status: 0)?
+    assert output.stdout == "316\n", output.stdout
   }
 }
 

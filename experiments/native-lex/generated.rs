@@ -1,26 +1,27 @@
 use xsh::native_lex::{
-    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,
-    ord, parse_int, present, raise, same, text_in, unwrap,
+    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,
+    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,
 };
 
 pub struct Image {
     shape0: Shape<6>,
     shape1: Shape<5>,
-    constant0: V,
-    constant1: V,
-    constant2: V,
-    constant3: V,
+    constants: Vec<V>,
 }
 
 impl Image {
     pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {
+        let shape0 = rt.shape(["end", "last_line", "line", "literal", "start", "text"]);
+        let shape1 = rt.shape(["lines", "marks", "mates", "size", "tokens"]);
+        let mut constants = Vec::with_capacity(4);
+        constants.push(V::str(""));
+        constants.push(V::str("("));
+        constants.push(V::str("["));
+        constants.push(V::str("{"));
         Ok(Self {
-            shape0: rt.shape(["end", "last_line", "line", "literal", "start", "text"]),
-            shape1: rt.shape(["lines", "marks", "mates", "size", "tokens"]),
-            constant0: V::str(""),
-            constant1: V::str("("),
-            constant2: V::str("["),
-            constant3: V::str("{"),
+            shape0,
+            shape1,
+            constants,
         })
     }
 }
@@ -50,8 +51,8 @@ s5 };
 let mut s8 = (0_i64);
 let mut s9 = (1_i64);
 let mut s44 = { let mut s10 = V::empty_list();
-{ while (s8 < s3.borrow().count()) { rt.poll_while(At(0, 9295, 15814))?; let mut s11 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
-let mut s12 = match s3.borrow().get(rt.add(s8, (1_i64), At(0, 9395, 9405))?) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+{ while (s8 < s3.borrow().count()) { rt.poll_while(At(0, 9295, 15814))?; let mut s11 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
+let mut s12 = match s3.borrow().get(rt.add(s8, (1_i64), At(0, 9395, 9405))?) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if matches!(s11.text(), " " | "\t" | "\r" | "\n") { if (s11.text() == "\n") { s9 = { let value = (1_i64); rt.add(s9, value, At(0, 9488, 9497))? };
  }
 s8 = { let value = (1_i64); rt.add(s8, value, At(0, 9508, 9520))? };
@@ -96,7 +97,7 @@ if (match s3.borrow().get(s20) { Some(value) => value.text(), None => "" } == "\
  } else { s20 = s8;
  }
  }
-let mut s22 = match s3.borrow().get(s20) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+let mut s22 = match s3.borrow().get(s20) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if (((s11.text() == "c") && (s20 > s8)) && (s22.text() == "'")) { match { let a0 = s0; let a1 = s9; let a2 = "C character literal is unsupported"; let prior = rt.enter_call(3, At(0, 11226, 11290)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 11226, 11290))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 11226, 11290))) };
  }
 if (s21 && (rt.sub(rt.sub(s20, s15, At(0, 11310, 11323))?, (if (s11.text() == "r") { { (1_i64) } } else { { (2_i64) } }), At(0, 11310, 11362))? > (255_i64))) { match { let a0 = s0; let a1 = s9; let a2 = "too many raw literal delimiters"; let prior = rt.enter_call(3, At(0, 11371, 11432)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 11371, 11432))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 11371, 11432))) };
@@ -117,7 +118,7 @@ s23 = true;
 if s23 { s8 = rt.add(s20, (1_i64), At(0, 12239, 12248))?;
 let mut s28 = false;
 let mut s29 = (0_i64);
-while (s8 < s3.borrow().count()) { rt.poll_while(At(0, 12308, 15280))?; let mut s30 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+while (s8 < s3.borrow().count()) { rt.poll_while(At(0, 12308, 15280))?; let mut s30 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if (s30.text() == s22.text()) { let mut s31 = rt.add(s8, (1_i64), At(0, 12439, 12449))?;
 if s21 { let mut s32 = rt.sub(rt.sub(s20, s15, At(0, 12498, 12511))?, (if (s11.text() == "r") { { (1_i64) } } else { { (2_i64) } }), At(0, 12498, 12550))?;
 let mut s33 = (0_i64);
@@ -135,7 +136,7 @@ break;
 if ((s30.text() == "\\") && !(s21)) { s8 = { let value = (1_i64); rt.add(s8, value, At(0, 12878, 12890))? };
 if (s8 >= s3.borrow().count()) { break;
  }
-let mut s34 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+let mut s34 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if !(matches!(s34.text(), "\\" | "\"" | "'" | "n" | "r" | "t" | "0" | "x" | "u" | "\n" | "\r")) { match { let a0 = s0; let a1 = s9; let a2 = "unsupported Rust escape"; let prior = rt.enter_call(3, At(0, 13075, 13128)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 13075, 13128))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13075, 13128))) };
  }
 if (s34.text() == "\n") { s9 = { let value = (1_i64); rt.add(s9, value, At(0, 13163, 13172))? };
@@ -149,7 +150,7 @@ if (match s3.borrow().get(rt.add(s8, (1_i64), At(0, 13458, 13468))?) { Some(valu
 s8 = { let value = (2_i64); rt.add(s8, value, At(0, 13557, 13569))? };
 let mut s35 = (0_i64);
 let mut s36 = (0_i64);
-while ((s8 < s3.borrow().count()) && (match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "}")) { rt.poll_while(At(0, 13641, 14089))?; let mut s37 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+while ((s8 < s3.borrow().count()) && (match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "}")) { rt.poll_while(At(0, 13641, 14089))?; let mut s37 = match s3.borrow().get(s8) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if (s37.text() != "_") { if !(text_in(s37.text(), "0123456789abcdefABCDEF")) { match { let a0 = s0; let a1 = s9; let a2 = "malformed Unicode escape"; let prior = rt.enter_call(3, At(0, 13854, 13908)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 13854, 13908))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 13854, 13908))) };
  }
 s35 = { let value = (1_i64); rt.add(s35, value, At(0, 13929, 13941))? };
@@ -161,7 +162,7 @@ if (((match s3.borrow().get(s8) { Some(value) => value.text(), None => "" } != "
  }
 if ((s36 > (1114111_i64)) || ((s36 >= (55296_i64)) && (s36 <= (57343_i64)))) { match { let a0 = s0; let a1 = s9; let a2 = "invalid Unicode scalar escape"; let prior = rt.enter_call(3, At(0, 14311, 14370)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 14311, 14370))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 14311, 14370))) };
  }
- } else if (s34.text() == "x") { for mut s39 in [(1_i64), (2_i64)] { rt.poll(At(0, 14425, 14659))?; let mut s40 = match s3.borrow().get(rt.add(s8, s39, At(0, 14486, 14501))?) { Some(value) => value.to_owned(), None => image.constant0.clone() };
+ } else if (s34.text() == "x") { for mut s39 in [(1_i64), (2_i64)] { rt.poll(At(0, 14425, 14659))?; let mut s40 = match s3.borrow().get(rt.add(s8, s39, At(0, 14486, 14501))?) { Some(value) => value.to_owned(), None => image.constants[0].clone() };
 if ((s40.text() == "") || !(text_in(s40.text(), "0123456789abcdefABCDEF"))) { match { let a0 = s0; let a1 = s9; let a2 = "malformed hexadecimal escape"; let prior = rt.enter_call(3, At(0, 14583, 14641)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 14583, 14641))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 14583, 14641))) };
  }
  }
@@ -207,7 +208,7 @@ s46 = { let value = (1_i64); rt.add(s46, value, At(0, 16066, 16077))? };
 if (!(image.shape0.field(s49, 3, At(0, 16092, 16104))?.bool()) && matches!(image.shape0.field(s49, 5, At(0, 16109, 16118))?.text(), ")" | "]" | "}")) { if (s46 == (0_i64)) { match { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(0, 16183, 16192))?.int(); let a2 = "unmatched closing delimiter"; let prior = rt.enter_call(3, At(0, 16162, 16224)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 16162, 16224))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 16162, 16224))) };
  }
 let mut s50 = rt.list_at(s45.borrow(), rt.sub(s46, (1_i64), At(0, 16253, 16262))?, At(0, 16247, 16263))?.int();
-let mut s51 = (if (image.shape0.field(s49, 5, At(0, 16288, 16297))?.text() == ")") { { image.constant1.clone() } } else if (image.shape0.field(s49, 5, At(0, 16321, 16330))?.text() == "]") { { image.constant2.clone() } } else { { image.constant3.clone() } });
+let mut s51 = (if (image.shape0.field(s49, 5, At(0, 16288, 16297))?.text() == ")") { { image.constants[1].clone() } } else if (image.shape0.field(s49, 5, At(0, 16321, 16330))?.text() == "]") { { image.constants[2].clone() } } else { { image.constants[3].clone() } });
 if (image.shape0.field(rt.list_at(s44.borrow(), s50, At(0, 16368, 16383))?, 5, At(0, 16368, 16388))?.text() != s51.text()) { match { let a0 = s0; let a1 = image.shape0.field(s49, 2, At(0, 16424, 16433))?.int(); let a2 = "mismatched Rust delimiters"; let prior = rt.enter_call(3, At(0, 16403, 16464)); let result = xsh_3_invalid(rt, image, a0, a1, a2); rt.leave_call(prior); result.map_err(|exit| rt.left(exit, 3, At(0, 16403, 16464))) } { Ok(value) => value, Err(exit) => return Err(rt.propagated(exit, At(0, 16403, 16464))) };
  }
 { let key = s50; let value = V::int(s48); rt.int_map_store(&mut s47, key, value); }

@@ -97,13 +97,9 @@ pub(super) fn process_command_argv(
 }
 
 pub(super) fn native_call(
-    decoder: &super::FullDecoder<'_>,
     op: crate::modules::RuntimeOp, arguments: &[Option<SchemeType>],
     budget: &mut SchemeInstantiationBudget,
 ) -> Result<Type, IrVerifyError> {
-    if crate::modules::signature::native_static_operation_requires_producer_proof(op)
-        && decoder.producer_demand != crate::runtime::eval::ProducerDemand::Needed
-    { return Err(IrVerifyError::new("generic native operation requires its selected producer proof")); }
     let mut result = None;
     for signature in crate::modules::signature::native_static_operation_signatures(op) {
         budget.charge(1 + signature.params.len())?;

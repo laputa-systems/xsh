@@ -207,6 +207,48 @@ test test_coverage_keeps_value_method_reports_equal_on_both_routes { |ctx|
   assert reports[0] == reports[1]
 }
 
+test test_coverage_keeps_lazy_boolean_reports_equal_on_both_routes { |ctx|
+  let root = test.temp_dir(ctx)?.resolve()?
+  fp"{root}/tests".mkdir()
+  let fixture = """enum Mode { Fast, Slow }
+
+pure label(mode: Mode, x: Int) -> Str {
+  let hit = x == 1 or x == 2
+  let chosen = match mode {
+    Fast => hit and x < 3,
+    Slow => x == 0 or x == 3,
+  }
+  if chosen { "y" } else { "n" }
+}
+
+test test_labels {
+  for i in range(5) {
+    let mode = if i % 2 == 0 { Fast } else { Slow }
+    let text = label(mode, i)
+    assert text != ""
+  }
+}
+"""
+  fp"{root}/tests/lazy.xsh".write(fixture)
+  let reports = collect {
+    for forced in [false, true] {
+      let options = if forced {
+        ["--force-frames", "--cov-json", "report.json"]
+      } else {
+        ["--cov-json", "report.json"]
+      }
+      let report_path = run_coverage_suite(ctx, root, options)?
+      let report = json.read(report_path)?.require(Report)?
+      let file = source_coverage(report.source_coverage, "tests/lazy.xsh")?
+      assert file.covered_branch_arms > 0
+      assert line_sets(file).covered == [4, 5, 9, 13, 14, 15, 16]
+      yield json.encode(file)?
+    }
+  }
+
+  assert reports[0] == reports[1]
+}
+
 test test_coverage_keeps_regex_pattern_reports_equal_on_both_routes { |ctx|
   let root = test.temp_dir(ctx)?.resolve()?
   fp"{root}/tests".mkdir()

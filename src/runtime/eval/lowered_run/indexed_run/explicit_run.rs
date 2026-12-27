@@ -4979,7 +4979,7 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                                 unreachable!("checked inline record field");
                             };
                             match self.eval_inline_child(index, value.raw(), span)? {
-                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_value(value))),
+                                InlineOperand::Value(value) => fields.push((name, super::super::lowered_held_record_field_value(value))),
                                 InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
                                 InlineOperand::Pending => unreachable!("checked inline record field"),
                             }
@@ -5036,7 +5036,11 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                         InlineOperand::Pending => unreachable!("checked inline tag field"),
                     }
                 }
-                Ok(InlineOperand::Value(super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)))
+                Ok(InlineOperand::Value(if values.is_empty() {
+                    super::indexed_unit_tag_value(type_name, wire, name)
+                } else {
+                    super::indexed_tag_value(type_name, wire.cloned(), Arc::from(name), values)
+                }))
             }
             FullTag::ExprMethod => {
                 let ExprView::Method { receiver, name, args, span: value_span } =
@@ -5167,6 +5171,39 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 else {
                     unreachable!("binary tag has a typed binary view")
                 };
+                if matches!(op, BinaryOp::And | BinaryOp::Or) {
+                    let left_span = execution.statement_span(left.raw());
+                    let right_span = execution.statement_span(right.raw());
+                    if let Some(coverage) = &self.evaluator.coverage {
+                        for source_span in [left_span, right_span].into_iter().flatten() {
+                            for outcome in [CoverageOutcome::Bool(false), CoverageOutcome::Bool(true)] {
+                                coverage_count(coverage, execution.sources(), source_span, Some(outcome), 0);
+                            }
+                        }
+                    }
+                    let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
+                        InlineOperand::Value(v) => v,
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline binary left"),
+                    };
+                    let decided = lowered_condition_bool(left_val, value_span)?;
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = left_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", decided);
+                    }
+                    if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
+                        return Ok(InlineOperand::Value(LoweredValue::Bool(decided)));
+                    }
+                    let right_val = match self.eval_inline_child(index, right.raw(), value_span)? {
+                        InlineOperand::Value(v) => v,
+                        InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
+                        InlineOperand::Pending => unreachable!("checked inline binary right"),
+                    };
+                    let value = lowered_condition_bool(right_val, value_span)?;
+                    if self.evaluator.coverage.is_some() && let Some(source_span) = right_span {
+                        self.evaluator.coverage_decision(execution.sources(), source_span, "bool", value);
+                    }
+                    return Ok(InlineOperand::Value(LoweredValue::Bool(value)));
+                }
                 let left_val = match self.eval_inline_child(index, left.raw(), value_span)? {
                     InlineOperand::Value(v) => v,
                     InlineOperand::Escaped => return Ok(InlineOperand::Escaped),
@@ -8665,6 +8702,15 @@ impl<'a, 'p> ExplicitFrames<'a, 'p> {
                 Some(value) => InlineOperand::Value(value),
                 None => InlineOperand::Pending,
             });
+        }
+        if self.leaf.is_none()
+            && self.evaluator.coverage.is_none()
+            && !execution.program().has_scheme_callable_values()
+            && self.scalar_fast_path_ready()
+            && tag.is_static_call()
+            && execution.inline_expr(instruction).calls_leaf()
+        {
+            return self.eval_leaf_operand::<true>(index, instruction, span);
         }
         if execution.inline_expr(instruction).runs_on_frames() {
             return Ok(InlineOperand::Pending);
