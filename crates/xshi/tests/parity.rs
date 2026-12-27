@@ -2013,6 +2013,42 @@ fn a_size_change_draws_only_the_prompt_again() {
     });
 }
 
+/// tmux tells a new size late, so the shell asks where the cursor is before it
+/// draws for a key, but only for a moment after a change.
+#[test]
+fn keys_ask_a_tmux_that_was_resized_only_for_a_moment() {
+    let fixture = Fixture::new()
+        .size(24, 80)
+        .history(&["echo one", "echo two"])
+        .env("TMUX", "/nonexistent/tmux,1,0");
+    run_xshi_only(&fixture, |sh| {
+        let count = |sh: &Live, needle: &[u8]| {
+            sh.term.raw_output().windows(needle.len()).filter(|bytes| *bytes == needle).count()
+        };
+        let questions = |sh: &Live| count(sh, b"\x1b[6n");
+        let type_slowly = |sh: &mut Live, keys: &str| {
+            for key in keys.chars() {
+                sh.text(&key.to_string());
+                std::thread::sleep(Duration::from_millis(60));
+            }
+        };
+        type_slowly(sh, "echo hello");
+        assert_eq!(questions(sh), 0, "no size has changed");
+        sh.resize(24, 100);
+        // Longer than the moment, however fast the machine is.
+        std::thread::sleep(Duration::from_millis(600));
+        type_slowly(sh, "0123456789");
+        let settled = questions(sh);
+        assert!((1..=4).contains(&settled), "{settled} questions after one change of size");
+        // Keys that follow at once ask for half a second, and then no more.
+        sh.resize(24, 90);
+        type_slowly(sh, "abcdefghijklmnopqrstuvwxyzabcdefghijklmnopqrstuvwxyz");
+        let asked = questions(sh) - settled;
+        assert!(asked <= 30, "{asked} questions for 52 keys after one change of size");
+        assert!(sh.screen_text().contains("echo hello0123456789abc"), "{}", sh.screen_text());
+    });
+}
+
 /// The open of the pipe holds the launch back, so the first stage always uses
 /// the terminal before the shell hands it over.
 #[cfg(target_os = "linux")]

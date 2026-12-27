@@ -43,7 +43,10 @@ pub(super) struct Ui {
     /// Whether the terminal wraps text again when its size changes, once seen.
     terminal_wraps: Option<bool>,
     in_tmux: bool,
-    /// When tmux last told a change of size.
+    /// The size that the terminal told last. The screen of tmux can have
+    /// another one by now, which `cols` then holds.
+    told: (u16, u16),
+    /// When the size last changed.
     resized: Option<std::time::Instant>,
     /// A cursor query stayed without an answer, so none is sent again.
     cursor_unanswered: bool,
@@ -68,6 +71,7 @@ impl Ui {
             osc133_pending_d: false,
             terminal_wraps: resize::known_to_wrap(|name| std::env::var(name).ok()),
             in_tmux: std::env::var_os("TMUX").is_some(),
+            told: (rows, cols),
             resized: None,
             cursor_unanswered: false,
         }
@@ -76,8 +80,7 @@ impl Ui {
     /// Whether tmux can have wrapped its screen without having told yet.
     fn can_be_behind(&self) -> bool {
         const LAG: std::time::Duration = std::time::Duration::from_millis(500);
-        self.in_tmux
-            && (self.resized.is_some_and(|at| at.elapsed() < LAG) || (self.rows, self.cols) != term::term_size())
+        self.in_tmux && (self.resized.is_some_and(|at| at.elapsed() < LAG) || self.told != term::term_size())
     }
 }
 
@@ -357,7 +360,8 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
 
     // The size can have changed while a command ran. What it printed is not
     // the shell's to draw again, so knowing the new size is all there is to do.
-    (ui.rows, ui.cols) = term::term_size();
+    ui.told = term::term_size();
+    (ui.rows, ui.cols) = ui.told;
     let mut tw = TermWriter::new();
     let mut line = LineBuffer::new();
     let mut mode = Mode::Normal;
@@ -423,6 +427,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                     // Also with the size that is known: it can have changed and
                     // changed back, and a terminal that cuts its rows has cut
                     // the prompt meanwhile.
+                    ui.told = (0, 0);
                     grid_column = None;
                     let stands = settle_after_resize(
                         &mut tw,
@@ -1106,8 +1111,10 @@ fn moved_by_resize(
         _ => resize::rewrapped(kept, old_cols, cols),
     };
     if ui.in_tmux {
-        (ui.rows, ui.cols) = term::term_size();
-        ui.resized = Some(std::time::Instant::now());
+        let told = term::term_size();
+        let mut changed = told != ui.told;
+        ui.told = told;
+        (ui.rows, ui.cols) = told;
         let mut shown = None;
         // tmux wraps its screen at once, but tells the new size of a window that
         // is being dragged a quarter of a second later. So its own cursor tells.
@@ -1116,11 +1123,25 @@ fn moved_by_resize(
                 break;
             };
             ui.cols = cols;
+            changed |= cols != old_cols;
             let rows = resize::wrapped_rows(wrapped_at(cols), cols, cursor.col);
             shown = Some((rows, cursor));
             if rows.is_some() {
                 break;
             }
+        }
+        // Only a change starts the time anew in which another one may come: keys
+        // that find none would ask for as long as they follow each other.
+        if changed {
+            ui.resized = Some(std::time::Instant::now());
+        }
+        if let Some((Some(rows), cursor)) = shown
+            && !changed
+            && rows == region.cursor_row
+            && rows <= cursor.row
+            && screen.is_whole()
+        {
+            return Moved::Stands(region);
         }
         if let Some((rows, cursor)) = shown {
             return moved_in_tmux(ui, mode, line, prompt_display_len, region, screen, old_cols, rows, cursor);
