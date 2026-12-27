@@ -10,6 +10,7 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 mod arithmetic;
+mod checked_browser;
 mod connected;
 mod facts;
 mod raw_semantic;
