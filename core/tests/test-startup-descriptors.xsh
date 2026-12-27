@@ -127,6 +127,18 @@ test test_file_operands_may_name_a_pipe { |ctx|
     assert status.ok, f"{case.applet}: {stderr.read_text()?}"
     assert stdout.read_text()? == case.out, case.applet
   }
+  # A pipe is compared to its end, also past the size of one read.
+  let large = fp"{root}/large"
+  large.write("0123456789abcde\n".repeat(20000)?)
+  for case in [{tail: "", status: 0, err: ""}, {tail: "; echo x", status: 1, err: "cmp: EOF on 'large' after byte 320000, line 20000\n"}, {tail: " | tail -c +2", status: 1, err: ""}] {
+    let compared = applet_argv(ctx, "cmp", ["/dev/stdin", "large"])?
+    let feed = fp"{{ cat large{case.tail}; }} | {{ \"$@\"; }}"
+    let stderr = fp"{root}/stderr"
+    let status = process.run(process.command_argv(p"/bin/sh", [p"/bin/sh", p"-c", feed, p"pipe", @compared], cwd: root, stdout: fp"{root}/stdout", stderr:, timeout: 5s))?
+    assert status.exit_code()? == case.status, stderr.read_text()?
+    assert stderr.read_text()? == case.err
+  }
+
   let program = applet_argv(ctx, "awk", ["-f", "/dev/stdin", "/dev/null"])?
   let script = p"""printf 'BEGIN { print 1 + 2 }' | "$@" || exit 1"""
   let status = process.run(process.command_argv(p"/bin/sh", [p"/bin/sh", p"-c", script, p"pipe", @program], cwd: root, stdout: fp"{root}/stdout", timeout: 5s))?
