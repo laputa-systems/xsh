@@ -252,6 +252,14 @@ impl TermWriter {
         self.write_str("\x1b[J");
     }
 
+    /// Clears the cursor's row and every row below it, for a cursor in the
+    /// first column, where it stays. `ED` from the top left corner clears the
+    /// whole screen, which tmux first copies to its history, so the row goes
+    /// by itself and the rest from its second column.
+    pub fn clear_rows_from_here(&mut self) {
+        self.write_str("\x1b[K\x1b[C\x1b[J\r");
+    }
+
     pub fn clear_to_end_of_line(&mut self) {
         self.write_str("\x1b[K");
     }
