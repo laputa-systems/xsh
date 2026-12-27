@@ -308,3 +308,38 @@ test test_od_traditional_secondary_formats_use_address_padding { |ctx|
   assert result.status == 0, result.stderr
   assert result.stdout == b"0000002 (0000000)   c   d\n          c   d\n0000004 (0000002)\n"
 }
+
+test test_od_strings_take_their_length_from_the_next_word { |ctx|
+  let data = b"\x01abcde\x00ab\x00"
+  for row in [
+    {args: ["-S", "3"], out: "0000001 abcde\n"},
+    {args: ["-vS", "2"], out: "0000001 abcde\n0000007 ab\n"},
+    {args: ["-S", "0x5"], out: "0000001 abcde\n"},
+    {args: ["-S3"], out: "0000001 abcde\n"},
+    {args: ["--strings"], out: "0000001 abcde\n"},
+  ] {
+    let ran = invoke(ctx, row.args, data)?
+    assert ran.status == 0
+    assert ran.stdout.utf8()? == row.out
+  }
+  for row in [
+    {args: ["-S", "x"], err: "od: invalid -S argument 'x'\n"},
+    {args: ["--strings=x"], err: "od: invalid --strings argument 'x'\n"},
+    {args: ["-S", "3", "-t", "x1"], err: "od: no type may be specified when dumping strings\n"},
+  ] {
+    let ran = invoke(ctx, row.args, b"")?
+    assert ran.status == 1
+    assert ran.stderr == row.err
+  }
+}
+
+test test_od_pairs_of_bytes_keep_their_columns { |ctx|
+  let data = bytes.from_ints([(index * 37) % 256 for index in range(35)])?
+  let octal = invoke(ctx, ["-A", "n", "-w8"], data)?
+  let hex = invoke(ctx, ["-A", "n", "-t", "x2", "--endian=big", "-w8"], data)?
+  let mixed = invoke(ctx, ["-A", "n", "-t", "o2", "-t", "x4", "-w8"], data)?
+  assert octal.stdout.utf8()?.lines()[0] == " 022400 067512 134624 001736"
+  assert hex.stdout.utf8()?.lines()[0] == " 0025 4a6f 94b9 de03"
+  assert hex.stdout.utf8()?.lines()[4] == " a0c5 ea00"
+  assert mixed.stdout.utf8()?.lines()[0..2] == [" 022400 067512 134624 001736", "      6f4a2500      03deb994"]
+}

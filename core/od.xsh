@@ -405,13 +405,28 @@ proc put_rows(before: Rows, data: Bytes, last: Bool, layout: Layout) [process, e
       var printed = 0
       var column = 0
       # A single byte looks the same in every column, unless the columns differ.
-      let even = fmt.size == 1 and pad % fields == 0
+      let level = pad % fields == 0
+      let even = fmt.size == 1 and level
       if even {
         out += [tables.single[byte] for byte in block].join("")
         column = (fmt.chars + pad / fields) * block.len()
       }
+      # Whole rows of two-byte values, the usual form, are put together at once.
+      let paired = level and block.len() == layout.width and fmt.size == 2 and fmt.kind in ["o", "x"]
+      if paired {
+        let lead = spaces(pad / fields)
+        let ints = [byte for byte in block]
+        let high = if layout.big { 0 } else { 1 }
+        let low = 1 - high
+        out += if fmt.kind == "x" {
+          [lead + tables.hex[ints[2 * at + high]] + tables.hex[ints[2 * at + low]] for at in range(fields)].join("")
+        } else {
+          [lead + tables.octal[(ints[2 * at + high] * 256 + ints[2 * at + low]) / 512] + tables.octal[(ints[2 * at + high] * 256 + ints[2 * at + low]) % 512] for at in range(fields)].join("")
+        }
+        column = (fmt.chars + pad / fields) * fields
+      }
       let values = collect {
-        for part in if even { [] } else { block.chunks(fmt.size) } {
+        for part in if even or paired { [] } else { block.chunks(fmt.size) } {
           let value = value_of(if part.len() < fmt.size { bytes.concat([part, bytes.zero(fmt.size - part.len())?]) } else { part }, fmt, tables, layout.big)?
           let field = fmt.chars + (if pad == 0 { 0 } else { field_pad_at(fields, fields - printed, pad) - field_pad_at(fields, fields - printed - 1, pad) })
           yield if value.byte_len() == field { value } else { spaces(field - value.byte_len()) + value }
@@ -485,6 +500,13 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
             args += ["-w" + argv[i]]
             break
           }
+          if char == "S" and position + 1 == arg.byte_len() {
+            # The length is optional only in the long form.
+            if i + 1 >= argv.len() { gnu.usage_error("option requires an argument -- 'S'") }
+            i += 1
+            args += ["-S" + argv[i]]
+            break
+          }
           args += ["-" + arg.byte_slice(position)]
           if char in ["A", "j", "N", "w"] and position + 1 == arg.byte_len() and i + 1 < argv.len() { i += 1; args += [argv[i]] }
           break
@@ -543,6 +565,18 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   let count_option = if "-N" in argv { "-N" } else { "--read-bytes" }
   guard let skip = skip_value else {
     gnu.error(invalid_number(skip_option, opts.skip, prepared.raw))
+    exit 1
+  }
+  let strings_option = if [arg for arg in argv if arg.starts_with("--strings")].is_empty() { "-S" } else { "--strings" }
+  let least = if opts.strings == "" { 0 } else {
+    guard let least = byte_count(opts.strings) else {
+      gnu.error(invalid_number(strings_option, opts.strings, prepared.raw))
+      exit 1
+    }
+    least
+  }
+  if opts.strings != "" and ! requested.is_empty() {
+    gnu.error("no type may be specified when dumping strings")
     exit 1
   }
   guard let count = byte_count(opts.count) else {
@@ -606,12 +640,12 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   var failed = false
   var remaining = if count > 9223372036854775807 - skip { 9223372036854775807 } else { count + skip }
   var seekable_device = null
-  let layout: Layout = {
+  let layout = Layout(
     formats: selected, tables: [tables_of(fmt, width, block_width)? for fmt in selected], width: width, block_width: block_width, big: big,
     duplicates: opts.duplicates, address: opts.address, label: label, origin: skip,
-  }
+  )
   var got = 0
-  var rows: Rows = {held: b"", previous: b"", compressed: false, offset: 0}
+  var rows = Rows(held: b"", previous: b"", compressed: false, offset: 0)
   var texts = []
   for operand in files {
     let name = gnu.argument_bytes(operand, prepared.raw)
@@ -652,18 +686,15 @@ proc main(...raw_argv: List[Bytes]) [fs, process, env, error, io] {
   }
   if opts.strings != "" {
     let data = bytes.concat(texts)
-    let minimum = opts.strings
-    let min = minimum.parse_int() ?? -1
-    if min < 0 { gnu.usage_error(f"invalid minimum string length: {quote_argument(minimum, prepared.raw)}") }
     var start = 0
     for at in range(data.len()) {
       let byte = data.byte_at(at) ?? 0
-      if byte == 0 and at - start >= min {
+      if byte == 0 and at - start >= least {
         gnu.write_text(address(skip + start, opts.address, label, skip) + (if opts.address == "n" { "" } else { " " }) + (data[start..at].utf8() ?? "") + "\n")
       }
       if byte < 32 or byte > 126 { start = at + 1 }
     }
-    if count <= got - skip and data.len() - start >= min {
+    if count <= got - skip and data.len() - start >= least {
       gnu.write_text(address(skip + start, opts.address, label, skip) + (if opts.address == "n" { "" } else { " " }) + (data[start..].utf8() ?? "") + "\n")
     }
   } else {
