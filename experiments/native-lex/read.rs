@@ -108,7 +108,12 @@ pub enum PackEndian { Little, Big, Signed(Box<Expr>) }
 
 /// `for slot in iter` or `if condition` in a comprehension.
 #[derive(Clone, Debug)]
-pub enum Clause { For { slot: usize, iter: Expr, at: At }, If(Expr) }
+pub enum Clause {
+    For { slot: usize, iter: Expr, at: At },
+    /// `for _ in iter` in a comprehension, which binds nothing.
+    ForDiscard { iter: Expr, at: At },
+    If(Expr),
+}
 
 /// The type a value must have, and the name a failure gives it.
 #[derive(Clone, Debug)]
@@ -470,7 +475,10 @@ impl Reader<'_, '_> {
                         CompQualifierView::For { target: CompTargetView::Slot(slot), iter, span } => {
                             Clause::For { slot, iter: self.expr(iter.raw())?, at: at(span) }
                         }
-                        CompQualifierView::For { .. } => return Ok(Expr::Refused("a comprehension over a pattern".into())),
+                        CompQualifierView::For { target: CompTargetView::Discard, iter, span } => {
+                            Clause::ForDiscard { iter: self.expr(iter.raw())?, at: at(span) }
+                        }
+                        CompQualifierView::For { .. } => return Ok(Expr::Refused("a comprehension over a record pattern".into())),
                         CompQualifierView::If { condition, .. } => Clause::If(self.expr(condition.raw())?),
                     });
                 }

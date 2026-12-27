@@ -516,6 +516,14 @@ pure case_error_fallback(n: Int, text: Str) -> Int {
   first + second
 }
 
+pure case_discard_comp(n: Int, text: Str) -> List[List[Int]] {
+  let zeros = [n for _ in range(6)]
+  let from_text = [text.byte_len() for _ in bytes_digits]
+  let filtered = [index for index in range(10) if index % 2 == 1]
+  let items = [index for index in [5, 6, 7]]
+  [zeros, from_text, filtered, items]
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -617,4 +625,5 @@ test test_long_list_emission_semantic_controls {
   assert case_error_branch(4, "y")? == 8
   assert case_error_fallback(0, "z") == -16
   assert error_make(5, "w") == Case.Failed(message: "w", code: 5)
+  assert case_discard_comp(3, "ab") == [[3, 3, 3, 3, 3, 3], [2 for _ in bytes_digits], [1, 3, 5, 7, 9], [5, 6, 7]]
 }

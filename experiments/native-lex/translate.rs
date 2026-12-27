@@ -118,7 +118,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Part::Text(_) => None,
         }).collect(),
         Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
-            Clause::For { iter, .. } => iter,
+            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
@@ -240,7 +240,7 @@ fn items(body: &[Stmt]) -> Vec<usize> {
         Node::Stmt(Stmt::For { slot, .. }) => items.push(*slot),
         Node::Expr(Expr::Comprehension { clauses, .. }) => items.extend(clauses.iter().filter_map(|clause| match clause {
             Clause::For { slot, .. } => Some(*slot),
-            Clause::If(_) => None,
+            Clause::ForDiscard { .. } | Clause::If(_) => None,
         })),
         _ => {}
     });
@@ -524,9 +524,13 @@ impl Translator<'_> {
         }
         if let Expr::Comprehension { clauses, .. } = expr {
             for clause in clauses {
-                if let Clause::For { slot, iter, .. } = clause {
-                    changed |= self.infer_expr(iter)?;
-                    changed |= self.learn_item(*slot, iter)?;
+                match clause {
+                    Clause::For { slot, iter, .. } => {
+                        changed |= self.infer_expr(iter)?;
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
+                    Clause::If(_) => {}
                 }
             }
         }
@@ -1148,11 +1152,12 @@ impl Translator<'_> {
                 for clause in clauses {
                     match clause {
                         Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
+                        Clause::ForDiscard { iter, at: span } => code.push_str(&self.loop_head_discard(iter, *span)?),
                         Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
                     }
                 }
                 let _ = write!(code, "let item = {}; items.push(item); ", self.value(value, &Ty::Any)?);
-                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. }) { "} } " } else { "} " }); }
+                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
                 format!("{code}V::list(items) }}")
             }
             Expr::Method { receiver, name, args, at: span } => match (name.as_str(), &args[..]) {
@@ -1330,6 +1335,28 @@ impl Translator<'_> {
         };
         Ok(format!(
             "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
+            at(span),
+        ))
+    }
+
+    /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
+    fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
+        if let Expr::Range { start, end, at: bounds } = iter {
+            return Ok(format!(
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ rt.poll({})?; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            return Ok(format!("{{ let bytes = {}; for _ in bytes.bytes() {{ rt.poll({})?; ", self.read(iter)?, at(span)));
+        }
+        let Ty::List(_) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        let (list, borrow) = match self.place(iter)? {
+            true => (self.borrow_place(iter, "")?, ""),
+            false => (self.value(iter, &Ty::Any)?, ".borrow()"),
+        };
+        Ok(format!(
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.count() {{ rt.poll({})?; position += 1; ",
             at(span),
         ))
     }
