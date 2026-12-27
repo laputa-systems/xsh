@@ -485,6 +485,18 @@ pure case_bytes_sum(n: Int, text: Str) -> Int {
   total + count
 }
 
+pure case_bytes_slice(n: Int, text: Str) -> List[Int] {
+  let rest = text.byte_slice(if text == "" { 0 } else { 1 })
+  let tail = text.byte_slice(text.byte_len())
+  let nonnegative = if n < 0 { 0 } else { n }
+  let piece = bytes_digits.slice(nonnegative, 4)
+  let from_end = bytes_digits.slice(nonnegative)
+  let begin = if n < 0 { 1 } else { n }
+  let whole = bytes_digits.slice(begin, 2)
+  let again = piece.slice(1, 2)
+  [rest.byte_len(), tail.byte_len(), piece.len(), from_end.len(), whole.len(), again.len(), piece.byte_at(0) ?? -1, again.byte_at(0) ?? -2]
+}
+
 pure case_bytes_pack(n: Int, text: Str) -> Result[List[Int]] {
   let order = if text == "" { "little" } else { "big" }
   let wide = bytes.pack_le(n, 8)?
@@ -797,6 +809,8 @@ test test_long_list_emission_semantic_controls {
   assert case_const_tags(-1, "a") == ["short", "long", "diff"]
   assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
   assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
+  assert case_bytes_slice(2, "héllo") == [5, 0, 4, 34, 2, 2, 99, 100]
+  assert case_bytes_slice(-3, "") == [0, 0, 4, 36, 2, 2, 97, 98]
   assert case_result_patterns(7, "42")? == [42, 2, -8, 2, 88]
   assert case_result_patterns(-2, "x")? == [-1, 2, -8, -9, 88]
   assert case_result_propagate(7, "xy")? == [2, 2]
