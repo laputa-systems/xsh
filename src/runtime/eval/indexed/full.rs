@@ -64930,6 +64930,9 @@ pub(in crate::runtime::eval) mod wire_shape {
 #[cfg(test)]
 mod formal_bridge;
 
+#[cfg(any(test, feature = "checked-browser"))]
+pub mod checked_browser;
+
 pub(in crate::runtime::eval) mod program_image;
 
 #[cfg(test)]

@@ -65,6 +65,9 @@ mod result_diagnostics_tests;
 mod guarded_postfix_tests;
 mod indexed;
 
+#[cfg(feature = "checked-browser")]
+pub use indexed::full::checked_browser::compile_browser_predicate;
+
 pub(crate) fn full_instruction_tag_names() -> &'static [&'static str] {
     indexed::full::schema::INSTRUCTION_TAG_NAMES
 }
