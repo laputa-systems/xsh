@@ -50837,6 +50837,55 @@ assert nearest(bad, different)? == bad
     }
 
     #[test]
+    fn try_capture_authenticates_each_member_of_an_explicit_nominal_union() {
+        run_with_large_stack(|| {
+            let mut program = fixture("capture-explicit-union.xsh", r#"
+error First = Failed(message: Str)
+error Second = Failed(message: Str)
+error Third = Failed(message: Str)
+pure captured(first: Result[Int, First], second: Result[Int, Second], third: Result[Int, Third]) -> Result[Int, Union[First, Second]] {
+    let _ = third
+    try { let _ = first?; second? }
+}
+"#);
+            FullVerifier::verify(&program).unwrap();
+            program.store.checked_expr_types.retain(|fact| fact.is_contract());
+            FullVerifier::verify(&program).unwrap();
+            let owner = scheme_fixture_root_function(&program, "captured");
+            let decoder = function_view_decoder(&program.store, owner);
+            let mut instructions = program.store.function_instruction_range(owner).unwrap();
+            let second = instructions.clone().find(|&instruction| matches!(
+                decoder.expression_view(instruction), Ok(schema::ExprView::Param(1))
+            )).unwrap();
+            let mut forged_producer = program.clone();
+            let payload = forged_producer.store.data[second].range().bounds(forged_producer.store.extra.len()).unwrap();
+            assert_eq!(payload.len(), 1);
+            forged_producer.store.extra[payload.start] = 2;
+            let error = FullVerifier::verify(&forged_producer).expect_err("capture must reject the actual unadmitted third producer, not just trust the declared union");
+            assert!(error.message.contains("contract") || error.message.contains("capture"), "{error:?}");
+
+            let capture = instructions.find(|&instruction| program.store.tags[instruction] == FullTag::ExprCapture).unwrap();
+            let fact = program.store.checked_expr_types.iter().position(|fact| fact.instruction as usize == capture).unwrap();
+            let mut forged_contract = program.clone();
+            let _symbols = program.symbol_owner().enter();
+            let expected = program.store.semantic.to_type(program.store.checked_expr_types[fact].type_id).unwrap();
+            let Type::Result(ok, expected_error) = expected else { panic!("capture must have a checked Result") };
+            let Type::Union(members) = *expected_error else { panic!("capture must have the declared union") };
+            assert_eq!(members.len(), 2);
+            let FullCallableContract::Ground(signature) = program.store.functions[owner].contract else { panic!("capture must be ground") };
+            let third_parameter = program.store.semantic.signature_param(signature, 2).unwrap().1;
+            let Type::Result(_, third_error) = program.store.semantic.to_type(third_parameter).unwrap() else { panic!("third parameter must be a Result") };
+            let narrower = Type::Union(vec![members[0].clone(), *third_error]);
+            let mut semantic = SemanticPoolBuilder::default();
+            forged_contract.store.checked_expr_types[fact].type_id = semantic.intern_type(
+                &mut forged_contract.store.semantic, &Type::Result(ok, Box::new(narrower)),
+            ).unwrap();
+            let error = FullVerifier::verify(&forged_contract).expect_err("capture must reject a declared union leaving out an actual producer");
+            assert!(error.message.contains("contract") || error.message.contains("capture"), "{error:?}");
+        });
+    }
+
+    #[test]
     fn try_capture_authenticates_formal_payloads_without_constructor_demand() {
         run_with_large_stack(|| {
             let mut program = fixture("capture-formals.xsh", r#"

@@ -8072,7 +8072,11 @@ impl<'a> ProducerProof<'a> {
                 let errors = self.captured_error_types(&decoder, instruction)?;
                 if !errors.is_empty() {
                     let actual = self.join_captured_errors(errors.as_ref())?;
-                    if !actual.matches_expected(error) { return Err(IrVerifyError::new("captured error producer disagrees with its nominal error contract")); }
+                    if !actual.matches_expected(error)
+                        && !closed_nominal_capture_union_covers(errors.as_ref(), error, &mut self.budget)?
+                    {
+                        return Err(IrVerifyError::new("captured error producer disagrees with its nominal error contract"));
+                    }
                 }
                 self.verify_block_value(&decoder, body, Arc::new((**ok).clone()), false)
             }
@@ -11329,6 +11333,69 @@ fn function_owner(index: usize) -> Result<u32, IrVerifyError> {
     IrFunctionId::new(index).map(IrFunctionId::raw).map_err(|_| IrVerifyError::new("ground producer function index is invalid"))
 }
 
+/// Validate materialized nominal identities rather than raw semantic-pool
+/// IDs: two different forged IDs must not conceal identical or redundant
+/// members. Charge every examined member and nominal pair comparison.
+fn closed_nominal_capture_members<'a>(
+    ty: &'a Type,
+    budget: &mut SchemeInstantiationBudget,
+) -> Result<Option<&'a [Type]>, IrVerifyError> {
+    let members = match ty {
+        Type::Union(members) if members.len() >= 2 => members.as_slice(),
+        actual if matches!(actual, Type::ErrorFamily(_) | Type::ErrorVariant { .. }) =>
+            std::slice::from_ref(actual),
+        // The verifier must not refine Error, Any, recovery or an
+        // unknown/faceted producer using the declared error type.
+        _ => return Ok(None),
+    };
+    for (index, member) in members.iter().enumerate() {
+        budget.charge(1)?;
+        if !matches!(member, Type::ErrorFamily(_) | Type::ErrorVariant { .. }) {
+            return Ok(None);
+        }
+        for prior in &members[..index] {
+            budget.charge(2)?;
+            if member.matches_expected(prior) || prior.matches_expected(member) {
+                return Ok(None);
+            }
+        }
+    }
+    Ok(Some(members))
+}
+
+/// An explicit closed nominal union can cover independent physical
+/// capture contributions even when their inferred join is broad Error.
+/// Never substitute the claimed contract for the producer census.
+fn closed_nominal_capture_union_covers(
+    errors: &[Type],
+    expected: &Type,
+    budget: &mut SchemeInstantiationBudget,
+) -> Result<bool, IrVerifyError> {
+    if !matches!(expected, Type::Union(_)) || errors.is_empty() {
+        return Ok(false);
+    }
+    let Some(expected_members) = closed_nominal_capture_members(expected, budget)? else { return Ok(false) };
+    for error in errors {
+        budget.charge(1)?;
+        let Some(actual_members) = closed_nominal_capture_members(error, budget)? else { return Ok(false) };
+        for actual in actual_members {
+            budget.charge(1)?;
+            let mut covered = false;
+            for expected in expected_members {
+                // Both are nominal leaves; charge each comparison before
+                // doing it, including nonmatching members of a wide union.
+                budget.charge(1)?;
+                if actual.matches_expected(expected) {
+                    covered = true;
+                    break;
+                }
+            }
+            if !covered { return Ok(false); }
+        }
+    }
+    Ok(true)
+}
+
 fn is_nominal_error_type(ty: &Type) -> bool {
     matches!(ty, Type::ErrorFamily(_) | Type::ErrorVariant { .. } | Type::ErrorFacet(_))
 }
@@ -11336,6 +11403,52 @@ fn is_nominal_error_type(ty: &Type) -> bool {
 #[cfg(test)]
 mod declared_producer_fact_tests {
     use super::*;
+
+    #[test]
+    fn explicit_capture_union_checks_every_nominal_member_and_bounds_work() {
+        let program = super::super::super::noncompletion_tests::checked_program(
+            "capture-union-budget.xsh", "pure identity(value: Int) -> Int { value }",
+        );
+        let _symbols = program.symbol_owner().enter();
+        let first = Name::intern("First");
+        let second = Name::intern("Second");
+        let third = Name::intern("Third");
+        let failed = Name::intern("Failed");
+        let a = Type::ErrorFamily(first);
+        let b = Type::ErrorFamily(second);
+        let c = Type::ErrorFamily(third);
+        let av = Type::ErrorVariant { family: first, variant: failed };
+        let bv = Type::ErrorVariant { family: second, variant: failed };
+        let cv = Type::ErrorVariant { family: third, variant: failed };
+        let expected = Type::Union(vec![a.clone(), b.clone()]);
+        let mut budget = SchemeInstantiationBudget::new(&program.store);
+        assert!(closed_nominal_capture_union_covers(&[av.clone(), b.clone()], &expected, &mut budget).unwrap());
+        assert!(closed_nominal_capture_union_covers(&[Type::Union(vec![av.clone(), bv.clone()]), a.clone()], &expected, &mut budget).unwrap());
+        for bad in [c.clone(), cv.clone(), Type::Error, Type::Any, Type::Unknown, Type::Invalid, Type::ErrorFacet(Name::intern("NotFound")),
+            Type::Union(vec![a.clone(), c.clone()]),
+            Type::Union(vec![a.clone(), a.clone()]),
+            Type::Union(vec![a.clone(), av.clone()]),
+            Type::Union(vec![a.clone(), Type::Union(vec![a.clone(), b.clone()])])]
+        {
+            assert!(!closed_nominal_capture_union_covers(&[a.clone(), bad], &expected, &mut budget).unwrap());
+        }
+        for malformed in [
+            Type::Union(vec![a.clone(), b.clone(), b.clone()]),
+            Type::Union(vec![a.clone(), b.clone(), av.clone()]),
+            Type::Union(vec![a.clone(), Type::Union(vec![b.clone(), c.clone()])]),
+        ] {
+            assert!(!closed_nominal_capture_union_covers(&[a.clone(), b.clone()], &malformed, &mut budget).unwrap());
+        }
+        let variants = Type::Union(vec![av.clone(), bv]);
+        assert!(!closed_nominal_capture_union_covers(&[av, cv], &variants, &mut budget).unwrap());
+        assert!(!closed_nominal_capture_union_covers(&[a.clone(), b.clone()], &a, &mut budget).unwrap());
+        assert!(!closed_nominal_capture_union_covers(&[a.clone(), b.clone()], &Type::Union(vec![a.clone(), Type::Error]), &mut budget).unwrap());
+        // A successful first contribution must not hide the cost of
+        // examining the remaining physical sources and expected members.
+        budget.remaining = 8;
+        assert_eq!(closed_nominal_capture_union_covers(&[a, b], &expected, &mut budget).unwrap_err().message,
+            "generic call type materialization exceeds its work bound");
+    }
 
     #[test]
     fn only_a_collection_without_members_resolves_a_callee_without_targets() {
