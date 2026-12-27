@@ -760,14 +760,18 @@ test test_storage_umount_names_every_operand_that_is_not_a_mount_point { |ctx|
   assert dir.exists()?
 }
 
+# The link leads to the root file system, so this runs without the real
+# operations: an unmount is refused there, and never made, whoever runs it.
 test test_storage_umount_without_resolving_looks_at_no_name { |ctx|
-  requires.linux_kernel("unmount diagnostics require Linux primitives")
+  requires.linux_kernel("the table of mounts comes from Linux")
+  let log = test.temp_file(ctx, name: "umount-as-typed-log", contents: b"")?
   let dir = test.temp_dir(ctx, name: "umount-as-typed")?
   let root = fp"{dir}/root"
   root.symlink(to: p"/")
-  # The link leads to a mount point, and only -c leaves it alone.
-  let result = run_real(ctx, "umount", ["-c", f"{root}", f"{dir}/missing"])
-  assert result.status == 32
+  let followed = run_storage(ctx, "umount", [f"{root}"], log)
+  assert ! followed.success and "no Linux fake implementation" in followed.stderr, followed.stderr
+  let result = run_storage(ctx, "umount", ["-c", f"{root}", f"{dir}/missing"], log)
+  assert ! result.success
   assert diagnostics(result) == [f"{root}: not mounted.", f"{dir}/missing: not mounted."]
 }
 
