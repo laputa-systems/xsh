@@ -2502,6 +2502,15 @@ impl DenseList {
         }
     }
 
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<LoweredValue> {
         match self {
             Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
@@ -3369,7 +3378,30 @@ mod semantic_float_equality_tests {
     }
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+/// The slot of an allocation address in a fixed-size cache. The address is
+/// scattered with the splitmix64 finalizer, so page-aligned allocations, whose
+/// low bits are all zero, spread over the whole table instead of colliding in
+/// its first slot.
+pub(super) fn allocation_slot(address: usize, slots: usize) -> usize {
+    let mut mixed = address as u64;
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    mixed ^= mixed >> 33;
+    mixed as usize % slots
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_slot_spreads_page_aligned_addresses() {
+    let slots = 256;
+    let mapped: std::collections::BTreeSet<usize> =
+        (0..slots).map(|page| allocation_slot((page + 1) * 0x1000, slots)).collect();
+    assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
+}
+
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3422,7 +3454,7 @@ fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
 
 fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
         .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
         .map_or_else(SharedListFacts::default, |known| known.facts))
@@ -3432,7 +3464,7 @@ fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
 /// entry exists, so a memoized identity always names the contents it proved.
 fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow_mut(|cache| {
         match &mut cache[entry] {
             Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
@@ -3515,7 +3547,7 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
     }
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
@@ -3572,7 +3604,7 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
-    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    let entry = allocation_slot(Arc::as_ptr(items) as usize, LIST_EXTENSION_CACHE);
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
@@ -3668,7 +3700,7 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3685,7 +3717,7 @@ fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: imp
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();

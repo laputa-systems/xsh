@@ -1587,7 +1587,7 @@ fn map_needs_binding_normalization(fields: &Arc<BindingMap>) -> bool {
         return fields.values().any(needs_binding_normalization);
     }
     let address = Arc::as_ptr(fields);
-    let slot = (address as usize >> 4) % NORMALIZED_MAP_SLOTS;
+    let slot = super::allocation_slot(address as usize, NORMALIZED_MAP_SLOTS);
     if NORMALIZED_MAPS.with_borrow(|cache| std::ptr::eq(cache[slot].as_ptr(), address)) {
         return false;
     }
