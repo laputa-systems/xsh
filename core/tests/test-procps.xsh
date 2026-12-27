@@ -572,7 +572,7 @@ pure are_fixed_point(words: List[Str]) -> Bool {
 pure data_rows(text: Str) -> List[Str] {
   let rows = collect {
     for line in text.lines() {
-      yield line when ! line.starts_with("UID")
+      yield line when ! line.trim().starts_with("UID")
     }
   }
   rows
@@ -583,8 +583,8 @@ test test_iostat_prints_cpu_and_device_blocks_for_each_report { |ctx|
   let output = sample_tool(ctx, "iostat", ["0.01", "2"])?
   assert output.status.exited_with(0)
   let lines = output.stdout.lines()
-  assert (lines |> where . == "avg-cpu: %user %nice %system %iowait %steal %idle" |> collect).len() == 2
-  assert (lines |> where . == "Device tps kB_read/s kB_wrtn/s kB_read kB_wrtn" |> collect).len() == 2
+  assert (lines |> where . == "avg-cpu:  %user   %nice %system %iowait  %steal   %idle" |> collect).len() == 2
+  assert (lines |> where . == "Device             tps    kB_read/s    kB_wrtn/s    kB_read    kB_wrtn" |> collect).len() == 2
   var in_devices = false
   var cpu_next = false
   for line in lines {
@@ -614,10 +614,10 @@ test test_iostat_selects_blocks_and_units_with_options { |ctx|
   let cpu_only = sample_tool(ctx, "iostat", ["-c", "0.01", "1"])?
   assert cpu_only.status.exited_with(0) and "avg-cpu:" in cpu_only.stdout and "Device" not in cpu_only.stdout
   let devices_only = sample_tool(ctx, "iostat", ["-d", "0.01", "1"])?
-  assert devices_only.status.exited_with(0) and "Device tps kB_read/s kB_wrtn/s kB_read kB_wrtn" in devices_only.stdout
+  assert devices_only.status.exited_with(0) and "Device             tps    kB_read/s    kB_wrtn/s    kB_read    kB_wrtn" in devices_only.stdout
   assert "avg-cpu" not in devices_only.stdout
   let mebibytes = sample_tool(ctx, "iostat", ["-d", "-m", "0.01", "1"])?
-  assert "Device tps MB_read/s MB_wrtn/s MB_read MB_wrtn" in mebibytes.stdout
+  assert "Device             tps    MB_read/s    MB_wrtn/s    MB_read    MB_wrtn" in mebibytes.stdout
   let skipped = sample_tool(ctx, "iostat", ["-y", "-c", "0.01", "2"])?
   assert skipped.status.exited_with(0)
   assert (skipped.stdout.lines() |> where .starts_with("avg-cpu:") |> collect).len() == 2, "-y drops the since-boot report, then COUNT reports follow"
@@ -635,7 +635,7 @@ test test_pidstat_reports_one_row_per_selected_process_and_report { |ctx|
   let one = sample_tool(ctx, "pidstat", ["-p", f"{first.pid}", "0.01", "2"])?
   assert one.status.exited_with(0)
   let lines = one.stdout.lines()
-  assert (lines |> where . == "UID PID %usr %system %CPU CPU Command" |> collect).len() == 2
+  assert (lines |> where . == "  UID       PID    %usr %system    %CPU   CPU  Command" |> collect).len() == 2
   let rows = data_rows(one.stdout)
   assert rows.len() == 2, "one row per report for the selected pid"
   for process_row in rows {
@@ -657,7 +657,7 @@ test test_pidstat_command_filter_and_memory_columns { |ctx|
   let report = sample_tool(ctx, "pidstat", ["-r", "-C", f"^{target.name}$", "0.01", "1"])?
   assert report.status.exited_with(0)
   let lines = report.stdout.lines()
-  assert lines[0] == "UID PID VSZ RSS %MEM Command"
+  assert lines[0] == "  UID       PID     VSZ     RSS   %MEM  Command"
   let rows = data_rows(report.stdout)
   assert rows.len() == 1
   let columns = rows[0].fields()
@@ -665,7 +665,7 @@ test test_pidstat_command_filter_and_memory_columns { |ctx|
   assert columns[2] as Int > 0 and columns[3] as Int > 0 and is_fixed_point(columns[4])
   let none = sample_tool(ctx, "pidstat", ["-C", f"^{target.name}x$", "0.01", "1"])?
   assert none.status.exited_with(0)
-  assert none.stdout.trim() == "UID PID %usr %system %CPU CPU Command"
+  assert none.stdout == "  UID       PID    %usr %system    %CPU   CPU  Command\n"
   assert sample_tool(ctx, "pidstat", ["-p", "0", "0.01", "1"])?.status.exited_with(0) == false
   assert sample_tool(ctx, "pidstat", ["0", "1"])?.status.exited_with(0) == false
 }
@@ -795,4 +795,23 @@ test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
     let title = rx"\x1b\[[0-9;?]*[A-Za-z]".replace(text.lines()[0], with: "")
     assert title.count_chars() == (if case.width < least { 0 } else { case.width }), title
   }
+}
+
+test test_procps_sampling_tools_line_up_their_columns { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("linux.sample requires Linux /proc sampling"); return }
+  assert procps.columns(["1", "22", "333"], [3, 2, 2]) == "  1 22 333"
+  let vmstat = fp"{ctx.core_dir}/vmstat.xsh"
+  let lines = (run.text ${ctx.xsh_bin} $vmstat -- 0.01 24).lines().collect()
+  # Twenty-two lines fill a screen, and then the header comes again.
+  assert lines.len() == 28 and lines[0] == lines[24] and lines[1] == lines[25], f"{lines.len()}"
+  assert lines[1] == " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st"
+  assert rx"^ ?[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ ".matches(lines[2]) and lines[2].split(" ").len() > 17, lines[2]
+  assert (run.text ${ctx.xsh_bin} $vmstat -- -n -y 0.01 24).lines().collect().len() == 25
+  let iostat = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/iostat.xsh" -- -c).lines().collect()
+  assert iostat[0].byte_len() == iostat[1].byte_len(), iostat.join("\n")
+  let own = process.current_pid()?
+  let named = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pidstat.xsh" -- -p $own).lines().collect()
+  assert named.len() == 2 and rx"^ +[0-9]+ +[0-9]+ +[0-9.]+ +[0-9.]+ +[0-9.]+ +[0-9]+  [^ ]".matches(named[1]), named.join("\n")
+  let active = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pidstat.xsh").lines().collect()
+  assert ! ([line for line in active if "    0.00    0.00    0.00 " in line and "%" not in line].len() == active.len() - 1), active.join("\n")
 }

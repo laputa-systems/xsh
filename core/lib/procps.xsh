@@ -181,6 +181,17 @@ export proc sampling_args(operands: List[Str]) [error] -> Result[SamplingOptions
   {interval: interval, count: count}
 }
 
+## Cells set to the right of columns with these widths, with one space between them.
+export pure columns(cells: List[Str], widths: List[Int]) -> Str {
+  let set = collect {
+    for {index, value: cell} in cells |> enumerate() {
+      let missing = widths[index] - cell.byte_len()
+      yield (if missing > 0 { " ".repeat(missing) ?? "" } else { "" }) + cell
+    }
+  }
+  set.join(" ")
+}
+
 ## Rejects reset counters instead of reporting a negative rate.
 export proc delta(current: Int, previous: Int) [error] -> Result[Int, Error] {
   return Err(error.failure("kernel counter decreased between samples")) when current < previous
