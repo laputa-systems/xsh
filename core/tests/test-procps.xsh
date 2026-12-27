@@ -768,3 +768,27 @@ test test_ps_selects_by_user_and_name_and_aligns_its_columns { |ctx|
   let end = (lines[0].find("PID") ?? 0) + 3
   for line in lines { assert line.byte_at(end) == 32 and line.byte_at(end - 1) != 32, line }
 }
+
+# A new pseudo-terminal has 0 rows and 0 columns, as a serial line does.
+test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
+  for case in [
+    {env: {LINES: "", COLUMNS: ""}, shown: 21, width: 80},
+    {env: {LINES: "6", COLUMNS: "40"}, shown: 4, width: 40},
+    {env: {LINES: "none", COLUMNS: "-3"}, shown: 21, width: 80},
+  ] {
+    let pty = unix.open_pty()?
+    defer unix.close_fd(pty.master)
+    defer unix.close_fd(pty.replica)
+    let side = fp"{pty.name}"
+    let line = "i=1; while [ $i -le 21 ]; do echo row$i; i=$((i + 1)); done; exit 1"
+    let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/watch.xsh".display(), "--", "-e", line]
+    let plan = process.command_argv(ctx.xsh_bin, argv, env: {...case.env, LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, stdin: p"/dev/null", stdout: side, stderr: side, timeout: 20s)
+    assert process.run(plan)?.exit_code()? == 1
+    let text = unix.read_fd(pty.master, 65536)?.decode_lossy().replace("\r\n", with: "\n")
+    assert f"row{case.shown}" in text, text
+    assert f"row{case.shown + 1}\x1b" not in text, text
+    # The title is as wide as the screen.
+    let title = rx"\x1b\[[0-9;?]*[A-Za-z]".replace(text.lines()[0], with: "")
+    assert title.count_chars() == case.width, title
+  }
+}

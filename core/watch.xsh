@@ -69,6 +69,21 @@ pure compared(line: Str, former: Str) -> Str {
   pieces.join("").replace("\x1b[27m\x1b[7m", with: "")
 }
 
+type ScreenSize = {rows: Int, cols: Int}
+
+# The size of the screen. A serial line and some pseudo-terminals say 0 by 0,
+# and then LINES and COLUMNS or the usual size stand in.
+proc screen_size() [process, env] -> ScreenSize {
+  let told = unix.window_size(1) ?? {rows: 0, cols: 0, xpixel: 0, ypixel: 0}
+  {rows: dimension(told.rows, "LINES", 24), cols: dimension(told.cols, "COLUMNS", 80)}
+}
+
+proc dimension(told: Int, name: Str, usual: Int) [env] -> Int {
+  return told when told > 0
+  let set = (env.get_or(name, "") ?? "").parse_int() ?? 0
+  if set > 0 { set } else { usual }
+}
+
 proc title(heading: Str, columns: Int) [env, time, error] -> Str {
   let right = f"{system.hostname() ?? ""}: {time.format(time.now() * 1000000, "%a %b %e %H:%M:%S %Y")?}"
   let room = columns - right.count_chars() - 1
@@ -118,7 +133,7 @@ proc main(...argv: List[Str]) [process, env, time, error, io] {
     let captured = run.capture --text $command @command_args
     let raw = captured.stdout + captured.stderr
     let text = if opts.color or ! terminal { raw } else { uncolored(raw) }
-    let size = if terminal { unix.window_size(1) ?? null } else { null }
+    let size = if terminal { screen_size() } else { null }
     let columns = if let known = size { known.cols } else { 80 }
     let heading = if opts.no_title { [] } else { [if terminal { title(about, columns) } else { about }, ""] }
     let shown = if let known = size { screenful(text, known.rows - heading.len(), columns, ! opts.no_wrap) } else { text.lines() }
