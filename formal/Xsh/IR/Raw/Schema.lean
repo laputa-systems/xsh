@@ -241,7 +241,8 @@ def valueSchema : List TagSchema := [
   ⟨"Map", 16, .value, [.many (.seq [.word .value, .word .value])]⟩,
   ⟨"Tag", 17, .value, [.word .symbol, .choice [0, 1] [.seq [], .word .wireEnum], .word .stringId, .block false (.many (.word .value))]⟩,
   ⟨"ResultOk", 18, .value, [.word .value]⟩,
-  ⟨"Set", 19, .value, [.many (.word .value)]⟩]
+  ⟨"Set", 19, .value, [.many (.word .value)]⟩,
+  ⟨"DenseList", 20, .value, [.choice [0, 1] [.seq [.word .raw, .many (.seq [.word .raw, .word .raw])], .seq [.word .raw, .many (.seq [.word .raw, .word .raw]), .many (.seq [.word .raw, .word .raw])]]]⟩]
 
 def driverSchema : List TagSchema := [
   ⟨"Skip", 0, .driver, []⟩,

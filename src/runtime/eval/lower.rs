@@ -2568,7 +2568,7 @@ fn lower_prepared_literal_with_purpose(
                 if let Some(child) = child { origins.insert(index, child); }
             }
             if !origins.is_empty() { origin = Some(Arc::new(O::List(origins))); }
-            LoweredValue::SharedList(Arc::new(values))
+            super::lowered_run::lowered_constant_list(values)
         }
         C::Set(values) => LoweredValue::Set(values.clone()),
         C::Record(entries) => {

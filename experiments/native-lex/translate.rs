@@ -105,6 +105,11 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             values
         }
         Expr::Enumerate { input } => vec![input],
+        Expr::ZeroBytes { length, .. } => vec![length],
+        Expr::BytesFromInts { values, .. } => vec![values],
+        Expr::BytesFromText { text } => vec![text],
+        Expr::BytesConcat { chunks, .. } => vec![chunks],
+        Expr::BytesWith { data, offset, patch, .. } => vec![data, offset, patch],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
         Expr::If { branches, otherwise } => {
@@ -387,6 +392,9 @@ impl Translator<'_> {
             Expr::Bytes(_) => Ty::Bytes,
             Expr::ReadBytes { .. } => optional(Ty::Int),
             Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
+            Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => Ty::Result(Box::new(Ty::Bytes)),
+            Expr::BytesFromText { .. } | Expr::BytesConcat { .. } => Ty::Bytes,
+            Expr::BytesWith { .. } => optional(Ty::Bytes),
             Expr::Tag { family, .. } => Ty::Tag(family.clone()),
             Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
@@ -786,6 +794,13 @@ impl Translator<'_> {
 
     /// An Option of what the expression finds, for a caller that replaces a failure.
     fn option(&mut self, expr: &Expr) -> Emit<(String, Found)> {
+        if let Expr::BytesWith { data, offset, patch, at: span } = expr {
+            if self.ty(data)? != Ty::Bytes || self.ty(offset)? != Ty::Int || self.ty(patch)? != Ty::Bytes {
+                return refuse("bytes.with_bytes of arguments that are not Bytes, Int and Bytes");
+            }
+            let offset = self.value(offset, &Ty::Int)?;
+            return Ok((format!("rt.bytes_with({}, {offset}, {}, {})", self.read(data)?, self.read(patch)?, at(*span)), Found::Owned));
+        }
         if let Expr::ReadBytes { data, width, offset, big, .. } = expr {
             if self.ty(data)? != Ty::Bytes || self.ty(width)? != Ty::Int { return refuse("bytes.read of arguments that are not Bytes and Int"); }
             let offset = match offset {
@@ -1147,6 +1162,16 @@ impl Translator<'_> {
             Expr::Method { name, .. } if matches!(name.as_str(), "find" | "byte_at" | "ord") => format!("V::optional({})", self.option(expr)?.0),
             Expr::ReadBytes { .. } => format!("V::optional({})", self.option(expr)?.0),
             Expr::PackBytes { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::BytesFromText { text } => {
+                if self.ty(text)? != Ty::Str { return refuse("bytes.from_text of a value that is not Str"); }
+                format!("V::bytes({}.as_bytes())", self.read(text)?)
+            }
+            Expr::BytesConcat { chunks, at: span } => {
+                let Ty::List(item) = self.ty(chunks)? else { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); };
+                if !fits(&item, &Ty::Bytes) { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); }
+                format!("rt.bytes_concat({}, {})?", self.whole(chunks)?, at(*span))
+            }
             Expr::Record(fields) => {
                 let (shape, names) = self.shape(&ty)?;
                 let mut code = String::from("{ ");
@@ -1248,6 +1273,15 @@ impl Translator<'_> {
                                 format!("{{ let endian = {}; rt.bytes_pack_signed({value}, {width}, endian.text(), {}) }}", self.value(endian, &Ty::Str)?, at(*span))
                             }
                         }
+                    }
+                    Expr::ZeroBytes { length, at: span } => {
+                        if self.ty(length)? != Ty::Int { return refuse("bytes.zero of a value that is not Int"); }
+                        format!("rt.bytes_zero({}, {})", self.value(length, &Ty::Int)?, at(*span))
+                    }
+                    Expr::BytesFromInts { values, at: span } => {
+                        let Ty::List(item) = self.ty(values)? else { return refuse("bytes.from_ints of a value that is not List[Int]"); };
+                        if !fits(&item, &Ty::Int) { return refuse("bytes.from_ints of a value that is not List[Int]"); }
+                        format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),

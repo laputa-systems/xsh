@@ -235,6 +235,16 @@ impl CustomValueShape for FullValueTag {
     }
 }
 
+impl PayloadWords for crate::runtime::eval::indexed::full::DenseListPayload {
+    fn shape() -> PayloadShape {
+        let integers = PayloadShape::Repeat(Box::new(PayloadShape::Fields(vec![word(WordRole::Raw), word(WordRole::Raw)])));
+        PayloadShape::Choice(vec![
+            (0, PayloadShape::Fields(vec![word(WordRole::Raw), integers.clone()])),
+            (1, PayloadShape::Fields(vec![word(WordRole::Raw), integers.clone(), integers])),
+        ])
+    }
+}
+
 pub(super) struct PayloadScan<'a> {
     extra: &'a [u32],
     blocks: &'a [FullBlock],
