@@ -1,6 +1,3 @@
-## Byte writes through a helper proc must hand the receiver over instead of
-## copying it each call. Mode 0 writes in a proc loop, mode 1 calls a helper
-## proc that returns the written bytes, and any other mode runs the empty loop.
 pure write_at(data: Bytes, patch: Bytes, at: Int) -> Bytes {
   bytes.with_bytes(data, at, patch) ?? data
 }
@@ -17,6 +14,25 @@ proc main(...argv: List[Bytes]) [env, error, io] {
   } else if mode == 1 {
     for index in range(size) {
       data = write_at(data, patch, index % 1021)
+    }
+  } else if mode == 3 {
+    for index in range(size) {
+      let next = bytes.with_bytes(data, index % 1021, patch)
+      data = next ?? data
+    }
+  } else if mode == 4 {
+    for index in range(size) {
+      match index % 2 {
+        0 => { data = bytes.with_bytes(data, index % 1021, patch) ?? data }
+        else => { data = write_at(data, patch, index % 1021) }
+      }
+    }
+  } else if mode == 5 {
+    for index in range(size) {
+      let before = data
+      let old = before.byte_at(index % 1021)
+      data = write_at(data, patch, index % 1021)
+      assert before.byte_at(index % 1021) == old
     }
   }
   print f"{size} {data.byte_at(0) ?? -1} {data.byte_at(1) ?? -1} {data.byte_at(2) ?? -1} {data.byte_at(3) ?? -1} {data.len()}"

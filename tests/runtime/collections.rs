@@ -1008,17 +1008,46 @@ fn byte_writes_through_a_helper_proc_allocate_within_a_constant_of_an_empty_loop
     let direct_long = byte_write_helper_allocations("0", long_size);
     let helper_short = byte_write_helper_allocations("1", short_size);
     let helper_long = byte_write_helper_allocations("1", long_size);
-    assert_eq!(direct_short.2, helper_short.2);
-    assert_eq!(direct_long.2, helper_long.2);
-    assert!(direct_long.2.ends_with(" 1024
-"), "{}", direct_long.2);
+    let relay_short = byte_write_helper_allocations("3", short_size);
+    let relay_long = byte_write_helper_allocations("3", long_size);
+    let match_short = byte_write_helper_allocations("4", short_size);
+    let match_long = byte_write_helper_allocations("4", long_size);
+    let alias_short = byte_write_helper_allocations("5", short_size);
+    let alias_long = byte_write_helper_allocations("5", long_size);
+    for (name, short, long) in [
+        ("direct", &direct_short, &direct_long),
+        ("helper", &helper_short, &helper_long),
+        ("relay", &relay_short, &relay_long),
+        ("match", &match_short, &match_long),
+        ("alias", &alias_short, &alias_long),
+    ] {
+        assert_eq!(short.2, format!("{short_size} 1 1 1 1 1024\n"), "{name}");
+        assert_eq!(long.2, format!("{long_size} 1 1 1 1 1024\n"), "{name}");
+    }
     eprintln!(
         "byte-with-helper-scaling short={short_size} long={long_size} empty={}/{} direct={}/{} helper={}/{}",
         empty_short.0, empty_short.1, direct_short.0, direct_short.1, helper_short.0, helper_short.1
     );
     let empty_bytes = empty_long.0.saturating_sub(empty_short.0);
     let empty_count = empty_long.1.saturating_sub(empty_short.1);
-    for (name, short, long) in [("direct", direct_short, direct_long), ("helper", helper_short, helper_long)] {
+    let relay_bytes = relay_long.0.saturating_sub(relay_short.0).saturating_sub(empty_bytes);
+    let relay_count = relay_long.1.saturating_sub(relay_short.1).saturating_sub(empty_count);
+    eprintln!("relay added {relay_bytes} bytes and {relay_count} allocations over {iterations} iterations");
+    let one_buffer = 1024 + 2 * std::mem::size_of::<usize>() as u64;
+    assert!(
+        relay_bytes <= one_buffer * iterations + 4096 && relay_count <= iterations + 16,
+        "intermediate binding exceeded one buffer copy per write: {relay_bytes} bytes / {relay_count} allocations over {iterations} iterations"
+    );
+    let alias_bytes = alias_long.0.saturating_sub(alias_short.0);
+    assert!(
+        alias_bytes > empty_bytes + 512 * iterations,
+        "alias allocation traffic {alias_bytes}, empty {empty_bytes}"
+    );
+    for (name, short, long) in [
+        ("direct", direct_short, direct_long),
+        ("helper", helper_short, helper_long),
+        ("match", match_short, match_long),
+    ] {
         let bytes = long.0.saturating_sub(short.0);
         let count = long.1.saturating_sub(short.1);
         assert!(
