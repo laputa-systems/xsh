@@ -1046,12 +1046,10 @@ impl Published<'_> {
     fn follow(&self, link: &Components) -> io::Result<Lead> {
         let mut pending: Components = link.iter().rev().cloned().collect();
         let mut reached: Components = Vec::new();
-        let mut in_directory = true;
         let mut followed = 0;
         while let Some(part) = pending.pop() {
             match part.as_slice() {
                 b"" | b"." => {}
-                b".." if !in_directory => return Ok(Lead::Unknown),
                 b".." => {
                     if reached.pop().is_none() {
                         return Ok(Lead::Outside);
@@ -1061,7 +1059,11 @@ impl Published<'_> {
                     reached.push(part);
                     match self.node(&reached)? {
                         Node::Directory => {}
-                        Node::Other => in_directory = false,
+                        // Nothing is below a name that is not a directory.
+                        Node::Other => {
+                            let climbs = pending.iter().any(|part| part == b"..");
+                            return Ok(if climbs { Lead::Unknown } else { Lead::Inside });
+                        }
                         Node::Link(target) => {
                             // Only a link that was in the destination can be absolute.
                             if target.as_bytes().first() == Some(&b'/') {
@@ -1082,6 +1084,8 @@ impl Published<'_> {
     }
 
     fn node(&self, components: &Components) -> io::Result<Node> {
+        #[cfg(test)]
+        tests::LOOKUPS.with(|lookups| lookups.set(lookups.get() + 1));
         if let Some(meta) = self.links.and_then(|links| links.get(components)) {
             return Ok(Node::Link(OsStr::from_bytes(meta.link.as_deref().unwrap_or_default()).to_os_string()));
         }
@@ -1433,6 +1437,39 @@ mod tests {
     use xsh_codec::Limits;
     use std::os::unix::fs::symlink;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    thread_local! {
+        pub(super) static LOOKUPS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
+    #[test]
+    fn long_links_are_followed_to_the_first_name_that_is_not_a_directory() {
+        let base = tempfile::tempdir().unwrap();
+        fs::create_dir_all(base.path().join("d/sub")).unwrap();
+        fs::write(base.path().join("d/file"), "").unwrap();
+        let root = Root::open(base.path()).unwrap();
+        let tree = Published { links: None, roots: vec![&root] };
+        let below = "/x".repeat(400);
+        for (name, target, lead, lookups) in [
+            ("missing", format!("d/none{below}"), Lead::Inside, 3),
+            ("file", format!("d/file{below}"), Lead::Inside, 3),
+            ("climbs", format!("d/none{below}/.."), Lead::Unknown, 3),
+            ("real", "d/sub/..".to_owned(), Lead::Inside, 3),
+            ("out", "d/../..".to_owned(), Lead::Outside, 2),
+        ] {
+            symlink(&target, base.path().join(name)).unwrap();
+            LOOKUPS.set(0);
+            assert!(tree.follow(&vec![name.as_bytes().to_vec()]).unwrap() == lead, "{name}");
+            assert_eq!(LOOKUPS.get(), lookups, "{name}");
+        }
+        LOOKUPS.set(0);
+        for index in 0..200 {
+            let name = format!("many{index}");
+            symlink(format!("none{index}{below}"), base.path().join(&name)).unwrap();
+            tree.follow(&vec![name.into_bytes()]).unwrap();
+        }
+        assert_eq!(LOOKUPS.get(), 400);
+    }
 
     fn tree(directory: &Path) -> BTreeMap<PathBuf, String> {
         let mut found = BTreeMap::new();
