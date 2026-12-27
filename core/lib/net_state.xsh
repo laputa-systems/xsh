@@ -212,6 +212,13 @@ export pure addresses_of(state: State, ifindex: Int) -> List[Address] {
   [address for address in state.addresses if address.ifindex == ifindex]
 }
 
+## The addresses that others can use: those of links that are up, without the
+## loopback and the ones that hold on a single link only.
+export pure reachable_addresses(state: State) -> List[Str] {
+  let links = [link.ifindex for link in state.links if is_up(link) and "LOOPBACK" not in link_flag_names(link.flags)]
+  [item.local for item in state.addresses if item.ifindex in links and !item.local.starts_with("fe80:")]
+}
+
 ## The unspecified address of a family, as the kernel prints it.
 export pure unspecified(family: Family) -> Str {
   if family == .Inet { "0.0.0.0" } else { "::" }

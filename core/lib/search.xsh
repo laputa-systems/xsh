@@ -102,3 +102,49 @@ export pure records(data: Bytes, delimiter: Int) -> List[Bytes] {
   }
   out
 }
+
+## GLOB, as a .gitignore writes it, as a regular expression for a whole path:
+## `*` and `?` stay within a name, `**` crosses directories, and `{a,b}` is a choice.
+export pure glob_expression(pattern: Str) -> Str {
+  var out = ""
+  var depth = 0
+  var at = 0
+  while at < pattern.byte_len() {
+    let rest = pattern.byte_slice(at)
+    let special = rx"^(?:(?:^|/)?\*\*/|\*\*|\*|\?|\[[!^]?\]?[^\]]*\]|\\.|[{},])".find(rest)
+    if special.is_empty() {
+      let plain = rx"^[^*?\[\\{},/]+|^.".find(rest)[0].text
+      out += rx"[.+()|^$\[\]{}\\#&~-]".replace(plain, with: r"\$0")
+      at += plain.byte_len()
+      continue
+    }
+    let token = special[0].text
+    at += token.byte_len()
+    out += if token.ends_with("**/") {
+      if token.starts_with("/") { "/(?:.*/)?" } else { "(?:.*/)?" }
+    } else if token == "**" {
+      ".*"
+    } else if token == "*" {
+      "[^/]*"
+    } else if token == "?" {
+      "[^/]"
+    } else if token.starts_with("[") {
+      let inside = token.byte_slice(1, token.byte_len() - 2)
+      let body = if inside.starts_with("!") or inside.starts_with("^") { f"^/{inside.byte_slice(1)}" } else { inside }
+      f"[{body.replace("[", with: "\\[").replace("&&", with: "&\\&")}]"
+    } else if token.starts_with("\\") {
+      rx"[^A-Za-z0-9]".replace(token.byte_slice(1), with: r"\$0")
+    } else if token == "{" {
+      depth += 1
+      "(?:"
+    } else if token == "}" and depth > 0 {
+      depth -= 1
+      ")"
+    } else if token == "," and depth > 0 {
+      "|"
+    } else {
+      f"\\{token}"
+    }
+  }
+  f"^{out}$"
+}

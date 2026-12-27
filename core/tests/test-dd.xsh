@@ -637,3 +637,39 @@ test test_dd_help_labels_block_size_and_conversions { |ctx|
   assert "\n  bs=BYTES" in text, text
   assert "\nEach CONV symbol may be:\n" in text, text
 }
+
+type DdRun = {err: Str, status: Int}
+
+# A shell runs LINE in ROOT, where `dd` is this one.
+proc dd_line(ctx: TestContext, root: Path, line: Str) [fs, process, error] -> Result[DdRun] {
+  let err = test.temp_path(ctx, name: "dd.err")
+  let applet = f"dd() {{ '{ctx.xsh_bin}' '{ctx.core_dir}/dd.xsh' -- \"$@\"; }}"
+  let plan = process.command_argv(p"/bin/sh", ["sh", "-c", f"{applet}; {line}"], root, {LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, b"", test.temp_path(ctx, name: "dd.out"), err, timeout: 20s)
+  let status = process.run(plan)?.exit_code()?
+  Ok({err: err.read_text()?, status})
+}
+
+test test_dd_writes_an_image_as_people_type_it { |ctx|
+  let root = test.temp_dir(ctx, name: "dd-image")?
+  let image = [f"{index} an image\n" for index in range(5000)].join("")
+  fp"{root}/image".write(image)
+  let made = dd_line(ctx, root, "dd if=image of=disk bs=4M conv=fsync status=progress")?
+  assert made.status == 0, made.err
+  assert made.err.starts_with("0+1 records in\n0+1 records out\n"), made.err
+  assert fp"{root}/disk".read_text()? == image
+  assert dd_line(ctx, root, "dd -- if=image of=other conv=fdatasync,notrunc")?.status == 0
+  assert fp"{root}/other".read_text()? == image
+
+  let again = dd_line(ctx, root, "dd if=image of=disk conv=excl")?
+  assert again.status == 1 and again.err == "dd: failed to open 'disk': File exists\n", again.err
+  assert dd_line(ctx, root, "dd if=image of=fresh conv=excl")?.status == 0
+}
+
+test test_dd_shows_its_progress_once_a_second { |ctx|
+  let root = test.temp_dir(ctx, name: "dd-progress")?
+  let slow = dd_line(ctx, root, "{ echo one; sleep 1.2; echo two; } | dd of=out status=progress")?
+  assert slow.status == 0
+  let lines = slow.err.split("\n")
+  assert rx"^\r[0-9] bytes copied, 1 s, [0-9.]+ k?B/s$".matches(lines[0]), slow.err
+  assert lines[1] == "0+2 records in" and lines[3].starts_with("8 bytes copied, 1."), slow.err
+}

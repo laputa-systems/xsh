@@ -28,11 +28,12 @@ test test_lscpu_fixture_preserves_cpu_identity_and_offline_selection { |ctx|
   assert {field: "Architecture:", data: "x86_64"} in summary
   assert {field: "CPU(s):", data: "2"} in summary
   assert {field: "Core(s) per socket:", data: "2"} in summary
+  assert {field: "On-line CPU(s) list:", data: "0"} in summary
   let sparse: report.CpuSection = report.CpuSection(
     status: section.status,
     possible: section.possible,
     present: section.present,
-    online: section.online,
+    online: [0, 1, 2, 5, 7, 8],
     offline: section.offline,
     affinity: section.affinity,
     effective_cpuset: section.effective_cpuset,
@@ -48,6 +49,8 @@ test test_lscpu_fixture_preserves_cpu_identity_and_offline_selection { |ctx|
     vulnerabilities: section.vulnerabilities,
     available_idle_governors: section.available_idle_governors,
   )
+  assert {field: "On-line CPU(s) list:", data: "0-2,5,7-8"} in hardware.cpu_summary(sparse, "x86_64")
+  assert {field: "NUMA node8 CPU(s):", data: "1"} in hardware.cpu_summary(sparse, "x86_64")
   let columns = ["CPU", "SOCKET", "CORE", "DIE", "NODE"]
   assert hardware.cpu_rows(sparse, columns, "all", true)?[-1] == "1,1,1,1,1"
   assert hardware.cpu_rows(sparse, columns, "all", true, true)?[-1] == "1,9,7,5,8"
