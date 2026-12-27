@@ -330,7 +330,7 @@ fn devices_with_tag(tag: &str, value: &str) -> io::Result<Vec<String>> {
     let mut found = if volumes.is_empty() { disks } else { volumes };
     found.sort_unstable();
     // Every disk of a btrfs filesystem has its tags, and each of them mounts the whole.
-    if found.len() > 1 && found.iter().all(|path| filesystem(path) == "btrfs") {
+    if found.len() > 1 && same_btrfs(&found)? {
         found.truncate(1);
     }
     Ok(found)
@@ -373,8 +373,16 @@ fn uevent_field(device: &Path, name: &str) -> Option<String> {
         .find_map(|line| line.strip_prefix(name)?.strip_prefix('=').map(str::to_string))
 }
 
-fn filesystem(path: &str) -> String {
-    blkid_info(Path::new(path)).map(|info| info.fstype).unwrap_or_default()
+fn same_btrfs(paths: &[impl AsRef<Path>]) -> io::Result<bool> {
+    let mut first = None;
+    for path in paths {
+        let info = blkid_info(path.as_ref())?;
+        if info.fstype != "btrfs" || info.uuid.is_empty() || first.as_ref().is_some_and(|id| id != &info.uuid) {
+            return Ok(false);
+        }
+        first = Some(info.uuid);
+    }
+    Ok(first.is_some())
 }
 
 fn has_entries(directory: &Path) -> bool {
@@ -416,7 +424,32 @@ fn parse_fstab(text: &str) -> Fstab {
 
 #[cfg(test)]
 mod tests {
-    use super::{FstabEntry, parse_fstab};
+    use super::{FstabEntry, parse_fstab, same_btrfs};
+    use crate::modules::linux::{BTRFS_FSID_OFFSET, BTRFS_LABEL_OFFSET, BTRFS_MAGIC_OFFSET, BTRFS_SUPER_OFFSET, BTRFS_SUPER_SIZE};
+
+    #[test]
+    fn matching_btrfs_labels_need_the_same_filesystem_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = ["a", "b"].map(|name| dir.path().join(name));
+        let write = |path: &std::path::Path, id: u8| {
+            let mut image = vec![0; BTRFS_SUPER_OFFSET as usize + BTRFS_SUPER_SIZE];
+            let block = &mut image[BTRFS_SUPER_OFFSET as usize..];
+            block[BTRFS_MAGIC_OFFSET..BTRFS_MAGIC_OFFSET + 8].copy_from_slice(b"_BHRfS_M");
+            block[BTRFS_LABEL_OFFSET..BTRFS_LABEL_OFFSET + 4].copy_from_slice(b"data");
+            block[BTRFS_FSID_OFFSET..BTRFS_FSID_OFFSET + 16].fill(id);
+            std::fs::write(path, image).unwrap();
+        };
+        write(&paths[0], 1);
+        write(&paths[1], 2);
+        assert!(!same_btrfs(&paths).unwrap());
+        write(&paths[1], 1);
+        assert!(same_btrfs(&paths).unwrap());
+        write(&paths[0], 0);
+        write(&paths[1], 0);
+        assert!(!same_btrfs(&paths).unwrap());
+        std::fs::remove_file(&paths[1]).unwrap();
+        assert_eq!(same_btrfs(&paths[1..]).unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    }
 
     #[test]
     fn fstab_fields_are_unescaped_as_utf8() {

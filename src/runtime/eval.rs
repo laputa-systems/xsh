@@ -2670,6 +2670,15 @@ impl DenseList {
         }
     }
 
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<LoweredValue> {
         match self {
             Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
@@ -3560,7 +3569,7 @@ fn allocation_slot_spreads_page_aligned_addresses() {
     assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3706,7 +3715,7 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
     }
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
