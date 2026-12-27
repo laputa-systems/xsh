@@ -151,7 +151,7 @@ Merge in this order. Each branch holds the one above it.
 
 | Branch | Head | What it holds | State |
 | --- | --- | --- | --- |
-| `claude/xsh-shell-enter`, draft #1740 | `73a84098991a5751c6556fa055666f8fb6e704b7` | Four sets of everyday commands, resizing the terminal, long lines, tmux, a terminal that goes away | Read. Merged cleanly with master `5ee713296f` on December 27. Lint passed. Test (run 52148210402) had no failure yet, but its seven test jobs still waited for a machine |
+| `claude/xsh-shell-enter`, draft #1740 | `73a84098991a5751c6556fa055666f8fb6e704b7` | Four sets of everyday commands, resizing the terminal, long lines, tmux, a terminal that goes away | Read. Lint and Test passed on this head (Test run 52148210402). It still merged cleanly with master `885fe93aa1` on December 27, but that merge itself has not been tested |
 | `claude/xsh-shell-words` | `d882b23e55fcae88386690c854c8cac6a20d9662` | Quoting and word splitting, as bash has them | Read. Tested on one machine, not by GitHub |
 | `claude/xsh-shell-ends` | `37ac021e3f902573f0ba46297b3fc5cc2707ac7c` | `denv` where `sh` is dash; a race when a signal ends the shell | Read. Tested on one machine, not by GitHub |
 | `claude/xsh-everyday-5` | `491d2a978617f186a80998819cf276c3339857ef` | Fifth set: tar, lsof, tree, curl, date, printf, pipes; seq, cut, fold, od, fmt and sort faster | Unreviewed. The full test run was before its last four commits; those ran only the tests of the commands they touch |
@@ -159,8 +159,7 @@ Merge in this order. Each branch holds the one above it.
 - **#1740 takes the place of #1724, #1727, #1729, #1730, #1732 and #1733.** All their work is in it.
   Close them when it is merged; merge none of them beside it. #1740 also corrects how
   SHA-512 password hashes are made, which #1727 describes.
-- **Next step:** let Test finish on #1740. If it is green, the owner decides on the merge and with it
-  the release. If master moved, take it in only when it conflicts. Then join the next branch with master.
+- **Next step:** the owner decides on the merge of #1740 and with it the release. If master moved, take it in only when it conflicts. Then join the next branch with master.
 - **Laputa waits for a release** that contains #1704 (`156c51eba2`). `release-12ec751e` does not. Laputa's
   pull request 230 goes in together with that pin.
 - **Not tested:** macOS, arm64 and real terminals on real machines. An old prompt row can still stay on
