@@ -815,3 +815,82 @@ test test_procps_sampling_tools_line_up_their_columns { |ctx|
   let active = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pidstat.xsh").lines().collect()
   assert ! ([line for line in active if "    0.00    0.00    0.00 " in line and "%" not in line].len() == active.len() - 1), active.join("\n")
 }
+
+type Listed = {status: Int, out: List[Str], err: Str}
+
+proc lsof(ctx: TestContext, words: List[Str]) [process, error] -> Result[Listed] {
+  let ran = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/lsof.xsh" -- @words
+  Ok({status: ran.status.exit_code()?, out: ran.stdout.lines().collect(), err: ran.stderr})
+}
+
+test test_lsof_finds_the_owner_of_a_port { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file and socket observations"); return }
+  let c = linux.net_constants()
+  let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+  defer unix.close_fd(server)
+  linux.bind(server, {family: "inet", address: "127.0.0.1", port: 0})
+  linux.listen(server, 1)
+  let address = linux.getsockname(server)?
+  let port = address.port
+  let client = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+  defer unix.close_fd(client)
+  linux.connect(client, address)
+  let pid = f"{process.current_pid()?}"
+
+  for words in [["-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], ["-P", "-i", f"tcp@127.0.0.1:{port}", "-s", "tcp:^ESTABLISHED"], ["-nP", "-i", "-a", "-p", pid, "-d", f"{server}"], [f"-Pi4:{port}", "-sTCP:listen"]] {
+    let found = lsof(ctx, words)?
+    assert found.status == 0 and found.out.len() == 2, f"{words.join(" ")}: {found.out.join("\n")}{found.err}"
+    assert found.out[0].words().collect() == ["COMMAND", "PID", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME"]
+    let cells = found.out[1].words().collect()
+    assert cells[1] == pid and cells[3] == f"{server}u" and cells[4] == "IPv4" and cells[6..] == ["0t0", "TCP", f"127.0.0.1:{port}", "(LISTEN)"], found.out[1]
+  }
+  let both = lsof(ctx, ["-P", f"-i:1-1,{port}"])?.out.join("\n")
+  assert f"->127.0.0.1:{port} (ESTABLISHED)" in both, both
+  assert lsof(ctx, ["-t", f"-i:{port}"])? == {status: 0, out: [pid], err: ""}
+  let none = lsof(ctx, ["-i", f"udp:{port}"])?
+  assert none == {status: 1, out: [], err: ""}
+}
+
+test test_lsof_lists_what_any_or_all_conditions_hold_for { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file observations"); return }
+  let dir = test.temp_dir(ctx, name: "lsof")?
+  let held = fp"{dir}/held file"
+  held.write("12345")
+  let holder = start_sleeper(ctx, "o", reading: held)?
+  defer stop(holder)
+  let pid = f"{holder.pid}"
+  let name = f"{held}"
+
+  let file = lsof(ctx, [name])?
+  assert file.status == 0 and file.out.len() == 2 and file.out[1].ends_with(f" {name}"), file.err
+  let shown = file.out[1].words().collect()
+  assert shown[1] == pid and shown[3] == "0r" and shown[4] == "REG" and shown[6] == "5" and shown[7] == f"{fs.stat(held)?.ino}", file.out[1]
+  let device = fs.stat(held)?.dev
+  assert shown[5] == f"{fs.dev_major(device)},{fs.dev_minor(device)}", file.out[1]
+  # Without -a the conditions add up.
+  let either = lsof(ctx, ["-p", pid, name])?.out
+  assert either.len() > 2 and (either |> any { |line| " cwd " in line }) and (either |> any { |line| " txt " in line })
+  assert lsof(ctx, ["-a", "-p", pid, name])?.out == file.out
+  assert lsof(ctx, ["-a", "-p", pid, "-d", "0"])?.out == file.out
+  assert lsof(ctx, ["-a", "-p", pid, "-d", "0-0,^1"])?.out == file.out
+  assert lsof(ctx, ["-t", "+D", f"{dir}"])?.out == [pid]
+  assert lsof(ctx, ["-t", "+d", f"{dir}"])?.out == [pid]
+  assert lsof(ctx, ["-a", "-t", "-p", f"^{pid}", name])?.status == 1
+  held.remove()
+  let gone = lsof(ctx, ["-a", "-p", pid, "-d", "0"])?.out
+  assert gone[1].ends_with(f" {name} (deleted)"), gone[1]
+}
+
+test test_lsof_says_what_is_wrong { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file observations"); return }
+  for case in [
+    {words: ["/no/such"], err: "lsof: status error on /no/such: No such file or directory\n"},
+    {words: ["-iTCP:nosuchservice"], err: "lsof: unknown service: 'nosuchservice'\n"},
+    {words: ["-p", "999999999"], err: ""},
+  ] {
+    let failed = lsof(ctx, case.words)?
+    assert failed == {status: 1, out: [], err: case.err}, failed.err
+  }
+  let unknown = lsof(ctx, ["-Z"])?
+  assert unknown.status == 1 and "'-Z' is not supported" in unknown.err, unknown.err
+}
