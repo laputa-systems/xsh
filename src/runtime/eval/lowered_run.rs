@@ -937,6 +937,18 @@ pub(super) fn lowered_held_value(mut value: LoweredValue) -> LoweredValue {
     value
 }
 
+/// The value a record field holds. A list is shared whatever its length, so
+/// reading the field clones one Arc rather than the elements, and a write
+/// copies only while another holder shares the list.
+pub(super) fn lowered_held_record_field_value(mut value: LoweredValue) -> LoweredValue {
+    lowered_freeze_large_slot_list(&mut value);
+    match value {
+        LoweredValue::List(items) => LoweredValue::SharedList(Arc::new(items)),
+        value => value,
+    }
+}
+
+
 #[cfg(test)]
 mod held_value_tests {
     use super::*;
