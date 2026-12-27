@@ -5,6 +5,8 @@ const bytes_digits = b"abcdefghijklmnopqrstuvwxyz0123456789"
 const FIRST = Token("first", [3, 4], null)
 const sticky_size: Size = .Short
 const fixed_sizes: List[Size] = [.Empty, .Long]
+const for_text_map: Map[Int] = {a: 1, x: 2, y: 3}
+const for_second_map: Map[Int] = {bb: 7, a: 9}
 
 error Case = Failed(message: Str, code: Int)
 
@@ -551,6 +553,50 @@ pure case_const_tags(n: Int, text: Str) -> List[Str] {
   [size_name(sticky_size), size_name(chosen), same]
 }
 
+type ForRow = {name: Str, at: Int}
+
+pure case_for_enumerate(n: Int, text: Str) -> List[Int] {
+  let rows = [ForRow(text, n + index) for index in range(4)]
+  var out = [n]
+  for index, row in rows {
+    out += [index * row.at + row.name.byte_len()]
+  }
+  for index, char in ["ab", "cd"] {
+    out += [index + char.byte_len()]
+  }
+  out
+}
+
+pure case_for_enumerate_break(n: Int, text: Str) -> Int {
+  var total = text.byte_len()
+  for index, value in [n, n + 1, n + 2, n + 3] {
+    continue when index == 2
+    total += index * value
+  }
+  for index, value in [5, 6, 7, 8] {
+    break when index == 1
+    total += index + value
+  }
+  total
+}
+
+pure case_for_map(n: Int, text: Str) -> List[Int] {
+  var out = [n, text.byte_len()]
+  for {key, value} in for_text_map {
+    out += [key.byte_len() * 100 + value + n]
+  }
+  for {key, value} in for_second_map {
+    out += [value * 1000 + key.byte_len()]
+  }
+  for {key, value: _} in for_text_map {
+    out += [key.byte_len()]
+  }
+  for {value, key: _} in for_second_map {
+    out += [value]
+  }
+  out
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -657,6 +703,12 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_module_errors(1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(-1, "ab") == [1, 1, 1, 0]
   assert case_bytes_module_errors(2, "ab") == [0, 1, 1, 0]
+  assert case_for_enumerate(1, "a") == [1, 1, 3, 7, 13, 2, 3]
+  assert case_for_enumerate(0, "abc") == [0, 3, 4, 7, 12, 2, 3]
+  assert case_for_enumerate_break(3, "ab") == 29
+  assert case_for_enumerate_break(0, "") == 15
+  assert case_for_map(2, "q") == [2, 1, 103, 104, 105, 9001, 7002, 1, 1, 1, 9, 7]
+  assert case_for_map(0, "qq") == [0, 2, 101, 102, 103, 9001, 7002, 1, 1, 1, 9, 7]
   assert case_const_tags(1, "ab") == ["short", "short", "same"]
   assert case_const_tags(0, "abc") == ["short", "long", "diff"]
   assert case_const_tags(0, "ab") == ["short", "empty", "diff"]
