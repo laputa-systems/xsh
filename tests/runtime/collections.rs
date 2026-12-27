@@ -564,6 +564,63 @@ fn list_append_forms_scale_linearly_in_allocation_and_time() {
     }
 }
 
+fn shared_list_write_cost(size: usize, writes: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/shared-list-write-scaling.xsh");
+    let report = temp_path(&format!("shared-list-write-{size}-{writes}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_SHARED_LIST_SIZE", size.to_string())
+        .env("XSH_SHARED_LIST_WRITES", writes.to_string())
+        .output()
+        .expect("run shared list write scaling fixture");
+    assert!(
+        output.status.success(),
+        "size={size} writes={writes} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let cpu = json_u64(json_field(
+        json_field(&report_json, "cpu_time_ns"),
+        "execution_exclusive",
+    ));
+    let _ = std::fs::remove_file(&report);
+    (cpu, cpu, String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"))
+}
+
+/// An indexed field write into a shared record list, followed by a typed call
+/// that checks the list, must not walk the whole list per write. The same
+/// writes therefore cost the same at a list sixteen times longer.
+#[test]
+fn shared_list_nested_writes_cost_the_same_at_any_list_size() {
+    let small = 2_000;
+    let large = 32_000;
+    let writes = 500;
+    let idle_small = least_disturbed(|| shared_list_write_cost(small, 0));
+    let idle_large = least_disturbed(|| shared_list_write_cost(large, 0));
+    let busy_small = least_disturbed(|| shared_list_write_cost(small, writes));
+    let busy_large = least_disturbed(|| shared_list_write_cost(large, writes));
+    assert_eq!(idle_small.2, format!("{small} 0 0 0\n"));
+    assert_eq!(idle_large.2, format!("{large} 0 0 0\n"));
+    assert_eq!(busy_small.2, format!("{small} {writes} {} {}\n", writes - 1, writes * small));
+    assert_eq!(busy_large.2, format!("{large} {writes} {} {}\n", writes - 1, writes * large));
+    let small_increment = busy_small.0.saturating_sub(idle_small.0);
+    let large_increment = busy_large.0.saturating_sub(idle_large.0);
+    eprintln!(
+        "shared-list-write-scaling small_increment_ns={small_increment} large_increment_ns={large_increment}"
+    );
+    assert!(
+        large_increment <= small_increment * 4 + 40_000_000,
+        "writes grew with list size: {small} items cost {small_increment} ns, {large} items cost {large_increment} ns for {writes} writes"
+    );
+}
+
 /// A published top-level list and a procedure-local list both keep the copies
 /// taken before later appends, in every append form.
 #[test]
@@ -1181,6 +1238,9 @@ fn for_index_loops_allocate_within_a_constant_of_plain_loops() {
         record_bytes > indexed_bytes + inner_iterations * 256
             && record_count > indexed_count + inner_iterations,
         "enumerate records no longer cost more than the counted loop: record {record_bytes}/{record_count} indexed {indexed_bytes}/{indexed_count}",
+    );
+}
+
 fn enum_value_traffic(mode: usize, size: usize) -> (u64, u64, String) {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/runtime/enum-value-scaling.xsh");
