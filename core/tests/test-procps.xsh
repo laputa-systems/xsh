@@ -894,3 +894,32 @@ test test_lsof_says_what_is_wrong { |ctx|
   let unknown = lsof(ctx, ["-Z"])?
   assert unknown.status == 1 and "'-Z' is not supported" in unknown.err, unknown.err
 }
+
+test test_ps_draws_the_tree_of_processes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let child = start_sleeper(ctx, "t")?
+  defer stop(child)
+  let other = start_sleeper(ctx, "u")?
+  defer stop(other)
+  let pids = f"{own},{child.pid},{other.pid}"
+  let lines = (run.text ${ctx.xsh_bin} $script -- --forest --sort=-pid -p $pids -o pid=,ppid=,comm=).lines()
+  assert lines.len() == 3 and " \\_ " not in lines[0], lines.join("\n")
+  assert lines[1].words().collect()[..3] == [f"{other.pid}", f"{own}", "\\_"], lines[1]
+  assert lines[2].words().collect()[..3] == [f"{child.pid}", f"{own}", "\\_"], lines[2]
+  assert (run.text ${ctx.xsh_bin} $script -- axjf).lines()[0].words().collect() == ["PPID", "PID", "PGID", "SID", "TTY", "STAT", "UID", "TIME", "COMMAND"]
+}
+
+test test_ps_knows_the_other_names_of_a_field { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let lines = (run.text ${ctx.xsh_bin} $script -- -p $own -o nice,pgrp,sess,ucmd,cputime,psr).lines()
+  assert lines[0].words().collect() == ["NI", "PGRP", "SESS", "CMD", "TIME", "PSR"], lines[0]
+  let nice = [f"{entry.nice}" for entry in linux.sample()?.processes if entry.pid == own][0]
+  assert lines[1].words().collect()[0] == nice, lines[1]
+  for keys in ["nice,-pid", "-etimes", "tty,args"] {
+    assert ! (run.text ${ctx.xsh_bin} $script -- -eo pid= --sort $keys).is_empty(), keys
+  }
+}
