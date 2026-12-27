@@ -177,16 +177,28 @@ export proc exchange(query: dns_message.Query, servers: List[Endpoint], policy: 
   Ok({reply: null, failures})
 }
 
-## The names to try for one that was typed: with a dot in it the name itself
-## first, without one the domains of resolv.conf first.
+## The names to try for one that was typed: the name itself when it has as many
+## dots as resolv.conf's `ndots` asks for, which is one, and otherwise the
+## domains of resolv.conf first. A server's NXDOMAIN leads to the next name.
 export proc search_names(name: Str) [fs] -> List[Str] {
-  return [name] when name.ends_with(".")
+  names_to_try(name, p"/etc/resolv.conf".read_text() ?? "")
+}
+
+## The names that `search_names` finds with this text of resolv.conf.
+export pure names_to_try(name: Str, configuration: Str) -> List[Str] {
   var domains = []
-  for line in p"/etc/resolv.conf".read_text() ?? "" |> lines() {
+  var dots = 1
+  for line in configuration.lines() {
     let words = line.words().collect()
     continue when words.len() < 2
     if words[0] in ["search", "domain"] { domains = words[1..] }
+    if words[0] == "options" {
+      for option in words[1..] {
+        if option.starts_with("ndots:") { dots = option.byte_slice(6).parse_int() ?? dots }
+      }
+    }
   }
+  return [name] when name.ends_with(".") or name.split(".").len() > dots
   let joined = [f"{name}.{if domain.ends_with(".") { domain.byte_slice(0, length: domain.byte_len() - 1) } else { domain }}" for domain in domains if domain != "."]
-  if "." in name { [name, @joined] } else { [@joined, name] }
+  [@joined, name]
 }

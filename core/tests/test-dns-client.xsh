@@ -1,3 +1,4 @@
+use core.lib.dns_client
 use core.tests.support.dns_loopback
 
 const SKIP = "Perl is needed for the name server"
@@ -70,4 +71,15 @@ test test_dns_refuses_a_zone_transfer { |ctx|
     assert ran.status == case.status and ran.out == "", f"{case.tool}: {ran.out}"
     assert f"{case.word}: zone transfers are not supported\n" in ran.err, ran.err
   }
+}
+
+test test_dns_client_tries_the_domains_only_for_a_name_without_dots {
+  let configuration = "nameserver 127.0.0.1\ndomain old.test\nsearch one.test two.test. .\n"
+  assert dns_client.names_to_try("web", configuration) == ["web.one.test", "web.two.test", "web"]
+  assert dns_client.names_to_try("web.site", configuration) == ["web.site"]
+  assert dns_client.names_to_try("web.", configuration) == ["web."]
+  assert dns_client.names_to_try("web", "nameserver 127.0.0.1\n") == ["web"]
+  let more = configuration + "options timeout:2 ndots:2\n"
+  assert dns_client.names_to_try("web.site", more) == ["web.site.one.test", "web.site.two.test", "web.site"]
+  assert dns_client.names_to_try("web.site.org", more) == ["web.site.org"]
 }

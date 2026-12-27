@@ -67,6 +67,9 @@ export type HostOptions = {
   operands: List[Str],
 }
 
+# The answer that a name doesn't exist, after which the next domain is tried.
+const NXDOMAIN = 3
+
 const MODIFIERS = [
   "short",
   "all",
@@ -503,7 +506,7 @@ proc dig_one(opts: DigOptions, lookup: Lookup, servers: List[dns_client.Endpoint
     for line in exchanged.failures { gnu.write_text(line + "\n") }
     answered = exchanged.reply
     break when answered == null
-    break when answered.message.rcode == 0
+    break when answered.message.rcode != NXDOMAIN
   }
   guard let reply = answered else {
     gnu.write_text(banner + ";; no servers could be reached\n")
@@ -575,7 +578,7 @@ proc first_answer(names: List[Str], record: Str, class: Str, recurse: Bool, serv
     )
     last = dns_client.exchange(query, servers, {...policy, tcp: policy.tcp or record == "ANY"})?
     guard let reply = last.reply else { return Ok(last) }
-    return Ok(last) when reply.message.rcode == 0
+    return Ok(last) when reply.message.rcode != NXDOMAIN
   }
   Ok(last)
 }
@@ -629,6 +632,7 @@ export proc nslookup(argv: List[Str]) [net, fs, time, process, env, io, error] -
   let records = if reverse != null { ["PTR"] } else if opts.record == "" { ["A", "AAAA"] } else { [opts.record] }
   var names = if let name = reverse { [name] } else { dns_client.search_names(opts.name) }
   var body = ""
+  var asked = opts.name
   var seen = []
   for record in records {
     guard let exchanged = first_answer(names, record, opts.class, opts.recurse, servers, policy) else {
@@ -649,9 +653,11 @@ export proc nslookup(argv: List[Str]) [net, fs, time, process, env, io, error] -
     }
     headed = true
     if message.rcode != 0 {
-      gnu.write_text(f"** server can't find {without_dot(names[-1])}: {dns_message.rcode_name(message.rcode)}\n\n")
+      gnu.write_text(body + "\n") when body != ""
+      gnu.write_text(f"** server can't find {without_dot(message.questions[0].name)}: {dns_message.rcode_name(message.rcode)}\n\n")
       exit 1
     }
+    if record == records[0] { asked = without_dot(message.questions[0].name) }
     for item in message.answers {
       let line = nslookup_line(item)
       # The second question follows the same aliases.
@@ -661,11 +667,11 @@ export proc nslookup(argv: List[Str]) [net, fs, time, process, env, io, error] -
     }
     names = [alias_end(message, message.questions[0].name)]
     if record not in ["A", "AAAA"] and !own {
-      if body == "" { body = f"*** Can't find {opts.name}: No answer\n" }
+      if body == "" { body = f"*** Can't find {asked}: No answer\n" }
       body += "\nAuthoritative answers can be found from:\n" + [nslookup_line(item) for item in message.authority].join("")
     }
   }
-  if body == "" { body = f"*** Can't find {opts.name}: No answer\n" }
+  if body == "" { body = f"*** Can't find {asked}: No answer\n" }
   gnu.write_text(body + "\n")
 }
 
@@ -741,7 +747,7 @@ export proc host(opts: HostOptions) [net, fs, time, process, env, io, error] -> 
     }
     headed = true
     if message.rcode != 0 {
-      gnu.write_text(f"Host {if reverse != null { names[-1] } else { typed }} not found: {message.rcode}({dns_message.rcode_name(message.rcode)})\n")
+      gnu.write_text(f"Host {if reverse != null { names[-1] } else if message.rcode == NXDOMAIN { typed } else { without_dot(message.questions[0].name) }} not found: {message.rcode}({dns_message.rcode_name(message.rcode)})\n")
       exit 1
     }
     if verbose {
