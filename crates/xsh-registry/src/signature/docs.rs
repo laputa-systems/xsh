@@ -758,7 +758,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("applet", "verify_password") => Some((
             "Checks a password against a stored crypt hash.",
-            "Malformed or unsupported hashes fail closed and return false.",
+            "Malformed or unsupported hashes fail closed and return false. A SHA-512 hash of a password longer than 64 bytes is also accepted in the form that XSH made before it followed the standard there.",
             &["auth", "password", "verification"],
         )),
         ("applet", "current_euid") => Some((
