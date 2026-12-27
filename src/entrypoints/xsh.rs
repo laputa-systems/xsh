@@ -20,7 +20,7 @@ fn help() -> String {
     for option in [&HELP, &VERSION, &STARTUP] {
         text.push_str(&format!("  {:<16} {}\n", option.names.join(", "), option.description));
     }
-    text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nA script that the system starts by its first line gets every word, also --.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
+    text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nA script that the system starts by its first line gets every word, also --,\nunless that line names env, as #!/usr/bin/env xsh does.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
     for example in EXAMPLES {
         text.push_str(&format!("  xsh {}\n", example.join(" ")));
     }
@@ -91,7 +91,9 @@ fn started_script() -> Option<OsString> {
 /// Reads `xsh SCRIPT [--] [ARGS...]`. The `--` belongs to `xsh`, unless the
 /// kernel started SCRIPT as a program of its own: then the caller never named
 /// `xsh`, and every word after the script's name is for the script. Dropping
-/// one there would turn the file name in `rm -- -r` into an option.
+/// one there would turn the file name in `rm -- -r` into an option. A first
+/// line that goes through `env` can't be told apart from typing `xsh SCRIPT`,
+/// because `env` starts `xsh` in the same way, so there the `--` is dropped.
 fn parse_run(args: Vec<OsString>, started: Option<&OsStr>) -> Result<Option<RunOptions>, String> {
     if args.is_empty() || args.first().and_then(|word| word.to_str()).is_some_and(|word| HELP.names.contains(&word)) {
         validate_text_arguments(&args)?;
