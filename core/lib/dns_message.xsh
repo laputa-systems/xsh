@@ -92,6 +92,7 @@ const TYPES: List[Number] = [
   {name: "SVCB", value: 64},
   {name: "HTTPS", value: 65},
   {name: "SPF", value: 99},
+  {name: "IXFR", value: 251},
   {name: "AXFR", value: 252},
   {name: "ANY", value: 255},
   {name: "URI", value: 256},
@@ -461,7 +462,7 @@ pure data_parts(raw: Bytes, kind: Int, at: Int, size: Int) -> Result[List[Str], 
     }
     257 => {
       let length = number(raw, 1, at + 1)?
-      [f"{number(raw, 1, at)?}", data.slice(2, length:).decode_lossy(), "\"" + escaped(data.slice(2 + length), "\"\\") + "\""]
+      [f"{number(raw, 1, at)?}", escaped(data.slice(2, length:), "\"\\ "), "\"" + escaped(data.slice(2 + length), "\"\\") + "\""]
     }
     else => if size == 0 { ["\\#", "0"] } else { ["\\#", f"{size}", wrapped(data.hex().upper())] }
   })

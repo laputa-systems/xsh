@@ -28,6 +28,9 @@ my %Z = (
   'big.example.test' => [map { ['TXT', 60, txt("part $_ " . ('x' x 200))] } 1..12],
   'v6.example.test' => [['AAAA', 60, ip6('2001:db8:0:0:0:0:0:20')]],
   'v4.example.test' => [['A', 60, pack('C4', 192,0,2,30)]],
+  'caa.example.test' => [['CAA', 60, pack('C', 0) . txt("is\x1b]0;x\x07 \"e") . "ca\x1b[2J"]],
+  'forged.test' => [['A', 60, pack('C4', 192,0,2,60)]],
+  'cut.test' => [['A', 60, pack('C4', 192,0,2,70)]],
   'plain.test' => [['A', 60, pack('C4', 192,0,2,40)], ['MX', 60, pack('n', 5) . nm('mx.plain.test')]],
   'txt.example.test' => [['TXT', 60, txt('only text')]],
   'aaaaaaaaaaaaaaaaaaaaaaaaaaa.example.test' => [['A', 1234567, pack('C4', 192,0,2,50)]],
@@ -75,8 +78,15 @@ sub answer {
   my $opt = $edns ? "\0" . pack('nnNn', 41, 1232, $do, 0) : '';
   my $rf = 0x8080 | ($flags & 0x0110) | $rcode | ($name =~ /example\.test$|arpa$/ ? 0x0400 : 0);
   my $m = pack('n6', $id, $rf, 1, scalar @an, scalar @ns, $edns ? 1 : 0) . $question . $enc->(@an) . $enc->(@ns) . $opt;
+  # Cut over UDP, and over TCP an answer that doesn't say what it answers.
+  if ($name eq 'cut.test') { return $udp ? pack('n6', $id, $rf | 0x0200, 1, 0, 0, 0) . $question : pack('n6', $id, 0x8180, 0, 0, 0, 0); }
   $m = pack('n6', $id, $rf | 0x0200, 1, 0, 0, $edns ? 1 : 0) . $question . $opt if $udp && length($m) > ($edns ? 1232 : 512);
   return $m;
+}
+# The same answer with another address in it, from the port of the server on another host.
+sub forge {
+  my ($q, $peer) = @_; my $m = answer($q, 1); substr($m, index($m, pack('C4', 192,0,2,60)), 4) = pack('C4', 203,0,113,66);
+  my $f = IO::Socket::INET->new(LocalAddr => '127.0.0.2', LocalPort => $_[2], Proto => 'udp') or return; $f->send($m, 0, $peer); close $f; select(undef, undef, undef, 0.1);
 }
 my ($u, $t);
 for (1..50) {
@@ -89,7 +99,7 @@ open(my $o, '>', "$port_file.tmp") or die; print $o $t->sockport, "\n"; close $o
 my $s = IO::Select->new($u, $t);
 while (my @r = $s->can_read) {
   for my $h (@r) {
-    if ($h == $u) { my $peer = $u->recv(my $b, 4096); my $m = eval { answer($b, 1) }; $u->send($m, 0, $peer) if defined $m; }
+    if ($h == $u) { my $peer = $u->recv(my $b, 4096); my $m = eval { answer($b, 1) }; forge($b, $peer, $u->sockport) if $b =~ /\x06forged/; $u->send($m, 0, $peer) if defined $m; }
     else { my $c = $t->accept or next; my $l; if (sysread($c, $l, 2) == 2) { my $b = ''; my $n = unpack('n', $l); while (length $b < $n) { sysread($c, $b, $n - length $b, length $b) or last; } my $m = eval { answer($b, 0) }; syswrite($c, pack('n/a*', $m)) if defined $m; } close $c; }
   }
 }

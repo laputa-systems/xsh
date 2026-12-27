@@ -163,7 +163,14 @@ pure default_lookup() -> Lookup {
   }
 }
 
+# A transfer comes in many messages, over TCP alone. One message of it would
+# look like a whole zone, so it is refused rather than cut.
+pure is_transfer(raw: Str) -> Bool {
+  raw.upper().starts_with("IXFR=") or (dns_message.type_number(raw) ?? 0) in [251, 252]
+}
+
 pure record_name(raw: Str) -> Result[Str, Error] {
+  return Err(DiagnosticError.Usage(f"{raw}: zone transfers are not supported")) when is_transfer(raw)
   guard dns_message.type_number(raw) != null else {
     return Err(DiagnosticError.Usage(f"unsupported query type '{raw}'"))
   }
@@ -286,8 +293,8 @@ export proc dig_options(argv: List[Str]) [error] -> Result[DigOptions, Error] {
         family = if word == "-4" { 4 } else { 6 }
       } else if word.starts_with("+") {
         changed = modified(current, word)?
-      } else if dns_message.type_number(word) != null {
-        changed = {...current, record: word.upper()}
+      } else if dns_message.type_number(word) != null or is_transfer(word) {
+        changed = {...current, record: record_name(word)?}
       } else if dns_message.class_number(word) != null {
         changed = {...current, class: class_text(word)?}
       } else {
@@ -684,6 +691,10 @@ export proc host(opts: HostOptions) [net, fs, time, process, env, io, error] -> 
   }
   let typed = opts.operands[0]
   let server = if opts.operands.len() > 1 { opts.operands[1] } else { "" }
+  if opts.record != "" and is_transfer(opts.record) {
+    gnu.usage_error(f"{opts.record}: zone transfers are not supported", 2)
+    return
+  }
   if opts.record != "" and dns_message.type_number(opts.record) == null {
     gnu.usage_error(f"invalid type: {opts.record}", 2)
     return

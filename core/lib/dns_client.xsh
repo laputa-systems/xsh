@@ -81,16 +81,34 @@ pure absolute(name: Str) -> Str {
   if name.ends_with(".") { name } else { name + "." }
 }
 
+# One form for each address, whatever its spelling and without its zone.
+pure plain_address(host: Str) -> Str {
+  let bare = host.split("%")[0]
+  if let raw = nettools.ipv6_parse(bare) {
+    # An IPv4 address that a socket for both families shows in IPv6 form.
+    if raw[..12] == b"\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\xff\xff" { nettools.ipv4_text(raw, 12) } else { raw.hex() }
+  } else {
+    bare
+  }
+}
+
+pure from_server(host: Str, server: Str) -> Bool {
+  let asked = plain_address(server)
+  # What is sent to no address in particular goes to this machine.
+  let expected = if asked == "0.0.0.0" { "127.0.0.1" } else if asked == plain_address("::") { plain_address("::1") } else { asked }
+  plain_address(host) == expected
+}
+
 proc over_udp(query: dns_message.Query, endpoint: Endpoint, timeout: Duration) [net, time, error] -> Result[dns_message.Message, Error] {
   let socket = net.udp_bind(if ":" in endpoint.host { "::" } else { "0.0.0.0" }, 0)?
   defer socket.close()
   let _ = socket.send_to(dns_message.encode(query)?, endpoint.host, endpoint.port)?
-  let started = time.now()
+  let started = time.monotonic()?
   loop {
-    let spent = (time.now() - started) * 1ms
+    let spent = (time.monotonic()? - started) / 1000000 * 1ms
     let datagram = socket.recv_from(timeout: if spent < timeout { timeout - spent } else { 0ms })?
     # Anything else on this port is not the answer: keep waiting for it.
-    continue when datagram.port != endpoint.port
+    continue when datagram.port != endpoint.port or !from_server(datagram.host, endpoint.host)
     if let Ok(message) = dns_message.decode(datagram.data) {
       return Ok(message) when message.id == query.id and message.flags >= 32768 and same_question(message, query)
     }
@@ -111,12 +129,13 @@ proc over_tcp(query: dns_message.Query, endpoint: Endpoint, timeout: Duration) [
     data = bytes.concat([data, more])
   }
   let message = dns_message.decode(data.slice(2, length: bytes.read_be(data, 2) ?? 0))?
-  return Err(dns_message.MessageError.Malformed("answer to another question")) when message.id != query.id
+  return Err(dns_message.MessageError.Malformed("answer to another question")) when message.id != query.id or message.flags < 32768 or !same_question(message, query)
   Ok(message)
 }
 
 pure reason(failure: Error) -> Str {
   match failure {
+    dns_message.MessageError.Malformed {detail} => detail
     NetError.Timeout | NetError.ConnectTimeout => "timed out"
     NetError.Connect => if "refused" in failure.message { "connection refused" } else { failure.message }
     else => failure.message
@@ -136,7 +155,7 @@ export proc exchange(query: dns_message.Query, servers: List[Endpoint], policy: 
   for _ in range(policy.attempts) {
     for endpoint in servers {
       let asked = {...query, id: message_id()}
-      let started = time.now()
+      let started = time.monotonic()?
       var tcp = policy.tcp
       var truncated = false
       var result = if tcp { over_tcp(asked, endpoint, policy.timeout) } else { over_udp(asked, endpoint, policy.timeout) }
@@ -148,7 +167,7 @@ export proc exchange(query: dns_message.Query, servers: List[Endpoint], policy: 
         }
       }
       match result {
-        Ok(message) => return Ok({reply: {message, endpoint, tcp, truncated, elapsed_ms: time.now() - started}, failures})
+        Ok(message) => return Ok({reply: {message, endpoint, tcp, truncated, elapsed_ms: (time.monotonic()? - started) / 1000000}, failures})
         Err(failure) => {
           failures = [@failures, f";; communications error to {endpoint_text(endpoint)}: {reason(failure)}"]
         }
