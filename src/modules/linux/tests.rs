@@ -393,6 +393,8 @@ mod tests {
 
     #[test]
     fn partition_writer_stores_boot_marks_attributes_and_new_identifiers() {
+        let symbols = crate::symbol::SymbolOwner::new();
+        let _scope = symbols.enter();
         let root = TempDir::new().expect("tempdir");
         let image = root.path().join("disk.img");
         File::create(&image).unwrap().set_len(1024 * 1024).unwrap();
