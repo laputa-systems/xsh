@@ -569,6 +569,12 @@ pure tuning_option(format: Str, option: Str) -> Bool {
   }
 }
 
+## Whether bytes for `target` go through what is there: a device or a pipe stays
+## what it is, where a file is replaced once its successor is whole.
+export proc written_through(target: Path) [fs] -> Bool {
+  if let Ok(info) = fs.stat(target, follow_symlinks: true) { info.kind in ["char", "block", "fifo"] } else { false }
+}
+
 type Expansion = {names: List[Str], status: Int}
 
 # -r replaces each directory operand with the regular files below it, in name
@@ -663,7 +669,7 @@ proc write_concatenated(names: List[Str], output: Str, compression_format: Str, 
     }
   }
   return status when joined.is_empty()
-  fp"{output}".write_atomic(bytes.concat(joined))
+  if written_through(fp"{output}") { fp"{output}".write(bytes.concat(joined)) } else { fp"{output}".write_atomic(bytes.concat(joined)) }
   if ! keep {
     for name in consumed {
       if let Err(failure) = fp"{name}".remove(missing_ok: false) {
@@ -957,7 +963,14 @@ export proc execute(argv: List[Str], tool: Str, decoding: Bool, cat: Bool) [fs, 
       continue
     }
     let passing_through = (force or pass_through) and decode and to_stdout and ! testing
-    match compression.transform(source, destination, compression_format, decode:, level:, test: testing, metadata:, overwrite: force, pass_through: passing_through) {
+    let through = if let target = destination { target == p"/dev/null" or (force and written_through(target)) } else { false }
+    let scratch = if through { fs.tempdir()? } else { null }
+    let written = if let root = scratch { fp"{root.host_path()?}/part" } else { destination }
+    var packed = compression.transform(source, written, compression_format, decode:, level:, test: testing, metadata: metadata and ! through, overwrite: force, pass_through: passing_through)
+    if through and packed is Ok(_) {
+      if let Err(failure) = fs.copy_file(written ?? p"", destination ?? p"", overwrite: true) { packed = Err(failure) }
+    }
+    match packed {
       Ok(_) => {
         if destination != null and source != null and ! keep {
           if let Err(failure) = fp"{name}".remove(missing_ok: false) {

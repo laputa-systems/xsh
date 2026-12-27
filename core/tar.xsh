@@ -415,7 +415,12 @@ proc list_line(member: Member) [time, error] -> Result[Str] {
 proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] {
   if opts.archive_path == null {
     let raw = io.stdin_bytes()?
-    return Ok(raw) when opts.compression == ""
+    if opts.compression == "" {
+      let format = detected_format(raw)
+      return Err(TarError.Invalid(f"Archive is compressed. Use {filter_option(format)} option")) when format != ""
+      refuse_unknown(raw)
+      return Ok(raw)
+    }
     tempdir scratch {
       let source = fp"{scratch}/archive"
       source.write(raw)
@@ -426,7 +431,10 @@ proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] 
   let source = fp"{name}"
   let raw = source.read_bytes() ?? { |failure| return Err(TarError.Invalid(f"{name}: Cannot open: {gnu.strerror(failure)}")) }
   let format = if opts.compression != "" { opts.compression } else { detected_format(raw) }
-  return Ok(raw) when format == ""
+  if format == "" {
+    refuse_unknown(raw)
+    return Ok(raw)
+  }
   # A pipe is read once.
   if ! source.is_file() {
     tempdir scratch {
@@ -465,6 +473,17 @@ pure wrapping(name: Str) -> archive.Compression {
     "xz" => .Xz
     else => .Plain
   }
+}
+
+pure filter_option(format: Str) -> Str {
+  match format { "gz" => "-z"; "bz2" => "-j"; "xz" => "-J"; else => f"--{format}" }
+}
+
+# Says what an archive is packed with when there is no filter for it here.
+pure refuse_unknown(raw: Bytes) -> Result[Unit, Error] {
+  let packer = if raw[..4] == b"LZIP" { "lzip" } else if raw[..2] == b"\x1f\x9d" { "compress" } else if raw[..4] == b"\x89LZO" { "lzop" } else { "" }
+  return Err(TarError.Invalid(f"the archive is packed with {packer}, which tar can't read")) when packer != ""
+  Ok()
 }
 
 pure detected_format(raw: Bytes) -> Str {
@@ -768,7 +787,16 @@ proc write_archive(opts: Options, data: Bytes) [fs, io, error, process, env] {
       pack(raw, packed, opts.compression)
       gnu.write_bytes(packed.read_bytes()?)
     } else {
-      pack(raw, fp"{opts.archive_path}", opts.compression)
+      # A device, a pipe or a link that has the archive's name is written
+      # through; packing to it would put a file in its place.
+      let target = fp"{opts.archive_path}"
+      let there = fs.stat(target, follow_symlinks: false)
+      if there is Ok({kind: "file"}) or there is Err(_) {
+        pack(raw, target, opts.compression)
+      } else {
+        pack(raw, packed, opts.compression)
+        let _ = fs.copy_file(packed, target, overwrite: true)?
+      }
     }
   }
   Ok()

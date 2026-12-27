@@ -433,6 +433,46 @@ test test_tar_packs_and_reads_every_filter_that_a_name_asks_for { |ctx|
   assert "no filter for this name" in refused.err, refused.err
 }
 
+test test_tar_says_what_it_cannot_read { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-foreign")?
+  for item in [
+    {name: "lzip", bytes: b"LZIP\x01xxxxxxxxxxxxxxxx"},
+    {name: "compress", bytes: b"\x1f\x9d\x90xxxxxxxxxxxxxxxx"},
+    {name: "lzop", bytes: b"\x89LZO\x00\x0d\x0a\x1a\x0axxxxxxxx"},
+  ] {
+    let tarball = fp"{root}/{item.name}"
+    tarball.write(item.bytes)
+    let refused = tar(ctx, ["-xf", f"{tarball}", "-C", f"{root}"])?
+    assert ! refused.ok and refused.err == f"tar: the archive is packed with {item.name}, which tar can't read\n", refused.err
+  }
+  assert [entry.path.name() for entry in fs.children(root)? |> sort-by .path] == ["compress", "lzip", "lzop"]
+}
+
+# Packing used to rename a new file over the archive's name, which left a
+# regular file where /dev/null had been.
+test test_tar_packs_through_a_pipe_or_a_link { |ctx|
+  let root = test.temp_dir(ctx, name: "tar-through")?
+  fp"{root}/a".write("a")
+  let target = fp"{root}/target"
+  target.write("old")
+  let link = fp"{root}/link"
+  link.symlink(to: target)
+  let pipe = fp"{root}/pipe"
+  fs.mkfifo(pipe, 0o600)
+  for filter in ["-z", "-j", "-J", "--zstd", "--lzma"] {
+    let linked = tar(ctx, [filter, "-cf", f"{link}", "-C", f"{root}", "a"])?
+    assert linked.ok, linked.err
+    assert fs.stat(link, follow_symlinks: false)?.kind == "symlink", filter
+    assert tar(ctx, ["-tf", f"{target}"])?.out == "a\n", filter
+    let reader = spawn process.command_argv("cat", ["cat", f"{pipe}"], stdout: fp"{root}/got")?
+    let piped = tar(ctx, [filter, "-cf", f"{pipe}", "-C", f"{root}", "a"])?
+    assert piped.ok, piped.err
+    assert process.wait_any([reader])?.status.ok, filter
+    assert fs.stat(pipe, follow_symlinks: false)?.kind == "fifo", filter
+    assert fp"{root}/got".read_bytes()? == target.read_bytes()?, filter
+  }
+}
+
 test test_tar_names_go_to_stderr_when_stdout_holds_the_archive { |ctx|
   let root = test.temp_dir(ctx, name: "tar-verbose-stdout")?
   fp"{root}/a".write("a")

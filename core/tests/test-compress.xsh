@@ -1063,6 +1063,15 @@ test test_zstd_output_file_option { |ctx|
   let forced = run_in_seed(ctx, "zstd-o-force", "zstd", ["-f", "plain", "-o", "d/a"])?
   assert forced.ran.status == 0
   assert invoke_in(ctx, "unzstd", ["-c", "d/a"], forced.root)?.stdout == seed_text()
+  # A pipe stays a pipe, as /dev/null has to stay a device.
+  let through = seed(ctx, "zstd-o-pipe")?
+  fs.mkfifo(fp"{through}/pipe", 0o600)
+  let reader = spawn process.command_argv("cat", ["cat", f"{through}/pipe"], stdout: fp"{through}/got")?
+  let piped = invoke_in(ctx, "zstd", ["-q", "-f", "plain", "-o", "pipe"], through)?
+  assert piped.status == 0, piped.stderr
+  assert process.wait_any([reader])?.status.ok
+  assert fs.stat(fp"{through}/pipe", follow_symlinks: false)?.kind == "fifo"
+  assert invoke_in(ctx, "unzstd", ["-c", "got"], through)?.stdout == seed_text()
   let itself = run_in_seed(ctx, "zstd-o-self", "zstd", ["-f", "plain", "-o", "plain"])?
   assert itself.ran.status == 1
   assert fp"{itself.root}/plain".read_bytes()? == seed_text()
