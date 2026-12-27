@@ -59,7 +59,7 @@ struct SyscallInfo {
 fn ptrace(request: i32, tid: i32, address: usize, data: usize) -> Result<i64, String> {
     // SAFETY: every caller passes integers or the address of a live, writable
     // value large enough for the request; the kernel rejects a foreign thread.
-    let result = unsafe { libc::ptrace(request, tid, address, data) };
+    let result = unsafe { libc::ptrace(request as _, tid, address, data) };
     if result == -1 {
         return Err(format!("ptrace request={request} pid={tid}: {}", io::Error::last_os_error()));
     }
@@ -176,7 +176,7 @@ impl Tracee {
             }
             libc::PTRACE_EVENT_CLONE => {
                 let mut thread: libc::c_ulong = 0;
-                ptrace(libc::PTRACE_GETEVENTMSG, tid, 0, (&raw mut thread).addr())?;
+                ptrace(libc::PTRACE_GETEVENTMSG as i32, tid, 0, (&raw mut thread).addr())?;
                 let thread = thread as i32;
                 if self.threads.insert(thread) {
                     self.unattached.insert(thread);
@@ -203,14 +203,14 @@ impl Tracee {
             | libc::PTRACE_O_TRACECLONE
             | libc::PTRACE_O_TRACEEXEC
             | libc::PTRACE_O_EXITKILL;
-        ptrace(libc::PTRACE_SETOPTIONS, self.pid(), 0, options as usize)?;
+        ptrace(libc::PTRACE_SETOPTIONS as i32, self.pid(), 0, options as usize)?;
         let mut resumed = self.pid();
         let mut delivered = 0;
         let mut pending_reads: BTreeMap<i32, (u64, u64)> = BTreeMap::new();
         let mut snapshots: BTreeMap<i32, Vec<u8>> = BTreeMap::new();
         loop {
             if resumed != 0 {
-                ptrace(libc::PTRACE_SYSCALL, resumed, 0, delivered as usize)?;
+                ptrace(libc::PTRACE_SYSCALL as i32, resumed, 0, delivered as usize)?;
             }
             let (tid, status) = self.wait(deadline)?;
             resumed = tid;
@@ -281,7 +281,7 @@ impl Tracee {
     }
 
     fn finish(&mut self, deadline: Instant) -> Result<i32, String> {
-        ptrace(libc::PTRACE_CONT, self.held, 0, 0)?;
+        ptrace(libc::PTRACE_CONT as i32, self.held, 0, 0)?;
         loop {
             let (tid, status) = self.wait(deadline)?;
             let Some(signal) = status.stopping_signal() else {
@@ -297,7 +297,7 @@ impl Tracee {
                 || status.as_raw() >> 16 == libc::PTRACE_EVENT_EXEC
                 || signal == SYSCALL_STOP;
             let delivered = if silent { 0 } else { signal };
-            ptrace(libc::PTRACE_CONT, tid, 0, delivered as usize)?;
+            ptrace(libc::PTRACE_CONT as i32, tid, 0, delivered as usize)?;
         }
     }
 
