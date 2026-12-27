@@ -1,5 +1,7 @@
 ##! Indexed AWK syntax and evaluation implemented in XSH.
 
+use textio_a1 as tio
+
 const RECORD_VARIABLES = ["ARGC", "RS", "FS", "IGNORECASE", "FIELDWIDTHS", "FPAT"]
 
 # Messages are complete diagnostics without the leading "awk: ". Syntax errors
@@ -2933,7 +2935,11 @@ proc open_command_writer(temporary: Temporary, command: Str, prefix: Str) -> Res
   Ok({writer: Writer(fd:, pending: "", job:, name: command, command: true), temporary: started.temporary})
 }
 # Opens a file for output: truncated, or appended to (and created when missing).
+# A pipe is only opened, once, and waits for its reader: that one takes the first close for the end.
 proc open_output(target: Path, append: Bool) -> Result[Int] {
+  if let Ok(found) = fs.stat(target, follow_symlinks: true) {
+    return tio.open_pipe_writer(target) when found.kind != "file" and found.kind != "dir"
+  }
   if append {
     if ! target.exists() { target.write("") }
     return unix.open_fd(target, write: true, flags: ["append"])
@@ -2945,7 +2951,7 @@ proc open_file_reader(path_text: Str, stdin_reader: Reader) -> Result[Reader] {
   return Ok(stdin_reader) when path_text == "-" or path_text == "/dev/stdin"
   let metadata = fs.stat(fp"{path_text}", follow_symlinks: true)?
   return Err(error.failure("is a directory")) when metadata.kind == "dir"
-  let fd = unix.open_fd(fp"{path_text}")?
+  let fd = unix.open_fd(fp"{path_text}", nonblock: false)?
   Ok(Reader(fd:, text: "", at: 0, done: false, tail: b"", pollable: false, lossy: false, job: null, name: path_text, command: false))
 }
 
@@ -3240,7 +3246,7 @@ proc advance_main(start: MainState, standard_input: Reader, operands: Table, cou
         }
         Err(failure) => { return Err(fatal_error(f"cannot open file `{argument}' for reading: {reason_of(failure)}")) }
       }
-      match unix.open_fd(fp"{argument}") {
+      match unix.open_fd(fp"{argument}", nonblock: false) {
         Ok(fd) => {
           filename = argument
           state.reader = Reader(fd:, text: "", at: 0, done: false, tail: b"", pollable: false, lossy: false, job: null, name: argument, command: false)
@@ -3274,7 +3280,7 @@ proc close_stream(open_readers: Map[Reader], open_writers: Map[Writer], target: 
   var writers = open_writers
   var code = -1
   var found = false
-  for key in [f">{target}", f">>{target}", f"|{target}"] {
+  for key in [f">{target}", f"|{target}"] {
     continue when key not in writers
     let writer = writers.get(key) ?? no_writer()
     writers = writers.remove(key)
@@ -4354,7 +4360,8 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
             write_all(2, output_bytes(text, lossy))
           } else {
             if destination.is_empty() { Err(fatal_error(f"expression for `{if redirect == 1 { ">" } else if redirect == 2 { ">>" } else { "|" }}' redirection has null string value"))? }
-            let key = f"{if redirect == 1 { ">" } else if redirect == 2 { ">>" } else { "|" }}{destination}"
+            # The first `>` or `>>` opens a file, and later ones of either kind write on.
+            let key = f"{if redirect == 3 { "|" } else { ">" }}{destination}"
             if key not in writers {
               if redirect == 3 {
                 # Output commands synchronize everything written so far first.
@@ -4604,7 +4611,7 @@ proc run_machine(program: Program, linked: Linked, arguments: List[Str], assignm
               result = Numeric(0.0)
             } else {
               var found = false
-              for key in [f">{target}", f">>{target}", f"|{target}"] {
+              for key in [f">{target}", f"|{target}"] {
                 if key in writers {
                   found = true
                   let held = writers[key]

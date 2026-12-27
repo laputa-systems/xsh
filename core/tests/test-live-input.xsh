@@ -65,3 +65,46 @@ test test_records_that_cross_the_size_of_one_read_stay_whole { |ctx|
     assert status.exit_code()? == 0 and out.read_text()? == case.out, f"{case.command} {case.args.join(" ")}"
   }
 }
+
+# A named pipe waits for its other end. `$1` is the command, `$2` its pipe.
+test test_commands_wait_for_the_other_end_of_a_named_pipe { |ctx|
+  let from_pipe = [
+    {command: "awk", args: "'{n++} END{print n}' \"$2\"", out: "2\n"},
+    {command: "awk", args: "\"BEGIN{while((getline l < \\\"$2\\\") > 0) n++; print n}\"", out: "2\n"},
+    {command: "comm", args: "-12 \"$2\" lines", out: "a\nb\n"},
+    {command: "fold", args: "-w 1 \"$2\"", out: "a\nb\n"},
+    {command: "paste", args: "\"$2\" lines", out: "a\ta\nb\tb\n"},
+    {command: "split", args: "-l 1 \"$2\" && cat xaa xab", out: "a\nb\n"},
+  ]
+  let to_pipe = [
+    {command: "awk", args: "\"{print > \\\"$2\\\"}\" lines", out: "a\nb\n"},
+    {command: "awk", args: "\"{print >> \\\"$2\\\"}\" lines", out: "a\nb\n"},
+    {command: "dd", args: "if=lines of=\"$2\" status=none", out: "a\nb\n"},
+    {command: "sed", args: "-n \"w $2\" lines", out: "a\nb\n"},
+  ]
+  # Each side comes late, and in two parts where it writes.
+  let cases = [
+    @[{...case, script: "(sleep 0.2; { echo a; sleep 0.2; echo b; } > \"$2\") & \"$0\" \"$1\" "} for case in from_pipe],
+    @[{...case, script: "(sleep 0.6; cat \"$2\") & \"$0\" \"$1\" "} for case in to_pipe],
+  ]
+  for index, case in cases {
+    let dir = test.temp_dir(ctx, name: f"pipe-{index}")?
+    fp"{dir}/lines".write("a\nb\n")
+    fs.mkfifo(fp"{dir}/pipe", 0o600)
+    let out = test.temp_file(ctx, name: f"pipe-out-{index}", contents: b"")?
+    let argv = ["sh", "-c", case.script + case.args + "; wait", ctx.xsh_bin.display(), fp"{ctx.core_dir}/{case.command}.xsh".display(), "pipe"]
+    let ran = process.run(process.command_argv(p"/bin/sh", argv, dir, {LC_ALL: "C", PATH: "/usr/bin:/bin"}, b"", out, p"/dev/null", timeout: 20s))
+    assert ran is Ok(_), f"{case.command} {case.args}: the other end of the pipe was not waited for"
+    assert out.read_text()? == case.out, f"{case.command} {case.args}: {out.read_text()?}"
+  }
+}
+
+test test_awk_writes_one_file_by_both_redirections { |ctx|
+  let dir = test.temp_dir(ctx, name: "awk-both")?
+  fp"{dir}/lines".write("a\nb\n")
+  let program = "{print > \"new\"; print >> \"new\"} END{close(\"new\"); while((getline line < \"new\") > 0) print line}"
+  let out = fp"{dir}/out"
+  let ran = process.run(process.command_argv(ctx.xsh_bin, [ctx.xsh_bin.display(), fp"{ctx.core_dir}/awk.xsh".display(), program, "lines"], dir, {LC_ALL: "C"}, b"", out, p"/dev/null"))?
+  assert ran.exited_with(0)
+  assert out.read_text()? == "a\na\nb\nb\n"
+}

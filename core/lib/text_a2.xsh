@@ -484,13 +484,13 @@ export enum TextSource { Stdin, File(Int) }
 ## Open a byte source without reading or seeking it.
 export proc open_source(name: Str) [process, error] -> Result[TextSource, Error] {
   return Ok(Stdin) when name == "-"
-  Ok(File(unix.open_fd(fp"{name}")?))
+  Ok(File(unix.open_fd(fp"{name}", nonblock: false)?))
 }
 
 ## Open a byte-preserving file operand; `-` borrows standard input.
 export proc open_source_bytes(name: Bytes) [process, error] -> Result[TextSource, Error] {
   return Ok(Stdin) when name == b"-"
-  Ok(File(unix.open_fd(name as Path)?))
+  Ok(File(unix.open_fd(name as Path, nonblock: false)?))
 }
 
 ## Read one bounded chunk, allowing a short read and returning empty at EOF.

@@ -43,6 +43,18 @@ export proc open_source(name: Str) [fs, error] -> Result[Source, Error] {
   source_of(name, followed(fp"{name}")?)
 }
 
+## Open an existing named pipe for writing only, which waits for its reader.
+## `unix.open_fd` opens for reading as well, so nothing would wait, and what was
+## written would be lost with the close when no reader had come yet.
+export proc open_pipe_writer(path: Path) [process, error] -> Result[Int, Error] {
+  let fd = unix.open_fd(p"/dev/null")?
+  if let Err(failure) = unix.redirect_fd(fd, path, write: true) {
+    unix.close_fd(fd)
+    return Err(failure)
+  }
+  Ok(fd)
+}
+
 ## Classify an already resolved path as `open_source` does. A regular file that
 ## cannot be opened is an operand error. A regular file whose stat size its
 ## contents do not reach is `whole`: sysfs attributes report a page, and chunked

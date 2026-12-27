@@ -430,7 +430,7 @@ proc plain_copy(opts: Options, skip: Int, seek: Int, limit: Int, started: monoto
     output_kind = dest.metadata()?.mode / 4096 % 16
     if output_kind == 1 and seek > 0 { seek_output_fifo(dest, seek, opts.obs) }
     if output_kind in [1, 2, 6, 8] and ! (output_kind == 1 and opts.count == 0) {
-      output_fd = unix.open_fd(dest, write: true, nonblock: false, flags: opts.output_flags)?
+      output_fd = if output_kind == 1 and [name for name in opts.output_flags if name != "append"].is_empty() { tio.open_pipe_writer(dest)? } else { unix.open_fd(dest, write: true, nonblock: false, flags: opts.output_flags)? }
     }
     if output_kind == 8 {
       if ! ("notrunc" in opts.conv) { dest.truncate(seek) }
@@ -829,7 +829,7 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
     if kind == 1 and seek > 0 { seek_output_fifo(dest, seek, opts.obs) }
     if kind in [1, 2, 6, 8] {
       if kind != 1 or opts.count != 0 {
-        var fd = unix.open_fd(dest, write: true, nonblock: false, flags: opts.output_flags)?
+        var fd = if kind == 1 and [name for name in opts.output_flags if name != "append"].is_empty() { tio.open_pipe_writer(dest)? } else { unix.open_fd(dest, write: true, nonblock: false, flags: opts.output_flags)? }
         if kind == 8 { let _ = unix.seek_fd(fd, seek)? }
         if converted.blocks.is_empty() {
           var data = converted.data

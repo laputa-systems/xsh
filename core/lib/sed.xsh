@@ -716,6 +716,10 @@ pure translate_operand(text: Bytes) -> List[Int] {
 # name is reported before anything after it is looked at.
 proc open_output(opened: List[Str], name: Str) [fs, io, error, process, env] -> List[Str] {
   return opened when name in ["/dev/stdout", "/dev/stderr"] or name in opened
+  # A pipe is opened once, with its records: its reader takes the first close for the end.
+  if let Ok(found) = fs.stat(fp"{name}", follow_symlinks: true) {
+    return [@opened, name] when found.kind != "file" and found.kind != "dir"
+  }
   if let Err(failure) = fp"{name}".write(b"") {
     gnu.error(f"couldn't open file {name}: {gnu.strerror(failure)}")
     exit 4

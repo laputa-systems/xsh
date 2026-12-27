@@ -913,7 +913,7 @@ proc filter_round_robin_stdin(command: Str, naming: Naming, count: Int, sep: Int
 # Read blocks until EOF even when metadata reports no size, as for devices
 # and pipes. The block-size option controls read granularity, not an input cap.
 proc read_input(name: Bytes, block_size: Int) [fs, process, error, io] -> Result[Bytes] {
-  let fd = if name == b"-" { 0 } else { unix.open_fd(name as Path)? }
+  let fd = if name == b"-" { 0 } else { unix.open_fd(name as Path, nonblock: false)? }
   defer { if fd != 0 { unix.close_fd(fd) } }
   let parts = collect {
     while true {
