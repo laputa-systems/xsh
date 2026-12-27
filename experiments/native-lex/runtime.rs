@@ -515,6 +515,40 @@ impl<'e> Runtime<'e> {
         left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
     }
 
+    /// `data.byte_at(index)`: the byte at an index, or nothing past either end.
+    #[inline]
+    pub fn byte_at(&self, data: R<'_>, index: i64) -> Option<i64> { data.byte_at(index) }
+
+    /// `bytes.read_le(data, width, offset)`: a field, or nothing outside it.
+    #[inline]
+    pub fn bytes_read_le(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
+        crate::modules::bytes::read_int_le(data.bytes(), offset, width)
+    }
+
+    /// `bytes.read_be(data, width, offset)`: a field, or nothing outside it.
+    #[inline]
+    pub fn bytes_read_be(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
+        crate::modules::bytes::read_int_be(data.bytes(), offset, width)
+    }
+
+    #[cold]
+    fn result_error(error: RuntimeError) -> Exit { Exit::raised(Value::Error(Box::new(error))) }
+
+    /// `bytes.pack_le(value, width)`
+    pub fn bytes_pack_le(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_int_le(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.pack_be(value, width)`
+    pub fn bytes_pack_be(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_int_be(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.pack_signed(value, width, endian)`
+    pub fn bytes_pack_signed(&self, value: i64, width: i64, endian: &str, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
     #[inline]
     fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
         u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))
@@ -648,6 +682,7 @@ impl V {
     pub fn int(value: i64) -> Self { Self(LoweredValue::Int(value)) }
     pub fn bool(value: bool) -> Self { Self(LoweredValue::Bool(value)) }
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
+    pub fn bytes(data: &[u8]) -> Self { Self(LoweredValue::Bytes(Arc::from(data))) }
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     pub fn null() -> Self { Self(LoweredValue::Null) }
@@ -698,6 +733,9 @@ impl<'a> R<'a> {
     fn len(self) -> usize {
         match self.borrowed() {
             LoweredValue::DenseList(items) => items.len(),
+            LoweredValue::Bytes(bytes) => bytes.len(),
+            LoweredValue::BytesView(view) => view.as_slice().len(),
+            LoweredValue::Str(text) => text.len(),
             _ => self.items().len(),
         }
     }
@@ -724,6 +762,22 @@ impl<'a> R<'a> {
 
     #[inline]
     pub fn count(self) -> i64 { self.len() as i64 }
+
+    /// The bytes of a `Bytes` or `BytesView` value.
+    #[inline]
+    pub fn bytes(self) -> &'a [u8] {
+        match self.borrowed() {
+            LoweredValue::Bytes(bytes) => bytes,
+            LoweredValue::BytesView(view) => view.as_slice(),
+            other => unreachable!("a checked Bytes, not {}", other.type_name()),
+        }
+    }
+
+    /// `data.byte_at(index)`: the byte at an index, or nothing past either end.
+    #[inline]
+    pub fn byte_at(self, index: i64) -> Option<i64> {
+        self.bytes().get(usize::try_from(index).ok()?).copied().map(i64::from)
+    }
 
     /// `list.get(index)` whose `Err` a following `??` discards.
     #[inline]
