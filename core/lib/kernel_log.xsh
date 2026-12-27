@@ -37,7 +37,10 @@ pure unescaped(text: Str) -> Str {
     }
     yield bytes.from_text(text.byte_slice(from))
   }
-  bytes.concat(pieces).decode_lossy()
+  # What the bytes spell can be a control character as well: U+009B starts a sequence as ESC [ does.
+  let spelled = bytes.concat(pieces).decode_lossy()
+  return spelled unless rx"[\u{80}-\u{9f}]".matches(spelled)
+  [if letter >= "\u{80}" and letter <= "\u{9f}" { f"\\xc2\\x{bytes.from_text(letter).slice(1).hex()}" } else { letter } for letter in spelled].join("")
 }
 
 ## The message of one /dev/kmsg record.
@@ -48,8 +51,8 @@ export pure entry_of(record: kmsg.KernelRecord) -> Entry {
 ## The message of one line that already has its time in front.
 export pure entry_of_line(line: Str) -> Entry {
   let parts = rx"^\[\s*([0-9]+)\.([0-9]{6})\] ?(.*)$".captures(line)
-  return Entry(level: null, facility: null, at: null, text: line) when parts.is_empty()
-  Entry(level: null, facility: null, at: (parts[1].parse_uint() ?? 0) * 1000000 + (parts[2].parse_uint() ?? 0), text: parts[3])
+  return Entry(level: null, facility: null, at: null, text: unescaped(line)) when parts.is_empty()
+  Entry(level: null, facility: null, at: (parts[1].parse_uint() ?? 0) * 1000000 + (parts[2].parse_uint() ?? 0), text: unescaped(parts[3]))
 }
 
 ## The numbers that a list such as `err,warn` or `warn+` names, where `+` stands for all that is more urgent, or less when it comes first.

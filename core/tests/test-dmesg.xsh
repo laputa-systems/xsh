@@ -31,6 +31,18 @@ test test_dmesg_notime_removes_only_a_leading_kernel_timestamp {
   assert log.line_of(log.entry_of_line("[device] ready"), hidden, 0, null)? == "[device] ready"
 }
 
+test test_dmesg_spells_letters_and_no_control_characters {
+  let hidden = log.Look(clock: .Hidden, decode: false, raw: false, color: false)
+  for case in [
+    {raw: "[    1.000000] caf\\xc3\\xa9 a\\x5cb", shown: "café a\\b"},
+    {raw: "caf\\xc3\\xa9", shown: "café"},
+    {raw: "[    1.000000] \\x1b[2J \\x7f \\xc2\\x9b2J", shown: "\\x1b[2J \\x7f \\xc2\\x9b2J"},
+  ] {
+    let shown = log.line_of(log.entry_of_line(case.raw), hidden, 0, null)?
+    assert shown == case.shown, shown
+  }
+}
+
 proc lines(look: log.Look) [env, error, time] -> Result[Str] {
   let boot = 1767225600000000000
   var before = null
