@@ -1858,10 +1858,8 @@ impl Evaluator {
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     };
                     let decided = lowered_condition_bool(left, span)?;
-                    if let Some(coverage) = &self.coverage {
-                        if let Some(source_span) = left_span {
-                            self.coverage_decision(execution.sources(), source_span, "bool", decided);
-                        }
+                    if self.coverage.is_some() && let Some(source_span) = left_span {
+                        self.coverage_decision(execution.sources(), source_span, "bool", decided);
                     }
                     if (op == BinaryOp::And && !decided) || (op == BinaryOp::Or && decided) {
                         return Ok(ControlFlow::Continue(LoweredValue::Bool(decided)));
@@ -1871,10 +1869,8 @@ impl Evaluator {
                         ControlFlow::Break(value) => return Ok(ControlFlow::Break(value)),
                     };
                     let value = lowered_condition_bool(right, span)?;
-                    if let Some(coverage) = &self.coverage {
-                        if let Some(source_span) = right_span {
-                            self.coverage_decision(execution.sources(), source_span, "bool", value);
-                        }
+                    if self.coverage.is_some() && let Some(source_span) = right_span {
+                        self.coverage_decision(execution.sources(), source_span, "bool", value);
                     }
                     return Ok(ControlFlow::Continue(LoweredValue::Bool(value)));
                 }
