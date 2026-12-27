@@ -1,5 +1,5 @@
 use std::process::ExitCode;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use xsh::execution::script::{
     RunOptions, ScriptOutput, on_preparation_stack, run_script_with_shared_stdio, run_startup,
 };
@@ -20,7 +20,7 @@ fn help() -> String {
     for option in [&HELP, &VERSION, &STARTUP] {
         text.push_str(&format!("  {:<16} {}\n", option.names.join(", "), option.description));
     }
-    text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
+    text.push_str("\nUse -- before a script path or first script argument that could be ambiguous.\nA script that the system starts by its first line gets every word, also --.\nRun xsht --help for checking, testing, tracing and other tooling.\n\nExamples:\n");
     for example in EXAMPLES {
         text.push_str(&format!("  xsh {}\n", example.join(" ")));
     }
@@ -63,7 +63,7 @@ fn run(args: Vec<OsString>) -> ExitCode {
         return write_launcher_stdout(&xsh::version::version_output("xsh", env!("CARGO_PKG_VERSION"), &std::io::stdout()));
     }
 
-    match parse_run(args) {
+    match parse_run(args, started_script().as_deref()) {
         Ok(None) => write_launcher_stdout(&help()),
         Ok(Some(options)) => {
             let output = on_preparation_stack(move || run_script_with_shared_stdio(options));
@@ -76,7 +76,23 @@ fn run(args: Vec<OsString>) -> ExitCode {
     }
 }
 
-fn parse_run(args: Vec<OsString>) -> Result<Option<RunOptions>, String> {
+/// The path the kernel was asked to run, when it can be known. For a script
+/// whose first line names this interpreter that is the script itself.
+fn started_script() -> Option<OsString> {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        Some(OsStr::from_bytes(rustix::param::linux_execfn().to_bytes()).to_owned())
+    }
+    #[cfg(not(target_os = "linux"))]
+    None
+}
+
+/// Reads `xsh SCRIPT [--] [ARGS...]`. The `--` belongs to `xsh`, unless the
+/// kernel started SCRIPT as a program of its own: then the caller never named
+/// `xsh`, and every word after the script's name is for the script. Dropping
+/// one there would turn the file name in `rm -- -r` into an option.
+fn parse_run(args: Vec<OsString>, started: Option<&OsStr>) -> Result<Option<RunOptions>, String> {
     if args.is_empty() || args.first().and_then(|word| word.to_str()).is_some_and(|word| HELP.names.contains(&word)) {
         validate_text_arguments(&args)?;
         return Ok(None);
@@ -130,7 +146,8 @@ fn parse_run(args: Vec<OsString>) -> Result<Option<RunOptions>, String> {
         .to_str().ok_or_else(|| format!("argument {} is not valid UTF-8", index + 1))?
         .to_owned();
     index += 1;
-    let script_args = if matches!(args.get(index).and_then(|word| word.to_str()), Some("--")) {
+    let own_program = started.is_some_and(|path| path == OsStr::new(&script));
+    let script_args = if !own_program && matches!(args.get(index).and_then(|word| word.to_str()), Some("--")) {
         args[index + 1..].to_vec()
     } else {
         args[index..].to_vec()
@@ -182,7 +199,18 @@ mod help_tests {
     #[test]
     fn examples_parse_without_running_scripts() {
         for example in EXAMPLES {
-            assert!(matches!(parse_run(example.iter().map(OsString::from).collect()), Ok(Some(_))));
+            assert!(matches!(parse_run(example.iter().map(OsString::from).collect(), None), Ok(Some(_))));
         }
+    }
+
+    #[test]
+    fn a_script_started_as_a_program_gets_every_word() {
+        let words = |started: Option<&str>| {
+            let args = ["/bin/rm", "--", "-r"].iter().map(OsString::from).collect();
+            parse_run(args, started.map(OsStr::new)).unwrap().unwrap().args
+        };
+        assert_eq!(words(Some("/bin/rm")), ["--", "-r"]);
+        assert_eq!(words(Some("/bin/xsh")), ["-r"]);
+        assert_eq!(words(None), ["-r"]);
     }
 }
