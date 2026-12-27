@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.gnu
+use lib.net_state
 
 const USAGE = """Usage: hostname [OPTION]... [HOSTNAME]
 Display or set the system's host name.
@@ -7,6 +8,8 @@ Display or set the system's host name.
   -s, --short       display the short host name (the part before the first dot)
   -d, --domain      display the DNS domain name
   -i, --ip-address  display the network address(es) of the host name
+  -I, --all-ip-addresses
+                    display every address of the host's network interfaces
   -f, --fqdn        display the fully qualified domain name
       --help        display this help and exit
       --version     output version information and exit
@@ -16,6 +19,7 @@ type HostnameOptions = {
   short: Bool,
   domain: Bool,
   ip_address: Bool,
+  all_addresses: Bool,
   fqdn: Bool,
   help: Bool,
   version: Bool,
@@ -53,6 +57,7 @@ proc main(...argv: List[Str]) [net, process, env, error, io] {
       short: {form: "-s --short", default: false, conflicts: ["domain", "ip_address", "fqdn"]},
       domain: {form: "-d --domain", default: false, conflicts: ["short", "ip_address", "fqdn"]},
       ip_address: {form: "-i --ip-address", default: false, conflicts: ["short", "domain", "fqdn"]},
+      all_addresses: {form: "-I --all-ip-addresses", default: false, conflicts: ["short", "domain", "ip_address", "fqdn"]},
       fqdn: {form: "-f --fqdn", default: false, conflicts: ["short", "domain", "ip_address"]},
       help: {form: "--help", default: false, stop: true},
       version: {form: "--version", default: false, stop: true},
@@ -75,7 +80,7 @@ proc main(...argv: List[Str]) [net, process, env, error, io] {
   }
 
   if opts.names.len() == 1 {
-    if opts.short or opts.domain or opts.ip_address or opts.fqdn {
+    if opts.short or opts.domain or opts.ip_address or opts.all_addresses or opts.fqdn {
       gnu.usage_error("no options can be used when setting the host name")
     }
 
@@ -90,6 +95,12 @@ proc main(...argv: List[Str]) [net, process, env, error, io] {
       exit 1
     }
 
+    return
+  }
+
+  if opts.all_addresses {
+    let state = net_state.observe()?
+    gnu.write_text([address + " " for address in net_state.reachable_addresses(state)].join("") + "\n")
     return
   }
 
