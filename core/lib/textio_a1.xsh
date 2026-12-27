@@ -25,12 +25,22 @@ export type Source = {name: Str, path: Path, mode: Str, kind: Int, size: Int}
 ## Position, append flag, and file identity of a standard descriptor.
 export type Fd = {pos: Int, append: Bool, ino: Int, dev: Int}
 
+## PATH with its symlinks resolved. A shell names a pipe `/dev/fd/63`, and the
+## link there leads to no path at all, so such a name stays as it is.
+export proc followed(path: Path) [fs, error] -> Result[Path, Error] {
+  let resolved = path.resolve()
+  return resolved when resolved is Ok(_)
+
+  let _ = fs.stat(path, follow_symlinks: true)?
+  Ok(path)
+}
+
 ## Open an operand: resolve symlinks and classify the file. A failure is the
 ## operating-system error of the missing, looping, unreachable, or unreadable name.
 export proc open_source(name: Str) [fs, error] -> Result[Source, Error] {
   return Ok({name: name, path: p"/dev/stdin", mode: "stdin", kind: 0, size: 0}) when name == "-"
 
-  source_of(name, fp"{name}".resolve()?)
+  source_of(name, followed(fp"{name}")?)
 }
 
 ## Classify an already resolved path as `open_source` does. A regular file that
@@ -38,7 +48,7 @@ export proc open_source(name: Str) [fs, error] -> Result[Source, Error] {
 ## contents do not reach is `whole`: sysfs attributes report a page, and chunked
 ## reads would start from that size and find no data.
 export proc source_of(name: Str, target: Path) [fs, error] -> Result[Source, Error] {
-  let entry = target.metadata()?
+  let entry = fs.stat(target, follow_symlinks: true)?
   let kind = entry.mode / 4096 % 16
   let reached = if kind == 8 { size_is_reached(target, entry.size)? } else { true }
   let mode = if kind == 8 and reached and entry.size > 0 {
