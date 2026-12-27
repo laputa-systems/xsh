@@ -392,6 +392,35 @@ mod tests {
     }
 
     #[test]
+    fn partition_writer_stores_boot_marks_attributes_and_new_identifiers() {
+        let root = TempDir::new().expect("tempdir");
+        let image = root.path().join("disk.img");
+        File::create(&image).unwrap().set_len(1024 * 1024).unwrap();
+        let entry = |kind: &str, more: (&str, Value)| {
+            partition_record(&[
+                ("index", Value::Int(1)), ("start", Value::Int(64)),
+                ("end", Value::Int(127)), ("size", Value::Int(64)),
+                ("type", str_value(kind.to_string())), ("uuid", str_value("")), ("name", str_value("")),
+                more,
+            ])
+        };
+        let mut dos = table_record("dos", vec![entry("83", ("bootable", Value::Bool(true)))]);
+        dos.insert(Arc::from("id"), str_value(""));
+        write_partition_table_impl(&image, &dos, span()).expect("write dos");
+        let bytes = fs::read(&image).unwrap();
+        assert_eq!(bytes[446], 0x80);
+        assert_ne!(&bytes[440..444], &[0; 4]);
+
+        let kind = "0fc63daf-8483-4772-8e79-3d69d8477de4";
+        let bits = |bits: &[i64]| ("attributes", Value::List(bits.iter().map(|bit| Value::Int(*bit)).collect()));
+        write_partition_table_impl(&image, &table_record("gpt", vec![entry(kind, bits(&[2, 63]))]), span()).expect("write gpt");
+        let written = fs::read(&image).unwrap();
+        assert_eq!(u64::from_le_bytes(written[1024 + 48..1024 + 56].try_into().unwrap()), 1 << 63 | 1 << 2);
+        assert!(write_partition_table_impl(&image, &table_record("gpt", vec![entry(kind, bits(&[5]))]), span()).is_err());
+        assert_eq!(fs::read(&image).unwrap(), written);
+    }
+
+    #[test]
     fn partition_writer_rejects_invalid_input_without_mutation() {
         let root = TempDir::new().expect("tempdir");
         let image = root.path().join("disk.img");

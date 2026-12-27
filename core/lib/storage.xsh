@@ -1,6 +1,7 @@
 ##! Conventional storage command presentation over typed Linux APIs and collectors.
 use columns as column_text
 use gnu
+use partition_plan as plan
 use sys_block as block
 use sys_mount as mounts
 use system_report as report
@@ -338,6 +339,9 @@ const GPT_TYPE_NAMES = """
 # fdisk's own column names; only the columns of the label in use are valid.
 const FDISK_COLUMNS = ["Device", "Boot", "Start", "End", "Sectors", "Size", "Id", "Type", "Type-UUID", "Attrs", "Name", "UUID"]
 
+# The options of sfdisk that act on the partitions that are there.
+const SFDISK_ACTIONS = ["--delete", "--disk-id", "-A", "--part-type", "--part-uuid", "--part-label", "--part-attrs"]
+
 type Arguments = {flags: List[Str], values: Map[Str], multiple: Map[List[Str]], operands: List[Str]}
 
 proc unsupported(value: Str) {
@@ -394,18 +398,24 @@ proc arguments(argv: List[Str], booleans: List[Str], valued: List[Str]) -> Argum
     }
     continue when found
     if ! word.starts_with("--") and word.byte_len() > 2 {
-      let bundled = collect {
-        for char in word.byte_slice(1) {
-          var canonical = null
-          for forms in booleans {
-            let aliases = forms.split(" ")
-            if f"-{char}" in aliases { canonical = aliases[0]; break }
-          }
-          if canonical == null { unsupported(f"option {gnu.quote(word)}") }
-          yield canonical ?? ""
+      # Letters in one word are options without a value, of which only the last
+      # can take one: the rest of the word or the word behind it.
+      let letters = word.byte_slice(1).split("")
+      for at, letter in letters {
+        let known = [forms.split(" ")[0] for forms in booleans if f"-{letter}" in forms.split(" ")]
+        if ! known.is_empty() { flags += [known[0]]; continue }
+        let taking = [forms.split(" ")[0] for forms in valued if f"-{letter}" in forms.split(" ")]
+        if taking.is_empty() { unsupported(f"option {gnu.quote(word)}") }
+        var value = letters[at + 1..].join("")
+        if value == "" {
+          if index >= argv.len() { gnu.usage_error(f"option -{letter} requires an argument") }
+          value = argv[index]
+          index += 1
         }
+        values = values.set(taking[0], value)
+        multiple = multiple.set(taking[0], [@multiple.get(taking[0]) ?? [], value])
+        break
       }
-      flags += bundled
       continue
     }
     unsupported(f"option {gnu.quote(word)}")
@@ -889,14 +899,37 @@ proc mount(argv: List[Str]) {
     }
     return
   }
-  if args.operands.len() == 1 and "remount" in options { linux.mount(b"none", fp"{args.operands[0]}", fstype: types, options:); return }
+  if args.operands.len() == 1 and "remount" in options { mount_one("none", args.operands[0], types, options); return }
   require_operands(args, 2, 2)
   if "," in types { unsupported("multiple filesystem types for a direct mount") }
+  let source = args.operands[0]
+  let target = args.operands[1]
   if (types == "" or types == "auto") and ! ("bind" in options or "rbind" in options or "move" in options) {
-    types = linux.blkid(fp"{args.operands[0]}")?.type
+    types = match linux.blkid(fp"{source}") {
+      Ok(info) => info.type,
+      Err(failure) => {
+        gnu.error(if failure is NotFound { f"{target}: special device {source} does not exist." } else { f"{target}: cannot read {source}: {gnu.strerror(failure)}" })
+        exit 32
+      },
+    }
     if types == "" { gnu.usage_error("cannot identify filesystem type; specify --types") }
   }
-  linux.mount(bytes.from_text(args.operands[0]), fp"{args.operands[1]}", fstype: types, options:)
+  mount_one(source, target, types, options)
+}
+
+# Mount one file system; a mount that the kernel refuses leaves with 32.
+proc mount_one(source: Str, target: Str, types: Str, options: List[Str]) {
+  if let Err(failure) = linux.mount(bytes.from_text(source), fp"{target}", fstype: types, options:) {
+    gnu.error(if fp"{target}".exists() { f"{target}: {gnu.strerror(failure)}" } else { f"{target}: mount point does not exist." })
+    exit 32
+  }
+}
+
+# Name the file or device that an operation failed on; the caller goes on with
+# the next one and leaves with a failure.
+proc refused(name: Str, failure: Error) -> Bool {
+  gnu.error(f"{name}: {gnu.strerror(failure)}")
+  true
 }
 
 proc blkid(argv: List[Str]) {
@@ -911,7 +944,8 @@ proc blkid(argv: List[Str]) {
   }
   var observed = false
   for name in devices {
-    let info = linux.blkid(fp"{name}")?
+    # A device that isn't there has no tags, which only the exit status tells.
+    let info = if let Ok(found) = linux.blkid(fp"{name}") { found } else { continue }
     let tags = ["UUID", "LABEL", "TYPE", "PTTYPE", "PART_ENTRY_UUID"]
     let values = [info.uuid, info.label, info.type, info.part_table_type, info.part_entry_uuid]
     let fields = collect {
@@ -938,14 +972,21 @@ proc losetup(argv: List[Str]) {
   if "-d" in args.flags {
     if ! [flag for flag in args.flags if flag != "-d"].is_empty() { gnu.usage_error("detach cannot be combined with other modes") }
     require_operands(args, 1, -1)
-    for device in args.operands { linux.loop_detach(fp"{device}") }
+    var failed = false
+    for device in args.operands {
+      if let Err(failure) = linux.loop_detach(fp"{device}") { failed = refused(device, failure) }
+    }
+    if failed { exit 1 }
     return
   }
   if "--show" in args.flags and "-f" not in args.flags { gnu.usage_error("--show requires --find") }
   if "-f" in args.flags {
     require_operands(args, 1, 1)
     if "-a" in args.flags or "-l" in args.flags or "-j" in args.flags { gnu.usage_error("incompatible loop modes") }
-    let device = linux.loop_attach(fp"{args.operands[0]}")?
+    let device = linux.loop_attach(fp"{args.operands[0]}") ?? { |failure|
+      gnu.error(f"{args.operands[0]}: failed to set up loop device: {gnu.strerror(failure)}")
+      exit 1
+    }
     if "--show" in args.flags { gnu.write_text(f"{device}\n") }
     return
   }
@@ -962,6 +1003,14 @@ proc losetup(argv: List[Str]) {
   if ! found and ! args.operands.is_empty() and "-j" not in args.flags { exit 1 }
 }
 
+proc make_swap(name: Str) {
+  let device = fp"{name}".resolve()?
+  let metadata = fs.stat(device, follow_symlinks: true)?
+  if metadata.kind not in ["file", "block"] { gnu.usage_error("swap target must be a regular file or block device") }
+  linux.mkswap(device)
+  Ok()
+}
+
 proc swap_command(command: Str, argv: List[Str]) {
   let args = arguments(argv, if command == "mkswap" { [] } else { ["-a --all"] }, if command == "swapon" { ["-p --priority"] } else { [] })
   if "-a" in args.flags {
@@ -973,14 +1022,15 @@ proc swap_command(command: Str, argv: List[Str]) {
   require_operands(args, 1, if command == "mkswap" { 1 } else { -1 })
   let priority = (args.values.get("-p") ?? "-1") as Int
   if priority < -1 or priority > 32767 or ("-p" in args.values and priority < 0) { gnu.usage_error("priority must be between 0 and 32767") }
+  var failed = false
   for name in args.operands {
     if command == "mkswap" {
-      let device = fp"{name}".resolve()?
-      let metadata = fs.stat(device, follow_symlinks: true)?
-      if metadata.kind not in ["file", "block"] { gnu.usage_error("swap target must be a regular file or block device") }
-      linux.mkswap(device)
-    } else if command == "swapon" { linux.swapon(fp"{name}", priority:) } else { linux.swapoff(fp"{name}") }
+      if let Err(failure) = make_swap(name) { failed = refused(name, failure) }
+    } else if command == "swapon" {
+      if let Err(failure) = linux.swapon(fp"{name}", priority:) { failed = refused(name, failure) }
+    } else if let Err(failure) = linux.swapoff(fp"{name}") { failed = refused(name, failure) }
   }
+  if failed { exit 1 }
 }
 
 proc umount(argv: List[Str]) {
@@ -1015,15 +1065,28 @@ proc blockdev(argv: List[Str]) {
   let args = arguments(argv, ["--getsize64", "--getsz", "--getsize", "--getss", "--getpbsz", "--getro", "--setro", "--setrw", "--flushbufs", "--rereadpt"], [])
   require_operands(args, 1, -1)
   if args.flags.is_empty() { gnu.usage_error("missing block-device operation") }
+  var failed = false
   for name in args.operands {
-    for operation in args.flags {
-      if operation == "--setro" or operation == "--setrw" { linux.blockdev_set_read_only(fp"{name}", operation == "--setro") } else if operation == "--flushbufs" { linux.blockdev_flush(fp"{name}") } else if operation == "--rereadpt" { linux.blockdev_reread_partition_table(fp"{name}") } else {
-        let info = linux.blockdev_info(fp"{name}")?
+    if let Err(failure) = blockdev_operations(name, args.flags) { failed = refused(name, failure) }
+  }
+  if failed { exit 1 }
+}
+
+proc blockdev_operations(name: Str, operations: List[Str]) {
+  let device = fp"{name}"
+  for operation in operations {
+    match operation {
+      "--setro" | "--setrw" => linux.blockdev_set_read_only(device, operation == "--setro"),
+      "--flushbufs" => linux.blockdev_flush(device),
+      "--rereadpt" => linux.blockdev_reread_partition_table(device),
+      else => {
+        let info = linux.blockdev_info(device)?
         let value: UInt = if operation == "--getsize64" { info.size_bytes } else if operation == "--getss" { info.logical_sector_bytes } else if operation == "--getpbsz" { info.physical_sector_bytes } else if operation == "--getro" { if info.read_only { 1 } else { 0 } } else { info.size_bytes / 512 }
         gnu.write_text(f"{value}\n")
-      }
+      },
     }
   }
+  Ok()
 }
 
 proc byte_count(value: Str) -> UInt {
@@ -1074,7 +1137,8 @@ proc fsfreeze(argv: List[Str]) {
   let freeze = "-f" in args.flags
   let thaw = "-u" in args.flags
   if freeze == thaw { gnu.usage_error("specify exactly one of --freeze and --unfreeze") }
-  linux.fsfreeze(fp"{args.operands[0]}", "-f" in args.flags)
+  let name = args.operands[0]
+  if let Err(failure) = linux.fsfreeze(fp"{name}", freeze) { let _ = refused(name, failure); exit 1 }
 }
 
 proc partprobe(argv: List[Str]) {
@@ -1098,116 +1162,196 @@ pure partition_node(name: Str, index: Int) -> Str {
   name + separator + f"{index}"
 }
 
-type PartitionInput = {index: Int, start: Int, end: Int, size: Int, type: Str, uuid: Str, name: Str}
+type Geometry = {sector_size: Int, total_bytes: Int, block: Bool}
 
-proc sector_count(value: Str, sector_size: Int) -> Int {
-  let text = value.trim()
-  return text as Int when rx"^[0-9]+$".matches(text)
-  if rx"^[0-9]+[KMGT]$".matches(text) {
-    let number = text.byte_slice(0, text.byte_len() - 1) as Int
-    let suffix = text.byte_slice(text.byte_len() - 1)
-    let factor = if suffix == "K" { 1024 } else if suffix == "M" { 1048576 } else if suffix == "G" { 1073741824 } else { 1099511627776 }
-    return (number * factor + sector_size - 1) / sector_size
-  }
-  unsupported(f"partition size {gnu.quote(value)} (use sectors or K/M/G/T)")
-  0
+proc disk_geometry(name: Str) -> Result[Geometry] {
+  let info = fs.stat(fp"{name}", follow_symlinks: true)?
+  return Ok({sector_size: 512, total_bytes: info.size, block: false}) when info.kind != "block"
+  let device = linux.blockdev_info(fp"{name}")?
+  Ok({sector_size: device.logical_sector_bytes, total_bytes: device.size_bytes, block: true})
 }
 
-# Parse the conventional sfdisk named-field input before issuing any write.
-# Sequential explicit ranges keep every affected byte and partition visible.
-proc write_sfdisk(name: Str, args: Arguments) {
-  require_operands(args, 1, 1)
-  let text = io.stdin_text()?
-  var label = args.values.get("--label") ?? "dos"
-  var id = ""
-  var sector_size = 512
-  var first_lba = null
-  var last_lba = null
-  var partitions: List[PartitionInput] = []
-  for input in text.lines() {
+# Where partitions may lie. Disks of at most 4 MiB are laid out sector by
+# sector, others on mebibytes, and a GPT keeps its two copies out of reach.
+pure disk_room(label: Str, sector_size: Int, total_bytes: Int, grain_bytes: Int) -> plan.Room {
+  let total = total_bytes / sector_size
+  let bytes = if grain_bytes > 0 { grain_bytes } else if total_bytes <= 4194304 { sector_size } else { 1048576 }
+  let grain = if bytes < sector_size { 1 } else { bytes / sector_size }
+  let entries = (16384 + sector_size - 1) / sector_size
+  let first = if label == "gpt" { 2 + entries } else { 1 }
+  let last = if label == "gpt" { total - entries - 2 } else { total - 1 }
+  {label: label, first: first, start: if grain > first { grain } else { first }, last: last, grain: grain}
+}
+
+proc refuse_line(name: Str, number: Int, failure: Error) {
+  gnu.error(f"{name}: line {number}: {failure.message}")
+  exit 1
+}
+
+# The number at the end of a node name. The device in front of it is not
+# compared, so that the dump of one disk can be written to another.
+pure node_number(node: Str) -> Int? {
+  let digits = rx"^.*[^0-9]([0-9]+)$".captures(node)
+  if digits.is_empty() { null } else { digits[1].parse_int() ?? null }
+}
+
+type PartitionInput = {label: Str, headed: Bool, id: Str, sector_size: Int, grain: Int, first_lba: Int, last_lba: Int, lines: List[PartitionLine]}
+type PartitionLine = {number: Int, index: Int?, text: Str}
+
+# The headers and the partition lines of the input. `label` is what the
+# command line or the disk says; a `label:` header has the last word.
+proc partition_input(text: Str, label: Str, chosen: Bool, sector_size: Int) -> PartitionInput {
+  var found: PartitionInput = PartitionInput(label:, headed: false, id: "", sector_size:, grain: 0, first_lba: 0, last_lba: 0, lines: [])
+  for at, input in text.lines() {
     let line = input.trim()
     continue when line == "" or line.starts_with("#")
-    if rx"^(label|label-id|unit|sector-size|device|first-lba|last-lba|table-length|grain):".matches(line) and ! partitions.is_empty() { gnu.usage_error("partition table headers must precede partition rows") }
-    if line.starts_with("label:") {
-      let supplied = line.byte_slice(6).trim()
-      if "--label" in args.values and supplied != args.values.get("--label")? { gnu.usage_error("partition input label disagrees with --label") }
-      label = supplied
-      continue
-    }
-    if line.starts_with("label-id:") { id = line.byte_slice(9).trim(); continue }
-    if line.starts_with("unit:") {
-      if line.byte_slice(5).trim() != "sectors" { unsupported("partition input unit other than sectors") }
-      continue
-    }
-    if line.starts_with("sector-size:") { sector_size = line.byte_slice(12).trim() as Int; continue }
-    if line.starts_with("device:") {
-      if line.byte_slice(7).trim() != name { gnu.usage_error("partition input device disagrees with operand") }
-      continue
-    }
-    # The usable range of a dump is checked against its partitions; the writer
-    # picks the range itself, so only the entry count has to match its fixed 128.
-    if line.starts_with("first-lba:") { first_lba = line.byte_slice(10).trim() as UInt; continue }
-    if line.starts_with("last-lba:") { last_lba = line.byte_slice(9).trim() as UInt; continue }
-    if line.starts_with("table-length:") {
-      if line.byte_slice(13).trim() != "128" { unsupported("custom GPT table length") }
-      continue
-    }
-    continue when line.starts_with("grain:")
-    if label not in ["gpt", "dos"] { gnu.usage_error("partition label must be gpt or dos") }
-    if sector_size <= 0 { gnu.usage_error("sector size must be positive") }
-    var body = line
-    var partition_index = partitions.len() + 1
-    if ":" in body {
-      let prefix = body.split(":", maxsplit: 1)
-      let node = prefix[0].trim()
-      let base = partition_node(name, 1).byte_slice(0, partition_node(name, 1).byte_len() - 1)
-      if ! node.starts_with(base) { gnu.usage_error("partition node disagrees with device operand") }
-      partition_index = node.byte_slice(base.byte_len()).parse_uint_positive()?
-      if node != partition_node(name, partition_index) { gnu.usage_error("invalid partition node") }
-      body = prefix[1].trim()
-    }
-    var start = null
-    var size = null
-    var kind = if label == "gpt" { "0fc63daf-8483-4772-8e79-3d69d8477de4" } else { "83" }
-    var uuid = ""
-    var part_name = ""
-    var seen: Set[Str] = set.empty()
-    for field in body.split(",") {
-      let pieces = field.trim().split("=", maxsplit: 1)
-      if pieces.len() != 2 { unsupported("positional or bootable sfdisk fields; use start=, size=, type=") }
-      let key = pieces[0].trim()
-      if key in seen { gnu.usage_error(f"duplicate partition field: {key}") }
-      seen = seen.add(key)
+    break when line == "write" or line == "quit"
+    if line == "abort" { exit 1 }
+    if rx"^(label|label-id|unit|sector-size|device|first-lba|last-lba|table-length|grain):".matches(line) {
+      if ! found.lines.is_empty() { gnu.usage_error("partition table headers must precede partition rows") }
+      let pieces = line.split(":", maxsplit: 1)
       let value = pieces[1].trim()
-      if key == "start" { start = sector_count(value, sector_size) } else if key == "size" { size = sector_count(value, sector_size) } else if key == "type" {
-        kind = value
-        if label == "dos" and rx"^[0-9a-fA-F]$".matches(value) { kind = "0" + value }
-        if value == "L" { kind = if label == "gpt" { "0fc63daf-8483-4772-8e79-3d69d8477de4" } else { "83" } }
-        if value == "U" { kind = if label == "gpt" { "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" } else { "ef" } }
-      } else if key == "uuid" { uuid = value } else if key == "name" {
-        if value.starts_with("\"") and value.ends_with("\"") {
-          part_name = json.decode(value)?.require(Str)?
-        } else { part_name = value }
-      } else { unsupported(f"partition input field {key}") }
+      match pieces[0] {
+        "label" => {
+          if chosen and value != label { gnu.usage_error("partition input label disagrees with --label") }
+          found.label = value
+          found.headed = true
+        }
+        "label-id" => found.id = value
+        "unit" => if value != "sectors" { unsupported("partition input unit other than sectors") }
+        "sector-size" => found.sector_size = value as Int
+        "grain" => found.grain = plan.extent(value, 1)?.count
+        # The usable range of a dump is checked against its partitions; the
+        # writer picks the range itself, with the fixed 128 entries.
+        "first-lba" => found.first_lba = value as Int
+        "last-lba" => found.last_lba = value as Int
+        "table-length" => if value != "128" { unsupported("custom GPT table length") }
+        else => {}
+      }
+      continue
     }
-    if start == null or size == null { unsupported("implicit partition ranges; specify start= and size=") }
-    let first = start ?? 0
-    let length = size ?? 0
-    if first <= 0 or length <= 0 { gnu.usage_error("partition start and size must be positive") }
-    let last = first + length - 1
-    for previous in partitions {
-      if partition_index == previous.index { gnu.usage_error("duplicate partition index") }
-      if first <= previous.end and last >= previous.start { gnu.usage_error("partition ranges overlap") }
+    if found.label not in ["gpt", "dos"] { gnu.usage_error("partition label must be gpt or dos") }
+    if found.sector_size <= 0 { gnu.usage_error("sector size must be positive") }
+    let node = line.split(":", maxsplit: 1)
+    if node.len() == 2 and rx"""^[^=,;"]*$""".matches(node[0]) {
+      let index = node_number(node[0].trim())
+      if index == null or index == 0 { gnu.usage_error("invalid partition node") }
+      found.lines += [{number: at + 1, index: index, text: node[1].trim()}]
+    } else {
+      found.lines += [{number: at + 1, index: null, text: line}]
     }
-    if first < (first_lba ?? first) or last > (last_lba ?? last) { gnu.usage_error("partition lies outside the first-lba and last-lba range") }
-    partitions += [{index: partition_index, start: first, end: last, size: length, type: kind, uuid: uuid, name: part_name}]
   }
-  if label not in ["gpt", "dos"] { gnu.usage_error("partition label must be gpt or dos") }
-  if partitions.is_empty() { gnu.usage_error("partition input is empty") }
-  if (label == "dos" and partitions.len() > 4) or partitions.len() > 128 { gnu.usage_error("too many primary partitions") }
-  let table = {label: label, id: id, sector_size: sector_size, partitions: partitions}
-  if "-n" in args.flags { gnu.write_text(json.encode(table, pretty: true)? + "\n"); return }
-  linux.write_partition_table(fp"{name}", table)
+  if found.label not in ["gpt", "dos"] { gnu.usage_error("partition label must be gpt or dos") }
+  found
+}
+
+proc write_table(name: Str, label: Str, id: Str, sector_size: Int, parts: List[plan.Part], args: Arguments) {
+  if (label == "dos" and (parts |> any .index > 4)) or parts.len() > 128 { gnu.usage_error("too many primary partitions") }
+  let rows = [
+    {
+      index: part.index,
+      start: part.start,
+      end: part.end,
+      size: part.size,
+      type: part.type,
+      uuid: part.uuid,
+      name: part.name,
+      bootable: part.bootable,
+      attributes: plan.attribute_bits(part.attrs)?,
+    }
+    for part in parts
+  ]
+  let table = {label: label, id: id, sector_size: sector_size, partitions: rows}
+  if "-n" in args.flags {
+    gnu.write_text(json.encode(table, pretty: true)? + "\n")
+    return
+  }
+  let force = "-f" in args.flags or "--no-reread" in args.flags
+  let on_disk = if let Ok(facts) = disk_geometry(name) { facts.block } else { false }
+  if on_disk and ! force {
+    # The kernel refuses to read the table of a disk again while something on
+    # it is mounted or used as swap: the time to say so is before the write.
+    if let Err(failure) = linux.blockdev_reread_partition_table(fp"{name}") {
+      if gnu.errno(failure) == 16 {
+        gnu.error(f"{name}: this disk is in use; unmount what is on it, or pass --no-reread")
+        exit 1
+      }
+    }
+  }
+  if let Err(failure) = linux.write_partition_table(fp"{name}", table) {
+    # Both numbers come from asking the kernel to read the table again, which
+    # is done last: a disk in use, and one that has no partitions for it.
+    if gnu.errno(failure) in [16, 22] {
+      gnu.error(f"{name}: the new table is written, but the kernel still uses the old one: {gnu.strerror(failure)}")
+      return
+    }
+    gnu.error(f"{name}: {if gnu.errno(failure) > 0 { gnu.strerror(failure) } else { failure.message }}")
+    exit 1
+  }
+}
+
+pure existing_parts(layout: DiskLayout) -> List[plan.Part] {
+  [{...part, type: plan.partition_type(layout.label, part.type) ?? part.type} for part in layout.partitions]
+}
+
+# The table of a disk that is to be changed rather than replaced.
+proc editable_layout(name: Str) -> DiskLayout {
+  let layout = disk_layout(name) ?? { |failure|
+    gnu.error(f"cannot open {name}: {gnu.strerror(failure)}")
+    exit 1
+  }
+  if layout.label == "none" { operand_failed(name, "does not contain a recognized partition table") }
+  if layout.table_length != 128 { unsupported("custom GPT table length") }
+  layout
+}
+
+# `sfdisk DEVICE`, and with --append or -N the change of a table that is there.
+proc write_sfdisk(name: Str, args: Arguments) {
+  require_operands(args, 1, 1)
+  let changes = "-a" in args.flags or "-N" in args.values
+  let present = if changes { editable_layout(name) } else { null }
+  let geometry = disk_geometry(name)
+  let text = io.stdin_text()?
+  let known = if let layout = present { layout.label } else if "--label" in args.values { args.values.get("--label")? } else if rx"(?m)^\s*label:".matches(text) { "dos" } else {
+    # A disk keeps the kind of table that it has.
+    let before = linux.partition_table(fp"{name}")
+    if let Ok(table) = before { if table.label == "gpt" { "gpt" } else { "dos" } } else { "dos" }
+  }
+  let sector_size = if let Ok(facts) = geometry { facts.sector_size } else { 512 }
+  let input = partition_input(text, known, present != null or "--label" in args.values, sector_size)
+  if let Ok(facts) = geometry {
+    if input.sector_size != facts.sector_size { operand_failed(name, f"the input is for sectors of {input.sector_size} bytes, but the disk has {facts.sector_size}") }
+  }
+  # Without the size of the disk only lines that say where can be placed.
+  let total = if let Ok(facts) = geometry { facts.total_bytes } else { 1152921504606846976 }
+  let room = disk_room(input.label, input.sector_size, total, input.grain)
+  var parts = if let layout = present { existing_parts(layout) } else { [] }
+  if "-N" in args.values {
+    let index = args.values.get("-N")?.parse_int() ?? 0
+    if index <= 0 { gnu.usage_error(f"invalid partition number: {args.values.get("-N")?}") }
+    if input.lines.len() != 1 { gnu.usage_error("--partno takes one line of input") }
+    let line = input.lines[0]
+    let wanted = plan.request(line.text, input.label, input.sector_size, index) ?? { |failure| refuse_line(name, line.number, failure); return }
+    let old = [part for part in parts if part.index == index]
+    let result = if old.is_empty() { plan.placed(room, parts, wanted) } else { plan.changed(room, parts, old[0], wanted) }
+    let part = result ?? { |failure| refuse_line(name, line.number, failure); return }
+    parts = [other for other in parts if other.index != index] + [part]
+  } else {
+    # A label alone makes an empty table; no input at all is a mistake.
+    if input.lines.is_empty() and ! input.headed and "--label" not in args.values { gnu.usage_error("partition input is empty") }
+    for line in input.lines {
+      let wanted = plan.request(line.text, input.label, input.sector_size, line.index) ?? { |failure| refuse_line(name, line.number, failure); return }
+      if geometry is Err(_) and (wanted.start == null or wanted.size == null) {
+        if let Err(failure) = geometry { operand_failed(name, gnu.strerror(failure)) }
+      }
+      let part = plan.placed(room, parts, wanted) ?? { |failure| refuse_line(name, line.number, failure); return }
+      if part.start < input.first_lba or (input.last_lba > 0 and part.end > input.last_lba) {
+        gnu.usage_error("partition lies outside the first-lba and last-lba range")
+      }
+      parts += [part]
+    }
+  }
+  write_table(name, input.label, if let layout = present { layout.id } else { input.id }, input.sector_size, parts, args)
 }
 
 # Sizes the way util-linux prints them: the largest binary unit that leaves a
@@ -1421,14 +1565,86 @@ proc list_layout(name: Str, layout: DiskLayout, request: Str) {
   for line in table_lines(cols, [column in numeric for column in cols], [minimums.get(column) ?? 0 for column in cols], rows, true) { gnu.write_text(line + "\n") }
 }
 
+# The parts of a table that `sfdisk` shows or changes one at a time.
+proc sfdisk_property(option: Str, args: Arguments) {
+  let name = args.operands[0]
+  let layout = editable_layout(name)
+  var parts = existing_parts(layout)
+  if option == "--disk-id" {
+    if args.operands.len() == 1 { gnu.write_text(layout.id + "\n"); return }
+    require_operands(args, 2, 2)
+    write_table(name, layout.label, args.operands[1], layout.sector_size, parts, args)
+    return
+  }
+  let numbers = [plan.partition_number(text) ?? 0 for text in args.operands[1..]]
+  if option in ["--delete", "-A"] {
+    for index in numbers { if ! (parts |> any .index == index) { operand_failed(name, f"no partition {index}") } }
+  }
+  if option == "--delete" {
+    let left = if numbers.is_empty() { [] } else { [part for part in parts if part.index not in numbers] }
+    write_table(name, layout.label, layout.id, layout.sector_size, left, args)
+    return
+  }
+  if option == "-A" {
+    if layout.label != "dos" { operand_failed(name, "only a DOS table marks a partition to boot from") }
+    if args.operands.len() == 1 {
+      for part in parts { if part.bootable { gnu.write_text(partition_node(name, part.index) + "\n") } }
+      return
+    }
+    let marked = [{...part, bootable: part.index in numbers} for part in parts]
+    write_table(name, layout.label, layout.id, layout.sector_size, marked, args)
+    return
+  }
+  require_operands(args, 2, 3)
+  let index = plan.partition_number(args.operands[1]) ?? 0
+  let found = [part for part in layout.partitions if part.index == index]
+  if found.is_empty() { operand_failed(name, f"no partition {args.operands[1]}") }
+  let part = found[0]
+  if args.operands.len() == 2 {
+    let value = match option { "--part-type" => part.type, "--part-uuid" => part.uuid, "--part-label" => part.name, else => part.attrs }
+    if value != "" { gnu.write_text(value + "\n") }
+    return
+  }
+  let value = args.operands[2]
+  if layout.label == "dos" and option != "--part-type" { operand_failed(name, "a DOS table holds no labels, identifiers or attributes") }
+  let line = match option { "--part-type" => "type", "--part-uuid" => "uuid", "--part-label" => "name", else => "attrs" }
+  let wanted = plan.one_field(line, value, layout.label) ?? { |failure| operand_failed(name, failure.message); return }
+  let room = disk_room(layout.label, layout.sector_size, layout.total_bytes, 0)
+  let old = [entry for entry in parts if entry.index == index][0]
+  let changed = plan.changed(room, parts, old, wanted) ?? { |failure| operand_failed(name, failure.message); return }
+  parts = [entry for entry in parts if entry.index != index] + [changed]
+  write_table(name, layout.label, layout.id, layout.sector_size, parts, args)
+}
+
+
 proc partition_command(command: Str, argv: List[Str]) {
-  let booleans = if command == "sfdisk" { ["-l --list", "-J --json", "-d --dump", "-n --no-act"] } else if command == "fdisk" { ["-l --list"] } else { ["-l --list", "-s --show", "--noheadings"] }
-  let valued = if command == "sfdisk" { ["--label"] } else { ["-o --output"] }
+  let booleans = if command == "sfdisk" {
+    ["-l --list", "-J --json", "-d --dump", "-s --show-size", "-n --no-act", "-a --append", "-f --force", "-q --quiet", "--no-reread", "--no-tell-kernel", "--delete", "--disk-id", "-A --activate", "--part-type -c --id --change-id", "--part-uuid", "--part-label", "--part-attrs"]
+  } else if command == "fdisk" { ["-l --list"] } else { ["-l --list", "-s --show", "--noheadings"] }
+  let valued = if command == "sfdisk" { ["--label -X", "-N --partno", "-w --wipe", "-W --wipe-partitions", "-o --output"] } else { ["-o --output"] }
   let args = arguments(argv, booleans, valued)
   require_operands(args, 1, -1)
   if command == "fdisk" and "-l" not in args.flags { unsupported("interactive fdisk editing; use sfdisk for scripted partition tables") }
-  if command == "sfdisk" and [flag for flag in args.flags if flag != "-n"].is_empty() { write_sfdisk(args.operands[0], args); return }
-  if ("-n" in args.flags and command == "sfdisk") or "--label" in args.values { gnu.usage_error("write options cannot be combined with inspection modes") }
+  if command == "sfdisk" {
+    for option in ["-w", "-W"] {
+      let mode = args.values.get(option) ?? "auto"
+      if mode == "always" { unsupported(f"{if option == "-w" { "--wipe" } else { "--wipe-partitions" }} always; run wipefs -a first") }
+      if mode not in ["auto", "never"] { gnu.usage_error(f"unsupported wipe mode: {gnu.quote(mode)}") }
+    }
+    let actions = [flag for flag in args.flags if flag in SFDISK_ACTIONS]
+    let views = [flag for flag in args.flags if flag in ["-l", "-J", "-d", "-s"]]
+    if actions.len() + views.len() > 1 { gnu.usage_error("only one of the listing, dumping and changing options can be given") }
+    if actions.len() == 1 { sfdisk_property(actions[0], args); return }
+    if views.is_empty() { write_sfdisk(args.operands[0], args); return }
+    if "-n" in args.flags or "-a" in args.flags or "--label" in args.values or "-N" in args.values { gnu.usage_error("write options cannot be combined with inspection modes") }
+    if "-s" in args.flags {
+      for name in args.operands {
+        let facts = disk_geometry(name) ?? { |failure| operand_failed(name, gnu.strerror(failure)); return }
+        gnu.write_text(if args.operands.len() > 1 { f"{name}: {facts.total_bytes / 1024}\n" } else { f"{facts.total_bytes / 1024}\n" })
+      }
+      return
+    }
+  }
   if command == "partx" {
     let cols = columns(args.values.get("-o") ?? "NR,START,END,SECTORS,SIZE,NAME,UUID,TYPE", ["NR", "START", "END", "SECTORS", "SIZE", "NAME", "UUID", "TYPE"])
     for name in args.operands {
@@ -1479,7 +1695,7 @@ pure usage(command: Str) -> Str {
     "partprobe" => "[-d] [-s] DEVICE...\nRead partition tables and request a kernel reread for named devices. -d validates without rereading.",
     "fstrim" => "[-v] [-o OFFSET] [-l LENGTH] [-m MINIMUM] MOUNTPOINT\nTrim one explicitly named filesystem; byte counts accept K/M/G/T. --all is not supported.",
     "fsfreeze" => "(-f|-u) MOUNTPOINT\nFreeze or thaw one explicitly named filesystem.",
-    "sfdisk" => "(--json|--dump|--list) DEVICE...\n       sfdisk [-n] [--label gpt|dos] DEVICE < INPUT\nWrite conventional named start=,size=,type=,uuid=,name= fields with explicit nonoverlapping ranges. GPT and DOS primary partitions are supported. Positional fields, implicit ranges, bootable flags, attrs, a table-length other than 128 and DOS logical/extended tables are not supported; first-lba and last-lba only bound the partitions, since the writer chooses the usable range itself.",
+    "sfdisk" => "[-n] [-q] [--label gpt|dos] DEVICE < INPUT\n       sfdisk (-a|-N NUMBER) DEVICE < INPUT\n       sfdisk (--json|--dump|--list|--show-size) DEVICE...\n       sfdisk --delete DEVICE [NUMBER...]\n       sfdisk --activate DEVICE [NUMBER...]\n       sfdisk --disk-id DEVICE [ID]\n       sfdisk (--part-type|--part-label|--part-uuid|--part-attrs) DEVICE NUMBER [VALUE]\nWrite a partition table, or change one with -a (add partitions) and -N (change one).\n\nEach input line is a partition: `start,size,type,bootable` or\n`start=, size=, type=, name=, uuid=, attrs=, bootable`. A size is a number of\nsectors or 64M, `+` takes all the space there is, and what a line leaves out is\nfilled in. With -N, `,+` grows a partition as far as it goes and `,+1G` by 1 GiB.\nTypes are codes, GUIDs, or linux, swap, home, uefi, raid, lvm (L S H U R V).\n\n  -n, --no-act       print the table instead of writing it\n  -f, --force        write even when the disk is in use, as --no-reread does\n  -X, --label NAME   the kind of table, gpt or dos\n\nExtended DOS partitions, a table-length other than 128 and --wipe always are not\nsupported.",
     "fdisk" => "-l [-o [+]COLUMNS] DEVICE...\nInspect GPT and DOS primary partition tables in the util-linux listing layout (columns Device, Boot, Start, End, Sectors, Size, Id, Type, Type-UUID, Attrs, Name, UUID). Interactive editing and DOS logical/extended tables are not supported; use sfdisk for scripted writes.",
     "swapon" => "[-p PRIORITY] DEVICE...\n       swapon -a\nActivate named swap devices/files, or fstab swap entries. Swap listing and discard options are not supported.",
     "swapoff" => "DEVICE...\n       swapoff -a\nDeactivate named swap devices/files, or all active swap.",

@@ -1554,7 +1554,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "write_partition_table") => Some((
             "Writes a Linux partition table description.",
-            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4. Names permit at most 36 UTF-16 code units and no NUL.",
+            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4, and an empty DOS id a random one. Names permit at most 36 UTF-16 code units and no NUL. A partition may carry two more fields: bootable, a Bool that marks a DOS partition active, and attributes, the attribute bits of a GPT partition as a List[Int] from 0 to 2 and 48 to 63. The kernel is asked last to read the table of a block device again; when it refuses, with EBUSY or EINVAL, the table is on the disk all the same.",
             &["linux", "storage", "destructive", "privileged"],
         )),
         ("linux", "fsck") => Some((
