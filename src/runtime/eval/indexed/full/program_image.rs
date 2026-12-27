@@ -868,7 +868,7 @@ macro_rules! image_unit_enums {
 }
 
 image_unit_enums! {
-    FullValueTag { Null, Unit, Int, Float, Duration, Bool, Str, Bytes, Regex, Path, Record, RecordVec, Stats, StatsBlob, Module, List, Map, Tag, ResultOk, Set }
+    FullValueTag { Null, Unit, Int, Float, Duration, Bool, Str, Bytes, Regex, Path, Record, RecordVec, Stats, StatsBlob, Module, List, Map, Tag, ResultOk, Set, DenseList }
     FullStageTag {
         TextLines, JsonLines, Where, WhereBlock, Map, MapBlock, FlatMap, FlatMapBlock, BytesChunks, BatchCount, BatchMaxArgv,
         BatchMaxBytes, BatchLimits, Shuffle, Fold, ReduceBy, ReduceByConfigured, ParMap, ParMapBlock, ParMapFlatMapReduceBy, Tee,
@@ -1315,6 +1315,19 @@ impl ImageCodec for RegexValue {
     }
 }
 
+fn put_dense_width(output: &mut ImageWriter) -> ImageResult<()> {
+    output.u32(super::DENSE_LIST_WIDTH_BYTES);
+    Ok(())
+}
+
+fn take_dense_width(input: &mut ImageReader<'_>) -> ImageResult<()> {
+    let width = input.u32()?;
+    if width != super::DENSE_LIST_WIDTH_BYTES {
+        return malformed(format!("dense list width is {width} bytes where eight is required"));
+    }
+    Ok(())
+}
+
 impl ImageCodec for LoweredValue {
     fn put(&self, output: &mut ImageWriter) -> ImageResult<()> {
         match self {
@@ -1375,6 +1388,17 @@ impl ImageCodec for LoweredValue {
                 output.u8(14);
                 value.put(output)?;
             }
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(values)) => {
+                output.u8(15);
+                put_dense_width(output)?;
+                values.put(output)?;
+            }
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(values)) => {
+                output.u8(16);
+                put_dense_width(output)?;
+                values.values.put(output)?;
+                values.present.put(output)?;
+            }
             _ => return unsupported("prepared constant holds a runtime value"),
         }
         Ok(())
@@ -1397,9 +1421,75 @@ impl ImageCodec for LoweredValue {
             12 => LoweredValue::Record(ImageCodec::take(input)?),
             13 => LoweredValue::Map(ImageCodec::take(input)?),
             14 => LoweredValue::Tag(ImageCodec::take(input)?),
+            15 => {
+                take_dense_width(input)?;
+                LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(Arc::new(ImageCodec::take(input)?)))
+            }
+            16 => {
+                take_dense_width(input)?;
+                let values: Vec<i64> = ImageCodec::take(input)?;
+                let present: Vec<u64> = ImageCodec::take(input)?;
+                if present.len() != values.len().div_ceil(64) {
+                    return malformed(format!(
+                        "dense optional list has {} presence words for {} elements",
+                        present.len(),
+                        values.len()
+                    ));
+                }
+                LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(Arc::new(
+                    crate::runtime::eval::DenseOptInts { values, present },
+                )))
+            }
             _ => return malformed("prepared constant tag is invalid"),
         }))
     }
+}
+
+#[test]
+fn dense_list_constants_round_trip_through_the_prepared_constant_codec() {
+    use crate::runtime::eval::{DenseList, DenseOptInts};
+    let ints = LoweredValue::DenseList(DenseList::Ints(Arc::new((0..20).map(i64::from).collect())));
+    let opt = LoweredValue::DenseList(DenseList::OptInts(Arc::new(DenseOptInts {
+        values: (0..20).map(i64::from).collect(),
+        present: vec![0b10101],
+    })));
+    for (value, tag) in [(ints, 15u8), (opt, 16u8)] {
+        let mut output = ImageWriter::default();
+        value.put(&mut output).unwrap();
+        assert_eq!(output.bytes[0], tag);
+        let mut input = ImageReader::new(&output.bytes);
+        let decoded = LoweredValue::take(&mut input).unwrap();
+        input.finish().unwrap();
+        assert!(crate::runtime::eval::lowered_values_semantically_equal(&decoded, &value));
+    }
+}
+
+#[test]
+fn dense_list_constants_refuse_a_foreign_width_or_short_presence_words() {
+    let mut wrong_width = ImageWriter::default();
+    wrong_width.u8(15);
+    wrong_width.u32(4);
+    vec![7i64].put(&mut wrong_width).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&wrong_width.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("dense list width"), "{error:?}");
+
+    let mut short = ImageWriter::default();
+    short.u8(16);
+    short.u32(8);
+    vec![0i64; 65].put(&mut short).unwrap();
+    vec![0u64; 1].put(&mut short).unwrap();
+    let error = LoweredValue::take(&mut ImageReader::new(&short.bytes)).unwrap_err();
+    assert!(format!("{error:?}").contains("presence words"), "{error:?}");
+
+    let mut valid = ImageWriter::default();
+    valid.u8(16);
+    valid.u32(8);
+    vec![0i64; 65].put(&mut valid).unwrap();
+    vec![0u64; 2].put(&mut valid).unwrap();
+    let mut input = ImageReader::new(&valid.bytes);
+    let decoded = LoweredValue::take(&mut input).unwrap();
+    input.finish().unwrap();
+    assert!(matches!(decoded, LoweredValue::DenseList(crate::runtime::eval::DenseList::OptInts(_))));
 }
 
 impl ImageCodec for PreparedConstantOrigin<TypeId> {
