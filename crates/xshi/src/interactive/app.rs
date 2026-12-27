@@ -3866,20 +3866,26 @@ fn run_printf(args: &[String]) -> BuiltinRun {
                     flags.push(fmt_chars[i]);
                     i += 1;
                 }
-                let width = printf_count(&fmt_chars, &mut i, args, &mut arg_idx);
+                let width = printf_count(&fmt_chars, &mut i, args, &mut arg_idx, &mut stderr);
                 // A negative width from an argument means the left side.
                 if width.is_some_and(|width| width < 0) {
                     flags.push('-');
                 }
-                let width = width.map_or(0, |width| usize::try_from(width.unsigned_abs()).unwrap_or(0));
+                let width = width.map_or(0, |width| usize::try_from(width.unsigned_abs()).unwrap_or(usize::MAX));
                 let mut precision = None;
                 if i < fmt_chars.len() && fmt_chars[i] == '.' {
                     i += 1;
-                    let count = printf_count(&fmt_chars, &mut i, args, &mut arg_idx).unwrap_or(0);
-                    precision = usize::try_from(count).ok();
+                    let count = printf_count(&fmt_chars, &mut i, args, &mut arg_idx, &mut stderr).unwrap_or(0);
+                    precision = (count >= 0).then(|| usize::try_from(count).unwrap_or(usize::MAX));
                 }
                 if i >= fmt_chars.len() {
                     stderr.extend_from_slice(b"printf: `%': missing format character\n");
+                    return BuiltinRun { status: 1, stdout: out, stderr };
+                }
+                // For text the precision only cuts. The rest is kept in memory before it is written.
+                let long = if fmt_chars[i] == 's' { width } else { width.max(precision.unwrap_or(0)) };
+                if long > PRINTF_FIELD_MOST {
+                    stderr.extend(format!("printf: a field of {long} characters: Result too large\n").into_bytes());
                     return BuiltinRun { status: 1, stdout: out, stderr };
                 }
                 let conv = fmt_chars[i];
@@ -3949,17 +3955,25 @@ fn run_printf(args: &[String]) -> BuiltinRun {
     BuiltinRun { status: i32::from(!stderr.is_empty()), stdout: out, stderr }
 }
 
+/// The longest field that `printf` pads a value to. A slip of the finger must not take all memory.
+const PRINTF_FIELD_MOST: usize = 1 << 24;
+
 /// Reads a width or a precision, which `*` takes from the next argument.
-fn printf_count(format: &[char], at: &mut usize, args: &[String], arg_idx: &mut usize) -> Option<i64> {
+fn printf_count(format: &[char], at: &mut usize, args: &[String], arg_idx: &mut usize, stderr: &mut Vec<u8>) -> Option<i64> {
     if format.get(*at) == Some(&'*') {
         *at += 1;
-        let count = args.get(*arg_idx).and_then(|text| text.parse().ok()).unwrap_or(0);
+        let text = args.get(*arg_idx).map_or("", String::as_str);
         *arg_idx += 1;
-        return Some(count);
+        let (number, whole) = printf_number(text, 'd');
+        if !whole {
+            stderr.extend(format!("printf: {text}: invalid number\n").into_bytes());
+        }
+        let PrintfNumber::Whole(count) = number else { return None };
+        return i64::try_from(count).ok();
     }
     let digits: String = format[*at..].iter().take_while(|digit| digit.is_ascii_digit()).collect();
     *at += digits.len();
-    digits.parse().ok()
+    if digits.is_empty() { None } else { Some(digits.parse().unwrap_or(i64::MAX)) }
 }
 
 enum PrintfNumber {
@@ -4655,6 +4669,30 @@ mod tests {
             assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status), (stdout, status), "{source}");
             assert_eq!(output.stderr.is_empty(), status == 0, "{source}");
         }
+    }
+
+    #[test]
+    fn printf_refuses_a_field_that_would_fill_the_memory() {
+        let mut session = Session::for_test();
+        for source in [
+            "printf 'a%99999999999s' x",
+            "printf 'a%-2147483647d' 5",
+            "printf 'a%99999999999999999999s' x",
+            "printf 'a%*d' 99999999999 5",
+            "printf 'a%*s' -99999999999 x",
+            "printf 'a%*b' 99999999999999999999 x",
+            "printf 'a%.99999999999d' 5",
+            "printf 'a%.*f' 99999999999 5",
+        ] {
+            let output = execute_line(&mut session, source);
+            assert_eq!((output.stdout.as_slice(), output.status), (b"a".as_slice(), 1), "{source}");
+            assert!(String::from_utf8_lossy(&output.stderr).contains("Result too large"), "{source}");
+        }
+        for (source, length) in [("printf %5000000s x", 5_000_000), ("printf %.99999999999s ab", 2), ("printf '%.*f' -1 2.5", 8)] {
+            let output = execute_line(&mut session, source);
+            assert_eq!((output.stdout.len(), output.status), (length, 0), "{source}");
+        }
+        assert_eq!(execute_line(&mut session, "printf '%*d' abc 5").status, 1);
     }
 
     #[test]
