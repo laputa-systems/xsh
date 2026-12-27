@@ -906,6 +906,76 @@ fn in_place_byte_writes_allocate_within_a_constant_of_an_empty_loop() {
     );
 }
 
+fn byte_write_helper_allocations(mode: &str, size: usize) -> (u64, u64, String) {
+    let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/runtime/byte-with-helper-scaling.xsh");
+    let report = temp_path(&format!("byte-write-helper-{mode}-{size}")).with_extension("json");
+    let output = std::process::Command::new(cargo_env!("CARGO_BIN_EXE_xsht"))
+        .args([
+            "runtime-stats",
+            "--json",
+            report.to_str().unwrap(),
+            fixture.to_str().unwrap(),
+            "--",
+            mode,
+        ])
+        .env("XSH_PREPARED_CACHE", "off")
+        .env("XSH_BYTE_WRITE_HELPER_SIZE", size.to_string())
+        .output()
+        .expect("run xsht runtime-stats over the byte write helper fixture");
+    assert!(
+        output.status.success(),
+        "mode={mode} size={size} stderr: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report_json = json_parse(&std::fs::read_to_string(&report).expect("read runtime stats report"));
+    let _ = std::fs::remove_file(&report);
+    let execution = json_field(&report_json, "execution");
+    (
+        json_u64(json_field(execution, "alloc_bytes")),
+        json_u64(json_field(execution, "alloc_count")),
+        String::from_utf8(output.stdout).expect("fixture stdout is UTF-8"),
+    )
+}
+
+/// A byte write through a helper proc must hand its receiver over, not copy
+/// the buffer on every call.
+#[test]
+fn byte_writes_through_a_helper_proc_allocate_within_a_constant_of_an_empty_loop() {
+    let short_size = 500;
+    let long_size = 1500;
+    let iterations = (long_size - short_size) as u64;
+    let empty_short = byte_write_helper_allocations("2", short_size);
+    let empty_long = byte_write_helper_allocations("2", long_size);
+    let direct_short = byte_write_helper_allocations("0", short_size);
+    let direct_long = byte_write_helper_allocations("0", long_size);
+    let helper_short = byte_write_helper_allocations("1", short_size);
+    let helper_long = byte_write_helper_allocations("1", long_size);
+    assert_eq!(direct_short.2, helper_short.2);
+    assert_eq!(direct_long.2, helper_long.2);
+    assert!(direct_long.2.ends_with(" 1024
+"), "{}", direct_long.2);
+    eprintln!(
+        "byte-with-helper-scaling short={short_size} long={long_size} empty={}/{} direct={}/{} helper={}/{}",
+        empty_short.0, empty_short.1, direct_short.0, direct_short.1, helper_short.0, helper_short.1
+    );
+    let empty_bytes = empty_long.0.saturating_sub(empty_short.0);
+    let empty_count = empty_long.1.saturating_sub(empty_short.1);
+    for (name, short, long) in [("direct", direct_short, direct_long), ("helper", helper_short, helper_long)] {
+        let bytes = long.0.saturating_sub(short.0);
+        let count = long.1.saturating_sub(short.1);
+        assert!(
+            bytes <= empty_bytes + 4096 && count <= empty_count + 16,
+            "{name} byte writes added {} bytes / {} allocations over {} iterations (empty loop {} / {})",
+            bytes.saturating_sub(empty_bytes),
+            count.saturating_sub(empty_count),
+            iterations,
+            empty_bytes,
+            empty_count
+        );
+    }
+}
+
 #[test]
 fn owned_checked_record_list_appends_scale_in_allocation_traffic() {
     let fixture = Path::new(cargo_env!("CARGO_MANIFEST_DIR"))
