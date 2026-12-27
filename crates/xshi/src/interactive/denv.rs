@@ -922,13 +922,19 @@ impl FailureChannel {
         [self.write.as_raw_fd(), self.backup.as_raw_fd()]
     }
 
+    /// The path that writes to a reporter. `>&N` is a syntax error in dash, the `sh` of Debian, where N has two digits.
+    fn path(reporter: RawFd) -> String {
+        let folder = if cfg!(target_os = "linux") { "/proc/self/fd" } else { "/dev/fd" };
+        format!("{folder}/{reporter}")
+    }
+
     fn install_stubs(script: &mut String, reporters: [RawFd; 2]) {
         for (index, helper) in RetiredHelper::ALL.into_iter().enumerate() {
             let record = char::from(b'A' + index as u8);
             writeln!(script, "{}() {{", helper.function()).unwrap();
             writeln!(script, "  printf '%s\\n' 'denv: {helper}' >&2").unwrap();
             for fd in reporters {
-                writeln!(script, "  printf '%s' '{record}' >&{fd} 2>/dev/null || :").unwrap();
+                writeln!(script, "  printf '%s' '{record}' 2>/dev/null >{} || :", Self::path(fd)).unwrap();
             }
             writeln!(script, "  return 2").unwrap();
             writeln!(script, "}}").unwrap();
@@ -1111,7 +1117,7 @@ fn eval_env_shell(
     script.push_str("\nunset ");
     script.push_str(ENVRC_SOURCE_VAR);
     script.push_str("\nenv -0 >&3\neval \"$__denv_src\"\nunset __denv_src\nenv -0 >&4\n");
-    writeln!(script, "printf '%s' Z >&{}", failure.reporters()[0]).unwrap();
+    writeln!(script, "printf '%s' Z >{}", FailureChannel::path(failure.reporters()[0])).unwrap();
 
     let (child_stderr_read, child_stderr_write) =
         pipe_cloexec().map_err(|err| format!("create stderr pipe: {err}"))?;
@@ -1923,6 +1929,32 @@ mod tests {
                 let error = evaluate(call, &entries).err().expect(call);
                 assert!(error.contains("only accepts the discovered .env"), "{error}");
             }
+        }
+    }
+
+    #[test]
+    fn every_sh_can_read_the_script_around_the_candidate() {
+        // dash knows only descriptors of one digit after `>&`.
+        let mut script = String::new();
+        FailureChannel::install_stubs(&mut script, [10, 205]);
+        assert!(!script.contains(">&10") && !script.contains(">&205"), "{script}");
+        assert!(script.contains("/fd/10 ") && script.contains("/fd/205 "), "{script}");
+
+        let project = temp("xshi_denv_sh");
+        let session = Session::for_test();
+        for shell in ["dash", "bash"] {
+            if Command::new(shell).arg("-c").arg(":").status().is_err() {
+                continue;
+            }
+            let evaluate = |source: &str| {
+                eval_env_shell(shell, project.path(), source.as_bytes(), &[], &pairs(&session), Duration::from_secs(5), &mut Vec::new())
+            };
+            let diff = evaluate("export DENV_SEEN='a b'; PATH_add bin").unwrap();
+            assert!(diff.set.contains(&("DENV_SEEN".to_string(), b"a b".to_vec())), "{shell}");
+            assert!(evaluate("dotenv || true").err().expect(shell).contains("was removed"), "{shell}");
+            // A candidate may close every descriptor of one digit.
+            let close = "for fd in 3 4 5 6 7 8 9; do eval \"exec $fd>&-\"; done; source_up || true";
+            assert!(evaluate(close).err().expect(shell).contains("was removed"), "{shell}");
         }
     }
 
