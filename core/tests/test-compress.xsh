@@ -1422,3 +1422,23 @@ test test_option_matrix_matches_the_reference_tools { |ctx|
   }
   assert reference == ours, "XSH and the reference tools disagree on exit status or resulting files"
 }
+
+test test_xz_keep_packs_a_file_with_other_names { |ctx|
+  let root = test.temp_dir(ctx, name: "xz-names")?
+  let file = fp"{root}/a"
+  file.write("one\n")
+  file.hardlink(at: fp"{root}/b")
+  fp"{root}/s".symlink(to: p"a")
+
+  let refused = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- $file fp"{root}/s"
+  assert refused.status.exited_with(2)
+  assert "a: has 1 other name -- skipped" in refused.stderr and "s: is a symbolic link -- skipped" in refused.stderr, refused.stderr
+  assert file.exists()? and ! fp"{root}/a.xz".exists()?
+
+  let kept = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- -k $file fp"{root}/s"
+  assert kept.status.exited_with(0), kept.stderr
+  for name in ["a", "s"] {
+    let read = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- -dc fp"{root}/{name}.xz"
+    assert read == "one\n"
+  }
+}
