@@ -619,6 +619,22 @@ impl<'e> Runtime<'e> {
             .map_err(Exit::Fault)
     }
 
+    #[inline]
+    pub fn byte_slice_to_end(&self, text: &str, offset: i64, at: At) -> Result<V, Exit> {
+        let span = at.span();
+        lowered_ops::lowered_byte_slice_text(text, offset, None, span)
+            .map(|text| V(LoweredValue::Str(text)))
+            .map_err(Exit::Fault)
+    }
+
+    /// `data.slice(offset)`, `data.slice(offset, length)`
+    pub fn bytes_slice(&self, data: R<'_>, offset: i64, length: Option<i64>, at: At) -> Result<V, Exit> {
+        let span = at.span();
+        let (backing, start, end) = lowered_ops::lowered_bytes_parts(&data.borrowed()).expect("a checked Bytes");
+        let range = crate::modules::bytes::slice_range(end - start, offset, length, span).map_err(Exit::Fault)?;
+        Ok(V(super::lowered_bytes_view_value(backing, start + range.start, start + range.end)))
+    }
+
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
         lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
