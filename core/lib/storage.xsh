@@ -1310,7 +1310,11 @@ proc swap_command(command: Str, words: List[Str]) {
     if command == "mkswap" {
       if let Err(failure) = make_swap(name) { failed = refused(name, failure) }
     } else if command == "swapon" {
-      if let Err(failure) = linux.swapon(fp"{name}", priority:) { failed = refused(name, failure) }
+      # The kernel looks at who asks before it looks for the file, which hides a wrong name.
+      if let Err(failure) = linux.swapon(fp"{name}", priority:) {
+        let seen = fs.stat(fp"{name}")
+        failed = refused(name, if let Err(absent) = seen { absent } else { failure })
+      }
     } else if let Err(failure) = linux.swapoff(fp"{name}") { failed = refused(name, failure) }
   }
   if failed { exit 1 }

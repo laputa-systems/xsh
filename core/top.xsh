@@ -76,11 +76,6 @@ pure short_name(name: Str) -> Str {
   if name.count_chars() > 8 { name.split("")[..7].join("") + "+" } else { tui.right_pad(name, 8) }
 }
 
-proc shared_kibibytes(pid: Int, page_size: Int) [fs, error] -> Int {
-  let words = (fp"/proc/{pid}/statm".read_text() ?? "").words().collect()
-  if words.len() > 2 { (words[2].parse_int() ?? 0) * page_size / 1024 } else { 0 }
-}
-
 # What each process used between two looks.
 proc measured(before: LinuxSample, now: LinuxSample) -> List[Row] {
   let between = now.sampled_at_ms - before.sampled_at_ms
@@ -123,11 +118,10 @@ proc summary(before: LinuxSample, now: LinuxSample) [fs, time, error] -> List[St
   let cpu = procps.cpu_percent(now.cpu, before.cpu)?
   let parts = [f"{value.format(1):>4}" for value in [cpu.user, cpu.system, cpu.nice, cpu.idle, cpu.wait, cpu.irq, cpu.softirq, cpu.steal]]
   let names = ["us", "sy", "ni", "id", "wa", "hi", "si", "st"]
-  let load = (p"/proc/loadavg".read_text() ?? "").words().collect()
   let memory = now.memory
   let caches = memory.buffers + memory.cached + memory.sreclaimable
   [
-    f"top - {time.format(time.now() * 1000000, "%H:%M:%S")?} up {clock_time(now.uptime_ms / 1000)},  load average: {load[..3].join(", ")}",
+    f"top - {time.format(time.now() * 1000000, "%H:%M:%S")?} up {clock_time(now.uptime_ms / 1000)},  load average: {procps.load_averages().join(", ")}",
     f"Tasks: {now.processes.len():>3} total, {in_state(now, "R"):>3} running, {in_state(now, "SDI"):>3} sleeping, {in_state(now, "Tt"):>3} stopped, {in_state(now, "Z"):>3} zombie",
     f"%Cpu(s): {[f"{parts[at]} {names[at]}" for at in range(8)].join(", ")}",
     f"MiB Mem : {mebibytes(memory.total)} total, {mebibytes(memory.free)} free, {mebibytes(memory.total - memory.available)} used, {mebibytes(caches)} buff/cache",
@@ -145,7 +139,7 @@ proc line_of(row: Row, full: Bool, page_size: Int) [fs, error] -> Str {
   let {sample, percent, memory} = row
   let priority = if sample.priority < -99 { "rt" } else { f"{sample.priority}" }
   let command = if full and sample.argv != "" { sample.argv } else { sample.command }
-  let sizes = f"{scaled(sample.vsize_bytes / 1024, 7):>7} {scaled(sample.rss_bytes / 1024, 6):>6} {scaled(shared_kibibytes(sample.pid, page_size), 6):>6}"
+  let sizes = f"{scaled(sample.vsize_bytes / 1024, 7):>7} {scaled(sample.rss_bytes / 1024, 6):>6} {scaled(procps.shared_pages(sample.pid) * page_size / 1024, 6):>6}"
   let shares = f"{percent.format(1):>5} {memory.format(1):>5}"
   f"{sample.pid:>7} {short_name(sample.user)} {priority:>3} {sample.nice:>3} {sizes} {sample.status.byte_slice(0, length: 1)} {shares} {used_time(sample):>9} {tui_surface.escape_name(bytes.from_text(command))}"
 }

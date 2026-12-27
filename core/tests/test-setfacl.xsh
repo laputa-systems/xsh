@@ -53,7 +53,7 @@ test test_setfacl_kernel_masks_defaults_and_invalid_records_preserve_files { |ct
   assert "default:user:12345:r-x" in acl_run(ctx, root, "getfacl", ["-adn", "dir"])?.stdout
   # Alone, the default entries come as setfacl -d takes them.
   assert acl_run(ctx, root, "getfacl", ["-cdn", "dir"])?.stdout == "user::rwx\nuser:12345:r-x\ngroup::r-x\nmask::r-x\nother::r-x\n\n"
-  assert acl_run(ctx, root, "getfacl", ["-dnt", "dir"])?.stdout.lines()[..3] == ["# file: dir", "USER   0              rwx", "user   12345          r-x"]
+  assert acl_run(ctx, root, "getfacl", ["-dnt", "dir"])?.stdout.lines()[..3] == ["# file: dir", f"USER   {fs.stat(dir)?.uid:<15}rwx", "user   12345          r-x"]
   assert acl_run(ctx, root, "setfacl", ["-k", "dir"])?.status == 0
   assert fs.xattr_get(dir, "system.posix_acl_default") is Err(_)
   assert file.read_text()? == "keep"

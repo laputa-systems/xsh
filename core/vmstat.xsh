@@ -16,25 +16,15 @@ pure header(wide: Bool, active: Bool, zone: Str?) -> List[Str] {
   if let name = zone { [f"{groups} -----timestamp-----", f"{names} {name:>19}"] } else { [groups, names] }
 }
 
-# The first number behind each name in a file of /proc.
-proc procps_numbers(file: Str) [fs, error] -> Map[Int] {
-  var found: Map[Int] = {}
-  for line in fp"{file}".read_lines()? {
-    let words = line.replace(":", with: " ").words().collect()
-    if words.len() > 1 { found = found.set(words[0], words[1].parse_int() ?? 0) }
-  }
-  found
-}
-
 pure amount(memory: Map[Int], name: Str, unit: Int) -> Int {
   (memory.get(name) ?? 0) * 1024 / unit
 }
 
 proc print_counters(letter: Str) [fs, io, error] {
-  let memory = procps_numbers("/proc/meminfo")
-  let kernel = procps_numbers("/proc/stat")
-  let pages = procps_numbers("/proc/vmstat")
-  let cpu = [word.parse_int() ?? 0 for word in p"/proc/stat".read_lines()?[0].words().collect()[1..]]
+  let memory = procps.counters("meminfo")
+  let kernel = procps.counters("stat")
+  let pages = procps.counters("vmstat")
+  let cpu = procps.cpu_ticks()
   let used = (memory.get("MemTotal") ?? 0) - (memory.get("MemAvailable") ?? 0)
   let unit = UNITS.get(letter)?
   let caches = (memory.get("Cached") ?? 0) + (memory.get("SReclaimable") ?? 0)
@@ -60,14 +50,12 @@ proc print_counters(letter: Str) [fs, io, error] {
   for counter in counters { print f"{counter.count:>13} {counter.what}" }
 }
 
-# What /proc/diskstats counts for each disk, without its partitions.
+# What the kernel counts for each disk, without its partitions.
 proc print_disks(wide: Bool) [env, fs, io, error] {
   let widths = if wide { [9, 9, 11, 11, 9, 9, 11, 11, 7, 7] } else { [6, 6, 7, 7, 6, 6, 7, 7, 6, 6] }
   print (if wide { "disk- -------------------reads------------------- -------------------writes------------------ ------IO-------" } else { "disk- ------------reads------------ ------------writes----------- -----IO------" })
   print ("      " + procps.columns(["total", "merged", "sectors", "ms", "total", "merged", "sectors", "ms", "cur", "sec"], widths))
-  for line in p"/proc/diskstats".read_lines()? {
-    let words = line.words().collect()
-    continue unless fp"/sys/block/{words[2]}".exists()
+  for words in procps.disk_counters() {
     let counts = [@words[3..11], f"{(words[11].parse_int() ?? 0) / 1000}", f"{(words[12].parse_int() ?? 0) / 1000}"]
     print (tui.right_pad(words[2], 5) + " " + procps.columns(counts, widths))
   }
@@ -118,7 +106,7 @@ proc main(...argv: List[Str]) [env, fs, io, process, time, error] {
     if ! (opts.no_first and previous == null) {
       if written == 0 or (! opts.no_header and written % screen == 0) { for line in header(opts.wide, opts.active, zone) { print $line } }
       let pages = if opts.active {
-        let sizes = procps_numbers("/proc/meminfo")
+        let sizes = procps.counters("meminfo")
         [kibibytes * 1024 / unit for kibibytes in [sizes.get("Inactive") ?? 0, sizes.get("Active") ?? 0]]
       } else {
         [memory.buffers / unit, (memory.cached + memory.sreclaimable) / unit]
