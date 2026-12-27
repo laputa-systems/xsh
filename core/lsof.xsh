@@ -1,5 +1,6 @@
 #!/bin/xsh
 ##! lsof: list the files that processes have open.
+use lib.ethtool_decode as decode
 use lib.gnu
 use lib.net_sockets as sockets
 
@@ -16,6 +17,11 @@ List open files. Without -a a file is listed when any of the conditions holds.
   +d DIR        DIR and the files directly in it
   +D DIR        DIR and all files below it
   -t            only the process numbers
+  -F [FIELDS]   for scripts: a line for each field, which begins with its letter:
+                a access, c command, D device, f descriptor, g process group,
+                i inode, L user, n name, o offset, P protocol, p process, R parent,
+                s size, T state of a socket, t type, u user number; 0 ends each
+                field with a zero byte
   -P            ports as numbers
   -n            addresses as numbers, which is how they are always written
 A FILE that is a mount point or a disk stands for all files on it. ^ before a
@@ -23,6 +29,7 @@ process, user or descriptor leaves it out. Files that are only mapped into
 memory are not listed.
 """
 
+const FIELDS = "pgRcuLfatDsoiPnT"
 const ADDRESS = rx"^([46])?(?i:(tcp|udp))?(?:@([0-9.]+|\[[0-9A-Fa-f:.]+\]))?(?::([A-Za-z0-9_,-]+))?$"
 
 type Span = {low: Int, high: Int}
@@ -30,6 +37,7 @@ type Address = {family: Str, protocol: Str, host: Str, ports: List[Span]}
 type Wanted = {
   every: Bool,
   terse: Bool,
+  fields: Str,
   numeric: Bool,
   commands: List[Str],
   descriptors: List[Str],
@@ -47,7 +55,7 @@ type Wanted = {
 
 # What a named file selects: itself, or all files of its file system.
 type Target = {name: Str, dev: Int, inode: Int?, device: Int?}
-type Row = {command: Str, pid: Str, user: Str, fd: Str, access: Str, kind: Str, device: Str, size: Str, node: Str, name: Str}
+type Row = {entry: ProcessEntry, file: LinuxOpenFile, socket: sockets.DiagSocket?, state: Str, command: Str, pid: Str, user: Str, fd: Str, access: Str, kind: Str, device: Str, size: Str, node: Str, name: Str}
 
 proc fail(message: Str) [process, env] -> Unit {
   gnu.error(message)
@@ -86,7 +94,7 @@ proc address_of(text: Str, services: Map[Str, Str]) [process, env, error] -> Add
 
 proc read_arguments(argv: List[Str], services: Map[Str, Str]) [process, env, error] -> Wanted {
   var given = {
-    every: false, terse: false, numeric: false, commands: [], descriptors: [], pids: [], users: [], states: [],
+    every: false, terse: false, fields: "", numeric: false, commands: [], descriptors: [], pids: [], users: [], states: [],
     unused: [], internet: false, addresses: [], unix: false, below: [], beside: [], files: [],
   }
   var index = 0
@@ -112,11 +120,22 @@ proc read_arguments(argv: List[Str], services: Map[Str, Str]) [process, env, err
         "P" => { given = {...given, numeric: true}; continue }
         "U" => { given = {...given, unix: true}; continue }
         "n" | "l" | "w" => continue
-        "c" | "d" | "i" | "p" | "s" | "u" | "+d" | "+D" => {}
+        "F" | "c" | "d" | "i" | "p" | "s" | "u" | "+d" | "+D" => {}
         else => gnu.usage_error(f"option {gnu.quote(word)} is not supported", 1)
       }
       var value = letters.byte_slice(at)
       at = letters.byte_len()
+      if letter == "F" {
+        if value == "" and index < argv.len() and rx"^[A-Za-z0-9]+$".matches(argv[index]) {
+          value = argv[index]
+          index += 1
+        }
+        for field in value.split("") |> where . != "" and . != "0" {
+          if field not in FIELDS { gnu.usage_error(f"field {gnu.quote(field)} is not supported", 1) }
+        }
+        given = {...given, fields: given.fields + (if value in ["", "0"] { FIELDS + value } else { value })}
+        continue
+      }
       if letter == "i" {
         # The address is optional, so the next word is one only if it reads so.
         if value == "" and index < argv.len() and argv[index] != "" and ADDRESS.matches(argv[index]) {
@@ -273,6 +292,10 @@ pure device_text(device: Int?) -> Str {
 
 pure row_of(file: LinuxOpenFile, entry: ProcessEntry, socket: sockets.DiagSocket?, services: Map[Str, Str]) -> Row {
   let base: Row = Row(
+    entry:,
+    file:,
+    socket:,
+    state: "",
     command: if entry.command.count_chars() > 9 { entry.command.split("")[..9].join("") } else { entry.command },
     pid: f"{entry.pid}",
     user: entry.user,
@@ -296,12 +319,12 @@ pure row_of(file: LinuxOpenFile, entry: ProcessEntry, socket: sockets.DiagSocket
         let kind = if known.netid == "u_dgr" { "DGRAM" } else if known.netid == "u_seq" { "SEQPACKET" } else { "STREAM" }
         let state = if known.state == sockets.TCP_LISTEN { "LISTEN" } else if known.state == sockets.TCP_ESTABLISHED { "CONNECTED" } else { "UNCONNECTED" }
         let path = if let name = known.name { f"{name} " } else { "" }
-        return {...base, kind: "unix", name: f"{path}type={kind} ({state})"}
+        return {...base, kind: "unix", state: state, name: f"{path}type={kind}"}
       }
       let protocol = known.netid.upper()
       let peer = if is_any(known.remote) and known.remote_port == 0 { "" } else { f"->{end_text(known.remote, known.remote_port, known.netid, services)}" }
-      let state = if protocol == "TCP" { f" ({tcp_state(known.state)})" } else { "" }
-      {...base, kind: if known.family == sockets.AF_INET { "IPv4" } else { "IPv6" }, device: f"{file.inode}", node: protocol, name: f"{end_text(known.local, known.local_port, known.netid, services)}{peer}{state}"}
+      let state = if protocol == "TCP" { tcp_state(known.state) } else { "" }
+      {...base, kind: if known.family == sockets.AF_INET { "IPv4" } else { "IPv6" }, device: f"{file.inode}", state: state, node: protocol, name: f"{end_text(known.local, known.local_port, known.netid, services)}{peer}"}
     }
     else => {...base, size: f"{file.size ?? 0}"}
   }
@@ -315,6 +338,49 @@ pure widest(cells: List[Str], least: Int) -> Int {
 
 pure right(cell: Str, width: Int) -> Str { (" ".repeat(width - tui.cell_width(cell)) ?? "") + cell }
 
+# What -F writes for one file, one field to an item.
+pure file_fields(row: Row, wanted: Str) -> List[Str] {
+  let has_size = ! row.size.starts_with("0t")
+  let shown: List[Str] = collect {
+    yield f"f{row.fd}"
+    yield f"a{row.access}"
+    yield f"t{row.kind}"
+    let dev = if row.socket == null { row.file.dev } else { null }
+    yield f"D0x{decode.hex(dev, 1)}" when dev != null
+    if has_size { yield f"s{row.size}" } else { yield f"o{row.size}" }
+    if row.node == f"{row.file.inode}" { yield f"i{row.node}" } else { yield f"P{row.node}" }
+    yield f"n{row.name}"
+    if let socket = row.socket {
+      yield f"TST={row.state}" when row.state != ""
+      if socket.family != sockets.AF_UNIX {
+        # A listener has the length of its waiting list there, and nothing to send.
+        yield @[f"TQR={socket.recv_queue}", f"TQS={if row.state == "LISTEN" { 0 } else { socket.send_queue }}"]
+      }
+    }
+  }
+  [field for field in shown if field.byte_slice(0, length: 1) in wanted]
+}
+
+# The output for scripts: the fields of a process, then those of each file.
+proc write_fields(rows: List[Row], wanted: Str) [io, process, env, error] {
+  let zero = "0" in wanted
+  var last = ""
+  for row in rows {
+    if row.pid != last {
+      let entry = row.entry
+      let shown = [f"p{entry.pid}", f"g{entry.pgrp ?? 0}", f"R{entry.parent_pid}", f"c{entry.command}", f"u{entry.uid}", f"L{entry.user}"]
+      write_set([field for field in shown if field.starts_with("p") or field.byte_slice(0, length: 1) in wanted], zero)
+      last = row.pid
+    }
+    write_set(file_fields(row, wanted), zero)
+  }
+}
+
+proc write_set(fields: List[Str], zero: Bool) [io, process, env, error] {
+  return when fields.is_empty()
+  gnu.write_text(if zero { fields.join("\0") + "\0\n" } else { fields.join("\n") + "\n" })
+}
+
 pure table(rows: List[Row]) -> List[Str] {
   let command = widest([row.command for row in rows], 7)
   let pid = widest([row.pid for row in rows], 3)
@@ -323,11 +389,17 @@ pure table(rows: List[Row]) -> List[Str] {
   let device = widest([row.device for row in rows], 6)
   let size = widest([row.size for row in rows], 8)
   let node = widest([row.node for row in rows], 4)
-  let title: Row = Row(command: "COMMAND", pid: "PID", user: "USER", fd: "FD", access: " ", kind: "TYPE", device: "DEVICE", size: "SIZE/OFF", node: "NODE", name: "NAME")
+  let title = ["COMMAND", "PID", "USER", "FD", " ", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME"]
+  let body = collect {
+    for row in rows {
+      let name = if row.state == "" { row.name } else { f"{row.name} ({row.state})" }
+      yield [row.command, row.pid, row.user, row.fd, row.access, row.kind, row.device, row.size, row.node, name]
+    }
+  }
   collect {
-    for row in [title, @rows] {
-      let first = row.command + (" ".repeat(command - tui.cell_width(row.command)) ?? "")
-      yield f"{first} {right(row.pid, pid)} {right(row.user, user)} {row.fd:>4}{row.access}  {right(row.kind, kind)} {right(row.device, device)} {right(row.size, size)} {right(row.node, node)} {row.name}"
+    for row in [title, @body] {
+      let first = row[0] + (" ".repeat(command - tui.cell_width(row[0])) ?? "")
+      yield f"{first} {right(row[1], pid)} {right(row[2], user)} {row[3]:>4}{row[4]}  {right(row[5], kind)} {right(row[6], device)} {right(row[7], size)} {right(row[8], node)} {row[9]}"
     }
   }
 }
@@ -390,7 +462,9 @@ proc main(...argv: List[Str]) [fs, process, env, io, error] {
       if listed { rows += [row_of(file, entry, socket, shown_services)] }
     }
   }
-  if wanted.terse {
+  if wanted.fields != "" {
+    write_fields(rows, wanted.fields)
+  } else if wanted.terse {
     var last = ""
     for row in rows { if row.pid != last { print $row.pid }; last = row.pid }
   } else if !rows.is_empty() {

@@ -848,6 +848,12 @@ test test_lsof_finds_the_owner_of_a_port { |ctx|
   let both = lsof(ctx, ["-P", f"-i:1-1,{port}"])?.out.join("\n")
   assert f"->127.0.0.1:{port} (ESTABLISHED)" in both, both
   assert lsof(ctx, ["-t", f"-i:{port}"])? == {status: 0, out: [pid], err: ""}
+  # For scripts: a line for each field, or a zero byte after each.
+  let fields = lsof(ctx, ["-nP", "-a", "-p", pid, "-d", f"{server}", "-F", "cfnPT"])?
+  assert fields.status == 0 and fields.out[0] == f"p{pid}" and fields.out[1].starts_with("c"), fields.out.join("|")
+  assert fields.out[2..] == [f"f{server}", "PTCP", f"n127.0.0.1:{port}", "TST=LISTEN", "TQR=1", "TQS=0"], fields.out.join("|")
+  assert lsof(ctx, ["-nP", "-a", "-p", pid, "-d", f"{server}", "-Fn0"])?.out == [f"p{pid}\0", f"n127.0.0.1:{port}\0"]
+  assert lsof(ctx, ["-Fz"])?.status == 1
   let none = lsof(ctx, ["-i", f"udp:{port}"])?
   assert none == {status: 1, out: [], err: ""}
 }
