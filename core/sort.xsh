@@ -908,7 +908,11 @@ pure version_key_bytes(input: Bytes) -> Str {
   return "C" when input == b".."
   let class = if input.byte_at(0) == 46 { "D" } else { "E" }
   let prefix = version_prefix_length(input)
-  class + version_revision_key_bytes(input[0..prefix]) + version_revision_key_bytes(input)
+  let start = version_tokens(input[0..prefix])
+  return class + start + "2" + start + "2" when prefix == input.len()
+  # A zero run ends the prefix, but not the whole name.
+  let zeros = if ends_with_zero_run(input[0..prefix]) { "2~" } else { "" }
+  class + start + "2" + start + zeros + version_tokens(input[prefix..]) + "2"
 }
 
 # The length of the name without its suffix, following filenvercmp's forward scan: a suffix is a
@@ -928,42 +932,46 @@ pure version_prefix_length(input: Bytes) -> Int {
   prefix
 }
 
+pure ends_with_zero_run(input: Bytes) -> Bool {
+  var at = input.len()
+  while at > 0 and input.byte_at(at - 1) == 48 { at -= 1 }
+  at < input.len() and (at == 0 or ! is_ascii_digit(input.byte_at(at - 1) ?? 0))
+}
+
 # Encodes a name as tokens whose plain order matches filenvercmp's element order: `~` < a zero run
 # followed by `~` < end < a zero run followed by another byte < digit run < letter < other byte.
+# The end is the "2" that the caller adds, and a letter stands for itself.
 # filenvercmp skips a zero run that meets the end of the other name, so a zero run at the end is
 # dropped and an interior one is ranked by the byte after it. A digit run compares by its
 # significant digits, length first, so leading zeros and the run's own length keep numeric order.
-pure version_revision_key_bytes(input: Bytes) -> Str {
+pure version_tokens(input: Bytes) -> Str {
+  let count = input.len()
   var key = ""
   var at = 0
-  while at < input.len() {
+  while at < count {
     let byte = input.byte_at(at) ?? 0
-    if is_ascii_digit(byte) {
-      var end = at + 1
-      while end < input.len() and is_ascii_digit(input.byte_at(end) ?? 0) { end += 1 }
+    var end = at + 1
+    if is_ascii_letter(byte) {
+      while end < count and is_ascii_letter(input.byte_at(end) ?? 0) { end += 1 }
+      key += input[at..end].decode_lossy()
+    } else if is_ascii_digit(byte) {
+      while end < count and is_ascii_digit(input.byte_at(end) ?? 0) { end += 1 }
 
       var significant = at
       while significant < end and input.byte_at(significant) == 48 { significant += 1 }
-      if significant == end {
-        if end < input.len() {
-          key += if input.byte_at(end) == 126 { "1a" } else { "2a" }
-        }
-      } else {
-        var digits = ""
-        for digit_at in range(significant, end) { digits += f"{(input.byte_at(digit_at) ?? 48) - 48}" }
-        key += "3" + padded_decimal(end - significant, 20) + digits
+      if significant < end {
+        key += "3" + padded_decimal(end - significant, 19) + input[significant..end].decode_lossy()
+      } else if end < count {
+        key += if input.byte_at(end) == 126 { "1~" } else { "2~" }
       }
-      at = end
     } else if byte == 126 {
       key += "0"
-      at += 1
     } else {
-      key += if is_ascii_letter(byte) { "4" } else { "5" }
-      key += version_hex_byte(byte)
-      at += 1
+      key += "{" + version_hex_byte(byte)
     }
+    at = end
   }
-  key + "2"
+  key
 }
 
 pure selected_sort_mode(opts: SortOptions) -> Str {
