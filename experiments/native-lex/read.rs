@@ -31,6 +31,7 @@ pub enum Ty {
     UInt,
     Bool,
     Str,
+    Bytes,
     List(Box<Ty>),
     Map(Box<Ty>, Box<Ty>),
     Record(Vec<(String, Ty)>),
@@ -49,6 +50,7 @@ pub enum Expr {
     Int(i64),
     Bool(bool),
     Str(String),
+    Bytes(Vec<u8>),
     List(Vec<Expr>),
     EmptyMap,
     Slot(usize),
@@ -80,6 +82,10 @@ pub enum Expr {
     Decode { text: Box<Expr>, at: At },
     /// `value.require(T)`, whose check belongs to the instruction `id` of the program.
     Require { value: Box<Expr>, id: u32, ty: Ty, at: At },
+    /// `bytes.read_le(data, width, offset)` or its big-endian sibling.
+    ReadBytes { data: Box<Expr>, width: Box<Expr>, offset: Option<Box<Expr>>, big: bool, at: At },
+    /// `bytes.pack_le(value, width)`, `bytes.pack_be`, or `bytes.pack_signed(value, width, endian)`.
+    PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
     /// `range(start, end)`, which only a loop reads.
@@ -93,6 +99,10 @@ pub enum Expr {
 
 #[derive(Clone, Debug)]
 pub enum Part { Text(String), Value(Expr, At) }
+
+/// The byte order a packed integer has.
+#[derive(Clone, Debug)]
+pub enum PackEndian { Little, Big, Signed(Box<Expr>) }
 
 /// `for slot in iter` or `if condition` in a comprehension.
 #[derive(Clone, Debug)]
@@ -172,6 +182,7 @@ fn ty(ty: &Type) -> Ty {
         Type::UInt => Ty::UInt,
         Type::Bool => Ty::Bool,
         Type::Str => Ty::Str,
+        Type::Bytes => Ty::Bytes,
         Type::List(item) => Ty::List(Box::new(self::ty(item))),
         Type::Map(key, value) => Ty::Map(Box::new(self::ty(key)), Box::new(self::ty(value))),
         Type::Optional(value) => Ty::Optional(Box::new(self::ty(value))),
@@ -197,6 +208,7 @@ fn constant(value: &LoweredValue) -> Expr {
         LoweredValue::Str(value) => Expr::Str(value.to_string()),
         LoweredValue::List(items) => Expr::List(items.iter().map(constant).collect()),
         LoweredValue::SharedList(items) => Expr::List(items.iter().map(constant).collect()),
+        LoweredValue::Bytes(value) => Expr::Bytes(value.to_vec()),
         LoweredValue::Map(entries) if entries.is_empty() => Expr::EmptyMap,
         other => Expr::Refused(format!("constant {}", other.type_name())),
     }
@@ -222,6 +234,7 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
         LoweredValue::Int(_) => Ty::Int,
         LoweredValue::Bool(_) => Ty::Bool,
         LoweredValue::Str(_) => Ty::Str,
+        LoweredValue::Bytes(_) => Ty::Bytes,
         LoweredValue::List(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::SharedList(items) => Ty::List(Box::new(shared(items.iter())?)),
         LoweredValue::Map(entries) if entries.is_empty() => Ty::Map(Box::new(Ty::Unknown), Box::new(Ty::Unknown)),
@@ -288,6 +301,7 @@ impl Reader<'_, '_> {
             ExprView::Int(value) => Expr::Int(value),
             ExprView::Bool(value) => Expr::Bool(value),
             ExprView::Str(value) => Expr::Str(value.to_string()),
+            ExprView::Bytes(value) => Expr::Bytes(value.to_vec()),
             ExprView::PreparedConstant(value) => match (constant(&value.0), constant_ty(&value.0)) {
                 (written, Some(ty)) if refused(&written) => Expr::Prepared { ty, function: self.function, id: raw },
                 (written, _) => written,
@@ -383,6 +397,47 @@ impl Reader<'_, '_> {
                 match args[..] {
                     [Some(text)] => Expr::Decode { text: Box::new(self.expr(text.raw())?), at: at(span) },
                     _ => Expr::Refused("json.decode with options".into()),
+                }
+            }
+            ExprView::ModuleCall { op, args, span, .. } if matches!(op, RuntimeOp::BytesReadLe | RuntimeOp::BytesReadBe) => {
+                let big = matches!(op, RuntimeOp::BytesReadBe);
+                let args = args.collect::<Read<Vec<_>>>()?;
+                let mut parts = args.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(data)), Some(Some(width)), offset, None) => Expr::ReadBytes {
+                        data: Box::new(self.expr(data.raw())?),
+                        width: Box::new(self.expr(width.raw())?),
+                        offset: match offset {
+                            Some(Some(offset)) => Some(Box::new(self.expr(offset.raw())?)),
+                            None => None,
+                            Some(None) => return Ok(Expr::Refused("bytes.read with a spliced offset".into())),
+                        },
+                        big,
+                        at: at(span),
+                    },
+                    _ => Expr::Refused("bytes.read with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op, args, span, .. } if matches!(op, RuntimeOp::BytesPackLe | RuntimeOp::BytesPackBe | RuntimeOp::BytesPackSigned) => {
+                let args = args.collect::<Read<Vec<_>>>()?;
+                let mut parts = args.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(value)), Some(Some(width)), endian, None) => {
+                        let endian = match (op, endian) {
+                            (RuntimeOp::BytesPackSigned, Some(Some(endian))) => PackEndian::Signed(Box::new(self.expr(endian.raw())?)),
+                            (RuntimeOp::BytesPackSigned, _) => return Ok(Expr::Refused("bytes.pack_signed without its endian text".into())),
+                            (RuntimeOp::BytesPackBe, None) => PackEndian::Big,
+                            (_, None) => PackEndian::Little,
+                            _ => return Ok(Expr::Refused("bytes.pack with extra arguments".into())),
+                        };
+                        Expr::PackBytes {
+                            value: Box::new(self.expr(value.raw())?),
+                            width: Box::new(self.expr(width.raw())?),
+                            endian,
+                            at: at(span),
+                        }
+                    }
+                    _ => Expr::Refused("bytes.pack with a spliced argument".into()),
                 }
             }
             ExprView::Require { value, check, span, .. } => Expr::Require {

@@ -443,6 +443,45 @@ pure case_long_checks_defaults(n: Int, text: Str) -> Result[List[Str]] {
   Ok([long_word(), long_word(n), long_word(n, label: text), names.get("a") ?? "", decoded, text])
 }
 
+const bytes_digits: Bytes = b"abcdefghijklmnopqrstuvwxyz0123456789"
+
+pure case_bytes_reads(n: Int, text: Str) -> List[Int] {
+  var found = [bytes_digits.len(), bytes_digits.byte_at(n) ?? -1, bytes_digits.byte_at(-1) ?? -2, bytes_digits.byte_at(40) ?? -3]
+  found += [bytes.read_le(bytes_digits, 4, n) ?? -4, bytes.read_be(bytes_digits, 4, n) ?? -5]
+  found += [bytes.read_le(bytes_digits, 8, 1) ?? -6, bytes.read_be(bytes_digits, 8, 1) ?? -7]
+  found += [bytes.read_le(bytes_digits, 2, 2) ?? -8, bytes.read_le(bytes_digits, 3, 2) ?? -9, bytes.read_le(bytes_digits, 1, 40) ?? -10]
+  if (bytes.read_le(bytes_digits, 4, 0) ?? 0) > 0 { found += [1] }
+  if bytes_digits.byte_at(1) == 98 { found += [2] }
+  if bytes_digits.is_empty() { found += [3] }
+  found
+}
+
+pure case_bytes_sum(n: Int, text: Str) -> Int {
+  let limit = if n < 0 { 0 } else if n > bytes_digits.len() { bytes_digits.len() } else { n }
+  var total = 0
+  var count = 0
+  for byte in bytes_digits {
+    if count < limit { total += byte * (count + 1) }
+    count += 1
+  }
+  total + count
+}
+
+pure case_bytes_pack(n: Int, text: Str) -> Result[List[Int]] {
+  let wide = bytes.pack_le(n, 8)?
+  let big = bytes.pack_be(n, 4)?
+  let signed = bytes.pack_signed(n, 8, "le")?
+  let signed_big = bytes.pack_signed(n, 4, "be")?
+  Ok([wide.len(), big.len(), signed.len(), signed_big.len(), wide.byte_at(0) ?? -1, big.byte_at(0) ?? -1,
+      wide.byte_at(7) ?? -2, signed.byte_at(7) ?? -3, signed_big.byte_at(3) ?? -4, bytes.read_le(wide, 8, 0) ?? -5])
+}
+
+pure case_bytes_pack_errors(n: Int, text: Str) -> List[Int] {
+  let invalid = bytes.pack_le(n, 3) ?? b"none"
+  let fallen = bytes.pack_be(n, 4) ?? b"fallback"
+  [invalid.len(), fallen.len(), fallen.byte_at(0) ?? -1, fallen.byte_at(7) ?? -2]
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
