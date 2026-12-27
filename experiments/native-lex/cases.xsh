@@ -524,6 +524,25 @@ pure case_discard_comp(n: Int, text: Str) -> List[List[Int]] {
   [zeros, from_text, filtered, items]
 }
 
+pure case_bytes_module(n: Int, text: Str) -> Result[List[Int]] {
+  let from_text = bytes.from_text(text)
+  let joined = bytes.concat([from_text, b"-", bytes.from_text("xy")])
+  let zeros = bytes.zero(n + 2)?
+  let ints = bytes.from_ints([65, 66, n, 255])?
+  let patched = bytes.with_bytes(joined, 1, b"ZZ") ?? b"none"
+  let missed = bytes.with_bytes(joined, 100, b"ZZ") ?? b"miss"
+  Ok([from_text.len(), joined.len(), zeros.len(), ints.len(), patched.len(), missed.len(),
+      patched.byte_at(0) ?? -1, patched.byte_at(1) ?? -2, patched.byte_at(2) ?? -3, ints.byte_at(2) ?? -4])
+}
+
+pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
+  let negative_zero = bytes.zero(n - text.byte_len()) ?? b"z"
+  let bad_int = bytes.from_ints([n, 256]) ?? b"i"
+  let bad_negative = bytes.from_ints([n, -1]) ?? b"j"
+  let empty_concat = bytes.concat([])
+  [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -626,4 +645,8 @@ test test_long_list_emission_semantic_controls {
   assert case_error_fallback(0, "z") == -16
   assert error_make(5, "w") == Case.Failed(message: "w", code: 5)
   assert case_discard_comp(3, "ab") == [[3, 3, 3, 3, 3, 3], [2 for _ in bytes_digits], [1, 3, 5, 7, 9], [5, 6, 7]]
+  assert case_bytes_module(3, "ab")? == [2, 5, 5, 4, 5, 4, 97, 90, 90, 3]
+  assert case_bytes_module_errors(1, "ab") == [1, 1, 1, 0]
+  assert case_bytes_module_errors(-1, "ab") == [1, 1, 1, 0]
+  assert case_bytes_module_errors(2, "ab") == [0, 1, 1, 0]
 }

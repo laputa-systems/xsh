@@ -88,6 +88,16 @@ pub enum Expr {
     ReadBytes { data: Box<Expr>, width: Box<Expr>, offset: Option<Box<Expr>>, big: bool, at: At },
     /// `bytes.pack_le(value, width)`, `bytes.pack_be`, or `bytes.pack_signed(value, width, endian)`.
     PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
+    /// `bytes.zero(length)`
+    ZeroBytes { length: Box<Expr>, at: At },
+    /// `bytes.from_ints(values)`
+    BytesFromInts { values: Box<Expr>, at: At },
+    /// `bytes.from_text(text)`
+    BytesFromText { text: Box<Expr> },
+    /// `bytes.concat(chunks)`
+    BytesConcat { chunks: Box<Expr>, at: At },
+    /// `bytes.with_bytes(data, offset, patch)`
+    BytesWith { data: Box<Expr>, offset: Box<Expr>, patch: Box<Expr>, at: At },
     Format(Vec<Part>),
     Comprehension { value: Box<Expr>, clauses: Vec<Clause> },
     /// `range(start, end)`, which only a loop reads.
@@ -449,6 +459,46 @@ impl Reader<'_, '_> {
                         }
                     }
                     _ => Expr::Refused("bytes.pack with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesZero, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(length)), None) => Expr::ZeroBytes { length: Box::new(self.expr(length.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.zero with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesFromInts, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(values)), None) => Expr::BytesFromInts { values: Box::new(self.expr(values.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.from_ints with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesFromText, args, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(text)), None) => Expr::BytesFromText { text: Box::new(self.expr(text.raw())?) },
+                    _ => Expr::Refused("bytes.from_text with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesConcat, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next()) {
+                    (Some(Some(chunks)), None) => Expr::BytesConcat { chunks: Box::new(self.expr(chunks.raw())?), at: at(span) },
+                    _ => Expr::Refused("bytes.concat with a spliced argument".into()),
+                }
+            }
+            ExprView::ModuleCall { op: RuntimeOp::BytesWithBytes, args, span, .. } => {
+                let mut parts = args.collect::<Read<Vec<_>>>()?.into_iter();
+                match (parts.next(), parts.next(), parts.next(), parts.next()) {
+                    (Some(Some(data)), Some(Some(offset)), Some(Some(patch)), None) => Expr::BytesWith {
+                        data: Box::new(self.expr(data.raw())?),
+                        offset: Box::new(self.expr(offset.raw())?),
+                        patch: Box::new(self.expr(patch.raw())?),
+                        at: at(span),
+                    },
+                    _ => Expr::Refused("bytes.with_bytes with a spliced argument".into()),
                 }
             }
             ExprView::Require { value, check, span, .. } => Expr::Require {
