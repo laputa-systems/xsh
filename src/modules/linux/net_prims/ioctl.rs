@@ -1,4 +1,4 @@
-//! The guarded ioctl: a closed catalogue of network, sound and seat-device
+//! The guarded ioctl: a closed catalogue of network, sound, KVM and seat-device
 //! requests, each with a buffer of exactly the size the kernel reads and
 //! writes for it. A request whose structure can carry a pointer the kernel
 //! follows is left out, or refused when that part of it is used.
@@ -37,11 +37,11 @@ enum Shape {
     /// header as the length in it says, whatever size the request encodes.
     Tlv,
     /// No structure: a non-negative C int passed by value, or nothing.
-    Immediate { takes_int: bool },
+    Immediate { takes_int: bool, returns_int: bool },
 }
 
-const NO_ARGUMENT: Shape = Shape::Immediate { takes_int: false };
-const INT_ARGUMENT: Shape = Shape::Immediate { takes_int: true };
+const NO_ARGUMENT: Shape = Shape::Immediate { takes_int: false, returns_int: false };
+const INT_ARGUMENT: Shape = Shape::Immediate { takes_int: true, returns_int: false };
 
 /// Request names by argument shape. Numbers come from the shared constant
 /// table so the names a script reads and the requests the guard admits agree.
@@ -103,6 +103,9 @@ const CATALOGUE: &[(&str, Shape)] = &[
     ("VT_GETSTATE", Shape::Fixed(6)),
     ("VT_GETMODE", Shape::Fixed(8)),
     ("VT_SETMODE", Shape::Fixed(8)),
+    ("KVM_GET_API_VERSION", Shape::Immediate { takes_int: false, returns_int: true }),
+    ("KVM_CHECK_EXTENSION", Shape::Immediate { takes_int: true, returns_int: true }),
+    ("KVM_GET_VCPU_MMAP_SIZE", Shape::Immediate { takes_int: false, returns_int: true }),
     ("VT_ACTIVATE", INT_ARGUMENT),
     ("VT_WAITACTIVE", INT_ARGUMENT),
     ("VT_RELDISP", INT_ARGUMENT),
@@ -164,11 +167,12 @@ pub(super) fn ioctl(args: &Args<'_>) -> Result<Value, RuntimeError> {
             }
             in_place(args, fd, request, input, size, out_len)
         }
-        Shape::Immediate { takes_int } => {
+        Shape::Immediate { takes_int, returns_int } => {
             let wanted = if takes_int { INT_SIZE } else { 0 };
-            if input.len() != wanted || out_len != 0 {
+            let output = if returns_int { INT_SIZE } else { 0 };
+            if input.len() != wanted || out_len != output {
                 return Err(args.invalid(format!(
-                    "this request takes {wanted} input bytes and returns none"
+                    "this request takes {wanted} input bytes and returns {output} bytes"
                 )));
             }
             let value = word_at(input, 0).unwrap_or(0);
@@ -176,10 +180,11 @@ pub(super) fn ioctl(args: &Args<'_>) -> Result<Value, RuntimeError> {
                 return Err(args.invalid("this request's integer must be non-negative"));
             }
             // SAFETY: the kernel takes this request's argument as a number.
-            if unsafe { libc::ioctl(fd, request as _, libc::c_ulong::from(value)) } < 0 {
+            let result = unsafe { libc::ioctl(fd, request as _, libc::c_ulong::from(value)) };
+            if result < 0 {
                 return Err(args.errno(std::io::Error::last_os_error()));
             }
-            ok(Value::Bytes(Vec::new()))
+            ok(Value::Bytes(if returns_int { result.to_ne_bytes().to_vec() } else { Vec::new() }))
         }
         Shape::NamedPayload => {
             if input.len() <= IFNAMSIZ || input.len() - IFNAMSIZ > MAX_PAYLOAD {
