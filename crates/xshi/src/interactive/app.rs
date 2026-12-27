@@ -3685,26 +3685,24 @@ fn run_internal(session: &Session, kind: InternalCommand, args: &[String]) -> Bu
             let mut newline = true;
             let mut escape = false;
             while let Some(flag) = args.get(index) {
-                match flag.as_str() {
-                    "-n" => newline = false,
-                    "-e" => escape = true,
-                    "-E" => escape = false,
-                    _ => break,
+                let letters = flag.strip_prefix('-').unwrap_or("");
+                if letters.is_empty() || !letters.bytes().all(|letter| matches!(letter, b'n' | b'e' | b'E')) {
+                    break;
+                }
+                for letter in letters.bytes() {
+                    match letter {
+                        b'n' => newline = false,
+                        letter => escape = letter == b'e',
+                    }
                 }
                 index += 1;
             }
-            let mut text = args[index..].join(" ");
-            if escape {
-                text = unescape_echo(&text);
+            let text = args[index..].join(" ");
+            let (mut stdout, ended) = if escape { unescape_echo(&text) } else { (text.into_bytes(), false) };
+            if newline && !ended {
+                stdout.push(b'\n');
             }
-            if newline {
-                text.push('\n');
-            }
-            BuiltinRun {
-                status: 0,
-                stdout: text.into_bytes(),
-                stderr: Vec::new(),
-            }
+            BuiltinRun { status: 0, stdout, stderr: Vec::new() }
         }
     }
 }
@@ -3736,6 +3734,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 */
 fn run_printf(args: &[String]) -> BuiltinRun {
+    let args = args.strip_prefix(&["--".to_string()]).unwrap_or(args);
     if args.is_empty() {
         return BuiltinRun { status: 1, stdout: Vec::new(), stderr: b"printf: usage: printf format [arguments]\n".to_vec() };
     }
@@ -3744,8 +3743,8 @@ fn run_printf(args: &[String]) -> BuiltinRun {
     let mut arg_idx = 1;
     let fmt_chars: Vec<char> = format.chars().collect();
     let mut out = Vec::new();
+    let mut stderr = Vec::new();
 
-    use std::io::Write as _;
     let push = |out: &mut Vec<u8>, ch: char| out.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes());
 
     loop {
@@ -3779,6 +3778,12 @@ fn run_printf(args: &[String]) -> BuiltinRun {
                             out.push(n);
                             continue;
                         }
+                        'e' => push(&mut out, '\x1b'),
+                        'x' if fmt_chars.get(i + 1).is_some_and(char::is_ascii_hexdigit) => {
+                            let digits: String = fmt_chars[i + 1..].iter().take(2).take_while(|digit| digit.is_ascii_hexdigit()).collect();
+                            out.push(u8::from_str_radix(&digits, 16).unwrap_or(0));
+                            i += digits.len();
+                        }
                         c => {
                             push(&mut out, '\\');
                             push(&mut out, c);
@@ -3800,29 +3805,35 @@ fn run_printf(args: &[String]) -> BuiltinRun {
                     flags.push(fmt_chars[i]);
                     i += 1;
                 }
-                let mut width_s = String::new();
-                while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
-                    width_s.push(fmt_chars[i]);
-                    i += 1;
+                let width = printf_count(&fmt_chars, &mut i, args, &mut arg_idx);
+                // A negative width from an argument means the left side.
+                if width.is_some_and(|width| width < 0) {
+                    flags.push('-');
                 }
-                let width: usize = width_s.parse().unwrap_or(0);
+                let width = width.map_or(0, |width| usize::try_from(width.unsigned_abs()).unwrap_or(0));
                 let mut precision = None;
                 if i < fmt_chars.len() && fmt_chars[i] == '.' {
                     i += 1;
-                    let mut prec = String::new();
-                    while i < fmt_chars.len() && fmt_chars[i].is_ascii_digit() {
-                        prec.push(fmt_chars[i]);
-                        i += 1;
-                    }
-                    precision = Some(prec.parse::<usize>().unwrap_or(0));
+                    let count = printf_count(&fmt_chars, &mut i, args, &mut arg_idx).unwrap_or(0);
+                    precision = usize::try_from(count).ok();
                 }
                 if i >= fmt_chars.len() {
-                    break;
+                    stderr.extend_from_slice(b"printf: `%': missing format character\n");
+                    return BuiltinRun { status: 1, stdout: out, stderr };
                 }
                 let conv = fmt_chars[i];
                 i += 1;
                 let left_align = flags.contains('-');
-                let zero_pad = flags.contains('0') && !left_align;
+                let pad = |out: &mut Vec<u8>, text: &[u8]| {
+                    let padding = width.saturating_sub(String::from_utf8_lossy(text).chars().count());
+                    if !left_align {
+                        out.extend(std::iter::repeat_n(b' ', padding));
+                    }
+                    out.extend_from_slice(text);
+                    if left_align {
+                        out.extend(std::iter::repeat_n(b' ', padding));
+                    }
+                };
                 match conv {
                     's' => {
                         let val = args.get(arg_idx).map(|s| s.as_str()).unwrap_or("");
@@ -3833,69 +3844,35 @@ fn run_printf(args: &[String]) -> BuiltinRun {
                         } else {
                             val.as_bytes()
                         };
-                        let padding = width.saturating_sub(String::from_utf8_lossy(val).chars().count());
-                        if !left_align {
-                            out.extend(std::iter::repeat_n(b' ', padding));
+                        pad(&mut out, val);
+                    }
+                    'd' | 'i' | 'o' | 'u' | 'x' | 'X' | 'e' | 'E' | 'f' | 'F' | 'g' | 'G' => {
+                        let text = args.get(arg_idx).map_or("", String::as_str);
+                        arg_idx += 1;
+                        let (number, whole) = printf_number(text, conv);
+                        if !whole {
+                            stderr.extend(format!("printf: {text}: invalid number\n").into_bytes());
                         }
-                        out.extend_from_slice(val);
-                        if left_align {
-                            out.extend(std::iter::repeat_n(b' ', padding));
-                        }
-                    }
-                    'd' | 'i' => {
-                        let val = args
-                            .get(arg_idx)
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .unwrap_or(0);
-                        arg_idx += 1;
-                        if zero_pad {
-                            let _ = write!(out, "{val:0>width$}");
-                        } else if left_align {
-                            let _ = write!(out, "{val:<width$}");
-                        } else {
-                            let _ = write!(out, "{val:>width$}");
-                        }
-                    }
-                    'o' => {
-                        let val = args
-                            .get(arg_idx)
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .unwrap_or(0);
-                        arg_idx += 1;
-                        let _ = write!(out, "{val:o}");
-                    }
-                    'x' => {
-                        let val = args
-                            .get(arg_idx)
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .unwrap_or(0);
-                        arg_idx += 1;
-                        let _ = write!(out, "{val:x}");
-                    }
-                    'X' => {
-                        let val = args
-                            .get(arg_idx)
-                            .and_then(|s| s.parse::<i64>().ok())
-                            .unwrap_or(0);
-                        arg_idx += 1;
-                        let _ = write!(out, "{val:X}");
+                        out.extend(number.format(&flags, width, precision, conv));
                     }
                     'c' => {
                         let val = args.get(arg_idx).and_then(|s| s.chars().next());
                         arg_idx += 1;
-                        if let Some(val) = val.filter(|value| *value != '\0') {
-                            push(&mut out, val);
-                        }
+                        pad(&mut out, val.map(String::from).unwrap_or_default().as_bytes());
                     }
                     '%' => push(&mut out, '%'),
                     'b' => {
                         let val = args.get(arg_idx).map(|s| s.as_str()).unwrap_or("");
                         arg_idx += 1;
-                        out.extend_from_slice(unescape_echo(val).as_bytes());
+                        let (text, ended) = unescape_echo(val);
+                        pad(&mut out, &text);
+                        if ended {
+                            return BuiltinRun { status: i32::from(!stderr.is_empty()), stdout: out, stderr };
+                        }
                     }
                     c => {
-                        push(&mut out, '%');
-                        push(&mut out, c);
+                        stderr.extend(format!("printf: `{c}': invalid format character\n").into_bytes());
+                        return BuiltinRun { status: 1, stdout: out, stderr };
                     }
                 }
             } else {
@@ -3908,34 +3885,140 @@ fn run_printf(args: &[String]) -> BuiltinRun {
         }
     }
 
-    BuiltinRun { status: 0, stdout: out, stderr: Vec::new() }
+    BuiltinRun { status: i32::from(!stderr.is_empty()), stdout: out, stderr }
 }
 
-fn unescape_echo(text: &str) -> String {
-    let mut result = String::with_capacity(text.len());
-    let mut chars = text.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            result.push(ch);
-            continue;
+/// Reads a width or a precision, which `*` takes from the next argument.
+fn printf_count(format: &[char], at: &mut usize, args: &[String], arg_idx: &mut usize) -> Option<i64> {
+    if format.get(*at) == Some(&'*') {
+        *at += 1;
+        let count = args.get(*arg_idx).and_then(|text| text.parse().ok()).unwrap_or(0);
+        *arg_idx += 1;
+        return Some(count);
+    }
+    let digits: String = format[*at..].iter().take_while(|digit| digit.is_ascii_digit()).collect();
+    *at += digits.len();
+    digits.parse().ok()
+}
+
+enum PrintfNumber {
+    Whole(i128),
+    Float(f64),
+}
+
+/// The number that a conversion prints for an argument, and whether all of the
+/// argument was one. `'A` is the code of the character.
+fn printf_number(text: &str, conv: char) -> (PrintfNumber, bool) {
+    let float = matches!(conv, 'e' | 'E' | 'f' | 'F' | 'g' | 'G');
+    let as_wanted = |value: i128| if float { PrintfNumber::Float(value as f64) } else { PrintfNumber::Whole(value) };
+    let text = text.trim_start();
+    if text.is_empty() {
+        return (as_wanted(0), true);
+    }
+    if let Some(quoted) = text.strip_prefix(['\'', '"']) {
+        return (as_wanted(quoted.chars().next().map_or(0, |ch| i128::from(u32::from(ch)))), true);
+    }
+    if float && let Ok(value) = text.parse::<f64>() {
+        return (PrintfNumber::Float(value), true);
+    }
+    let (negative, digits) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let (radix, digits) = if let Some(hex) = digits.strip_prefix("0x").or_else(|| digits.strip_prefix("0X")) {
+        (16, hex)
+    } else if digits.len() > 1 && digits.starts_with('0') && !float {
+        (8, digits)
+    } else {
+        (10, digits)
+    };
+    if float && radix == 10 {
+        // The longest start of the text that is a number.
+        let value = (1..text.len()).rev().filter(|end| text.is_char_boundary(*end)).find_map(|end| text[..end].parse::<f64>().ok());
+        return (PrintfNumber::Float(value.unwrap_or(0.0)), false);
+    }
+    let count = digits.bytes().take_while(|digit| char::from(*digit).is_digit(radix)).count();
+    let value = i128::from_str_radix(&digits[..count], radix).unwrap_or(if count == 0 { 0 } else { i128::MAX });
+    let value = if negative { -value } else { value };
+    let fits = if matches!(conv, 'd' | 'i') {
+        value.clamp(i128::from(i64::MIN), i128::from(i64::MAX))
+    } else {
+        value.clamp(i128::from(i64::MIN), i128::from(u64::MAX))
+    };
+    (as_wanted(fits), count > 0 && count == digits.len() && fits == value)
+}
+
+impl PrintfNumber {
+    fn format(&self, flags: &str, width: usize, precision: Option<usize>, conv: char) -> Vec<u8> {
+        let mut template = format!("%{flags}*.*");
+        if matches!(self, Self::Whole(_)) {
+            template.push_str("ll");
         }
-        match chars.next() {
-            Some('n') => result.push('\n'),
-            Some('t') => result.push('\t'),
-            Some('\\') => result.push('\\'),
-            Some('a') => result.push('\x07'),
-            Some('b') => result.push('\x08'),
-            Some('f') => result.push('\x0c'),
-            Some('r') => result.push('\r'),
-            Some('v') => result.push('\x0b'),
-            Some(other) => {
-                result.push('\\');
-                result.push(other);
+        template.push(conv);
+        let template = std::ffi::CString::new(template).expect("a format of flags and letters has no NUL");
+        let limit = |count: usize| i32::try_from(count).unwrap_or(i32::MAX / 2);
+        let width = limit(width);
+        // A negative precision counts as none.
+        let precision = precision.map_or(-1, limit);
+        let print = |buffer: &mut [u8]| {
+            // SAFETY: the template holds only flags, a width and a precision that are both passed as ints, and one
+            // conversion of the type that is passed. The buffer is as long as is said.
+            unsafe {
+                match self {
+                    Self::Whole(value) => libc::snprintf(buffer.as_mut_ptr().cast(), buffer.len(), template.as_ptr(), width, precision, *value as libc::c_longlong),
+                    Self::Float(value) => libc::snprintf(buffer.as_mut_ptr().cast(), buffer.len(), template.as_ptr(), width, precision, *value),
+                }
             }
-            None => result.push('\\'),
+        };
+        let mut buffer = vec![0; 64];
+        let needed = usize::try_from(print(&mut buffer)).unwrap_or(0);
+        if needed >= buffer.len() {
+            buffer.resize(needed + 1, 0);
+            print(&mut buffer);
+        }
+        buffer.truncate(needed);
+        buffer
+    }
+}
+
+/// Decodes the escapes of `echo -e` and `%b`, and tells whether `\c` ended the output.
+fn unescape_echo(text: &str) -> (Vec<u8>, bool) {
+    let mut result = Vec::with_capacity(text.len());
+    let mut rest = text.as_bytes();
+    while let Some((&byte, after)) = rest.split_first() {
+        rest = after;
+        let Some((&escape, after)) = rest.split_first().filter(|_| byte == b'\\') else {
+            result.push(byte);
+            continue;
+        };
+        rest = after;
+        let digits = |radix: u32, most: usize| after.iter().take(most).take_while(|digit| char::from(**digit).is_digit(radix)).count();
+        let number = |digits: &[u8], radix: u32| digits.iter().fold(0_u32, |number, digit| number * radix + char::from(*digit).to_digit(radix).unwrap_or(0)) as u8;
+        match escape {
+            b'n' => result.push(b'\n'),
+            b't' => result.push(b'\t'),
+            b'\\' => result.push(b'\\'),
+            b'a' => result.push(0x07),
+            b'b' => result.push(0x08),
+            b'e' => result.push(0x1b),
+            b'f' => result.push(0x0c),
+            b'r' => result.push(b'\r'),
+            b'v' => result.push(0x0b),
+            b'c' => return (result, true),
+            b'0' => {
+                let (octal, after) = after.split_at(digits(8, 3));
+                result.push(number(octal, 8));
+                rest = after;
+            }
+            b'x' if digits(16, 2) > 0 => {
+                let (hex, after) = after.split_at(digits(16, 2));
+                result.push(number(hex, 16));
+                rest = after;
+            }
+            other => result.extend([b'\\', other]),
         }
     }
-    result
+    (result, false)
 }
 
 /// What a builtin produced, before redirections and pipes decide where it goes.
@@ -4484,6 +4567,49 @@ mod tests {
         let output = execute_line(&mut session, r"USER=$(printf '\200')");
         assert_eq!(output.status, 0);
         assert_eq!(session.var(b"USER"), Some(&b"\\200"[..]));
+    }
+
+    #[test]
+    fn printf_prints_numbers_as_other_shells_do() {
+        let mut session = Session::for_test();
+        for (source, stdout, status) in [
+            (r"printf '%.2f|%8.3f|%-7.1f|%e|%g\n' 3.14159 2.5 1 1500 0.5", "3.14|   2.500|1.0    |1.500000e+03|0.5\n", 0),
+            (r"printf '%+d|% d|%.3d|%05d|%-4d|\n' 5 5 5 -5 5", "+5| 5|005|-0005|5   |\n", 0),
+            (r"printf '%x|%X|%#x|%o|%u\n' 255 255 255 8 -1", "ff|FF|0xff|10|18446744073709551615\n", 0),
+            (r#"printf '%d|%d|%d|%d\n' 0x1F 010 +3 "'A""#, "31|8|3|65\n", 0),
+            (r"printf '%*d|%-*d|%.*f\n' 4 7 4 7 1 2.55", "   7|7   |2.5\n", 0),
+            (r"printf '%3c|%-3c|%%\n' abc x", "  a|x  |%\n", 0),
+            (r"printf '%d|%d\n' 12x", "12|0\n", 1),
+            (r"printf '%f\n' 1.5x", "1.500000\n", 1),
+            (r"printf '%d|%s\n'", "0|\n", 0),
+            (r"printf 'a%q' x", "a", 1),
+            (r"printf 'a%'", "a%", 0),
+            (r"printf 'a%5'", "a", 1),
+            (r"printf -- '--%s--' x", "--x--", 0),
+            (r"printf '%d\n' 99999999999999999999", "9223372036854775807\n", 1),
+            (r"printf '\e[1m\x41\n'", "\x1b[1mA\n", 0),
+            (r"printf '%b|%b' 'a\0101' 'b\cc' d", "aA|b", 0),
+        ] {
+            let output = execute_line(&mut session, source);
+            assert_eq!((String::from_utf8_lossy(&output.stdout).as_ref(), output.status), (stdout, status), "{source}");
+            assert_eq!(output.stderr.is_empty(), status == 0, "{source}");
+        }
+    }
+
+    #[test]
+    fn echo_takes_joined_flags_and_decodes_escapes() {
+        let mut session = Session::for_test();
+        for (source, stdout) in [
+            (r"echo -ne '\033[1mbold\e[0m'", "\x1b[1mbold\x1b[0m"),
+            (r"echo -en 'a\tb'", "a\tb"),
+            (r"echo -e '\x41\0102 \q a\cb'", "AB \\q a"),
+            (r"echo -nE 'a\tb'", "a\\tb"),
+            ("echo -nx a", "-nx a\n"),
+            ("echo - a", "- a\n"),
+        ] {
+            let output = execute_line(&mut session, source);
+            assert_eq!(String::from_utf8_lossy(&output.stdout), stdout, "{source}");
+        }
     }
 
     #[test]
