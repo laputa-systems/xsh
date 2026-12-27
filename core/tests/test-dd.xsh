@@ -663,6 +663,13 @@ test test_dd_writes_an_image_as_people_type_it { |ctx|
   let again = dd_line(ctx, root, "dd if=image of=disk conv=excl")?
   assert again.status == 1 and again.err == "dd: failed to open 'disk': File exists\n", again.err
   assert dd_line(ctx, root, "dd if=image of=fresh conv=excl")?.status == 0
+  assert fp"{root}/fresh".read_text()? == image
+  # Nothing is made when there is nothing to read, and a link that leads nowhere is there already.
+  assert dd_line(ctx, root, "dd if=missing of=none conv=excl")?.status == 1
+  assert !fp"{root}/none".exists()?
+  fp"{root}/dangling".symlink(to: p"nowhere")
+  assert dd_line(ctx, root, "dd if=image of=dangling conv=excl")?.status == 1
+  assert !fp"{root}/nowhere".exists()?
 }
 
 test test_dd_shows_its_progress_once_a_second { |ctx|

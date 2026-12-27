@@ -674,7 +674,10 @@ proc main(...argv: List[Bytes]) [fs, process, env, error, io, time] {
   if let output = opts.output {
     if output.bytes().is_empty() { gnu.error("failed to open '': No such file or directory"); exit 1 }
     if "nocreat" in opts.conv and ! output.exists() { gnu.error(f"failed to open {quoted_path(output)}: No such file or directory"); exit 1 }
-    if "excl" in opts.conv and fs.stat(output, follow_symlinks: false) is Ok(_) { gnu.error(f"failed to open {quoted_path(output)}: File exists"); exit 1 }
+    if "excl" in opts.conv {
+      # Made here and at once, so that no other program can make it in between.
+      if let Err(failure) = output.write_new(b"") { gnu.error(f"failed to open {quoted_path(output)}: {gnu.strerror(failure)}"); exit 1 }
+    }
   }
   if opts.input_directory { require_directory_input(opts.input) }
   let plain = [flag for flag in opts.conv if ! (flag in ["notrunc", "nocreat", "sparse", "excl", "fdatasync", "fsync"])].is_empty()
