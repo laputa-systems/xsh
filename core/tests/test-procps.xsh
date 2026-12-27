@@ -724,6 +724,14 @@ test test_watch_chgexit_stops_with_success_when_output_changes { |ctx|
   assert changed.stdout == "\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jchanged\n"
 }
 
+test test_watch_runs_a_line_of_shell_without_x { |ctx|
+  let once = watch(ctx, ["-q", "1", "-t", "-n", "0.1", "echo one | tr a-z A-Z; echo two >&2"])?
+  assert once.status.exited_with(0), once.stderr
+  assert once.stdout == "\u{1b}[H\u{1b}[2JONE\ntwo\n".repeat(2)?, once.stdout
+  let marked = watch(ctx, ["-d", "-q", "1", "-n", "0.1", "echo", "same"])?
+  assert "Every 0.1s: echo same\n\nsame\n" in marked.stdout, marked.stdout
+}
+
 test test_watch_rejects_unusable_invocations_with_status_one { |ctx|
   assert watch(ctx, ["-x"])?.status.exited_with(1)
   let bad_interval = watch(ctx, ["-x", "-n", "soon", "true"])?
