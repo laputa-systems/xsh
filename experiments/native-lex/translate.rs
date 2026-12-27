@@ -112,6 +112,12 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::BytesWith { data, offset, patch, .. } => vec![data, offset, patch],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
+        Expr::Slice { base, start, end, .. } => {
+            let mut parts = vec![&**base];
+            if let Some(start) = start { parts.push(&**start); }
+            if let Some(end) = end { parts.push(&**end); }
+            parts
+        }
         Expr::If { branches, otherwise } => {
             branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
         }
@@ -449,6 +455,10 @@ impl Translator<'_> {
                 all.sort_by(|left, right| left.0.cmp(&right.0));
                 Ty::Record(all)
             }
+            Expr::Slice { base, .. } => match self.ty(base)? {
+                Ty::List(_) | Ty::Str | Ty::Bytes => self.ty(base)?,
+                other => return refuse(format!("a slice of {other:?}")),
+            },
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
                 Ty::Map(key, value) if *key == Ty::Int && matches!(expr, Expr::Index { .. }) => *value,
@@ -1180,6 +1190,17 @@ impl Translator<'_> {
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
+            Expr::Slice { base, start, end, at: span } => {
+                let start = match start {
+                    Some(start) => format!("Some({})", self.value(start, &Ty::Int)?),
+                    None => "Option::<i64>::None".into(),
+                };
+                let end = match end {
+                    Some(end) => format!("Some({})", self.value(end, &Ty::Int)?),
+                    None => "Option::<i64>::None".into(),
+                };
+                format!("rt.slice_value({}, {start}, {end}, {})?", self.whole(base)?, at(*span))
+            }
             Expr::EmptyMap => "V::empty_map()".into(),
             Expr::Error { family, identity, variant, fields } => {
                 let fields = fields.iter()
