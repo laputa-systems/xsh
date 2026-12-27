@@ -452,6 +452,14 @@ impl<'e> Runtime<'e> {
         crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
     }
 
+    /// `text.parse_int()` as the `Result` the interpreter produces.
+    pub fn parse_int_result(&self, text: &str, at: At) -> V {
+        match crate::modules::text::parse_int_text(text, at.span()) {
+            Ok(value) => V(LoweredValue::ResultOk(Box::new(LoweredValue::Int(value)))),
+            Err(error) => V(LoweredValue::ResultErr(Box::new(Value::Error(Box::new(error))))),
+        }
+    }
+
     /// `regex.matches(text)`
     pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
         let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
@@ -859,6 +867,37 @@ impl<'a> R<'a> {
         match self.borrowed() {
             LoweredValue::Map(entries) => entries,
             other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
+    /// The value inside `Ok(value)`, or nothing for an `Err`; `unit_only` matches only `Ok(())`.
+    #[inline]
+    pub fn result_ok(self, unit_only: bool) -> Option<V> {
+        match self.borrowed() {
+            LoweredValue::ResultOk(inner) => {
+                if unit_only && !matches!(inner.as_ref(), LoweredValue::Unit) {
+                    None
+                } else {
+                    Some(V((**inner).clone()))
+                }
+            }
+            LoweredValue::ResultErr(_) => None,
+            other => unreachable!("a checked Result, not {}", other.type_name()),
+        }
+    }
+
+    /// The error inside `Err(error)`, or nothing for an `Ok`; `unit_only` matches only `Err(())`.
+    #[inline]
+    pub fn result_err(self, unit_only: bool) -> Option<V> {
+        match self.borrowed() {
+            LoweredValue::ResultErr(inner) => {
+                if unit_only && !matches!(inner.as_ref(), Value::Unit) {
+                    return None;
+                }
+                lowered_ops::lowered_value_from_runtime_any(inner).map(V)
+            }
+            LoweredValue::ResultOk(_) => None,
+            other => unreachable!("a checked Result, not {}", other.type_name()),
         }
     }
 

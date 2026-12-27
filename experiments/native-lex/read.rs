@@ -106,6 +106,10 @@ pub enum Expr {
     Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
     Match { value: Box<Expr>, arms: Vec<(Pattern, Expr)> },
+    /// `if let slot = value { then } else { otherwise }` for a value that may be null.
+    IfLet { slot: usize, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
+    /// `if let Ok(slot) = value { then } else { otherwise }`, and the same for `Err`.
+    IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
     Checked { value: Box<Expr>, check: Check, at: At },
     Block(Vec<Stmt>),
     Refused(String),
@@ -132,7 +136,17 @@ pub enum Clause {
 pub struct Check { pub ty: Ty, pub name: String }
 
 #[derive(Clone, Debug)]
-pub enum Pattern { Any, Bind(usize), Is(Expr), Tag(String), Refused(String) }
+pub enum Pattern {
+    Any,
+    Bind(usize),
+    Is(Expr),
+    Tag(String),
+    /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
+    ResultOk(Option<usize>, bool),
+    /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
+    ResultErr(Option<usize>, bool),
+    Refused(String),
+}
 
 /// What a call hands back.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -152,6 +166,8 @@ pub enum Stmt {
     Guard { slot: usize, value: Expr, otherwise: Vec<Stmt> },
     /// `if let slot = value { body } else { otherwise }` for a value that may be null.
     IfLet { slot: usize, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
+    /// `if let Ok(slot) = value { body } else { otherwise }`, and the same for `Err`.
+    IfLetResult { ok: bool, slot: Option<usize>, unit_only: bool, value: Expr, body: Vec<Stmt>, otherwise: Vec<Stmt> },
     /// The default of a parameter, for a call that omits it.
     Default { slot: usize, value: Expr },
     Assign { slot: usize, op: AssignOp, value: Expr, check: Option<Check>, at: At },
@@ -159,6 +175,8 @@ pub enum Stmt {
     Expr { value: Expr, at: At },
     Value(Expr),
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
+    /// `match value { pattern => body ... }`; a guard is refused.
+    Match { value: Expr, arms: Vec<(Pattern, Vec<Stmt>)>, at: At },
     While { condition: Expr, body: Vec<Stmt>, at: At },
     For { slot: usize, iter: Expr, body: Vec<Stmt>, at: At },
     /// `for index, item in data`: `index` and `item` are slots, `None` for a discard.
@@ -284,6 +302,15 @@ fn constant_ty(value: &LoweredValue) -> Option<Ty> {
 fn optional_binding(arms: &[(Pattern, Expr)]) -> Option<usize> {
     match arms {
         [(Pattern::Is(Expr::Null), Expr::Bool(false)), (Pattern::Bind(slot), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some(*slot),
+        _ => None,
+    }
+}
+
+/// The Result pattern that the condition of an `if let` tests: whether it is `Ok`, and its slot.
+fn result_binding(arms: &[(Pattern, Expr)]) -> Option<(bool, Option<usize>, bool)> {
+    match arms {
+        [(Pattern::ResultOk(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((true, *slot, *unit_only)),
+        [(Pattern::ResultErr(slot, unit_only), Expr::Bool(true)), (Pattern::Any, Expr::Bool(false))] => Some((false, *slot, *unit_only)),
         _ => None,
     }
 }
@@ -558,6 +585,26 @@ impl Reader<'_, '_> {
                 }).collect::<Read<_>>()?;
                 Expr::Error { family: family.to_string(), identity: family_identity.to_string(), variant: variant.to_string(), fields }
             }
+            ExprView::PatternIf { branches, else_value, .. } => {
+                let mut read = Vec::new();
+                for branch in branches {
+                    let (condition, value, _) = branch?;
+                    read.push((self.expr(condition.raw())?, self.expr(value.raw())?));
+                }
+                let otherwise = self.expr(else_value.raw())?;
+                read.into_iter().rev().fold(otherwise, |otherwise, (condition, then)| match condition {
+                    Expr::Match { value, arms } => {
+                        if let Some(slot) = optional_binding(&arms) {
+                            Expr::IfLet { slot, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
+                            Expr::IfLetResult { ok, slot, unit_only, value, then: Box::new(then), otherwise: Box::new(otherwise) }
+                        } else {
+                            Expr::Refused("a condition with a pattern".into())
+                        }
+                    }
+                    condition => Expr::If { branches: vec![(condition, then)], otherwise: Box::new(otherwise) },
+                })
+            }
             ExprView::MatchExpr { value, arms, .. } => {
                 let value = Box::new(self.expr(value.raw())?);
                 let mut read = Vec::new();
@@ -588,6 +635,8 @@ impl Reader<'_, '_> {
                 0 => Pattern::Tag(name.to_string()),
                 _ => Pattern::Refused("a pattern of a variant with fields".into()),
             },
+            PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
+            PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
             _ => Pattern::Refused(format!("pattern {tag:?}")),
         })
     }
@@ -690,10 +739,15 @@ impl Reader<'_, '_> {
                 }
                 let otherwise = else_body.map_or(Ok(Vec::new()), |body| self.block(body))?;
                 let mut chain = read.into_iter().rev().fold(otherwise, |otherwise, (condition, body)| vec![match condition {
-                    Expr::Match { value, arms } => match optional_binding(&arms) {
-                        Some(slot) => Stmt::IfLet { slot, value: *value, body, otherwise },
-                        None => Stmt::Refused("a condition with a pattern".into()),
-                    },
+                    Expr::Match { value, arms } => {
+                        if let Some(slot) = optional_binding(&arms) {
+                            Stmt::IfLet { slot, value: *value, body, otherwise }
+                        } else if let Some((ok, slot, unit_only)) = result_binding(&arms) {
+                            Stmt::IfLetResult { ok, slot, unit_only, value: *value, body, otherwise }
+                        } else {
+                            Stmt::Refused("a condition with a pattern".into())
+                        }
+                    }
                     condition => Stmt::If { branches: vec![(condition, body)], otherwise },
                 }]);
                 chain.pop().unwrap_or(Stmt::Refused("an if without a branch".into()))
@@ -793,6 +847,16 @@ impl Reader<'_, '_> {
                     return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
                 }
                 Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
+            }
+            StmtView::Match { value, arms, span } => {
+                let value = self.expr(value.raw())?;
+                let mut read = Vec::new();
+                for arm in arms {
+                    let (pattern, guard, body) = arm?;
+                    if guard.is_some() { return Ok(Stmt::Refused("match guard".into())); }
+                    read.push((self.pattern(pattern.raw())?, self.block(body)?));
+                }
+                Stmt::Match { value, arms: read, at: at(span) }
             }
             StmtView::Return { value } => Stmt::Return(self.expr(value.raw())?),
             StmtView::Break => Stmt::Break,

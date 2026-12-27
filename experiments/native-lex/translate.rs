@@ -115,6 +115,9 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::If { branches, otherwise } => {
             branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
         }
+        Expr::IfLet { value, then, otherwise, .. } | Expr::IfLetResult { value, then, otherwise, .. } => {
+            vec![&**value, &**then, &**otherwise]
+        }
         Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
@@ -147,7 +150,7 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
         match statement {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
             | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. } => walk_expr(value, visit),
-            Stmt::IfLet { value, body, otherwise, .. } => {
+            Stmt::IfLet { value, body, otherwise, .. } | Stmt::IfLetResult { value, body, otherwise, .. } => {
                 walk_expr(value, visit);
                 walk(body, visit);
                 walk(otherwise, visit);
@@ -166,6 +169,10 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
                     walk(body, visit);
                 }
                 walk(otherwise, visit);
+            }
+            Stmt::Match { value, arms, .. } => {
+                walk_expr(value, visit);
+                for (_, body) in arms { walk(body, visit); }
             }
             Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
                 walk_expr(value, visit);
@@ -419,6 +426,9 @@ impl Translator<'_> {
                 for (_, value) in branches { ty = join(&ty, &self.ty(value)?)?; }
                 ty
             }
+            Expr::IfLet { then, otherwise, .. } | Expr::IfLetResult { then, otherwise, .. } => {
+                join(&self.ty(then)?, &self.ty(otherwise)?)?
+            }
             Expr::Fallback { left, right } => match self.ty(left)? {
                 Ty::Result(value) | Ty::Optional(value) => join(&value, &self.ty(right)?)?,
                 Ty::Any => Ty::Any,
@@ -518,9 +528,21 @@ impl Translator<'_> {
         match expr {
             Expr::Block(body) => return self.infer(body),
             Expr::If { .. } | Expr::Match { .. } | Expr::Fallback { .. } | Expr::Checked { .. }
+            | Expr::IfLet { .. } | Expr::IfLetResult { .. }
             | Expr::Ok(_) | Expr::Err(_) | Expr::Try { .. } => {}
             expr if children(expr).into_iter().any(writes) => return refuse("a write inside an operand"),
             _ => {}
+        }
+        if let Expr::IfLet { slot, value, .. } = expr {
+            changed |= self.infer_expr(value)?;
+            changed |= self.learn_present(*slot, value)?;
+        }
+        if let Expr::IfLetResult { ok, slot: Some(slot), value, .. } = expr {
+            changed |= self.infer_expr(value)?;
+            let ty = self.ty(value)?;
+            let Ty::Result(ok_ty) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+            let bound = if *ok { ok_ty } else { Box::new(Ty::Error(String::new())) };
+            changed |= self.learn(*slot, &bound)?;
         }
         if let Expr::Match { value, arms } = expr {
             changed |= self.infer_expr(value)?;
@@ -532,7 +554,7 @@ impl Translator<'_> {
                         changed |= self.learn(*slot, &ty)?;
                     }
                     Pattern::Refused(construct) => return refuse(construct),
-                    Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => {}
+                    pattern => changed |= self.learn_pattern(pattern, value)?,
                 }
             }
         }
@@ -561,6 +583,24 @@ impl Translator<'_> {
         }
     }
 
+    /// Learns the types a Result pattern binds: the ok type of the subject, or an error.
+    fn learn_pattern(&mut self, pattern: &Pattern, value: &Expr) -> Emit<bool> {
+        match pattern {
+            Pattern::ResultOk(slot, _) => {
+                let Some(slot) = slot else { return Ok(false) };
+                let ty = self.ty(value)?;
+                let Ty::Result(ok) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+                self.learn(*slot, &ok)
+            }
+            Pattern::ResultErr(slot, _) => {
+                let Some(slot) = slot else { return Ok(false) };
+                self.learn(*slot, &Ty::Error(String::new()))
+            }
+            Pattern::Bind(_) | Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => Ok(false),
+            Pattern::Refused(construct) => refuse(construct),
+        }
+    }
+
     fn infer(&mut self, body: &[Stmt]) -> Emit<bool> {
         let mut changed = false;
         for statement in body {
@@ -579,6 +619,20 @@ impl Translator<'_> {
                 Stmt::IfLet { slot, value, body, otherwise } => {
                     changed |= self.infer_expr(value)?;
                     changed |= self.learn_present(*slot, value)?;
+                    changed |= self.infer(body)?;
+                    changed |= self.infer(otherwise)?;
+                }
+                Stmt::IfLetResult { ok, slot: Some(slot), value, body, otherwise, .. } => {
+                    changed |= self.infer_expr(value)?;
+                    let ty = self.ty(value)?;
+                    let Ty::Result(ok_ty) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+                    let bound = if *ok { ok_ty } else { Box::new(Ty::Error(String::new())) };
+                    changed |= self.learn(*slot, &bound)?;
+                    changed |= self.infer(body)?;
+                    changed |= self.infer(otherwise)?;
+                }
+                Stmt::IfLetResult { value, body, otherwise, .. } => {
+                    changed |= self.infer_expr(value)?;
                     changed |= self.infer(body)?;
                     changed |= self.infer(otherwise)?;
                 }
@@ -621,6 +675,13 @@ impl Translator<'_> {
                 Stmt::While { condition, body, .. } => {
                     changed |= self.infer_expr(condition)?;
                     changed |= self.infer(body)?;
+                }
+                Stmt::Match { value, arms, .. } => {
+                    changed |= self.infer_expr(value)?;
+                    for (pattern, body) in arms {
+                        changed |= self.learn_pattern(pattern, value)?;
+                        changed |= self.infer(body)?;
+                    }
                 }
                 Stmt::For { slot, iter, body, .. } => {
                     changed |= self.infer_expr(iter)?;
@@ -981,6 +1042,33 @@ impl Translator<'_> {
                 }
                 format!("({code}{{ {} }})", self.value(otherwise, want)?)
             }
+            Expr::IfLet { slot, value, then, otherwise } => {
+                let ty = self.slots[*slot].clone();
+                let Ty::Optional(found) = self.ty(value)? else { return refuse("an if let on a value that is never null") };
+                let (lookup, kind) = self.option(value)?;
+                let (then_code, otherwise_code) = (self.value(then, want)?, self.value(otherwise, want)?);
+                let bound = Self::found(kind, &found, &ty)?;
+                format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }}")
+            }
+            Expr::IfLetResult { ok, slot, unit_only, value, then, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (then_code, otherwise_code) = (self.value(then, want)?, self.value(otherwise, want)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {then_code} }} else {{ {otherwise_code} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
+            }
             Expr::Block(body) => self.value_block(body, |own, value| own.value(value, want))?,
             Expr::Match { value, arms } => match &arms[..] {
                 [(Pattern::Bind(slot), arm)] => self.bound(*slot, value, arm, want)?,
@@ -1034,21 +1122,58 @@ impl Translator<'_> {
         })
     }
 
+    /// The arms of a match over a value of type `ty` tried in order; `body` is the Rust of one arm.
+    fn chain<'p>(
+        &mut self,
+        value: &Expr,
+        ty: &Ty,
+        patterns: impl Iterator<Item = &'p Pattern>,
+        mut body: impl FnMut(&mut Self, usize) -> Emit<String>,
+    ) -> Emit<String> {
+        let mut code = format!("{{ let subject = {}; ", self.value(value, &Ty::Any)?);
+        for (index, pattern) in patterns.enumerate() {
+            let arm = body(self, index)?;
+            match pattern {
+                Pattern::Any => return Ok(format!("{code}{{ {arm} }} }}")),
+                Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => {
+                    let _ = write!(code, "if subject.borrow().is({variant:?}) {{ {arm} }} else ");
+                }
+                Pattern::Is(literal) => {
+                    let _ = write!(code, "if same(subject.borrow(), {}) {{ {arm} }} else ", self.whole(literal)?);
+                }
+                Pattern::ResultOk(slot, unit_only) if matches!(ty, Ty::Result(_)) => {
+                    let Ty::Result(ok) = ty else { unreachable!("a Result subject") };
+                    let test = format!("subject.borrow().result_ok({unit_only})");
+                    match slot {
+                        Some(slot) => {
+                            let bound = Self::found(Found::Owned, ok, &self.slots[*slot])?;
+                            let _ = write!(code, "if let Some(value) = {test} {{ let mut s{slot} = {bound}; {arm} }} else ");
+                        }
+                        None => { let _ = write!(code, "if {test}.is_some() {{ {arm} }} else "); }
+                    }
+                }
+                Pattern::ResultErr(slot, unit_only) if matches!(ty, Ty::Result(_)) => {
+                    let test = format!("subject.borrow().result_err({unit_only})");
+                    match slot {
+                        Some(slot) => {
+                            let error = Ty::Error(String::new());
+                            let bound = Self::found(Found::Owned, &error, &self.slots[*slot])?;
+                            let _ = write!(code, "if let Some(value) = {test} {{ let mut s{slot} = {bound}; {arm} }} else ");
+                        }
+                        None => { let _ = write!(code, "if {test}.is_some() {{ {arm} }} else "); }
+                    }
+                }
+                _ => return refuse("a match with a pattern among others"),
+            }
+        }
+        if !matches!(ty, Ty::Tag(_) | Ty::Result(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
+        Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+    }
+
     /// A match that tests its arms in order.
     fn choice(&mut self, value: &Expr, arms: &[(Pattern, Expr)], want: &Ty) -> Emit {
         let ty = self.ty(value)?;
-        let mut code = format!("{{ let subject = {}; ", self.value(value, &Ty::Any)?);
-        for (pattern, arm) in arms {
-            let test = match pattern {
-                Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => format!("subject.borrow().is({variant:?})"),
-                Pattern::Is(literal) => format!("same(subject.borrow(), {})", self.whole(literal)?),
-                Pattern::Any => return Ok(format!("{code}{{ {} }} }}", self.value(arm, want)?)),
-                _ => return refuse("a match with a pattern among others"),
-            };
-            let _ = write!(code, "if {test} {{ {} }} else ", self.value(arm, want)?);
-        }
-        if !matches!(ty, Ty::Tag(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
-        Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+        self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.value(&arms[index].1, want))
     }
 
     /// An arm that always runs, with its binding.
@@ -1243,6 +1368,7 @@ impl Translator<'_> {
                 }
                 ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
+                ("parse_int", []) => format!("rt.parse_int_result({}, {})", self.read(receiver)?, at(*span)),
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
@@ -1265,8 +1391,41 @@ impl Translator<'_> {
                 }
                 format!("({code}{{ {} }})", self.attempt(otherwise, want)?)
             }
+            Expr::IfLet { slot, value, then, otherwise } => {
+                let ty = self.slots[*slot].clone();
+                let Ty::Optional(found) = self.ty(value)? else { return refuse("an if let on a value that is never null") };
+                let (lookup, kind) = self.option(value)?;
+                let (then_code, otherwise_code) = (self.attempt(then, want)?, self.attempt(otherwise, want)?);
+                let bound = Self::found(kind, &found, &ty)?;
+                format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }}")
+            }
+            Expr::IfLetResult { ok, slot, unit_only, value, then, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (then_code, otherwise_code) = (self.attempt(then, want)?, self.attempt(otherwise, want)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {then_code} }} else {{ {otherwise_code} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
+            }
             Expr::Block(body) => self.value_block(body, |own, value| own.attempt(value, want))?,
             Expr::Checked { value, check, .. } if !unsigned(&check.ty) => self.attempt(value, want)?,
+            Expr::Match { value, arms } => {
+                let Ty::Result(ok) = self.ty(expr)? else { return refuse("an error of a value that has none") };
+                if !fits(&ok, want) || *ok == Ty::Unit || *want == Ty::Unit { return refuse(format!("{ok:?} as {want:?}")); }
+                let ty = self.ty(value)?;
+                self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.attempt(&arms[index].1, want))?
+            }
             _ => {
                 let Ty::Result(ty) = self.ty(expr)? else { return refuse("an error of a value that has none") };
                 let code = match expr {
@@ -1402,6 +1561,7 @@ impl Translator<'_> {
                 let call = self.call(*function, args, *span)?;
                 Ok(format!("{{ let error = {call}?; raise_value(error) }}"))
             }
+            _ if matches!(self.ty(expr)?, Ty::Error(_)) => Ok(format!("{{ let error = {}; raise_value(error) }}", self.value(expr, &Ty::Any)?)),
             _ => refuse("an error that is not a constructor"),
         }
     }
@@ -1570,6 +1730,25 @@ impl Translator<'_> {
                 let (body, otherwise) = (self.block(body)?, self.block(otherwise)?);
                 format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {}; {body} }}, None => {{ {otherwise} }} }}", Self::found(kind, &found, &ty)?)
             }
+            Stmt::IfLetResult { ok, slot, unit_only, value, body, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (body, otherwise) = (self.block(body)?, self.block(otherwise)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {body} }}, None => {{ {otherwise} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {body} }} else {{ {otherwise} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
+            }
             Stmt::Default { value, .. } => {
                 if literal(value).is_none() { return refuse("a computed default"); }
                 String::new()
@@ -1671,6 +1850,10 @@ impl Translator<'_> {
                 }
                 if !otherwise.is_empty() { let _ = write!(code, " else {{ {} }}", self.block(otherwise)?); }
                 code
+            }
+            Stmt::Match { value, arms, .. } => {
+                let ty = self.ty(value)?;
+                self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.block(&arms[index].1))?
             }
             Stmt::While { condition, body, at: span } => {
                 format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
