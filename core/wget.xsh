@@ -449,6 +449,8 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
     log(options, f"{raw_url}: Unsupported scheme '{scheme}'.\n")
     return {status: EXIT_GENERIC, bytes: 0, millis: 0, saved: false}
   }
+  let located = http_transfer.without_credentials(url)
+  url = located.url
   var host = http_transfer.url_host(url)
   var port = http_transfer.url_port(url)
 
@@ -492,6 +494,8 @@ proc retrieve(options: Options, raw_url: Str) [net, fs, process, env, io, error,
   if let from = options.referer { headers += [{name: "Referer", value: from}] }
   if let name = options.user {
     headers += [http_transfer.basic_authorization(f"{name}:{options.password ?? ""}")]
+  } else if let credentials = located.credentials {
+    headers += [http_transfer.basic_authorization(credentials)]
   }
   if resume_from > 0 { headers += [{name: "Range", value: f"bytes={resume_from}-"}] }
   var body = b""

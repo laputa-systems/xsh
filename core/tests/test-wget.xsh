@@ -109,6 +109,8 @@ test test_wget_server_errors_exit_8 { |ctx|
   assert fp"{result.dir}/404".exists()? == false
   assert steady(result.stderr).ends_with("HTTP request sent, awaiting response... 404 Not Found\nTS ERROR 404: Not Found.\n\n"), result.stderr
 
+  let named = wget(ctx, ["-qO-", f"{fixture.base.replace("http://", with: "http://user:pw@")}/auth"])?
+  assert named.stdout == "authorized\n", named.stderr
   let unauthorized = wget(ctx, [f"{fixture.base}/auth"])?
   assert unauthorized.status == 6
   assert unauthorized.stderr.ends_with("401 Unauthorized\n\nUsername/Password Authentication Failed.\n"), unauthorized.stderr

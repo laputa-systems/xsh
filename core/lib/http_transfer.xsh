@@ -220,6 +220,41 @@ export pure url_authority(url: Str) -> Str {
   if at == null { full } else { full.byte_slice(at + 1) }
 }
 
+## A URL without its credentials, and those as `user:password`.
+export type Location = {url: Str, credentials: Str?}
+
+## Takes the `user:password@` in front of a URL's host out, with its percent
+## escapes decoded. The credentials are null when the URL has none.
+export pure without_credentials(url: Str) -> Location {
+  let full = authority(url)
+  let parts = full.split("@")
+  return {url: url, credentials: null} when parts.len() == 1
+  let host = parts[-1]
+  let front = full.byte_slice(0, full.byte_len() - host.byte_len() - 1)
+  let start = (url.find("://") ?? 0) + 3
+  let user = percent_decode(front)
+  {url: f"{url.byte_slice(0, start)}{url.byte_slice(start + front.byte_len() + 1)}", credentials: if ":" in user { user } else { f"{user}:" }}
+}
+
+# TEXT with each `%XX` as its byte. An escape that isn't one stays as it is.
+pure percent_decode(text: Str) -> Str {
+  let parts = text.split("%")
+  let decoded = collect {
+    yield bytes.from_text(parts[0])
+    for part in parts[1..] {
+      if rx"^[0-9A-Fa-f]{2}".matches(part) {
+        let digits = "0123456789abcdef"
+        let pair = part.byte_slice(0, 2).lower()
+        let value = (digits.find(pair.byte_slice(0, 1)) ?? 0) * 16 + (digits.find(pair.byte_slice(1, 1)) ?? 0)
+        yield bytes.concat([bytes.from_ints([value]) ?? b"", bytes.from_text(part.byte_slice(2))])
+      } else {
+        yield bytes.from_text(f"%{part}")
+      }
+    }
+  }
+  bytes.concat(decoded).utf8() ?? text
+}
+
 ## The host of a URL without userinfo or port; bracketed IPv6 literals keep
 ## their brackets stripped.
 export pure url_host(url: Str) -> Str {
