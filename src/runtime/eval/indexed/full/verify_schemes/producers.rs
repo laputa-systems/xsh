@@ -7414,6 +7414,8 @@ impl<'a> ProducerProof<'a> {
                         if matches!(stored.as_ref(), Type::Any | Type::Union(_))
                             && self.declared_read_type(&decoder, instruction, Arc::clone(&stored))?.matches_expected(&expected)
                         { return self.binding_slot(owner, binding, slot, stored); }
+                        // A record that never holds null is a record that may, without a proof.
+                        if stored.matches_expected(&expected) { return self.binding_slot(owner, binding, slot, stored); }
                         let index = &self.index;
                         if !decoder.checked_declared_type_matches_narrowed_fact_with_optional_proof((slot, Vec::new()), &stored, &expected,
                             &mut |target, payload, charge| index.owners[&decoder.owner].optional_path_read_is_narrowed(&decoder, instruction, target, payload, binding, decoder.producer_prefix.as_ref(), None, charge),
@@ -8322,7 +8324,8 @@ impl<'a> ProducerProof<'a> {
                                 return Err(IrVerifyError::new("checked optional field receiver has no non-null branch proof"));
                             }
                         }
-                        if !optional_payload && !self.checked_record_field_fits(&decoder, input, &actual, &checked)? {
+                        if !optional_payload && !self.checked_record_field_fits(&decoder, input, &actual, &checked)?
+                            && !decoder.checked_guarded_record_read_matches_type(input, &actual, &checked, &mut |amount| self.budget.charge(amount))? {
                             if pushdown {
                                 self.expression(owner, input, Arc::clone(&checked), false);
                                 return Ok(());
