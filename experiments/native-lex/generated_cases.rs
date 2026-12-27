@@ -518,6 +518,18 @@ let mut s4 = match { let value = s3.clone(); rt.require(value, &image.checks[2],
 return Ok::<V, Exit>({ let mut items = Vec::with_capacity(6); let item = { let a0 = (2_i64); let a1 = "default"; let prior = rt.enter_call(61, At(0, 13756, 13767)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = "default"; let prior = rt.enter_call(61, At(0, 13769, 13781)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = { let a0 = s0; let a1 = s1; let prior = rt.enter_call(61, At(0, 13783, 13808)); let result = xsh_61_long_word(rt, image, a0, a1); rt.leave_call(prior); result }?; items.push(item); let item = match image.constants[34].borrow().text_entry("a") { Some(value) => value.to_owned(), None => image.constants[24].clone() }; items.push(item); let item = s4; items.push(item); let item = V::str(s1); items.push(item); V::list(items) });
 }
 
+fn xsh_63_case_word_ops(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = rt.sub(rt.mul(s0, (9_i64), At(0, 13911, 13916))?, (4_i64), At(0, 13911, 13920))?;
+let mut s4 = rt.add((s1.len() as i64), (7_i64), At(0, 13934, 13953))?;
+let mut s5 = rt.word_sar((((s3 & s4) | rt.add(s0, (1_i64), At(0, 13996, 14001))?) ^ rt.word_shr(s3, (1_i64), At(0, 14012, 14028))?), (2_i64), At(0, 13968, 14041))?;
+return Ok(rt.add(rt.word_shr(rt.word_shl(s5, (3_i64), At(0, 14044, 14061))?, (1_i64), At(0, 14044, 14073))?, (rt.word_sar(rt.sub(s0, (3_i64), At(0, 14077, 14082))?, (4_i64), At(0, 14076, 14095))? & rt.sub((0_i64), (1_i64), At(0, 14105, 14107))?), At(0, 14044, 14108))?);
+}
+
+fn xsh_64_case_word_shift_count(rt: &mut Runtime<'_>, image: &Image, s0: i64, s1: &str) -> Result<i64, Exit> {
+let mut s3 = (if (s1 == "") { { s0 } } else { { (2_i64) } });
+return Ok((rt.word_shl(rt.mul(s0, (3_i64), At(0, 14215, 14220))?, s3, At(0, 14214, 14237))? ^ rt.word_shr(rt.add(s0, (1_i64), At(0, 14248, 14253))?, s3, At(0, 14247, 14270))?));
+}
+
 pub const NATIVE: &[Native<Image>] = &[
     Native { index: 0, name: "case_copies", depth: 1, fallible: true, run: |rt, image, args| xsh_0_case_copies(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 1, name: "checked", depth: 1, fallible: true, run: |rt, image, args| xsh_1_checked(rt, image, args.at(0).int()).map(V::int) },
@@ -580,4 +592,6 @@ pub const NATIVE: &[Native<Image>] = &[
     Native { index: 60, name: "case_list_shapes", depth: 1, fallible: false, run: |rt, image, args| xsh_60_case_list_shapes(rt, image, args.at(0).int(), args.at(1).text()) },
     Native { index: 61, name: "long_word", depth: 1, fallible: false, run: |rt, image, args| xsh_61_long_word(rt, image, args.or(0, &image.constants[31]).int(), args.or(1, &image.constants[32]).text()) },
     Native { index: 62, name: "case_long_checks_defaults", depth: 2, fallible: true, run: |rt, image, args| xsh_62_case_long_checks_defaults(rt, image, args.at(0).int(), args.at(1).text()) },
+    Native { index: 63, name: "case_word_ops", depth: 1, fallible: false, run: |rt, image, args| xsh_63_case_word_ops(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
+    Native { index: 64, name: "case_word_shift_count", depth: 1, fallible: false, run: |rt, image, args| xsh_64_case_word_shift_count(rt, image, args.at(0).int(), args.at(1).text()).map(V::int) },
 ];
