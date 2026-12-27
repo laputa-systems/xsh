@@ -3,14 +3,14 @@
 //! Whatever the reader does not cover becomes a `Refused` node that names the construct.
 
 use super::super::indexed::IrVerifyError;
-use super::super::indexed::full::FullExecution;
+use super::super::indexed::full::{FullExecution, FullStageTag};
 use super::super::indexed::full::decode::{
     AssignStepView, CallArgView, CompQualifierView, CompTargetView, ErrorExprView, FmtPartView, RecordEntryView, TypeRef,
     TypeCheckView, ValueCheckView,
 };
 use super::super::indexed::full::schema::{BoolView, ExprView, IntView, PatternView, StmtView};
 use super::super::{
-    FullProgram, IndexOperand, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
+    FullProgram, IndexOperand, LoweredCompTarget, LoweredReturnKind, LoweredStrPredicate, LoweredTypeCheck, LoweredValue, RuntimeOp,
 };
 use super::At;
 use crate::map_key::MapKey;
@@ -90,6 +90,8 @@ pub enum Expr {
     ReadBytes { data: Box<Expr>, width: Box<Expr>, offset: Option<Box<Expr>>, big: bool, at: At },
     /// `bytes.pack_le(value, width)`, `bytes.pack_be`, or `bytes.pack_signed(value, width, endian)`.
     PackBytes { value: Box<Expr>, width: Box<Expr>, endian: PackEndian, at: At },
+    /// `data |> enumerate()`, the iterable of `for index, item in data`
+    Enumerate { input: Box<Expr> },
     /// `bytes.zero(length)`
     ZeroBytes { length: Box<Expr>, at: At },
     /// `bytes.from_ints(values)`
@@ -161,6 +163,10 @@ pub enum Stmt {
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
     While { condition: Expr, body: Vec<Stmt>, at: At },
     For { slot: usize, iter: Expr, body: Vec<Stmt>, at: At },
+    /// `for index, item in data`: `index` and `item` are slots, `None` for a discard.
+    ForEnumerate { index: Option<usize>, value: Option<usize>, iter: Expr, body: Vec<Stmt>, at: At },
+    /// `for {key, value} in map`: `key` and `value` are slots, `None` for a discard.
+    ForMap { key: Option<usize>, value: Option<usize>, iter: Expr, body: Vec<Stmt>, at: At },
     Return(Expr),
     Break,
     Continue,
@@ -544,6 +550,16 @@ impl Reader<'_, '_> {
                 }
                 Expr::Comprehension { value: Box::new(self.expr(value.raw())?), clauses }
             }
+            ExprView::ListPipeline { input, stages, .. } => {
+                let mut tags = Vec::new();
+                for stage in stages {
+                    tags.push(stage?.tag());
+                }
+                match &tags[..] {
+                    [FullStageTag::Enumerate] => Expr::Enumerate { input: Box::new(self.expr(input.raw())?) },
+                    _ => Expr::Refused("a pipeline whose stages are not enumerate".into()),
+                }
+            }
             ExprView::Error(ErrorExprView::Structured { family, family_identity, variant, fields, facets }) => {
                 if facets.len() != 0 { return Ok(Expr::Refused("error facets".into())); }
                 let fields = fields.map(|field| {
@@ -736,6 +752,57 @@ impl Reader<'_, '_> {
             }
             StmtView::For { slot, iter, body, span } => {
                 Stmt::For { slot, iter: self.expr(iter.raw())?, body: self.block(body)?, at: at(span) }
+            }
+            StmtView::ForRecord { target, iter, body, span } => {
+                let iter = self.expr(iter.raw())?;
+                let target = target.materialize()?;
+                let LoweredCompTarget::Record { fields } = target else { return Ok(Stmt::Refused("a for record target that is not a record".into())) };
+                if let Expr::Enumerate { input } = iter {
+                    let (mut index, mut value) = (None, None);
+                    let mut names = 0;
+                    for (name, target, _) in fields.iter() {
+                        names += 1;
+                        let slot = match target.as_ref() {
+                            LoweredCompTarget::Slot(slot) => Some(*slot),
+                            LoweredCompTarget::Discard => None,
+                            LoweredCompTarget::Record { .. } => return Ok(Stmt::Refused("a nested record target in a for loop".into())),
+                        };
+                        match name.as_str().as_str() {
+                            "index" => index = Some(slot),
+                            "value" => value = Some(slot),
+                            other => return Ok(Stmt::Refused(format!("a for loop field {other} outside index and value"))),
+                        }
+                    }
+                    if names != 2 || index.is_none() || value.is_none() {
+                        return Ok(Stmt::Refused("a record target in a for loop that is not index and value".into()));
+                    }
+                    return Ok(Stmt::ForEnumerate {
+                        index: index.flatten(),
+                        value: value.flatten(),
+                        iter: *input,
+                        body: self.block(body)?,
+                        at: at(span),
+                    });
+                }
+                let (mut key, mut value) = (None, None);
+                let mut names = 0;
+                for (name, target, _) in fields.iter() {
+                    names += 1;
+                    let slot = match target.as_ref() {
+                        LoweredCompTarget::Slot(slot) => Some(*slot),
+                        LoweredCompTarget::Discard => None,
+                        LoweredCompTarget::Record { .. } => return Ok(Stmt::Refused("a nested record target in a for loop".into())),
+                    };
+                    match name.as_str().as_str() {
+                        "key" => key = Some(slot),
+                        "value" => value = Some(slot),
+                        other => return Ok(Stmt::Refused(format!("a for loop field {other} outside key and value"))),
+                    }
+                }
+                if names != 2 || key.is_none() || value.is_none() {
+                    return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
+                }
+                Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
             }
             StmtView::Return { value } => Stmt::Return(self.expr(value.raw())?),
             StmtView::Break => Stmt::Break,
