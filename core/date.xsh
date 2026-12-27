@@ -554,16 +554,19 @@ proc main(...raw: List[Bytes]) [time, process, env, io, fs, error] {
       var spec = "date"
       var rfc = arg.starts_with("--rfc-3339") or arg.starts_with("--rfc-3=")
       if arg.starts_with("-I") { spec = arg.byte_slice(2) } else if arg.find("=") != null { spec = arg.split("=", maxsplit: 1)[1] } else if rfc { gnu.usage_error("option '--rfc-3339' requires an argument") }
-      if spec == "" { spec = "date" }
+      # `-Is` stands for seconds: every beginning that fits one word names it.
+      let words = if rfc { ["date", "seconds", "ns"] } else { ["hours", "minutes", "date", "seconds", "ns"] }
+      let option = if rfc { "--rfc-3339" } else { "--iso-8601" }
+      let named = [word for word in words if word.starts_with(spec)]
+      if arg == "-I" { spec = "date" } else if named.is_empty() { gnu.usage_error(f"invalid argument {gnu.quote(spec)} for {gnu.quote(option)}") } else if named.len() > 1 { gnu.usage_error(f"ambiguous argument {gnu.quote(spec)} for {gnu.quote(option)}") } else { spec = named[0] }
       let separator = if rfc { " " } else { "T" }
       style = {names: style.names, calendar: "gregorian"}
       match spec {
         "date" => format = b"%Y-%m-%d"
-        "hour" | "hours" => format = bytes.from_text(f"%Y-%m-%d{separator}%H%:z")
-        "minute" | "minutes" => format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M%:z")
-        "second" | "seconds" => format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M:%S%:z")
-        "ns" => { let decimal = if rfc { "." } else { "," }; format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M:%S{decimal}%N%:z") }
-        else => gnu.usage_error(f"invalid argument {gnu.quote(spec)}")
+        "hours" => format = bytes.from_text(f"%Y-%m-%d{separator}%H%:z")
+        "minutes" => format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M%:z")
+        "seconds" => format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M:%S%:z")
+        else => { let decimal = if rfc { "." } else { "," }; format = bytes.from_text(f"%Y-%m-%d{separator}%H:%M:%S{decimal}%N%:z") }
       }
       continue
     }

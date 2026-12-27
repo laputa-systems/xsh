@@ -622,3 +622,17 @@ test test_printf_hexadecimal_long_double_ties_padding_and_subnormal { |ctx|
   assert output.status == 0, output.stderr
   assert output.stdout == (match long_double()? { "x87" => "0x0000000008p-3|0x1p+0|0x8.p-3|0xf.fcp-4|0x8p-3|0x0.000000000000001p-16385", "quad" => "0x0000000001p+0|0x2p-1|0x1.p+0|0x1.ffp-1|0x1p+0|0x1p-16445", else => "0x0000000001p+0|0x2p-1|0x1.p+0|0x1.ffp-1|0x1p+0|0x1p-1074" })
 }
+
+test test_printf_reads_hexadecimal_and_octal_for_every_integer_conversion { |ctx|
+  let output = printf_run(ctx, ["%d %i %u %x|", "0x1f", "0x1f", "0x1f", "0x1f", "-0X10", "010", "010", "010"])?
+  assert output.status == 0, output.stderr
+  assert output.stdout == "31 31 31 1f|-16 8 8 8|"
+
+  # An 8 is no octal digit, and a prefix alone is the number 0 with a rest.
+  for text in ["08", "0x", "0xg", "0x-1"] {
+    let partial = printf_run(ctx, ["%d", text])?
+    assert partial.status == 1
+    assert partial.stdout == "0"
+    assert partial.stderr == f"printf: '{text}': value not completely converted\n"
+  }
+}

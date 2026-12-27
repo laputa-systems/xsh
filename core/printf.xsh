@@ -154,26 +154,27 @@ pure character_constant(data: Bytes, utf8: Bool) -> IntegerParse {
   {value: value, issue: null, warning: if rest.is_empty() { null } else { rest }}
 }
 
-pure argument_integer(argument: PrintfArgument, auto_base: Bool, utf8: Bool) -> IntegerParse {
+pure argument_integer(argument: PrintfArgument, utf8: Bool) -> IntegerParse {
   let trimmed = numeric_operand(argument.text)
   if trimmed.starts_with("'") or trimmed.starts_with("\"") {
     character_constant(argument.data, utf8)
-  } else { integer_parse(argument.text, auto_base) }
+  } else { integer_parse(argument.text) }
 }
 
-pure integer_parse(text: Str, auto_base: Bool) -> IntegerParse {
+pure integer_parse(text: Str) -> IntegerParse {
   let trimmed = numeric_operand(text)
   let sign = if trimmed.starts_with("-") { -1 } else { 1 }
   var body = if trimmed.starts_with("-") or trimmed.starts_with("+") { trimmed.byte_slice(1) } else { trimmed }
   var base = 10
 
-  if auto_base and (body.starts_with("0x") or body.starts_with("0X")) {
+  # A prefix without a digit after it is the number 0 with a rest, as strtol reads it.
+  if rx"^0[xX][0-9a-fA-F]".matches(body) {
     base = 16
     body = body.byte_slice(2)
-  } else if auto_base and (body.starts_with("0b") or body.starts_with("0B")) {
+  } else if rx"^0[bB][01]".matches(body) {
     base = 2
     body = body.byte_slice(2)
-  } else if auto_base and body.starts_with("0") {
+  } else if body.starts_with("0") {
     base = 8
   }
 
@@ -608,8 +609,7 @@ proc conversion_text(spec: PrintfSpec, argument: PrintfArgument, width: Int, pre
     return {data: bytes.from_text(padded), stop: false, failed: issue != null, prefix_flushed: false}
   }
 
-  let auto_base = spec.conversion != "d"
-  let parsed = argument_integer(argument, auto_base, utf8_locale())
+  let parsed = argument_integer(argument, utf8_locale())
   if let warning = parsed.warning {
     character_warning(warning)
   }
@@ -690,7 +690,7 @@ proc render_pass(fmt: Bytes, values: List[PrintfArgument], first_argument: Int, 
         let index = if spec.width_position == null { argument_index } else { indexed_argument(first_argument, spec.width_position, values.len()) }
         let width_argument: PrintfArgument = if index < values.len() { values[index] } else { printf_argument(b"0")? }
         let width_text = width_argument.text
-        let parsed_width = argument_integer(width_argument, true, utf8_locale())
+        let parsed_width = argument_integer(width_argument, utf8_locale())
         if parsed_width.issue == "Numerical result out of range" {
           gnu.error(f"{gnu.quote_value(width_text)}: Numerical result out of range")
           failed = true
@@ -719,7 +719,7 @@ proc render_pass(fmt: Bytes, values: List[PrintfArgument], first_argument: Int, 
         let index = if spec.precision_position == null { argument_index } else { indexed_argument(first_argument, spec.precision_position, values.len()) }
         let precision_value: PrintfArgument = if index < values.len() { values[index] } else { printf_argument(b"-1")? }
         let precision_argument = precision_value.text
-        let parsed_precision = argument_integer(precision_value, true, utf8_locale())
+        let parsed_precision = argument_integer(precision_value, utf8_locale())
         if parsed_precision.issue == "Numerical result out of range" {
           gnu.error(f"{gnu.quote_value(precision_argument)}: Numerical result out of range")
           failed = true

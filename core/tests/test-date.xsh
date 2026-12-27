@@ -465,3 +465,22 @@ test test_date_operand_is_only_digits_with_the_year_last {
     assert date_parse.parse_stamp(text, utc: true, year_last: true) is Err(_), text
   }
 }
+
+test test_date_takes_the_beginning_of_a_precision { |ctx|
+  let script = fp"{ctx.core_dir}/date.xsh"
+  for row in [
+    {option: "-Is", out: "2023-11-14T22:13:20+00:00\n"},
+    {option: "-Im", out: "2023-11-14T22:13+00:00\n"},
+    {option: "-Ih", out: "2023-11-14T22+00:00\n"},
+    {option: "-I", out: "2023-11-14\n"},
+    {option: "--iso-8601=sec", out: "2023-11-14T22:13:20+00:00\n"},
+    {option: "--rfc-3339=s", out: "2023-11-14 22:13:20+00:00\n"},
+  ] {
+    let output = run.text ${ctx.xsh_bin} $script -- -u -d "@1700000000" ${row.option}
+    assert output == row.out, row.option
+  }
+  # RFC 3339 knows no hours.
+  let refused = run.capture --text ${ctx.xsh_bin} $script -- -u --rfc-3339=h
+  assert refused.status.exited_with(1)
+  assert refused.stderr.starts_with("date: invalid argument 'h' for '--rfc-3339'\n")
+}
