@@ -353,7 +353,8 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
     let _raw = match term::RawMode::enable() {
         Ok(raw) => raw,
         Err(error) => {
-            eprintln!("xshi: raw mode: {error}");
+            // The terminal can have gone while a command ran, and the message with it.
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("xshi: raw mode: {error}\n"));
             return ReadResult::Exit;
         }
     };
@@ -410,6 +411,14 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
 
     loop {
         let event = reader.read_event();
+        // The hangup signal goes to the leader of the session, which can be
+        // another program that lives on. No key ends a line that holds text then.
+        if reader.is_closed() && matches!(&event, InputEvent::Key(key) if key.key == Key::Char('d') && key.mods.ctrl) {
+            if session.job.is_some() {
+                super::app::terminate_job(session);
+            }
+            return ReadResult::Exit;
+        }
         match event {
             InputEvent::Signal(sig) => {
                 if sig == libc::SIGINT {

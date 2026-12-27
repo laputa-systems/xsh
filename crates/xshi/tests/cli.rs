@@ -414,3 +414,81 @@ fn a_list_writes_in_the_order_of_its_commands() {
     assert!(output.stderr.is_empty(), "{}", String::from_utf8_lossy(&output.stderr));
     assert_eq!(output.status.code(), Some(0));
 }
+
+/// The kernel tells only the leader of a session that its terminal is gone. Below
+/// a leader that lives on, the shell finds out when it reads.
+#[test]
+fn xshi_ends_when_its_terminal_goes() {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+
+    for typed in ["echo half a line", "\x12half a search", "sleep 1\r"] {
+        let home = private_home();
+        let (mut master, mut slave) = (-1, -1);
+        let size = libc::winsize { ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0 };
+        // SAFETY: openpty writes both descriptors before it succeeds and only reads the size.
+        let opened = unsafe {
+            libc::openpty(&raw mut master, &raw mut slave, std::ptr::null_mut(), std::ptr::null_mut(), (&raw const size).cast_mut())
+        };
+        assert_eq!(opened, 0, "openpty failed");
+        // SAFETY: openpty returned these descriptors and nothing else owns them.
+        let (master, slave) = unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) };
+        let end = |fd: &OwnedFd| Stdio::from(fd.try_clone().expect("clone the terminal"));
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "trap '' HUP; \"$1\"; echo $? > ended", "sh"])
+            .arg(program::xshi())
+            .env_clear()
+            .env("HOME", home.path())
+            .env("PATH", "/usr/bin:/bin")
+            .env("TERM", "xterm-256color")
+            .env("XSHI_PROFILE_PATH", "/dev/null")
+            .current_dir(home.path())
+            .stdin(end(&slave))
+            .stdout(end(&slave))
+            .stderr(end(&slave));
+        // SAFETY: the child only makes system calls before it execs.
+        unsafe {
+            command.pre_exec(|| {
+                if libc::setsid() < 0 || libc::ioctl(0, libc::TIOCSCTTY as _, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+        // SAFETY: the descriptor is open, and the child must not hold this end of the terminal.
+        assert_eq!(unsafe { libc::ioctl(std::os::fd::AsRawFd::as_raw_fd(&master), libc::FIOCLEX) }, 0);
+        let mut child = command.spawn().expect("run xshi in a terminal");
+        drop((command, slave));
+        let mut terminal = std::fs::File::from(master);
+        let mut shown = Vec::new();
+        let mut read_until = |terminal: &mut std::fs::File, needle: &str| {
+            let mut bytes = [0; 4096];
+            while !String::from_utf8_lossy(&shown).contains(needle) {
+                let count = std::io::Read::read(terminal, &mut bytes).expect("read the terminal");
+                assert!(count > 0, "the terminal closed early");
+                shown.extend_from_slice(&bytes[..count]);
+            }
+        };
+        read_until(&mut terminal, "$ ");
+        terminal.write_all(typed.as_bytes()).expect("type");
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        drop(terminal);
+        let started = std::time::Instant::now();
+        let ended = loop {
+            if child.try_wait().expect("wait").is_some() {
+                break true;
+            }
+            if started.elapsed() > std::time::Duration::from_secs(10) {
+                break false;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        };
+        if !ended {
+            // SAFETY: the child leads a session of its own, which holds the shell.
+            unsafe { libc::kill(-libc::pid_t::try_from(child.id()).expect("pid"), libc::SIGKILL) };
+            let _ = child.wait();
+        }
+        assert!(ended, "{typed:?}: the shell goes on without a terminal");
+        assert_eq!(std::fs::read_to_string(home.path().join("ended")).expect("status").trim(), "0", "{typed:?}");
+    }
+}

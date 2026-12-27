@@ -356,6 +356,7 @@ impl InputReader {
                 }
                 PollResult::Timeout => {}
                 PollResult::StdinHup => {
+                    self.stdin_dead = true;
                     return InputEvent::Key(KeyEvent::ctrl('d'));
                 }
             }
@@ -398,6 +399,11 @@ impl InputReader {
             }
             return PollResult::StdinHup;
         }
+    }
+
+    /// Whether the terminal is gone, which reads as Ctrl+D from then on.
+    pub fn is_closed(&self) -> bool {
+        self.stdin_dead
     }
 
     /// Whether an answer from the terminal can be told from what is typed: a
