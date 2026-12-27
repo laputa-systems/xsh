@@ -1,3 +1,5 @@
+use core.lib.net_state
+
 type Ran = {status: Int, stdout: Str, stderr: Str, bytes: Bytes}
 
 # Runs core/hostname.xsh by its real path (so the invoked name is hostname and
@@ -69,4 +71,23 @@ test test_hostname_rejects_unknown_options_and_misused_operands { |ctx|
 test test_hostname_help_and_version { |ctx|
   assert "Display or set the system's host name." in applet_run(ctx, ["--help"])?.stdout
   assert applet_run(ctx, ["--version"])?.stdout.starts_with("hostname ")
+}
+
+test test_hostname_all_addresses_leaves_out_the_loopback { |ctx|
+  let addresses = applet_run(ctx, ["-I"])?
+  assert addresses.status == 0, addresses.stderr
+  assert "127.0.0.1" not in addresses.stdout and "::1 " not in addresses.stdout, addresses.stdout
+  assert applet_run(ctx, ["-I", "-s"])?.status == 1
+
+  let link = net_state.Link(ifindex: 1, name: "lo", kind: null, hardware_type: 772, mac: null, mtu: null, flags: 9, master_ifindex: null, lower_ifindex: null)
+  let links = [link, {...link, ifindex: 2, name: "eth0", flags: 1}, {...link, ifindex: 3, name: "down0", flags: 0}]
+  let address = net_state.Address(ifindex: 1, family: .Inet, local: "127.0.0.1", prefix: 8, peer: null, broadcast: null, scope: 254, flags: 0, lifetimes: null)
+  let given = [
+    address,
+    {...address, ifindex: 2, local: "192.0.2.10"},
+    {...address, ifindex: 2, local: "fe80::1"},
+    {...address, ifindex: 2, local: "2001:db8::10"},
+    {...address, ifindex: 3, local: "192.0.2.11"},
+  ]
+  assert net_state.reachable_addresses(net_state.State(links:, addresses: given, routes: [], unmodeled: [])) == ["192.0.2.10", "2001:db8::10"]
 }

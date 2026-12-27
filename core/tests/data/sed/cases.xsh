@@ -2132,11 +2132,6 @@ pure skip_reason(name: Str, args: List[Str], environment: List[Str]) -> Str {
   }
 
   return "the host matcher is not multibyte aware" when "LC_ALL=C.UTF-8" in environment
-  for argument in args {
-    for escape in [r"\b", r"\B", r"\<", r"\>"] {
-      return "word-boundary escapes are rejected by the regex module" when escape in argument
-    }
-  }
 
   engine_limit(args)
 }

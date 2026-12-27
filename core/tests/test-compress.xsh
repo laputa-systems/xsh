@@ -1063,6 +1063,15 @@ test test_zstd_output_file_option { |ctx|
   let forced = run_in_seed(ctx, "zstd-o-force", "zstd", ["-f", "plain", "-o", "d/a"])?
   assert forced.ran.status == 0
   assert invoke_in(ctx, "unzstd", ["-c", "d/a"], forced.root)?.stdout == seed_text()
+  # A pipe stays a pipe, as /dev/null has to stay a device.
+  let through = seed(ctx, "zstd-o-pipe")?
+  fs.mkfifo(fp"{through}/pipe", 0o600)
+  let reader = spawn process.command_argv("cat", ["cat", f"{through}/pipe"], stdout: fp"{through}/got")?
+  let piped = invoke_in(ctx, "zstd", ["-q", "-f", "plain", "-o", "pipe"], through)?
+  assert piped.status == 0, piped.stderr
+  assert process.wait_any([reader])?.status.ok
+  assert fs.stat(fp"{through}/pipe", follow_symlinks: false)?.kind == "fifo"
+  assert invoke_in(ctx, "unzstd", ["-c", "got"], through)?.stdout == seed_text()
   let itself = run_in_seed(ctx, "zstd-o-self", "zstd", ["-f", "plain", "-o", "plain"])?
   assert itself.ran.status == 1
   assert fp"{itself.root}/plain".read_bytes()? == seed_text()
@@ -1412,4 +1421,24 @@ test test_option_matrix_matches_the_reference_tools { |ctx|
     index += 1
   }
   assert reference == ours, "XSH and the reference tools disagree on exit status or resulting files"
+}
+
+test test_xz_keep_packs_a_file_with_other_names { |ctx|
+  let root = test.temp_dir(ctx, name: "xz-names")?
+  let file = fp"{root}/a"
+  file.write("one\n")
+  file.hardlink(at: fp"{root}/b")
+  fp"{root}/s".symlink(to: p"a")
+
+  let refused = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- $file fp"{root}/s"
+  assert refused.status.exited_with(2)
+  assert "a: has 1 other name -- skipped" in refused.stderr and "s: is a symbolic link -- skipped" in refused.stderr, refused.stderr
+  assert file.exists()? and ! fp"{root}/a.xz".exists()?
+
+  let kept = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- -k $file fp"{root}/s"
+  assert kept.status.exited_with(0), kept.stderr
+  for name in ["a", "s"] {
+    let read = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/xz.xsh" -- -dc fp"{root}/{name}.xz"
+    assert read == "one\n"
+  }
 }

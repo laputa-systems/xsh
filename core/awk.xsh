@@ -112,7 +112,7 @@ proc find_program(name: Str) [fs, env] -> Str? {
   }
   for candidate in candidates {
     if let Ok(info) = fs.stat(fp"{candidate}", follow_symlinks: true) {
-      return candidate when info.kind == "file"
+      return candidate when info.kind != "dir"
     }
   }
   null

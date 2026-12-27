@@ -1,6 +1,16 @@
 #!/bin/xsh
 use lib.gnu
 
+const FIRST_LINES = "  File: %N\n  Size: %-10s\tBlocks: %-10b IO Block: %-6o %F\n"
+const DEVICE_LINE = "Device: %Hd,%Ld\tInode: %-10i  Links: %h\n"
+const DEVICE_NODE_LINE = "Device: %Hd,%Ld\tInode: %-10i  Links: %-5h Device type: %Hr,%Lr\n"
+const REST_LINES = "Access: (%04a/%10.10A)  Uid: (%5u/%8U)   Gid: (%5g/%8G)\nAccess: %x\nModify: %y\nChange: %z\n Birth: %w\n"
+const FILE_SYSTEM_FORMAT = """  File: %Qn
+    ID: %-8i Namelen: %-7l Type: %T
+Block size: %-10s Fundamental block size: %S
+Blocks: Total: %-10b Free: %-10f Available: %a
+Inodes: Total: %-10c Free: %d
+"""
 const CACHED_MODES = ["default", "never", "always"]
 
 pure file_type_name(kind: Str) -> Str {
@@ -328,9 +338,24 @@ proc render_fs_format(fmt: Str, target: Path, name: Bytes) [fs, env, error] -> F
     let origin = at
     at += 1
     if at == length { return {output: bytes.concat([output, b"%"]), invalid: null, warnings: []} }
+    var left = false
+    var zero = false
+    while at < length and stat_format_byte(data, at) in ["-", "0", "#", "+", " ", "'"] {
+      let flag = stat_format_byte(data, at)
+      if flag == "-" { left = true }
+      if flag == "0" { zero = true }
+      at += 1
+    }
+    var width = 0
+    while at < length and (data.byte_at(at) ?? 0) >= 48 and (data.byte_at(at) ?? 0) <= 57 {
+      width = width * 10 + (data.byte_at(at) ?? 48) - 48
+      if width > 1000000 { return {output: output, invalid: data[origin..at + 1].utf8() ?? "", warnings: []} }
+      at += 1
+    }
+    if at == length { return {output: output, invalid: data[origin..at].utf8() ?? "", warnings: []} }
     let code = stat_format_byte(data, at)
     at += 1
-    if code == "%" {
+    if code == "%" and at - origin == 2 {
       output = bytes.concat([output, b"%"])
       continue
     }
@@ -357,7 +382,13 @@ proc render_fs_format(fmt: Str, target: Path, name: Bytes) [fs, env, error] -> F
       "T" => mount.fstype
       else => ""
     }
-    let rendered = if specifier == "n" { name } else if specifier == "Qn" { stat_quote_bytes(name) } else { bytes.from_text(value) }
+    let rendered = if specifier == "n" {
+      pad_stat_bytes(name, width, left)
+    } else if specifier == "Qn" {
+      stat_quote_bytes(name) |> pad_stat_bytes(_, width, left)
+    } else {
+      bytes.from_text(pad_stat(value, width, left, zero, specifier != "T"))
+    }
     output = bytes.concat([output, rendered])
   }
   {output: output, invalid: null, warnings: []}
@@ -628,6 +659,7 @@ proc main(...argv: List[Bytes]) [fs, env, io, time, error] {
     }
   }
 
+  var failed = false
   for item in paths {
     let item_bytes = argument_bytes(item, prepared.raw)
     let stdin_operand = item_bytes == b"-"
@@ -639,7 +671,8 @@ proc main(...argv: List[Bytes]) [fs, env, io, time, error] {
     if file_system {
       guard let stats = fs.statvfs(target) else { |failure|
         gnu.error(f"cannot read file system information for {gnu.quote_bytes(item_bytes)}: {gnu.strerror(failure)}")
-        exit 1
+        failed = true
+        continue
       }
       let mount = fs.mount_for(target.resolve()?)?
       if terse {
@@ -655,17 +688,14 @@ proc main(...argv: List[Bytes]) [fs, env, io, time, error] {
         if printf == null and rendered.invalid == null { gnu.write_bytes(b"\n") }
         if let invalid = rendered.invalid { report_format_error(prepared.text, fmt, printf != null, invalid); exit 1 }
       } else {
-        gnu.write_bytes(bytes.concat([b"  File: ", stat_quote_bytes(item_bytes), b"\n"]))
-        print f"    ID: {filesystem_id(stats.fsid)} Namelen: {stats.name_max} Type: {mount.fstype}"
-        print f"Block size: {stats.block_size}"
-        print f"Blocks: Total: {stats.blocks} Free: {stats.blocks_free} Available: {stats.blocks_available}"
-        print f"Inodes: Total: {stats.files} Free: {stats.files_free}"
+        gnu.write_bytes(render_fs_format(FILE_SYSTEM_FORMAT, target, item_bytes).output)
       }
       continue
     }
     guard let meta = fs.stat(target, follow_symlinks: dereference or stdin_operand) else { |failure|
       gnu.error(f"cannot statx {gnu.quote_bytes(item_bytes)}: {gnu.strerror(failure)}")
-      exit 1
+      failed = true
+      continue
     }
 
     if terse {
@@ -681,14 +711,9 @@ proc main(...argv: List[Bytes]) [fs, env, io, time, error] {
       gnu.write_bytes(bytes.concat([rendered.output, ending]))
       if let invalid = rendered.invalid { report_format_error(prepared.text, fmt, false, invalid); exit 1 }
     } else {
-      gnu.write_bytes(bytes.concat([b"  File: ", stat_quote_bytes(item_bytes), b"\n"]))
-      print f"  Size: {meta.size} Blocks: {meta.blocks_512} IO Block: {meta.blksize} {stat_file_type(meta)}"
-      print f"kind {meta.kind}"
-      print f"size {meta.size}"
-      print f"mode {meta.mode}"
-      print f"uid {meta.uid}"
-      print f"gid {meta.gid}"
-      gnu.write_bytes(bytes.concat([b"path ", item_bytes, b"\n"]))
+      let device = if meta.kind in ["char", "block"] { DEVICE_NODE_LINE } else { DEVICE_LINE }
+      gnu.write_bytes(render_format(FIRST_LINES + device + REST_LINES, target, item_bytes, meta).output)
     }
   }
+  if failed { exit 1 }
 }

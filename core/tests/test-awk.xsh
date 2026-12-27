@@ -840,3 +840,20 @@ test test_awk_match_reports_the_leftmost_match { |ctx|
   let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" -- r"""BEGIN { match("baab", /(b|a+)(ab|.)/); print RSTART, RLENGTH }"""
   assert output == "1 2\n"
 }
+
+test test_awk_word_boundaries_hold_anywhere_in_a_pattern { |ctx|
+  let input = fp"{test.temp_dir(ctx, name: "awk-bounds")?}/input"
+  input.write("one two ab\n")
+  let script = r"""{
+    print ($0 ~ /one \<two/), ($0 ~ /e\y tw/), ($0 ~ /a\Bb/), ($0 ~ /\<n|w\>/), ($0 ~ /\<w|n\>/), ($0 ~ /n\y/)
+    gsub(/\y/, "|"); print
+    print gensub(/\<(t)/, "[\\1]", "g"), match($0, /\<t/)
+  }"""
+  let output = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" $script $input
+  assert output == "1 1 1 0 0 0\n|one| |two| |ab|\n|one| |[t]wo| |ab| 8\n", output
+
+  input.write("né vu\n")
+  let accented = r"{ print ($0 ~ /\<v/), ($0 ~ /n\>/), ($0 ~ /x|\<v/), ($0 ~ /x|\<u/) }"
+  let beside = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/awk.xsh" $accented $input
+  assert beside == "1 0 1 0\n", beside
+}

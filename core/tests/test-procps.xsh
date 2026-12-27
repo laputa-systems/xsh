@@ -77,6 +77,16 @@ test test_free_renders_memory_units_and_bounded_samples { |ctx|
   let samples = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h -s 0.01 -c 2
   assert samples.split("Mem:").len() == 3
   assert "Gi" in samples or "Mi" in samples
+
+  # The total is the sum of the two lines above it, and buffers and cache can stand apart.
+  let summed = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -b -t -w).lines()
+  assert summed[0].words() == ["total", "used", "free", "shared", "buffers", "cache", "available"]
+  assert summed[1].words().len() == 8 and summed[3].words()[0] == "Total:"
+  for column in [1, 2, 3] {
+    assert summed[1].words()[column] as Int + summed[2].words()[column] as Int == summed[3].words()[column] as Int, summed.join("\n")
+  }
+  # A number of three digits has no decimal place.
+  assert rx"^Mem: +([0-9]|[0-9]\.[0-9]|[0-9]{2,4})[KMGT]i ".matches((run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/free.xsh" -- -h).lines()[1])
 }
 
 
@@ -101,6 +111,7 @@ test test_procps_sampling_tools_render_bounded_samples { |ctx|
   }
   let top = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 2 -d 0.01
   assert top.split("Tasks:").len() == 3
+  assert top.split("    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND\n").len() == 3, top
   let ps = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/ps.xsh" -- aux
   assert "%CPU" in ps and "RSS" in ps and "TTY" in ps
 }
@@ -562,7 +573,7 @@ pure are_fixed_point(words: List[Str]) -> Bool {
 pure data_rows(text: Str) -> List[Str] {
   let rows = collect {
     for line in text.lines() {
-      yield line when ! line.starts_with("UID")
+      yield line when ! line.trim().starts_with("UID")
     }
   }
   rows
@@ -573,8 +584,8 @@ test test_iostat_prints_cpu_and_device_blocks_for_each_report { |ctx|
   let output = sample_tool(ctx, "iostat", ["0.01", "2"])?
   assert output.status.exited_with(0)
   let lines = output.stdout.lines()
-  assert (lines |> where . == "avg-cpu: %user %nice %system %iowait %steal %idle" |> collect).len() == 2
-  assert (lines |> where . == "Device tps kB_read/s kB_wrtn/s kB_read kB_wrtn" |> collect).len() == 2
+  assert (lines |> where . == "avg-cpu:  %user   %nice %system %iowait  %steal   %idle" |> collect).len() == 2
+  assert (lines |> where . == "Device             tps    kB_read/s    kB_wrtn/s    kB_read    kB_wrtn" |> collect).len() == 2
   var in_devices = false
   var cpu_next = false
   for line in lines {
@@ -604,10 +615,10 @@ test test_iostat_selects_blocks_and_units_with_options { |ctx|
   let cpu_only = sample_tool(ctx, "iostat", ["-c", "0.01", "1"])?
   assert cpu_only.status.exited_with(0) and "avg-cpu:" in cpu_only.stdout and "Device" not in cpu_only.stdout
   let devices_only = sample_tool(ctx, "iostat", ["-d", "0.01", "1"])?
-  assert devices_only.status.exited_with(0) and "Device tps kB_read/s kB_wrtn/s kB_read kB_wrtn" in devices_only.stdout
+  assert devices_only.status.exited_with(0) and "Device             tps    kB_read/s    kB_wrtn/s    kB_read    kB_wrtn" in devices_only.stdout
   assert "avg-cpu" not in devices_only.stdout
   let mebibytes = sample_tool(ctx, "iostat", ["-d", "-m", "0.01", "1"])?
-  assert "Device tps MB_read/s MB_wrtn/s MB_read MB_wrtn" in mebibytes.stdout
+  assert "Device             tps    MB_read/s    MB_wrtn/s    MB_read    MB_wrtn" in mebibytes.stdout
   let skipped = sample_tool(ctx, "iostat", ["-y", "-c", "0.01", "2"])?
   assert skipped.status.exited_with(0)
   assert (skipped.stdout.lines() |> where .starts_with("avg-cpu:") |> collect).len() == 2, "-y drops the since-boot report, then COUNT reports follow"
@@ -625,7 +636,7 @@ test test_pidstat_reports_one_row_per_selected_process_and_report { |ctx|
   let one = sample_tool(ctx, "pidstat", ["-p", f"{first.pid}", "0.01", "2"])?
   assert one.status.exited_with(0)
   let lines = one.stdout.lines()
-  assert (lines |> where . == "UID PID %usr %system %CPU CPU Command" |> collect).len() == 2
+  assert (lines |> where . == "  UID       PID    %usr %system    %CPU   CPU  Command" |> collect).len() == 2
   let rows = data_rows(one.stdout)
   assert rows.len() == 2, "one row per report for the selected pid"
   for process_row in rows {
@@ -647,7 +658,7 @@ test test_pidstat_command_filter_and_memory_columns { |ctx|
   let report = sample_tool(ctx, "pidstat", ["-r", "-C", f"^{target.name}$", "0.01", "1"])?
   assert report.status.exited_with(0)
   let lines = report.stdout.lines()
-  assert lines[0] == "UID PID VSZ RSS %MEM Command"
+  assert lines[0] == "  UID       PID     VSZ     RSS   %MEM  Command"
   let rows = data_rows(report.stdout)
   assert rows.len() == 1
   let columns = rows[0].fields()
@@ -655,7 +666,7 @@ test test_pidstat_command_filter_and_memory_columns { |ctx|
   assert columns[2] as Int > 0 and columns[3] as Int > 0 and is_fixed_point(columns[4])
   let none = sample_tool(ctx, "pidstat", ["-C", f"^{target.name}x$", "0.01", "1"])?
   assert none.status.exited_with(0)
-  assert none.stdout.trim() == "UID PID %usr %system %CPU CPU Command"
+  assert none.stdout == "  UID       PID    %usr %system    %CPU   CPU  Command\n"
   assert sample_tool(ctx, "pidstat", ["-p", "0", "0.01", "1"])?.status.exited_with(0) == false
   assert sample_tool(ctx, "pidstat", ["0", "1"])?.status.exited_with(0) == false
 }
@@ -714,9 +725,253 @@ test test_watch_chgexit_stops_with_success_when_output_changes { |ctx|
   assert changed.stdout == "\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jsame\n\u{1b}[H\u{1b}[2Jchanged\n"
 }
 
+test test_watch_runs_a_line_of_shell_without_x { |ctx|
+  let once = watch(ctx, ["-q", "1", "-t", "-n", "0.1", "echo one | tr a-z A-Z; echo two >&2"])?
+  assert once.status.exited_with(0), once.stderr
+  assert once.stdout == "\u{1b}[H\u{1b}[2JONE\ntwo\n".repeat(2)?, once.stdout
+  let marked = watch(ctx, ["-d", "-q", "1", "-n", "0.1", "echo", "same"])?
+  assert "Every 0.1s: echo same\n\nsame\n" in marked.stdout, marked.stdout
+}
+
 test test_watch_rejects_unusable_invocations_with_status_one { |ctx|
   assert watch(ctx, ["-x"])?.status.exited_with(1)
   let bad_interval = watch(ctx, ["-x", "-n", "soon", "true"])?
   assert bad_interval.status.exited_with(1) and "failed to parse argument: 'soon'" in bad_interval.stderr
   assert watch(ctx, ["--no-such-option", "true"])?.status.exited_with(1)
+}
+
+test test_ps_takes_the_words_of_its_old_form { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  for words in [["axo", "pid,comm"], ["ax"], ["aux"], ["-aux"], ["auxww"], ["-ef"], ["x"]] {
+    let lines = (run.text ${ctx.xsh_bin} $script -- @words).lines()
+    assert "PID" in lines[0], words.join(" ")
+    let shown = lines |> where f"{own}" in .words()
+    assert ! shown.is_empty(), words.join(" ")
+  }
+  assert (run.text ${ctx.xsh_bin} $script -- $own).lines().len() == 2
+  let refused = run.capture --text ${ctx.xsh_bin} $script -- axz
+  assert refused.status.exited_with(2)
+  assert refused.stderr == "ps: unsupported option 'axz'\n"
+}
+
+test test_ps_selects_by_user_and_name_and_aligns_its_columns { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let name = [entry.command for entry in linux.sample()?.processes if entry.pid == own][0]
+  for words in [["-C", name], ["-u", f"{applet.current_euid()}"]] {
+    let found = run.text ${ctx.xsh_bin} $script -- @words -o pid=
+    assert f"{own}" in found.words(), words.join(" ")
+  }
+  let lines = (run.text ${ctx.xsh_bin} $script -- -eo user,pid,stat,comm).lines()
+  let end = (lines[0].find("PID") ?? 0) + 3
+  for line in lines { assert line.byte_at(end) == 32 and line.byte_at(end - 1) != 32, line }
+}
+
+# A new pseudo-terminal has 0 rows and 0 columns, as a serial line does.
+test test_watch_shows_the_output_on_a_terminal_without_a_size { |ctx|
+  # The host and the time, which take the more room the longer the host's name is.
+  let least = (system.hostname() ?? "").count_chars() + 26
+  for case in [
+    {env: {LINES: "", COLUMNS: ""}, shown: 21, width: 80},
+    {env: {LINES: "6", COLUMNS: f"{least}"}, shown: 4, width: least},
+    {env: {LINES: "6", COLUMNS: f"{least + 2}"}, shown: 4, width: least + 2},
+    {env: {LINES: "6", COLUMNS: f"{least + 9}"}, shown: 4, width: least + 9},
+    {env: {LINES: "none", COLUMNS: "-3"}, shown: 21, width: 80},
+  ] {
+    let pty = unix.open_pty()?
+    defer unix.close_fd(pty.master)
+    defer unix.close_fd(pty.replica)
+    let side = fp"{pty.name}"
+    let line = "i=1; while [ $i -le 21 ]; do echo row$i; i=$((i + 1)); done; exit 1"
+    let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/watch.xsh".display(), "--", "-e", line]
+    let plan = process.command_argv(ctx.xsh_bin, argv, env: {...case.env, LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, stdin: p"/dev/null", stdout: side, stderr: side, timeout: 20s)
+    assert process.run(plan)?.exit_code()? == 1
+    let text = unix.read_fd(pty.master, 65536)?.decode_lossy().replace("\r\n", with: "\n")
+    assert f"row{case.shown}" in text, text
+    assert f"row{case.shown + 1}\x1b" not in text, text
+    # The title is as wide as the screen, or left out where it has no room.
+    let title = rx"\x1b\[[0-9;?]*[A-Za-z]".replace(text.lines()[0], with: "")
+    assert title.count_chars() == (if case.width < least { 0 } else { case.width }), title
+  }
+}
+
+test test_procps_sampling_tools_line_up_their_columns { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("linux.sample requires Linux /proc sampling"); return }
+  assert procps.columns(["1", "22", "333"], [3, 2, 2]) == "  1 22 333"
+  let vmstat = fp"{ctx.core_dir}/vmstat.xsh"
+  let lines = (run.text ${ctx.xsh_bin} $vmstat -- 0.01 24).lines().collect()
+  # Twenty-two lines fill a screen, and then the header comes again.
+  assert lines.len() == 28 and lines[0] == lines[24] and lines[1] == lines[25], f"{lines.len()}"
+  assert lines[1] == " r  b   swpd   free   buff  cache   si   so    bi    bo   in   cs us sy id wa st"
+  assert rx"^ ?[0-9]+ +[0-9]+ +[0-9]+ +[0-9]+ ".matches(lines[2]) and lines[2].split(" ").len() > 17, lines[2]
+  assert (run.text ${ctx.xsh_bin} $vmstat -- -n -y 0.01 24).lines().collect().len() == 25
+  let iostat = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/iostat.xsh" -- -c).lines().collect()
+  assert iostat[0].byte_len() == iostat[1].byte_len(), iostat.join("\n")
+  let own = process.current_pid()?
+  let named = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pidstat.xsh" -- -p $own).lines().collect()
+  assert named.len() == 2 and rx"^ +[0-9]+ +[0-9]+ +[0-9.]+ +[0-9.]+ +[0-9.]+ +[0-9]+  [^ ]".matches(named[1]), named.join("\n")
+  let active = (run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/pidstat.xsh").lines().collect()
+  assert ! ([line for line in active if "    0.00    0.00    0.00 " in line and "%" not in line].len() == active.len() - 1), active.join("\n")
+}
+
+type Listed = {status: Int, out: List[Str], err: Str}
+
+proc lsof(ctx: TestContext, words: List[Str]) [process, error] -> Result[Listed] {
+  let ran = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/lsof.xsh" -- @words
+  Ok({status: ran.status.exit_code()?, out: ran.stdout.lines().collect(), err: ran.stderr})
+}
+
+test test_lsof_finds_the_owner_of_a_port { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file and socket observations"); return }
+  let c = linux.net_constants()
+  let server = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+  defer unix.close_fd(server)
+  linux.bind(server, {family: "inet", address: "127.0.0.1", port: 0})
+  linux.listen(server, 1)
+  let address = linux.getsockname(server)?
+  let port = address.port
+  let client = linux.socket(c.AF_INET, c.SOCK_STREAM)?
+  defer unix.close_fd(client)
+  linux.connect(client, address)
+  let pid = f"{process.current_pid()?}"
+
+  for words in [["-nP", f"-iTCP:{port}", "-sTCP:LISTEN"], ["-P", "-i", f"tcp@127.0.0.1:{port}", "-s", "tcp:^ESTABLISHED"], ["-nP", "-i", "-a", "-p", pid, "-d", f"{server}"], [f"-Pi4:{port}", "-sTCP:listen"]] {
+    let found = lsof(ctx, words)?
+    assert found.status == 0 and found.out.len() == 2, f"{words.join(" ")}: {found.out.join("\n")}{found.err}"
+    assert found.out[0].words().collect() == ["COMMAND", "PID", "USER", "FD", "TYPE", "DEVICE", "SIZE/OFF", "NODE", "NAME"]
+    let cells = found.out[1].words().collect()
+    assert cells[1] == pid and cells[3] == f"{server}u" and cells[4] == "IPv4" and cells[6..] == ["0t0", "TCP", f"127.0.0.1:{port}", "(LISTEN)"], found.out[1]
+  }
+  let both = lsof(ctx, ["-P", f"-i:1-1,{port}"])?.out.join("\n")
+  assert f"->127.0.0.1:{port} (ESTABLISHED)" in both, both
+  assert lsof(ctx, ["-t", f"-i:{port}"])? == {status: 0, out: [pid], err: ""}
+  let none = lsof(ctx, ["-i", f"udp:{port}"])?
+  assert none == {status: 1, out: [], err: ""}
+}
+
+test test_lsof_lists_what_any_or_all_conditions_hold_for { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file observations"); return }
+  let dir = test.temp_dir(ctx, name: "lsof")?
+  let held = fp"{dir}/held file"
+  held.write("12345")
+  let holder = start_sleeper(ctx, "o", reading: held)?
+  defer stop(holder)
+  let pid = f"{holder.pid}"
+  let name = f"{held}"
+
+  let file = lsof(ctx, [name])?
+  assert file.status == 0 and file.out.len() == 2 and file.out[1].ends_with(f" {name}"), file.err
+  let shown = file.out[1].words().collect()
+  assert shown[1] == pid and shown[3] == "0r" and shown[4] == "REG" and shown[6] == "5" and shown[7] == f"{fs.stat(held)?.ino}", file.out[1]
+  let device = fs.stat(held)?.dev
+  assert shown[5] == f"{fs.dev_major(device)},{fs.dev_minor(device)}", file.out[1]
+  # Without -a the conditions add up.
+  let either = lsof(ctx, ["-p", pid, name])?.out
+  assert either.len() > 2 and (either |> any { |line| " cwd " in line }) and (either |> any { |line| " txt " in line })
+  assert lsof(ctx, ["-a", "-p", pid, name])?.out == file.out
+  assert lsof(ctx, ["-a", "-p", pid, "-d", "0"])?.out == file.out
+  assert lsof(ctx, ["-a", "-p", pid, "-d", "0-0,^1"])?.out == file.out
+  assert lsof(ctx, ["-t", "+D", f"{dir}"])?.out == [pid]
+  assert lsof(ctx, ["-t", "+d", f"{dir}"])?.out == [pid]
+  assert lsof(ctx, ["-a", "-t", "-p", f"^{pid}", name])?.status == 1
+  held.remove()
+  let gone = lsof(ctx, ["-a", "-p", pid, "-d", "0"])?.out
+  assert gone[1].ends_with(f" {name} (deleted)"), gone[1]
+}
+
+test test_lsof_says_what_is_wrong { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("lsof requires Linux process open-file observations"); return }
+  for case in [
+    {words: ["/no/such"], err: "lsof: status error on /no/such: No such file or directory\n"},
+    {words: ["-iTCP:nosuchservice"], err: "lsof: unknown service: 'nosuchservice'\n"},
+    {words: ["-p", "999999999"], err: ""},
+  ] {
+    let failed = lsof(ctx, case.words)?
+    assert failed == {status: 1, out: [], err: case.err}, failed.err
+  }
+  let unknown = lsof(ctx, ["-Z"])?
+  assert unknown.status == 1 and "'-Z' is not supported" in unknown.err, unknown.err
+}
+
+test test_ps_draws_the_tree_of_processes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let child = start_sleeper(ctx, "t")?
+  defer stop(child)
+  let other = start_sleeper(ctx, "u")?
+  defer stop(other)
+  let pids = f"{own},{child.pid},{other.pid}"
+  let lines = (run.text ${ctx.xsh_bin} $script -- --forest --sort=-pid -p $pids -o pid=,ppid=,comm=).lines()
+  assert lines.len() == 3 and " \\_ " not in lines[0], lines.join("\n")
+  assert lines[1].words().collect()[..3] == [f"{other.pid}", f"{own}", "\\_"], lines[1]
+  assert lines[2].words().collect()[..3] == [f"{child.pid}", f"{own}", "\\_"], lines[2]
+  assert (run.text ${ctx.xsh_bin} $script -- axjf).lines()[0].words().collect() == ["PPID", "PID", "PGID", "SID", "TTY", "STAT", "UID", "TIME", "COMMAND"]
+}
+
+test test_ps_knows_the_other_names_of_a_field { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/ps.xsh"
+  let own = process.current_pid()?
+  let lines = (run.text ${ctx.xsh_bin} $script -- -p $own -o nice,pgrp,sess,ucmd,cputime,psr).lines()
+  assert lines[0].words().collect() == ["NI", "PGRP", "SESS", "CMD", "TIME", "PSR"], lines[0]
+  let nice = [f"{entry.nice}" for entry in linux.sample()?.processes if entry.pid == own][0]
+  assert lines[1].words().collect()[0] == nice, lines[1]
+  for keys in ["nice,-pid", "-etimes", "tty,args"] {
+    assert ! (run.text ${ctx.xsh_bin} $script -- -eo pid= --sort $keys).is_empty(), keys
+  }
+}
+
+test test_vmstat_counts_since_the_start_and_for_each_disk { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let script = fp"{ctx.core_dir}/vmstat.xsh"
+  let counters = (run.text ${ctx.xsh_bin} $script -- -s).lines()
+  assert counters.len() == 28 and counters[0].ends_with(" K total memory") and counters[-1].ends_with(" forks"), counters.join("\n")
+  let boot = [line.words().collect()[1] for line in p"/proc/stat".read_lines()? if line.starts_with("btime ")][0]
+  assert f"{boot:>13} boot time" in counters
+  assert (run.text ${ctx.xsh_bin} $script -- -s -S M).lines()[0].ends_with(" M total memory")
+  let active = (run.text ${ctx.xsh_bin} $script -- -a).lines()
+  assert active[1].words().collect()[4..6] == ["inact", "active"], active[1]
+  let disks = (run.text ${ctx.xsh_bin} $script -- -d).lines()
+  assert disks[0].starts_with("disk- ") and disks.len() == 2 + p"/sys/block".glob("*")?.collect().len(), disks.join("\n")
+}
+
+# The lines that one look of top has below its heading.
+proc top_processes(ctx: TestContext, args: List[Str]) -> List[Str] {
+  let text = run.text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 1 @args
+  [line for line in text.lines()[7..] if line != ""]
+}
+
+test test_top_sorts_and_picks_processes { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let own = process.current_pid()?
+  let child = start_sleeper(ctx, "t")?
+  defer stop(child)
+  let picked = top_processes(ctx, ["-o", "PID", "-p", f"{own},{child.pid}"])
+  let larger = if own > child.pid { own } else { child.pid }
+  assert picked.len() == 2 and picked[0].words().collect()[0] == f"{larger}", picked.join("\n")
+  let named = top_processes(ctx, ["-c", "-p", f"{child.pid}"])
+  assert "test_top_sorts" in named[0], named[0]
+  assert top_processes(ctx, ["-u", "nobody-has-this-name"]).is_empty()
+  let refused = run.capture --text ${ctx.xsh_bin} fp"{ctx.core_dir}/top.xsh" -- -b -n 1 -o COLOR
+  assert refused.status.exited_with(1) and "unknown field 'COLOR'" in refused.stderr, refused.stderr
+}
+
+test test_top_takes_keys_on_a_terminal { |ctx|
+  guard system.uname()?.sysname == "Linux" else { test.skip("procps observation requires Linux /proc and socket APIs"); return }
+  let pty = unix.open_pty()?
+  defer unix.close_fd(pty.master)
+  defer unix.close_fd(pty.replica)
+  let side = fp"{pty.name}"
+  let argv = [ctx.xsh_bin.display(), fp"{ctx.core_dir}/top.xsh".display(), "--", "-d", "60"]
+  # Keys: sort by memory, one user, a wrong process number, the keys, back, leave.
+  unix.write_all_fd(pty.master, b"Munobody-has-this-name\rknone\rh q")
+  let plan = process.command_argv(ctx.xsh_bin, argv, env: {TERM: "xterm", LC_ALL: "C", XSH_MODULE_PATH: ctx.core_dir}, stdin: side, stdout: side, stderr: side, timeout: 20s)
+  assert process.run(plan)?.exit_code()? == 0
+  let text = unix.read_fd(pty.master, 65536)?.decode_lossy()
+  assert "\x1b[?1049h" in text and text.trim_end().ends_with("\x1b[?1049l"), text
+  assert "\x1b[7m    PID USER" in text, text
 }

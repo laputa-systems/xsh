@@ -56,6 +56,7 @@ test test_linux_fake_covers_module_surface { |ctx|
   linux.rfkill_unblock(rfkill[0].id)
   let loop_device = linux.loop_attach(seed)?
   linux.loop_detach(loop_device)
+  assert linux.find_device("LABEL", "data")? != null
   assert linux.loop_list()?.collect()[0].device == loop_device
   linux.mkswap(seed)
   linux.swapon(seed, priority: 1)

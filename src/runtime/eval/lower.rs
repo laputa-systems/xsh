@@ -5698,7 +5698,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             }
             ArenaExprKind::TempDirScope { path, block, .. } => {
                 let mut domain = control::ScopeLoweringDomain::Generalized { facts, visited, types: lowered_types };
-                self.lower_tempdir_scope_in_domain(path, block, span, slots, Some(current_function), None, &mut domain)?
+                self.lower_tempdir_scope_in_domain(path, block, span, slots, Some(current_function), None, false, &mut domain)?
             }
             ArenaExprKind::ResourceScope { bindings, block, .. } => {
                 let mut domain = control::ScopeLoweringDomain::Generalized { facts, visited, types: lowered_types };
@@ -9052,6 +9052,38 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
         Some(LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None })
     }
 
+    /// A record whose optional fields a null test narrowed, on its way into a
+    /// copy. The copy carries the narrowed type away from the test, where no
+    /// condition on the source can prove it, so the read states that type here.
+    pub(super) fn lower_record_copy(&mut self, id: ExprId, lowered: BuildExprId, slots: &SlotScope) -> BuildExprId {
+        if !matches!(self.program.arena.expr_kind(id), ArenaExprKind::Ident(_) | ArenaExprKind::Item | ArenaExprKind::Field { .. }) { return lowered; }
+        let narrowed = self.stored_expression_type(id, slots).zip(self.bodies.expr_types.get(&id))
+            .and_then(|(stored, checked)| self.narrowed_record_copy_type(stored, checked));
+        self.lower_narrowed_record(lowered, narrowed, self.program.arena.expr_span(id))
+    }
+
+    /// The same for the field NAME of the record RECORD, written as `{name}`.
+    pub(super) fn lower_shorthand_record_copy(&mut self, record: ExprId, name: Name, lowered: BuildExprId, span: Span, slots: &SlotScope) -> BuildExprId {
+        let stored = self.bodies.resolved_bindings.at(span, name).and_then(|binding| slots.binding_type(binding));
+        let checked = match self.bodies.expr_types.get(&record) { Some(Type::Record(fields)) => fields.get(&name), _ => None };
+        let narrowed = stored.zip(checked).and_then(|(stored, checked)| self.narrowed_record_copy_type(stored, checked));
+        self.lower_narrowed_record(lowered, narrowed, span)
+    }
+
+    fn lower_narrowed_record(&mut self, lowered: BuildExprId, narrowed: Option<Type>, span: Span) -> BuildExprId {
+        let Some(ty) = narrowed else { return lowered };
+        let check = LoweredTypeCheck { name: Arc::from(ty.to_string()), ty, schema: None };
+        push_build_row!(self, expr, BuildExprRow::CheckedValue { value: lowered, check: LoweredValueCheck::Ground(check), span })
+    }
+
+    fn narrowed_record_copy_type(&self, stored: &Type, checked: &Type) -> Option<Type> {
+        let checked = self.canonical_read_type_view(checked);
+        let narrowed = matches!((stored, checked.as_ref()), (Type::Record(_), Type::Record(_))) && stored != checked.as_ref()
+            && compact_checked_type_is_concrete(&checked) && !checked.contains_recovery() && !checked.contains_typed_callable()
+            && only_optional_read_narrowing(stored, &checked);
+        narrowed.then(|| checked.into_owned())
+    }
+
     fn checked_invocation(&self, site: &crate::sema::schemes::InstantiationSite<ExprId>) -> Option<&crate::sema::schemes::CallInstantiation> {
         self.bodies.call_instantiations.get(site)?.invocation()
     }
@@ -9524,7 +9556,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                     .iter()
                     .any(|field| matches!(field.kind, ArenaRecordFieldKind::Path { .. }))
                 {
-                    self.lower_record(fields, slots, current_function, item_slot)
+                    self.lower_record(id, fields, slots, current_function, item_slot)
                 } else if self
                     .bodies
                     .expr_types
@@ -9539,7 +9571,7 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
                 {
                     self.lower_map_literal(id, fields, slots, current_function, item_slot)
                 } else {
-                    self.lower_record(fields, slots, current_function, item_slot)
+                    self.lower_record(id, fields, slots, current_function, item_slot)
                 }
             }
             ArenaExprKind::List(items) => {
@@ -10196,6 +10228,12 @@ impl<'p> CompactLowerConstructProbe<'p, '_> {
             // `?` on a plain value is the value.
             ArenaExprKind::Try(expr) if self.bodies.plain_propagations.contains(&id) => {
                 self.lower_expr(expr, slots, current_function, item_slot)
+            }
+            ArenaExprKind::Try(expr)
+                if matches!(self.program.arena.expr_kind(expr), ArenaExprKind::TempDirScope { block, .. } if self.block_cannot_fall_through(block)) =>
+            {
+                let ArenaExprKind::TempDirScope { path, block, .. } = self.program.arena.expr_kind(expr) else { unreachable!() };
+                self.lower_diverging_tempdir_propagation(path, block, self.program.arena.expr_span(expr), slots, current_function, item_slot)
             }
             ArenaExprKind::Try(expr) => {
                 if let ArenaExprKind::Call { args, .. } = self.program.arena.expr_kind(expr)

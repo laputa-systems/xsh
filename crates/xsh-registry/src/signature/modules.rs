@@ -3495,7 +3495,11 @@ fn linux_module() -> ModuleSig {
             sig(
                 vec![
                     param("file", Type::Path),
-                    default_param("device", Type::Path),
+                    default_param("device", Type::Optional(Box::new(Type::Path))),
+                    default_param("read_only", Type::Bool),
+                    default_param("offset", Type::UInt),
+                    default_param("limit", Type::UInt),
+                    default_param("partitions", Type::Bool),
                 ],
                 result(Type::Path),
                 false,
@@ -3557,6 +3561,15 @@ fn linux_module() -> ModuleSig {
                 result(linux_blkid_type()),
                 false,
                 RuntimeOp::LinuxBlkid,
+            ),
+        ),
+        (
+            "find_device",
+            sig(
+                vec![param("tag", Type::Str), param("value", Type::Str)],
+                result(Type::Optional(Box::new(Type::Path))),
+                false,
+                RuntimeOp::LinuxFindDevice,
             ),
         ),
         (
@@ -3991,6 +4004,14 @@ fn unix_module() -> ModuleSig {
         (
             "set_fd_flags",
             sig(vec![param("fd", Type::Int), param("flags", Type::List(Box::new(Type::Str)))], result(Type::Unit), false, RuntimeOp::UnixSetFdFlags),
+        ),
+        (
+            "try_lock_fd",
+            sig(vec![param("fd", Type::Int), default_param("shared", Type::Bool)], result(Type::Bool), false, RuntimeOp::UnixTryLockFd),
+        ),
+        (
+            "unlock_fd",
+            sig(vec![param("fd", Type::Int)], result(Type::Unit), false, RuntimeOp::UnixUnlockFd),
         ),
         (
             "close_fd",

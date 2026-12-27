@@ -755,17 +755,24 @@ test test_storage_umount_names_every_operand_that_is_not_a_mount_point { |ctx|
   assert ! result.success
   assert result.stdout == ""
   let lines = diagnostics(result)
-  assert lines.len() == 3
-  # An unprivileged caller is refused before the kernel inspects the path;
-  # a privileged one learns that the path is not a mount point.
-  for index in [0, 1] {
-    let name = if index == 0 { f"{dir}" } else { f"{file}" }
-    assert lines[index].starts_with(f"{name}: ")
-    assert lines[index].ends_with("Operation not permitted") or lines[index].ends_with("Invalid argument")
-  }
-  assert lines[2] == f"{missing}: No such file or directory"
+  assert lines == [f"{dir}: not mounted.", f"{file}: not mounted.", f"{missing}: No such file or directory"]
   assert file.read_bytes()? == b"retained"
   assert dir.exists()?
+}
+
+# The link leads to the root file system, so this runs without the real
+# operations: an unmount is refused there, and never made, whoever runs it.
+test test_storage_umount_without_resolving_looks_at_no_name { |ctx|
+  requires.linux_kernel("the table of mounts comes from Linux")
+  let log = test.temp_file(ctx, name: "umount-as-typed-log", contents: b"")?
+  let dir = test.temp_dir(ctx, name: "umount-as-typed")?
+  let root = fp"{dir}/root"
+  root.symlink(to: p"/")
+  let followed = run_storage(ctx, "umount", [f"{root}"], log)
+  assert ! followed.success and "no Linux fake implementation" in followed.stderr, followed.stderr
+  let result = run_storage(ctx, "umount", ["-c", f"{root}", f"{dir}/missing"], log)
+  assert ! result.success
+  assert diagnostics(result) == [f"{root}: not mounted.", f"{dir}/missing: not mounted."]
 }
 
 test test_storage_umount_lazy_and_force_keep_the_diagnostic_shape { |ctx|
@@ -796,4 +803,200 @@ test test_storage_umount_all_filters_by_type_through_the_fake { |ctx|
   let recorded = log.read_text()?
   assert "\"op\":\"umount_all\"" in recorded
   assert "ext4" in recorded and "xfs" in recorded
+}
+
+# An empty image of SIZE with the table that sfdisk makes of INPUT.
+proc partitioned(ctx: TestContext, name: Str, size: Int, input: Str, args: List[Str] = []) -> Path {
+  let image = test.temp_file(ctx, name:, contents: b"")?
+  image.truncate(size)
+  let made = run_real(ctx, "sfdisk", [@args, f"{image}"], bytes.from_text(input))
+  assert made.success and made.stdout == "", f"{input}: {made.stderr}"
+  image
+}
+
+# The partition lines of a dump without the device, the spaces and the identifiers.
+proc parts_of(ctx: TestContext, image: Path) -> List[Str] {
+  let dump = run_real(ctx, "sfdisk", ["-d", f"{image}"])
+  assert dump.success, dump.stderr
+  collect {
+    for line in dump.stdout.lines() {
+      let found = rx"([0-9]+) : (.*)$".captures(line)
+      yield f"{found[1]}:{rx",uuid=[^,]*".replace(found[2].replace(" ", with: ""), with: "")}" when !found.is_empty()
+    }
+  }
+}
+
+# What util-linux 2.39 made of the same input on a disk of 200 MiB.
+test test_storage_sfdisk_places_what_a_line_leaves_out { |ctx|
+  requires.linux_kernel("partition table operations require Linux primitives")
+  let plain = "type=0FC63DAF-8483-4772-8E79-3D69D8477DE4"
+  let cases = [
+    {input: ",64M,c,*\n,,L", parts: ["1:start=2048,size=131072,type=c,bootable", "2:start=133120,size=276480,type=83"]},
+    {input: ",10M\n,20M,S\n;", parts: ["1:start=2048,size=20480,type=83", "2:start=22528,size=40960,type=82", "3:start=63488,size=346112,type=83"]},
+    {input: "2048 10M c", parts: ["1:start=2048,size=20480,type=c"]},
+    {input: "size=10M, type=c, bootable\ntype=83", parts: ["1:start=2048,size=20480,type=c,bootable", "2:start=22528,size=387072,type=83"]},
+    {input: "3000,5M", parts: ["1:start=3000,size=9288,type=83"]},
+    {input: ",10MB\n,1000", parts: ["1:start=2048,size=20480,type=83", "2:start=22528,size=1000,type=83"]},
+    {input: "50M,10M\n,20M\n,", parts: ["1:start=102400,size=20480,type=83", "2:start=2048,size=40960,type=83", "3:start=43008,size=59392,type=83"]},
+    {input: "# a comment\n\n/dev/sda3 : size=5M\n/dev/sda1 : size=5M\nwrite\n,5M", parts: ["1:start=12288,size=10240,type=83", "3:start=2048,size=10240,type=83"]},
+    {input: "label: gpt\n,10M,U\n,", parts: ["1:start=2048,size=20480,type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B", f"2:start=22528,size=385024,{plain}"]},
+    {input: "label: gpt\n50M,10M\n,20M\n,", parts: [f"1:start=102400,size=20480,{plain}", f"2:start=122880,size=40960,{plain}", f"3:start=163840,size=243712,{plain}"]},
+    {input: "label: gpt\nsize=10M,type=uefi,name=boot\nsize=+,type=linux,name=\"root fs\"", parts: ["1:start=2048,size=20480,type=C12A7328-F81F-11D2-BA4B-00A0C93EC93B,name=\"boot\"", f"2:start=22528,size=385024,{plain},name=\"rootfs\""]},
+    {input: "label: gpt\nsize=5M,attrs=\"LegacyBIOSBootable\"\nsize=5M,attrs=\"RequiredPartition GUID:63\"", parts: [f"1:start=2048,size=10240,{plain},attrs=\"LegacyBIOSBootable\"", f"2:start=12288,size=10240,{plain},attrs=\"RequiredPartitionGUID:63\""]},
+  ]
+  for index, case in cases {
+    let image = partitioned(ctx, f"sfdisk-place-{index}.img", 209715200, case.input + "\n", ["-q"])
+    assert parts_of(ctx, image) == case.parts, f"{case.input}: {parts_of(ctx, image).join("\n")}"
+    # A dump makes the same table on another disk.
+    let copy = test.temp_file(ctx, name: f"sfdisk-copy-{index}.img", contents: b"")?
+    copy.truncate(209715200)
+    let dump = run_real(ctx, "sfdisk", ["-d", f"{image}"]).stdout_bytes
+    let copied = run_real(ctx, "sfdisk", [f"{copy}"], dump)
+    assert copied.success, copied.stderr
+    assert linux.partition_table(copy)? == linux.partition_table(image)?, case.input
+  }
+}
+
+test test_storage_sfdisk_refuses_input_that_does_not_fit { |ctx|
+  requires.linux_kernel("partition table operations require Linux primitives")
+  for index, case in [
+    {input: ",300M", error: "line 1: no free space for partition 1"},
+    {input: ",10M\n,10M,nonsense", error: "line 2: nonsense: not a partition type of a dos table"},
+    {input: ",+\n,10M", error: "line 2: no free space for partition 2"},
+    {input: ",50%", error: "line 1: 50%: not a number of sectors or a size such as 64M"},
+    {input: "2048,20M\n4096,1M", error: "line 2: partition 2 would overlap partition 1"},
+    {input: "", error: "partition input is empty"},
+  ] {
+    let image = test.temp_file(ctx, name: f"sfdisk-bad-{index}.img", contents: b"")?
+    image.truncate(209715200)
+    let refused = run_real(ctx, "sfdisk", [f"{image}"], bytes.from_text(case.input + "\n"))
+    assert ! refused.success and case.error in refused.stderr, f"{case.input}: {refused.stderr}"
+    assert linux.partition_table(image)?.label == "none", case.input
+  }
+}
+
+test test_storage_sfdisk_changes_one_partition { |ctx|
+  requires.linux_kernel("partition table operations require Linux primitives")
+  let cases = [
+    {args: ["-N", "2"], input: ",+", second: "2:start=43008,size=366592,type=83"},
+    {args: ["-N", "2"], input: ",+10M", second: "2:start=43008,size=81920,type=83"},
+    {args: ["-N", "2"], input: ",-10M", second: "2:start=43008,size=40960,type=83"},
+    {args: ["--partno", "2"], input: ",,swap", second: "2:start=43008,size=61440,type=82"},
+  ]
+  for index, case in cases {
+    let image = partitioned(ctx, f"sfdisk-change-{index}.img", 209715200, "label-id: 0x11223344\n,20M,c,*\n,30M\n")
+    let changed = run_real(ctx, "sfdisk", case.args.extend([f"{image}"]), bytes.from_text(case.input + "\n"))
+    assert changed.success, changed.stderr
+    assert parts_of(ctx, image) == ["1:start=2048,size=40960,type=c,bootable", case.second], case.input
+    assert run_real(ctx, "sfdisk", ["--disk-id", f"{image}"]).stdout == "0x11223344\n"
+  }
+  let image = partitioned(ctx, "sfdisk-edit.img", 209715200, "label: gpt\n,20M,,\n,30M\n")
+  let before = linux.partition_table(image)?
+  assert run_real(ctx, "sfdisk", ["--append", f"{image}"], b",5M,swap\n").success
+  assert [part.uuid for part in linux.partition_table(image)?.partitions][..2] == [part.uuid for part in before.partitions]
+  assert run_real(ctx, "sfdisk", ["--part-label", f"{image}", "3", "spare, big"]).success
+  assert run_real(ctx, "sfdisk", ["--part-label", f"{image}", "3"]).stdout == "spare, big\n"
+  assert run_real(ctx, "sfdisk", ["--delete", f"{image}", "2"]).success
+  assert [part.index for part in linux.partition_table(image)?.partitions] == [1, 3]
+  let missing = run_real(ctx, "sfdisk", ["--delete", f"{image}", "2"])
+  assert ! missing.success and "no partition 2" in missing.stderr
+  assert run_real(ctx, "sfdisk", ["--delete", f"{image}"]).success
+  let empty = linux.partition_table(image)?
+  assert empty.label == "gpt" and empty.partitions.is_empty() and empty.id == before.id
+}
+
+test test_storage_errors_name_the_file { |ctx|
+  requires.linux_kernel("the storage commands require Linux primitives")
+  let dir = test.temp_dir(ctx, name: "storage-missing")?
+  let missing = f"{dir}/missing"
+  for case in [
+    {tool: "swapon", args: [missing], status: 1, error: f"{missing}: No such file or directory\n"},
+    {tool: "mkswap", args: [missing], status: 1, error: f"{missing}: No such file or directory\n"},
+    {tool: "losetup", args: ["-d", missing, f"{missing}2"], status: 1, error: f"{missing}: No such file or directory\n{missing}2: No such file or directory\n"},
+    {tool: "blockdev", args: ["--getsize64", missing], status: 1, error: f"{missing}: No such file or directory\n"},
+    {tool: "fsfreeze", args: ["-f", missing], status: 1, error: f"{missing}: No such file or directory\n"},
+    {tool: "mount", args: [missing, f"{dir}"], status: 32, error: f"{dir}: special device {missing} does not exist.\n"},
+    {tool: "blkid", args: ["-o", "value", "-s", "TYPE", missing], status: 2, error: ""},
+  ] {
+    let failed = run_real(ctx, case.tool, case.args)
+    # The test copies a script under a name with a number, which stands before the message.
+    let error = rx"(?m)^[a-z]+(-[0-9]+)?: ".replace(failed.stderr, with: "")
+    assert failed.status == case.status and error == case.error, f"{case.tool}: {failed.status} {failed.stderr}"
+  }
+}
+
+test test_storage_letters_share_a_word_with_the_last_value { |ctx|
+  requires.linux_kernel("findmnt reads the mounts of a Linux kernel")
+  let apart = run_real(ctx, "findmnt", ["-n", "-o", "FSTYPE", "/proc"])
+  assert apart.stdout == "proc\n", apart.stderr
+  for args in [["-no", "FSTYPE", "/proc"], ["-noFSTYPE", "/proc"]] {
+    let together = run_real(ctx, "findmnt", args)
+    assert together.stdout == apart.stdout, together.stderr
+  }
+  let refused = run_real(ctx, "findmnt", ["-nZ", "/proc"])
+  assert ! refused.success and "'-nZ' is not supported" in refused.stderr, refused.stderr
+}
+
+test test_storage_mount_takes_one_operand_from_fstab { |ctx|
+  let fstab = test.temp_file(ctx, name: "mount-fstab", contents: b"# disks\n/dev/disk1 /data ext4 noatime,noauto 0 2\ntmpfs /with\\040blank tmpfs size=1M\n/data /bound none bind,ro 0 0\n/dev/disk1 none swap sw 0 0\n")?
+  for case in [
+    {args: ["/data"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto"},
+    {args: ["/data/"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto"},
+    {args: ["-r", "/dev/disk1"], source: "/dev/disk1", target: "/data", type: "ext4", options: "noatime,noauto,ro"},
+    {args: ["-o", "size=2M", "/with blank"], source: "tmpfs", target: "/with blank", type: "tmpfs", options: "size=1M,size=2M"},
+    {args: ["/bound"], source: "/data", target: "/bound", type: "none", options: "bind,ro"},
+  ] {
+    let log = test.temp_file(ctx, name: "mount-fstab-log", contents: b"")?
+    let result = run_storage(ctx, "mount", ["-T", f"{fstab}", @case.args], log)
+    assert result.success, result.stderr
+    let entry = json.decode(log.read_lines()?[-1])?
+    let seen = [json.get(entry, [key])?.require(Str)? for key in ["target", "fstype", "options"]]
+    assert seen == [case.target, case.type, case.options], log.read_text()?
+    assert f"\"source\":{json.encode([bytes.from_text(case.source).byte_at(at) for at in range(case.source.byte_len())])?}" in log.read_text()?
+  }
+  let log = test.temp_file(ctx, name: "mount-unknown-log", contents: b"")?
+  let unknown = run_storage(ctx, "mount", ["-T", f"{fstab}", "/other"], log)
+  assert ! unknown.success and log.read_text()? == ""
+  assert diagnostics(unknown) == [f"/other: can't find in {fstab}."]
+}
+
+test test_storage_findmnt_shows_sizes_and_what_is_mounted_below { |ctx|
+  requires.linux_kernel("findmnt reads the mounts of a Linux kernel")
+  let free = run_real(ctx, "findmnt", ["-D"])
+  assert free.success, free.stderr
+  assert free.stdout.lines()[0].words().collect() == ["SOURCE", "FSTYPE", "SIZE", "USED", "AVAIL", "USE%", "TARGET"]
+  assert ! (free.stdout.lines() |> any { |line| line.words().collect()[1] == "proc" })
+  let root = run_real(ctx, "findmnt", ["-M", "/", "-bnro", "SIZE,USED,AVAIL,USE%"])
+  let numbers = root.stdout.words().collect()
+  assert numbers.len() == 4 and numbers[0] as Int >= numbers[1] as Int, root.stdout
+  # Only /proc itself, or also what is mounted in it.
+  let one = run_real(ctx, "findmnt", ["-no", "TARGET", "/proc"])
+  assert "/proc" in one.stdout.lines() and "─" not in one.stdout, one.stdout
+  let all = run_real(ctx, "findmnt", ["-Rrno", "TARGET", "/proc"])
+  assert ! (all.stdout.lines() |> any { |line| ! line.starts_with("/proc") }), all.stdout
+}
+
+test test_storage_findmnt_draws_the_tree { |ctx|
+  let dir = test.temp_dir(ctx, name: "findmnt-tree")?
+  let root = fs.open_root(dir)?
+  root.mkdir(p"proc/self", parents: true)
+  root.write(p"proc/self/mountinfo", "1 0 0:1 / / rw - rootfs rootfs rw\n2 1 0:2 / /a rw - tmpfs t rw\n3 2 0:3 / /a/b rw - tmpfs t rw\n4 1 0:4 / /c rw - tmpfs t rw\n5 4 0:5 / /c/d rw - tmpfs t rw\n")
+  let source = "use lib.storage\nproc main(...argv: List[Str]) { let root = fs.open_root(fp\"{argv[0]}\")?; defer root.close(); storage.findmnt_from_root(root, [\"-no\", \"TARGET\"]) }"
+  for case in [
+    {locale: "C.UTF-8", lines: ["/", "├─/a", "│ └─/a/b", "└─/c", "  └─/c/d"]},
+    {locale: "C", lines: ["/", "|-/a", "| `-/a/b", "`-/c", "  `-/c/d"]},
+  ] {
+    let output = test.run_script(ctx, source, [f"{dir}"], {XSH_MODULE_PATH: ctx.core_dir, LC_ALL: case.locale}, b"", "findmnt")?
+    assert [line.trim_end() for line in output.stdout.lines()] == case.lines, output.stdout + output.stderr
+  }
+}
+
+test test_storage_lists_what_is_swapped_to { |ctx|
+  requires.linux_kernel("swap areas are listed by a Linux kernel")
+  let areas = p"/proc/swaps".read_lines()?[1..]
+  let shown = run_real(ctx, "swapon", ["--show=NAME", "--noheadings"])
+  assert shown.success, shown.stderr
+  assert shown.stdout.lines().collect() == [area.words().collect()[0] for area in areas]
+  let summary = run_real(ctx, "swapon", ["-s"])
+  assert summary.stdout.lines()[0].words().collect() == ["Filename", "Type", "Size", "Used", "Priority"]
 }

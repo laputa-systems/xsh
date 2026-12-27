@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 725
+Next: 727
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -193,3 +193,22 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** upgrade-the-world
 - **Effort:** S
 
+### XSH-726 · P4 · A list or if-expression of a null-tested record is refused at load
+
+- **Area:** Lowering, IR verifier
+- **Where:** `lower_record_copy` in `src/runtime/eval/lower.rs`; the list and `if` arms of `lower_expr_untyped`
+- **Problem:** After `if p.a != null`, with `p: {a: Int?, b: Int}`, `let rows = [p]` with `return rows[0].a`, and `let q = if p.b == 1 { p } else { p }` with `return q.a`, pass the check and are refused at load with "ground producer value disagrees with its checked contract". A plain copy, a record update, a spread and a record field are accepted. Seen in 7ba9a9736.
+- **Recommendation:** State the narrowed type on the read there too, as `lower_record_copy` does for the other copies.
+- **Acceptance:** `tests/xsh/narrowed-reads.xsh` reads the tested field from a list and from an if-expression of the record.
+- **Fix with:** none
+- **Effort:** S
+
+### XSH-725 · P2 · The interactive shell clears the screen when the terminal changes size
+
+- **Area:** xshi, line editor
+- **Where:** the `WINCH` arm of the event loop in `crates/xshi/src/interactive/repl.rs`; `RenderedRegion` in `render.rs`
+- **Problem:** A size change clears the visible screen and draws the prompt at the top, so what the last command printed is gone from sight. It happens each time a tiling compositor puts another window beside the terminal. The code does it because terminals reflow the cursor in different ways, which leaves the saved position of the prompt wrong. BusyBox ash keeps the output in the same terminal.
+- **Recommendation:** Redraw only the prompt and the line being typed, and leave what stands above. Find where the region begins from the cursor and the new width rather than from the saved position.
+- **Acceptance:** In a terminal emulator that reflows and in one that doesn't, earlier output stays after a size change with a prompt that wraps, with an edited line of several rows, and when the size changed while a command ran.
+- **Fix with:** none
+- **Effort:** M

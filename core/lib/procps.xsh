@@ -181,6 +181,17 @@ export proc sampling_args(operands: List[Str]) [error] -> Result[SamplingOptions
   {interval: interval, count: count}
 }
 
+## Cells set to the right of columns with these widths, with one space between them.
+export pure columns(cells: List[Str], widths: List[Int]) -> Str {
+  let set = collect {
+    for {index, value: cell} in cells |> enumerate() {
+      let missing = widths[index] - cell.byte_len()
+      yield (if missing > 0 { " ".repeat(missing) ?? "" } else { "" }) + cell
+    }
+  }
+  set.join(" ")
+}
+
 ## Rejects reset counters instead of reporting a negative rate.
 export proc delta(current: Int, previous: Int) [error] -> Result[Int, Error] {
   return Err(error.failure("kernel counter decreased between samples")) when current < previous
@@ -205,4 +216,40 @@ export proc cpu_percent(current: LinuxCpuSample, previous: LinuxCpuSample?) [err
   let total = user_ticks + nice_ticks + sys + hard_irq + soft_irq + idle + waiting + steal
   let scale = if total == 0 { 0.0 } else { 100.0 / total.float() }
   {user: user_ticks.float() * scale, nice: nice_ticks.float() * scale, system: sys.float() * scale, irq: hard_irq.float() * scale, softirq: soft_irq.float() * scale, idle: idle.float() * scale, wait: waiting.float() * scale, steal: steal.float() * scale}
+}
+
+## The first number behind each name in a file of /proc, such as meminfo, stat or vmstat.
+export proc counters(file: Str) [fs, error] -> Map[Int] {
+  var found: Map[Int] = {}
+  for line in fp"/proc/{file}".read_lines()? {
+    let words = line.replace(":", with: " ").words().collect()
+    if words.len() > 1 { found = found.set(words[0], words[1].parse_int() ?? 0) }
+  }
+  found
+}
+
+## The ticks of all processors since the start, in the order of /proc/stat.
+export proc cpu_ticks() [fs, error] -> List[Int] {
+  [word.parse_int() ?? 0 for word in p"/proc/stat".read_lines()?[0].words().collect()[1..]]
+}
+
+## The words of /proc/diskstats for each whole disk; the third is its name.
+export proc disk_counters() [fs, error] -> List[List[Str]] {
+  collect {
+    for line in p"/proc/diskstats".read_lines()? {
+      let words = line.words().collect()
+      yield words when fp"/sys/block/{words[2]}".exists()
+    }
+  }
+}
+
+## The three load averages as the kernel writes them.
+export proc load_averages() [fs] -> List[Str] {
+  (p"/proc/loadavg".read_text() ?? "").words().collect()[..3]
+}
+
+## The pages of a process's resident memory that others may share, or 0 when it is gone.
+export proc shared_pages(pid: Int) [fs] -> Int {
+  let words = (fp"/proc/{pid}/statm".read_text() ?? "").words().collect()
+  if words.len() > 2 { words[2].parse_int() ?? 0 } else { 0 }
 }

@@ -2,7 +2,7 @@ use super::common::{cstring_path, error_value, io_error, ok_unit, path_value};
 use super::{LO_NAME_SIZE, LOOP_CLR_FD, LOOP_CTL_GET_FREE, LOOP_GET_STATUS64, LOOP_SET_FD};
 use super::{LOOP_SET_STATUS64, LoopInfo64, SWAP_FLAG_PREFER, SWAP_FLAG_PRIO_SHIFT};
 use super::{SWAP_HEADER_OFFSET, SWAP_HEADER_SIZE, SWAP_MAGIC, SWAP_UUID_OFFSET, UeventStream};
-use crate::modules::linux::BLKGETSIZE64;
+use crate::modules::linux::{BLKGETSIZE64, LoopSetup};
 use crate::runtime::value::{LiveStream, PathValue, RuntimeError, StreamValue, Value};
 use crate::source::Span;
 use std::fs::{self, File, OpenOptions};
@@ -11,6 +11,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub(crate) fn write_device(
     device: &Path,
@@ -74,44 +75,87 @@ pub(crate) fn uevent_stream(span: Span) -> Result<Value, RuntimeError> {
     }
 }
 
+const LO_FLAGS_READ_ONLY: u32 = 1;
+const LO_FLAGS_AUTOCLEAR: u32 = 4;
+const LO_FLAGS_PARTSCAN: u32 = 8;
+// Another program can take the free device first, and then the next free one is as good.
+const LOOP_TRIES: usize = 16;
+const STATUS_TRIES: usize = 10;
+const STATUS_WAIT: Duration = Duration::from_millis(250);
+
 pub(crate) fn loop_attach(
     file: &Path,
     device: Option<&Path>,
+    setup: LoopSetup,
     span: Span,
 ) -> Result<Value, RuntimeError> {
-    let device = match device {
-        Some(device) => device.to_path_buf(),
-        None => match free_loop_device() {
-            Ok(device) => device,
-            Err(error) => return Ok(io_error("linux-loop", error, span)),
-        },
-    };
+    match attach_loop(file, device, setup) {
+        Ok((device, _)) => Ok(Value::ok(Value::Path(path_value(&device, span)?))),
+        Err(error) => Ok(io_error("linux-loop", error, span)),
+    }
+}
+
+/// Some kernels answer EAGAIN to a new offset or limit while another program, such as udev, has read the device.
+fn again_while_busy(wait: Duration, mut set: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    for _ in 1..STATUS_TRIES {
+        match set() {
+            Err(error) if error.raw_os_error() == Some(libc::EAGAIN) => std::thread::sleep(wait),
+            done => return done,
+        }
+    }
+    set()
+}
+
+/// Show FILE as a loop device, a free one where none is named. The device comes with a file open on it, which keeps
+/// one with `auto_clear` until it is in use.
+pub(super) fn attach_loop(file: &Path, device: Option<&Path>, setup: LoopSetup) -> io::Result<(PathBuf, File)> {
     // The kernel forces a loop read-only when its backing descriptor lacks
     // write access. Attachment requests a writable device and fails if the
     // backing file cannot provide that access.
-    let backing = match OpenOptions::new().read(true).write(true).open(file) {
-        Ok(file) => file,
-        Err(error) => return Ok(io_error("linux-loop", error, span)),
+    let backing = OpenOptions::new().read(true).write(!setup.read_only).open(file)?;
+    let mut info = LoopInfo64 {
+        lo_offset: setup.offset,
+        lo_sizelimit: setup.limit,
+        lo_flags: [
+            (setup.read_only, LO_FLAGS_READ_ONLY),
+            (setup.auto_clear, LO_FLAGS_AUTOCLEAR),
+            (setup.partitions, LO_FLAGS_PARTSCAN),
+        ]
+        .iter()
+        .filter(|(wanted, _)| *wanted)
+        .fold(0, |flags, (_, flag)| flags | flag),
+        ..LoopInfo64::default()
     };
-    let loop_file = match OpenOptions::new().read(true).write(true).open(&device) {
-        Ok(file) => file,
-        Err(error) => return Ok(io_error("linux-loop", error, span)),
-    };
-    let rc = unsafe { libc::ioctl(loop_file.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) };
-    if rc != 0 {
-        return Ok(io_error("linux-loop", io::Error::last_os_error(), span));
-    }
-    let mut info = LoopInfo64::default();
     copy_file_name(&mut info.lo_file_name, file.as_os_str().as_bytes());
-    let rc = unsafe { libc::ioctl(loop_file.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) };
-    if rc != 0 {
-        let error = io::Error::last_os_error();
-        unsafe {
-            libc::ioctl(loop_file.as_raw_fd(), LOOP_CLR_FD as _);
+    let mut tries = LOOP_TRIES;
+    loop {
+        let path = match device {
+            Some(device) => device.to_path_buf(),
+            None => free_loop_device()?,
+        };
+        let held = OpenOptions::new().read(true).write(!setup.read_only).open(&path)?;
+        if unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_FD as _, backing.as_raw_fd()) } != 0 {
+            let error = io::Error::last_os_error();
+            tries -= 1;
+            if device.is_none() && tries > 0 && error.raw_os_error() == Some(libc::EBUSY) {
+                continue;
+            }
+            return Err(error);
         }
-        return Ok(io_error("linux-loop", error, span));
+        let set = again_while_busy(STATUS_WAIT, || {
+            match unsafe { libc::ioctl(held.as_raw_fd(), LOOP_SET_STATUS64 as _, &info) } {
+                0 => Ok(()),
+                _ => Err(io::Error::last_os_error()),
+            }
+        });
+        if let Err(error) = set {
+            unsafe {
+                libc::ioctl(held.as_raw_fd(), LOOP_CLR_FD as _);
+            }
+            return Err(error);
+        }
+        return Ok((path, held));
     }
-    Ok(Value::ok(Value::Path(path_value(&device, span)?)))
 }
 
 pub(crate) fn loop_detach(device: &Path, span: Span) -> Result<Value, RuntimeError> {
@@ -319,4 +363,27 @@ fn fill_random(buffer: &mut [u8], span: Span) -> Result<(), RuntimeError> {
 
 fn page_size(_span: Span) -> Result<usize, RuntimeError> {
     Ok(rustix::param::page_size())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{STATUS_TRIES, again_while_busy};
+    use std::io;
+    use std::time::Duration;
+
+    #[test]
+    fn a_loop_device_with_cached_pages_is_set_up_again() {
+        let answer = |number| io::Error::from_raw_os_error(number);
+        let count = |answers: &dyn Fn(usize) -> io::Result<()>| {
+            let mut calls = 0;
+            let done = again_while_busy(Duration::ZERO, || {
+                calls += 1;
+                answers(calls)
+            });
+            (done.map_err(|error| error.raw_os_error()), calls)
+        };
+        assert_eq!(count(&|call| if call < 3 { Err(answer(libc::EAGAIN)) } else { Ok(()) }), (Ok(()), 3));
+        assert_eq!(count(&|_| Err(answer(libc::EINVAL))), (Err(Some(libc::EINVAL)), 1));
+        assert_eq!(count(&|_| Err(answer(libc::EAGAIN))), (Err(Some(libc::EAGAIN)), STATUS_TRIES));
+    }
 }

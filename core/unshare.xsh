@@ -24,6 +24,7 @@ Options:
 
  -r, --map-root-user       map current user to root (implies --user)
  -f, --fork                fork before launching <program>
+ -w, --wd <dir>            change working directory to <dir>
 
  -h, --help                display this help
  -V, --version             display version
@@ -33,7 +34,7 @@ type Options = {
   mnt: Bool, uts: Bool, ipc: Bool, net: Bool, pid: Bool, user: Bool, cgroup: Bool, time: Bool,
   mnt_file: Str?, uts_file: Str?, ipc_file: Str?, net_file: Str?, pid_file: Str?,
   user_file: Str?, cgroup_file: Str?, time_file: Str?,
-  mount_proc: Str?, propagation: Str?, map_root: Bool, fork: Bool,
+  mount_proc: Str?, propagation: Str?, map_root: Bool, fork: Bool, wd: Str?,
   help: Bool, version: Bool, operands: List[Str],
 }
 
@@ -49,7 +50,7 @@ pure persistent_file(opts: Options) -> Str? {
     {flag: "--cgroup", file: opts.cgroup_file}, {flag: "--time", file: opts.time_file},
   ]
   for entry in named {
-    if let file = entry.file { return f"{entry.flag}={file}" }
+    if let file = entry.file { return f"{entry.flag}={file}" when file != "" }
   }
   null
 }
@@ -117,6 +118,7 @@ proc main(...argv: List[Str]) [fs, error, process, env, io] {
     propagation: {form: "--propagation TYPE"},
     map_root: {form: "-r --map-root-user", default: false},
     fork: {form: "-f --fork", default: false},
+    wd: {form: "-w --wd DIR"},
     help: {form: "-h --help", default: false, stop: true},
     version: {form: "-V --version", default: false, stop: true},
     operands: {form: "...COMMAND"},
@@ -124,8 +126,6 @@ proc main(...argv: List[Str]) [fs, error, process, env, io] {
   if opts.help { gnu.help(USAGE); return }
   if opts.version { gnu.version("unshare"); return }
 
-  # An empty optional value (`--mount=`) is a file named "", which the kernel
-  # would refuse; any value at all asks for persistence.
   if let named = persistent_file(opts) {
     gnu.error(f"{named}: persistent namespace files are not supported")
     exit 1
@@ -139,14 +139,14 @@ proc main(...argv: List[Str]) [fs, error, process, env, io] {
 
   let mount_proc = opts.mount_proc
   let kinds: List[Str] = collect {
-    yield "mnt" when opts.mnt or mount_proc != null
-    yield "uts" when opts.uts
-    yield "ipc" when opts.ipc
-    yield "net" when opts.net
-    yield "pid" when opts.pid
-    yield "user" when opts.user or opts.map_root
-    yield "cgroup" when opts.cgroup
-    yield "time" when opts.time
+    yield "mnt" when opts.mnt or opts.mnt_file != null or mount_proc != null
+    yield "uts" when opts.uts or opts.uts_file != null
+    yield "ipc" when opts.ipc or opts.ipc_file != null
+    yield "net" when opts.net or opts.net_file != null
+    yield "pid" when opts.pid or opts.pid_file != null
+    yield "user" when opts.user or opts.user_file != null or opts.map_root
+    yield "cgroup" when opts.cgroup or opts.cgroup_file != null
+    yield "time" when opts.time or opts.time_file != null
   }
 
   # A new mount namespace starts private unless told otherwise, so mounts made
@@ -160,7 +160,15 @@ proc main(...argv: List[Str]) [fs, error, process, env, io] {
   let words = if opts.operands.is_empty() { [env.get_or("SHELL", "/bin/sh") ?? "/bin/sh"] } else { opts.operands }
   check_launch(words[0])
   io.flush_stdout()
-  let plan = process.command_argv(words[0], words)
+  let plan = if let dir = opts.wd {
+    if let Err(failure) = fs.stat(fp"{dir}", follow_symlinks: true) {
+      gnu.error(f"cannot chdir to '{dir}': {gnu.strerror(failure)}")
+      exit 1
+    }
+    process.command_argv(words[0], words, cwd: fp"{dir}")
+  } else {
+    process.command_argv(words[0], words)
+  }
   let outcome = linux.run_in_namespaces(
     plan,
     unshare: kinds,

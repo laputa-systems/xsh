@@ -10,6 +10,7 @@ use super::history::FuzzyMatch;
 use super::input::{InputEvent, InputReader, Key, KeyEvent};
 use super::line::{self, LineBuffer};
 use super::render;
+use super::resize::{self, Place};
 use super::session::Session;
 use super::term::{self, TermWriter};
 use std::fmt::Write as _;
@@ -39,6 +40,16 @@ pub(super) struct Ui {
     highlight_buffer: Vec<super::highlight::Span>,
     /// A command line was submitted and its completion marker is still due.
     pub(super) osc133_pending_d: bool,
+    /// Whether the terminal wraps text again when its size changes, once seen.
+    terminal_wraps: Option<bool>,
+    in_tmux: bool,
+    /// The size that the terminal told last. The screen of tmux can have
+    /// another one by now, which `cols` then holds.
+    told: (u16, u16),
+    /// When the size last changed.
+    resized: Option<std::time::Instant>,
+    /// A cursor query stayed without an answer, so none is sent again.
+    cursor_unanswered: bool,
 }
 
 impl Ui {
@@ -58,7 +69,18 @@ impl Ui {
             path_cache: super::path::PathCache::new(),
             highlight_buffer: Vec::with_capacity(32),
             osc133_pending_d: false,
+            terminal_wraps: resize::known_to_wrap(|name| std::env::var(name).ok()),
+            in_tmux: std::env::var_os("TMUX").is_some(),
+            told: (rows, cols),
+            resized: None,
+            cursor_unanswered: false,
         }
+    }
+
+    /// Whether tmux can have wrapped its screen without having told yet.
+    fn can_be_behind(&self) -> bool {
+        const LAG: std::time::Duration = std::time::Duration::from_millis(500);
+        self.in_tmux && (self.resized.is_some_and(|at| at.elapsed() < LAG) || self.told != term::term_size())
     }
 }
 
@@ -331,11 +353,16 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
     let _raw = match term::RawMode::enable() {
         Ok(raw) => raw,
         Err(error) => {
-            eprintln!("xshi: raw mode: {error}");
+            // The terminal can have gone while a command ran, and the message with it.
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("xshi: raw mode: {error}\n"));
             return ReadResult::Exit;
         }
     };
 
+    // The size can have changed while a command ran. What it printed is not
+    // the shell's to draw again, so knowing the new size is all there is to do.
+    ui.told = term::term_size();
+    (ui.rows, ui.cols) = ui.told;
     let mut tw = TermWriter::new();
     let mut line = LineBuffer::new();
     let mut mode = Mode::Normal;
@@ -378,14 +405,26 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
         render::RenderedRegion::default(),
     );
     let mut history_cache = render::HistoryPagerCache::default();
+    let mut screen = resize::ScreenPlace::default();
     let _ = tw.flush_to_stdout();
     term::write_osc133_b();
 
     loop {
         let event = reader.read_event();
+        // The hangup signal goes to the leader of the session, which can be
+        // another program that lives on. No key ends a line that holds text then.
+        if reader.is_closed() && matches!(&event, InputEvent::Key(key) if key.key == Key::Char('d') && key.mods.ctrl) {
+            if session.job.is_some() {
+                super::app::terminate_job(session);
+            }
+            return ReadResult::Exit;
+        }
         match event {
             InputEvent::Signal(sig) => {
                 if sig == libc::SIGINT {
+                    if matches!(mode, Mode::Normal) {
+                        go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
+                    }
                     tw.write_str("^C\r\n");
                     let _ = tw.flush_to_stdout();
                     term::write_osc133_d(130);
@@ -394,19 +433,24 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                     return ReadResult::Empty;
                 }
                 if sig == rustix::process::Signal::WINCH.as_raw() {
-                    let (rows, cols) = term::term_size();
-                    ui.rows = rows;
-                    ui.cols = cols;
+                    // Also with the size that is known: it can have changed and
+                    // changed back, and a terminal that cuts its rows has cut
+                    // the prompt meanwhile.
+                    ui.told = (0, 0);
                     grid_column = None;
-                    update_mode_layout_for_resize(&mut mode, ui);
-
-                    // Terminal emulators reflow the live cursor and their DEC
-                    // saved cursor differently on resize, so the saved
-                    // RenderedRegion anchor is no longer a safe basis for an
-                    // incremental repaint. Start from a known screen position
-                    // and rebuild the active region.
-                    tw.clear_screen();
-                    region = render::RenderedRegion::default();
+                    let stands = settle_after_resize(
+                        &mut tw,
+                        reader,
+                        ui,
+                        &mut mode,
+                        &line,
+                        prompt_display_len,
+                        &mut region,
+                        &mut screen,
+                    );
+                    if stands {
+                        continue;
+                    }
                     history_cache.clear();
                 }
                 region = render_active_mode(
@@ -426,6 +470,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
             InputEvent::Paste(text) => {
                 // Insert the entire paste in one shot, with no per-char render.
                 grid_column = None;
+                screen.drawn_again(ui.cols);
                 if let Mode::HistorySearch {
                     query,
                     matches,
@@ -483,6 +528,34 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                 continue;
             }
             InputEvent::Key(key) => {
+                // A key that comes before word of a new size draws on a screen
+                // that tmux has wrapped again already.
+                if ui.can_be_behind()
+                    && !settle_after_resize(
+                        &mut tw,
+                        reader,
+                        ui,
+                        &mut mode,
+                        &line,
+                        prompt_display_len,
+                        &mut region,
+                        &mut screen,
+                    )
+                {
+                    history_cache.clear();
+                    region = render_active_mode(
+                        &mut tw,
+                        &mode,
+                        session,
+                        ui,
+                        &line,
+                        &prompt_str,
+                        prompt_display_len,
+                        region,
+                        &mut history_cache,
+                    );
+                }
+                screen.drawn_again(ui.cols);
                 // Ctrl+P writes a layout dump in any mode and does not repaint,
                 // so it captures the screen exactly as it is. Intercept before
                 // mode dispatch so every mode is covered uniformly.
@@ -527,6 +600,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                                 if line.cursor() == line.text().len() {
                                     tw.write_str("\x1b[J");
                                 }
+                                go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
                                 tw.write_str("\r\n");
                                 let _ = tw.flush_to_stdout();
                                 ui.prompt_buf = prompt_str;
@@ -549,6 +623,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                                 history_idx = None;
                             }
                             KeyAction::Cancel => {
+                                go_to_end(&mut tw, &line, prompt_display_len, ui.cols, region);
                                 tw.write_str("^C\r\n");
                                 let _ = tw.flush_to_stdout();
                                 term::write_osc133_d(130);
@@ -572,6 +647,7 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
                             KeyAction::ClearScreen => {
                                 tw.clear_screen();
                                 region = render::RenderedRegion::default();
+                                screen = resize::ScreenPlace::default();
                             }
                             KeyAction::StartHistorySearch => {
                                 session.history.sync();
@@ -882,6 +958,20 @@ pub(super) fn read_line(session: &mut Session, ui: &mut Ui, reader: &mut InputRe
     }
 }
 
+/// Goes to the end of the text, which can be rows below the cursor, before the
+/// line is left. After Ctrl+C a suggestion stays, as in ish.
+fn go_to_end(
+    tw: &mut TermWriter,
+    line: &LineBuffer,
+    prompt_display_len: usize,
+    cols: u16,
+    region: render::RenderedRegion,
+) {
+    if line.cursor() < line.text().len() {
+        render::move_to_end(tw, prompt_display_len, line, cols, region);
+    }
+}
+
 fn render_prompt_region(
     tw: &mut TermWriter,
     session: &mut Session,
@@ -966,6 +1056,197 @@ fn render_active_mode(
         }
         Mode::DirPicker { .. } => render_dir_picker_mode(tw, mode, session, ui, region),
     }
+}
+
+/// Takes over a new size of the terminal. Returns whether the prompt stands as
+/// it has to; otherwise it is cleared, to be drawn anew.
+fn settle_after_resize(
+    tw: &mut TermWriter,
+    reader: &mut InputReader,
+    ui: &mut Ui,
+    mode: &mut Mode,
+    line: &LineBuffer,
+    prompt_display_len: usize,
+    region: &mut render::RenderedRegion,
+    screen: &mut resize::ScreenPlace,
+) -> bool {
+    let moved = moved_by_resize(tw, reader, ui, mode, line, prompt_display_len, *region, screen);
+    update_mode_layout_for_resize(mode, ui);
+    match moved {
+        Moved::Stands(place) => {
+            *region = place;
+            render::save_anchor(tw, *region);
+            let _ = tw.flush_to_stdout();
+            true
+        }
+        Moved::Above(above) => {
+            // The saved cursor is not where the region begins any more:
+            // terminals move it differently from the live one. Clear from the
+            // region's first row and draw it anew there.
+            render::clear_from_row_above(tw, above);
+            *region = render::RenderedRegion::default();
+            false
+        }
+    }
+}
+
+/// What a change of size did to the prompt.
+enum Moved {
+    /// The region begins so many rows above the cursor, and is drawn anew.
+    Above(u16),
+    /// tmux has wrapped the text as it would be drawn, so it stays as it is: what
+    /// isn't cleared can't be left behind or take a row of output along.
+    Stands(render::RenderedRegion),
+}
+
+/// Takes over the new size of the terminal and finds where the region is that
+/// was drawn for the old one.
+fn moved_by_resize(
+    tw: &mut TermWriter,
+    reader: &mut InputReader,
+    ui: &mut Ui,
+    mode: &Mode,
+    line: &LineBuffer,
+    prompt_display_len: usize,
+    region: render::RenderedRegion,
+    screen: &mut resize::ScreenPlace,
+) -> Moved {
+    const ANSWER_WAIT: std::time::Duration = std::time::Duration::from_millis(250);
+    let old_cols = ui.cols;
+    let kept = screen.whole(region);
+    let wrapped_at = |cols: u16| match mode {
+        // Each line of the text is wrapped on its own.
+        Mode::Normal | Mode::Completion { .. } if line.has_newlines() => {
+            render::prompt_cursor(prompt_display_len, line, cols).into()
+        }
+        _ => resize::rewrapped(kept, old_cols, cols),
+    };
+    if ui.in_tmux {
+        let told = term::term_size();
+        let mut changed = told != ui.told;
+        ui.told = told;
+        (ui.rows, ui.cols) = told;
+        let mut shown = None;
+        // tmux wraps its screen at once, but tells the new size of a window that
+        // is being dragged a quarter of a second later. So its own cursor tells.
+        for _ in 0..4 {
+            let Some((cursor, cols)) = ask_cursor_and_width(tw, reader, ui, ANSWER_WAIT) else {
+                break;
+            };
+            ui.cols = cols;
+            changed |= cols != old_cols;
+            let rows = resize::wrapped_rows(wrapped_at(cols), cols, cursor.col);
+            shown = Some((rows, cursor));
+            if rows.is_some() {
+                break;
+            }
+        }
+        // Only a change starts the time anew in which another one may come: keys
+        // that find none would ask for as long as they follow each other.
+        if changed {
+            ui.resized = Some(std::time::Instant::now());
+        }
+        if let Some((Some(rows), cursor)) = shown
+            && !changed
+            && rows == region.cursor_row
+            && rows <= cursor.row
+            && screen.is_whole()
+        {
+            return Moved::Stands(region);
+        }
+        if let Some((rows, cursor)) = shown {
+            return moved_in_tmux(ui, mode, line, prompt_display_len, region, screen, old_cols, rows, cursor);
+        }
+    }
+    let mut above = region.cursor_row;
+    // A window that is being dragged can change again before the answer comes.
+    for _ in 0..4 {
+        (ui.rows, ui.cols) = term::term_size();
+        let wrapped = wrapped_at(ui.cols);
+        // Without a wrap in either width there is nothing to find out.
+        let cursor = if wrapped.row == kept.row || ui.cursor_unanswered || !reader.can_ask() {
+            None
+        } else {
+            tw.ask_cursor();
+            let _ = tw.flush_to_stdout();
+            let cursor = reader.read_cursor(ANSWER_WAIT);
+            ui.cursor_unanswered = cursor.is_none() && !reader.has_waiting();
+            cursor
+        };
+        let column = cursor.map(|cursor| cursor.col);
+        above = resize::rows_above(kept, wrapped, ui.cols, column, &mut ui.terminal_wraps);
+        if (ui.rows, ui.cols) == term::term_size() {
+            break;
+        }
+    }
+    Moved::Above(above)
+}
+
+/// The cursor stands at `cursor` of the screen, `rows` below the first row of the
+/// prompt, or in a place where it can't be.
+fn moved_in_tmux(
+    ui: &Ui,
+    mode: &Mode,
+    line: &LineBuffer,
+    prompt_display_len: usize,
+    region: render::RenderedRegion,
+    screen: &mut resize::ScreenPlace,
+    old_cols: u16,
+    rows: Option<u16>,
+    cursor: Place,
+) -> Moved {
+    let mut whole = line.clone();
+    whole.move_end();
+    let now = render::prompt_cursor(prompt_display_len, &whole, ui.cols).painted_rows;
+    let Some(rows) = rows else {
+        // When its row goes off the screen, the cursor is left in the first
+        // corner, and nothing on the screen above it is the prompt's.
+        if cursor == (Place { row: 0, col: 0 }) && !line.has_newlines() {
+            screen.cursor_went_off(region.painted_rows, now, ui.rows, ui.cols);
+        }
+        screen.drawn_again(old_cols);
+        return Moved::Above(0);
+    };
+    // A full last row has the cursor of the drawn text on the next one.
+    let full = !line.has_newlines() && (prompt_display_len + line.display_len()).is_multiple_of(usize::from(ui.cols.max(1)));
+    if matches!(mode, Mode::Normal) && !full && screen.is_whole() {
+        return Moved::Stands(screen.take_over(now, rows, cursor));
+    }
+    screen.drawn_again(ui.cols);
+    Moved::Above(if line.has_newlines() {
+        rows.min(cursor.row)
+    } else {
+        screen.after_resize(rows, cursor.row, ui.cols)
+    })
+}
+
+/// Asks for the place of the cursor and for the columns that the terminal has
+/// in fact, and leaves the cursor where it was.
+fn ask_cursor_and_width(
+    tw: &mut TermWriter,
+    reader: &mut InputReader,
+    ui: &mut Ui,
+    wait: std::time::Duration,
+) -> Option<(Place, u16)> {
+    let mut ask = |tw: &mut TermWriter| {
+        if ui.cursor_unanswered || !reader.can_ask() {
+            return None;
+        }
+        tw.ask_cursor();
+        let _ = tw.flush_to_stdout();
+        let cursor = reader.read_cursor(wait);
+        ui.cursor_unanswered = cursor.is_none() && !reader.has_waiting();
+        cursor
+    };
+    let cursor = ask(tw)?;
+    tw.move_cursor_right(u16::MAX);
+    let edge = ask(tw);
+    tw.carriage_return();
+    if cursor.col > 0 {
+        tw.move_cursor_right(cursor.col);
+    }
+    let _ = tw.flush_to_stdout();
+    Some((cursor, edge?.col + 1))
 }
 
 fn update_mode_layout_for_resize(mode: &mut Mode, ui: &Ui) {

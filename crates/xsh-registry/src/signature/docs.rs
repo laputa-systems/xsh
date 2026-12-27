@@ -758,7 +758,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("applet", "verify_password") => Some((
             "Checks a password against a stored crypt hash.",
-            "Malformed or unsupported hashes fail closed and return false.",
+            "Malformed or unsupported hashes fail closed and return false. A SHA-512 hash of a password longer than 64 bytes is also accepted in the form that XSH made before it followed the standard there.",
             &["auth", "password", "verification"],
         )),
         ("applet", "current_euid") => Some((
@@ -1455,7 +1455,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "mount") => Some((
             "Changes Linux mount or swap state.",
-            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary.",
+            "The operation is host-global, privilege-sensitive, and can affect processes outside the current script. source is the kernel source operand as Bytes, so symbolic sources and filesystem paths keep their exact bytes; target is a Path resolved through the host filesystem boundary. A source that is a file is mounted through a loop device, which goes with the unmount; the options loop, offset and sizelimit apply to that device. Options such as ro also hold for a bind.",
             &["linux", "mount", "privileged", "host-global"],
         )),
         (
@@ -1479,6 +1479,11 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Reads a Linux host-state record or inspection stream.",
             "The result is a point-in-time observation and is unavailable or restricted on hosts without the corresponding Linux interface. Without a path it lists every mount whose statistics the host gives the process: a mount that refuses them with a permission error (EACCES, EPERM) is left out, as df leaves it out, and any other failure fails the listing at that row. With a path it names one mount and fails with the host's error when that mount refuses.",
             &["linux", "inspection", "host-state"],
+        )),
+        ("linux", "find_device") => Some((
+            "Finds the block device that carries a tag.",
+            "tag is LABEL, UUID, PARTLABEL or PARTUUID. The result is null when no device has the value, and an error that names them when several have it. A device that another one is made of, such as a disk of a RAID, does not count, neither does a whole disk when one of its partitions matches, and the disks of one btrfs filesystem count as one.",
+            &["linux", "inspection", "host-state", "storage"],
         )),
         ("linux", "modinfo") => Some((
             "Reads a Linux host-state record or inspection stream.",
@@ -1544,7 +1549,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "loop_attach" | "loop_detach") => Some((
             "Attaches or detaches a Linux loop device.",
-            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately.",
+            "Loop-device state is host-global; callers own the attached resource and must detach it deliberately. Attachment fails when the file cannot be written, unless read_only is set. offset and limit are in bytes, and a limit of zero shows the rest of the file. With partitions the kernel reads a partition table from it.",
             &["linux", "loop", "ownership", "privileged"],
         )),
         ("linux", "mkswap") => Some((
@@ -1554,7 +1559,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
         )),
         ("linux", "write_partition_table") => Some((
             "Writes a Linux partition table description.",
-            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4. Names permit at most 36 UTF-16 code units and no NUL.",
+            "Partition writes reject invalid records before mutation: sector geometry must match, positive consistent extents must not overlap. DOS permits at most four primary partitions, no extended partitions and valid nonzero hexadecimal type/id. GPT permits at most 128 partitions and valid nonzero GUIDs; empty disk/partition GUIDs request UUIDv4, and an empty DOS id a random one. Names permit at most 36 UTF-16 code units and no NUL. A partition may carry two more fields: bootable, a Bool that marks a DOS partition active, and attributes, the attribute bits of a GPT partition as a List[Int] from 0 to 2 and 48 to 63. The kernel is asked last to read the table of a block device again; when it refuses, with EBUSY or EINVAL, the table is on the disk all the same.",
             &["linux", "storage", "destructive", "privileged"],
         )),
         ("linux", "fsck") => Some((
@@ -1753,8 +1758,8 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             &["regex", "parsing", "compiled"],
         )),
         ("regex", "captures_host_bytes") => Some((
-            "Captures a host libc regular expression against bytes and returns byte offsets.",
-            "Uses the regular expression dialect accepted by the platform libc, including host extensions. Defaults to basic, case-sensitive syntax. Extended syntax and case folding are explicit; offsets are half-open. NUL input returns an error on platforms whose POSIX engine cannot match it. Use captures_bytes when the portable POSIX pattern restrictions are required.",
+            "Captures a POSIX regular expression against bytes and returns byte offsets.",
+            "The same as captures_bytes: every host uses one engine and one dialect. Defaults to basic, case-sensitive syntax. Extended syntax and case folding are explicit; offsets are half-open. NUL input is rejected.",
             &["regex", "bytes", "host-dialect"],
         )),
         ("regex", "find_bytes") => Some((
@@ -1912,7 +1917,7 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ, SIOCOUTQ, SNDRV_CTL_IOCTL_*, SNDRV_PCM_IOCTL_*, DRM_IOCTL_*_MASTER, EVIOCREVOKE, VT_* and KD* requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. For SNDRV_CTL_IOCTL_TLV_READ and SNDRV_CTL_IOCTL_TLV_WRITE, input starts with the 8-byte snd_ctl_tlv header, whose length must fit the larger of input and out_len, at most 65536 bytes after the header. SNDRV_CTL_IOCTL_ELEM_ADD refuses enumerated elements, whose names the kernel reads through a pointer. VT_ACTIVATE, VT_WAITACTIVE, VT_RELDISP, KDSETMODE and KDSKBMODE take a non-negative integer by value: input is its 4 bytes in native order and out_len is 0. SNDRV_PCM_IOCTL_PREPARE, START, DROP and DRAIN, DRM_IOCTL_SET_MASTER, DRM_IOCTL_DROP_MASTER and EVIOCREVOKE take nothing: input is empty and out_len is 0. SNDRV_PCM_IOCTL_DRAIN on a blocking descriptor and VT_WAITACTIVE wait in the kernel without a deadline. PCM samples move through unix.read_fd and unix.write_fd in whole frames; open the device nonblocking and bound each wait with unix.poll_fd. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
             &["linux", "network", "ioctl", "sound", "seat"],
         )),
-        ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
+        ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input is rejected. \\b, \\B, \\< and \\> mark word boundaries between ASCII word bytes and others. A nonzero offset does not create a new beginning-of-line anchor, and the byte before it still decides a word boundary there.", &["regex", "bytes"])),
 
         ("unix", "cpu_features") => Some(("Lists supported host CPU features used by hardware-accelerated utilities.", "Feature names are avx512 (AVX512F and AVX512BW together), avx2, avx, vpclmulqdq, pclmul and sse2 on x86; asimd and vmull on little-endian AArch64. Unsupported features are omitted. Android and other targets return an empty list.", &["unix", "cpu"])),
         ("unix", "connect_stream") => Some(("Connects a Unix stream socket before a deadline.", "Returns a nonblocking close-on-exec descriptor owned by the caller, who must close it with unix.close_fd. The timeout bounds connection establishment; use polling to bound subsequent I/O. The path names a filesystem socket and may be longer than a socket address holds, as for unix.listen_stream. Linux and macOS only; timeout is a finite Duration. Shutdown interrupts a pending connection and releases its descriptor. A listener whose backlog is full keeps a Linux connection waiting until the deadline (Timeout); macOS refuses it at once (HostIo, ECONNREFUSED).", &["unix", "net"])),
@@ -2302,6 +2307,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Sets descriptor status flags by name.",
             "Uses F_SETFL with the open_fd vocabulary; the kernel determines which flags can change.",
             &["unix", "fd", "host-resource"],
+        )),
+        ("unix", "try_lock_fd") => Some((
+            "Takes the lock of an open descriptor's file, or reports that another holds it.",
+            "Uses flock(2) without waiting: true means that the lock is held now, false that another open file holds one that conflicts. The lock belongs to the open file, so every process that inherited the descriptor shares it, and it stays after this script ends for as long as one of them keeps the descriptor open. shared defaults to false. Calling it again changes the kind of the lock. fs.lock is for a lock that this script owns.",
+            &["unix", "fd", "lock", "host-resource"],
+        )),
+        ("unix", "unlock_fd") => Some((
+            "Releases the lock of an open descriptor's file.",
+            "The lock is released for every process that shares the open file. Without a lock it does nothing.",
+            &["unix", "fd", "lock", "host-resource"],
         )),
         ("unix", "fadvise") => Some((
             "Tells the kernel how a byte range of an open descriptor will be used.",

@@ -19,7 +19,7 @@ impl RenderedRegion {
             return;
         }
         tw.restore_cursor();
-        tw.clear_to_end_of_screen();
+        tw.clear_rows_from_here();
     }
 
     /// Clear from the cursor position currently left by the renderer.
@@ -33,6 +33,46 @@ impl RenderedRegion {
             return;
         }
         clear_region_from_cursor(tw, self);
+    }
+}
+
+/// Clears from the row `above` the cursor down, for a region whose first row
+/// is no longer where it was drawn.
+pub fn clear_from_row_above(tw: &mut TermWriter, above: u16) {
+    tw.move_cursor_up(above);
+    tw.carriage_return();
+    tw.clear_rows_from_here();
+}
+
+/// Notes again where the region begins, for a region that was moved and not
+/// drawn. The cursor stays where it is.
+pub fn save_anchor(tw: &mut TermWriter, region: RenderedRegion) {
+    tw.move_cursor_up(region.cursor_row);
+    tw.carriage_return();
+    tw.save_cursor();
+    restore_cursor_from_anchor(tw, region);
+}
+
+/// Goes from the cursor to the end of the line, so that what is written next
+/// leaves the rest of a line that takes several rows as it is.
+pub fn move_to_end(tw: &mut TermWriter, prompt_display_len: usize, line: &LineBuffer, cols: u16, region: RenderedRegion) {
+    let mut whole = line.clone();
+    whole.move_end();
+    let end = prompt_cursor(prompt_display_len, &whole, cols);
+    tw.move_cursor_down(end.cursor_row.saturating_sub(region.cursor_row));
+    tw.carriage_return();
+    if end.cursor_col > 0 {
+        tw.move_cursor_right(end.cursor_col);
+    }
+}
+
+/// Where the cursor of the prompt is when the terminal has `cols` columns.
+pub fn prompt_cursor(prompt_display_len: usize, line: &LineBuffer, cols: u16) -> RenderedRegion {
+    let cols = usize::from(cols).max(1);
+    if line.has_newlines() {
+        layout_multiline_prompt(prompt_display_len, line, cols).region
+    } else {
+        layout_single_line_prompt(prompt_display_len, line, 0, cols).region
     }
 }
 
@@ -52,7 +92,7 @@ fn clear_region_from_cursor(tw: &mut TermWriter, region: RenderedRegion) {
         tw.move_cursor_up(region.cursor_row);
     }
     tw.carriage_return();
-    tw.clear_to_end_of_screen();
+    tw.clear_rows_from_here();
 }
 
 fn begin_region_render(tw: &mut TermWriter, prev: RenderedRegion, region: RenderedRegion) {
@@ -1345,9 +1385,57 @@ mod tests {
         let buf = tw.as_bytes();
         assert_eq!(info.cursor_row, 1);
         assert!(
-            buf.windows(8).any(|w| w == b"\x1b[1A\r\x1b[J"),
+            buf.windows(8).any(|w| w == b"\x1b[1A\r\x1b[K"),
             "expected rerender to move to the top row and clear from there"
         );
+    }
+
+    /// Clearing from the top left corner makes tmux copy the screen to its
+    /// history, so no way of clearing a region starts in the first column.
+    #[test]
+    fn clearing_a_region_never_clears_the_screen_from_its_first_column() {
+        let region = RenderedRegion {
+            anchored: true,
+            painted_rows: 2,
+            cursor_row: 1,
+            cursor_col: 3,
+        };
+        let line = LineBuffer::new();
+        let cases: [(&str, &dyn Fn(&mut TermWriter)); 4] = [
+            ("anchor", &|tw| region.clear(tw)),
+            ("cursor", &|tw| region.clear_from_cursor(tw)),
+            ("row above", &|tw| clear_from_row_above(tw, 0)),
+            ("prompt", &|tw| {
+                render_line(tw, "$ ", 2, &line, 80, region, &RenderOpts::default());
+            }),
+        ];
+        for (name, clear) in cases {
+            let mut tw = TermWriter::new();
+            clear(&mut tw);
+            let text = String::from_utf8_lossy(tw.as_bytes()).into_owned();
+            assert!(text.contains("\x1b[K\x1b[C\x1b[J\r"), "{name}: {text:?}");
+            assert_eq!(text.matches("\x1b[J").count(), 1, "{name}: {text:?}");
+        }
+    }
+
+    #[test]
+    fn a_long_line_is_left_at_its_end() {
+        let leave = |line: &LineBuffer| {
+            let mut tw = TermWriter::new();
+            let region = render_line(&mut tw, "abc ", 4, line, 10, RenderedRegion::default(), &RenderOpts::default());
+            let mut tw = TermWriter::new();
+            move_to_end(&mut tw, 4, line, 10, region);
+            String::from_utf8(tw.as_bytes().to_vec()).unwrap()
+        };
+        // 4 columns of prompt and 28 of text take four rows of 10.
+        let mut line = make_line(&"x".repeat(28));
+        assert_eq!(leave(&line), "\r\x1b[2C", "on the last row already");
+        line.move_home();
+        assert_eq!(leave(&line), "\x1b[3B\r\x1b[2C");
+        // The lines of a text count as well.
+        let mut line = LineBuffer::new();
+        line.set_with_cursor("one\ntwo\nthree", 1);
+        assert_eq!(leave(&line), "\x1b[2B\r\x1b[7C");
     }
 
     #[test]

@@ -149,7 +149,26 @@ fn md5_crypt(password: &[u8], salt: &[u8]) -> String {
     format!("$1${salt_str}${hash_str}")
 }
 
+/// The hash that XSH gave a password longer than 64 bytes before its SHA-512
+/// form followed the standard, or `None` where the two never differed.
+///
+/// Such hashes stand in password files. New ones are never made this way, but
+/// refusing the old ones would lock out whoever has one.
+pub(crate) fn former_sha512_crypt(password: &str, setting: &str) -> Option<String> {
+    let password = password.as_bytes();
+    if password.len() <= <Sha512 as OutputSizeUser>::output_size() {
+        return None;
+    }
+    let (salt, rounds) = extract_sha_salt(setting, 6)?;
+    Some(sha_crypt_with::<Sha512>(password, salt, rounds, &password[..<Sha512 as OutputSizeUser>::output_size()]))
+}
+
 fn sha_crypt<D: Digest + OutputSizeUser>(password: &[u8], salt: &[u8], rounds: u32) -> String {
+    sha_crypt_with::<D>(password, salt, rounds, password)
+}
+
+/// `closing` is what digest B ends with. The standard has the whole password there.
+fn sha_crypt_with<D: Digest + OutputSizeUser>(password: &[u8], salt: &[u8], rounds: u32, closing: &[u8]) -> String {
     let ds = <D as OutputSizeUser>::output_size();
     let plen = password.len();
     let slen = salt.len();
@@ -157,12 +176,7 @@ fn sha_crypt<D: Digest + OutputSizeUser>(password: &[u8], salt: &[u8], rounds: u
     let mut ctx_b = D::new();
     ctx_b.update(password);
     ctx_b.update(salt);
-    if ds == 32 {
-        ctx_b.update(password);
-    } else {
-        // Preserve the existing SHA-512 crypt output.
-        ctx_b.update(&password[..plen.min(ds)]);
-    }
+    ctx_b.update(closing);
     let digest_b = ctx_b.finalize();
 
     let mut ctx_c = D::new();
@@ -349,5 +363,35 @@ mod tests {
             result,
             "$6$saltstring$svn8UoSVapNtMuq1ukKS4tPQd8iKwSMHWjl/O817G3uBnIFNjnQJuesI68u4OTLiBFdcbYEdFCoEOfaS35inz1"
         );
+    }
+
+    const LONG: &str = "correct horse battery staple ";
+
+    #[test]
+    fn sha512_openssl_vectors_around_and_beyond_the_digest_size() {
+        for (length, expected) in [
+            (64, "$6$saltstring$EUIiVd4ZZ4GO37Xmmigu3Y1CQSeZdNj0PmvLF4ZcHXoYmMdc1q8CbfXvQhpxpVRb9IUBaMkhW9PFWEnjIqfLI."),
+            (65, "$6$saltstring$IPD58JCncWdxPUVEEz/.mmm2poyQz6oC.1TGx.BSYH/rxbXvh5xJ2ENCoAvPt0hmDlORDkUejQKk2QSOsfh760"),
+            (128, "$6$saltstring$B7HF37z6MCTMea0gF/4nCiE0XmxeMzOcX4lfSVZymvmKdCoeFo8SwoNfqMebR04fsT0tvvZhYZpJpOdej/urQ0"),
+            (200, "$6$saltstring$1pTnOweG/OStRhM4DCYCE.DypX2o3hYsEMngvuJE/8JNXeuJiQe/NPoLbzyCeLmTD48PyF1aBIeq3oPSOQ71h/"),
+        ] {
+            let password = &LONG.repeat(9)[..length];
+            assert_eq!(try_crypt(password, "$6$saltstring$").unwrap(), expected, "{length} bytes");
+        }
+    }
+
+    #[test]
+    fn former_sha512_hashes_of_long_passwords_are_known_and_never_made() {
+        // Made by XSH before digest B took the whole password.
+        for (length, stored) in [
+            (65, "$6$vZleFNiWL0T9P1Md$uDqBjSOHAv1Hvs6x/WsU91oTK4zg/zfUcabuZ9LN.Xlhbequjt6HISPxCdVgbGHL.cqtMhsT/kbTUhLtrAQns/"),
+            (200, "$6$wlxYO2gSCATWAsR8$AdqZ2ZRN6cOIz/R2IEmRQO8ylJ3evHTLy7GFfm46bhVdVfPA9gg1zFphBp0r3QcLj9f85PItBNY1cRITvZGLW1"),
+        ] {
+            let password = &LONG.repeat(9)[..length];
+            assert_eq!(former_sha512_crypt(password, stored).unwrap(), stored, "{length} bytes");
+            assert_ne!(try_crypt(password, stored).unwrap(), stored, "{length} bytes");
+        }
+        assert_eq!(former_sha512_crypt(&LONG.repeat(9)[..64], "$6$saltstring$"), None);
+        assert_eq!(former_sha512_crypt(&LONG.repeat(9), "$5$saltstring$"), None);
     }
 }

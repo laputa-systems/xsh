@@ -1,5 +1,6 @@
 #!/bin/xsh
 use lib.extraction
+use lib.find_match
 use lib.gnu
 
 # Every tar failure ends the applet with status 1.
@@ -14,25 +15,33 @@ const TYPE_LONG_NAME = 76
 const TYPE_LONG_LINK = 75
 const TYPE_PAX = 120
 const TYPE_GLOBAL_PAX = 103
+const LONG_RECORD_NAME = "././@LongLink"
 
-const USAGE = """Usage: tar {c|t|x}[vOkozjJ]f ARCHIVE [-C DIR] [-X FILE] [-T FILE] [FILE...]
+const USAGE = """Usage: tar {c|t|x}[vOkmophazjJ]f ARCHIVE [-C DIR] [-X FILE] [-T FILE] [FILE...]
 Create, list or extract a tar archive. A missing ARCHIVE, or '-', uses standard
 input for reading and standard output for writing.
 
-  c           create an archive from FILE...
-  t           list the archive members
-  x           extract the archive members
-  -f ARCHIVE  archive name, or '-' for standard input or output
-  -C DIR      change to DIR before creating or extracting
-  -v          verbose member names (a long listing with t)
-  -O          extract regular files to standard output
-  -k          keep existing files instead of failing or replacing them
-  -o          accepted; owners are never restored
-  -z          filter the archive through gzip
-  -j          filter the archive through bzip2
-  -J          filter the archive through xz
-  -X FILE     exclude the members named in FILE, one per line
-  -T FILE     read member names from FILE, one per line
+  c, --create           create an archive from FILE...
+  t, --list             list the archive members
+  x, --extract          extract the archive members
+  -f, --file ARCHIVE    archive name, or '-' for standard input or output
+  -C, --directory DIR   change to DIR before extracting, or before adding the
+                        names that follow
+  -v, --verbose         verbose member names (a long listing with t)
+  -O, --to-stdout       extract regular files to standard output
+  -k, --keep-old-files  keep existing files instead of failing or replacing them
+  -m, --touch           don't restore modification times
+  -o, -p                accepted; modes are always restored, owners never
+  -h, --dereference     add the files that symbolic links point to
+  -a, --auto-compress   choose the filter by the end of ARCHIVE's name
+  -z, --gzip            filter the archive through gzip
+  -j, --bzip2           filter the archive through bzip2
+  -J, --xz              filter the archive through xz
+      --zstd, --lzma    filter the archive through zstd or lzma
+  -X, --exclude-from FILE  read --exclude patterns from FILE, one per line
+  -T, --files-from FILE    read member names from FILE, one per line
+      --exclude=PATTERN           leave out the names that match PATTERN, or that
+                                  end in a part after '/' that does
       --overwrite                 replace existing files when extracting
       --strip-components=NUMBER   strip NUMBER leading path components
       --help                      display this help and exit
@@ -51,6 +60,11 @@ type Options = {
   strip: Int,
   excludes: List[Str],
   members: List[Str],
+  # The directory of each member name, for create.
+  member_roots: List[Str],
+  dereference: Bool,
+  touch: Bool,
+  auto_compress: Bool,
   help: Bool,
   version: Bool,
 }
@@ -283,9 +297,17 @@ pure covers(name: Str, pattern: Str) -> Bool {
   key == "" or name == key or name.starts_with(f"{key}/")
 }
 
+# Whether PATTERN matches NAME, one of the directories above it, or what follows a "/" in one of these.
 pure excluded(name: Str, excludes: List[Str]) -> Bool {
+  return false when excludes.is_empty()
+  let parts = name.split("/")
   for pattern in excludes {
-    return true when covers(name, pattern)
+    let wanted = if pattern.starts_with("./") { canonical(pattern) } else { pattern }
+    for end in range(1, parts.len() + 1) {
+      for start in range(end) {
+        return true when find_match.glob_bytes(bytes.from_text(wanted), bytes.from_text(parts[start..end].join("/")))
+      }
+    }
   }
   false
 }
@@ -388,24 +410,60 @@ proc list_line(member: Member) [time, error] -> Result[Str] {
   Ok(f"{mode_text(member.kind, member.mode)} {user_name}/{group_name} {member.size:>9} {calendar.year:04}-{calendar.month:02}-{calendar.day:02} {calendar.hour:02}:{calendar.minute:02}:{calendar.second:02} {member.name}{target}")
 }
 
-# Reads the archive bytes. A compression name comes from -z, -j or -J; without
+# Reads the archive bytes. A compression name comes from an option; without
 # one, a file archive is detected from its magic bytes; piped input is never sniffed.
 proc archive_data(opts: Options) [fs, io, error, process, env] -> Result[Bytes] {
   if opts.archive_path == null {
     let raw = io.stdin_bytes()?
-    return Ok(raw) when opts.compression == ""
+    if opts.compression == "" {
+      let format = detected_format(raw)
+      return Err(TarError.Invalid(f"Archive is compressed. Use {filter_option(format)} option")) when format != ""
+      refuse_unknown(raw)
+      return Ok(raw)
+    }
     tempdir scratch {
       let source = fp"{scratch}/archive"
       source.write(raw)
-      return Ok(archive.decompress_bytes(source, wrapping(opts.compression))?)
+      return Ok(unpacked(source, opts.compression)?)
     }
   }
   let name = opts.archive_path ?? ""
   let source = fp"{name}"
   let raw = source.read_bytes() ?? { |failure| return Err(TarError.Invalid(f"{name}: Cannot open: {gnu.strerror(failure)}")) }
   let format = if opts.compression != "" { opts.compression } else { detected_format(raw) }
-  return Ok(raw) when format == ""
-  Ok(archive.decompress_bytes(source, wrapping(format))?)
+  if format == "" {
+    refuse_unknown(raw)
+    return Ok(raw)
+  }
+  # A pipe is read once.
+  if ! source.is_file() {
+    tempdir scratch {
+      let copy = fp"{scratch}/archive"
+      copy.write(raw)
+      return Ok(unpacked(copy, format)?)
+    }
+  }
+  Ok(unpacked(source, format)?)
+}
+
+proc unpacked(source: Path, format: Str) [fs, io, error] -> Result[Bytes, Error] {
+  if format not in ["zstd", "lzma"] { return Ok(archive.decompress_bytes(source, wrapping(format))?) }
+  var data = b""
+  tempdir scratch {
+    let plain = fp"{scratch}/archive.tar"
+    compression.transform(source, plain, format, decode: true, metadata: false, overwrite: true)
+    data = plain.read_bytes()?
+  }
+  Ok(data)
+}
+
+proc pack(raw: Path, destination: Path, format: Str) [fs, io, error] {
+  if format in ["zstd", "lzma"] {
+    compression.transform(raw, destination, format, decode: false, level: if format == "zstd" { 3 } else { 6 }, metadata: false, overwrite: true)
+  } else {
+    archive.compress(raw, destination, format: wrapping(format), collision: .Replace)
+  }
+  Ok()
 }
 
 pure wrapping(name: Str) -> archive.Compression {
@@ -417,8 +475,19 @@ pure wrapping(name: Str) -> archive.Compression {
   }
 }
 
+pure filter_option(format: Str) -> Str {
+  match format { "gz" => "-z"; "bz2" => "-j"; "xz" => "-J"; else => f"--{format}" }
+}
+
+# Says what an archive is packed with when there is no filter for it here.
+pure refuse_unknown(raw: Bytes) -> Result[Unit, Error] {
+  let packer = if raw[..4] == b"LZIP" { "lzip" } else if raw[..2] == b"\x1f\x9d" { "compress" } else if raw[..4] == b"\x89LZO" { "lzop" } else { "" }
+  return Err(TarError.Invalid(f"the archive is packed with {packer}, which tar can't read")) when packer != ""
+  Ok()
+}
+
 pure detected_format(raw: Bytes) -> Str {
-  if raw[..2] == b"\x1f\x8b" { "gz" } else if raw[..3] == b"BZh" { "bz2" } else if raw[..6] == b"\xfd7zXZ\x00" { "xz" } else { "" }
+  if raw[..2] == b"\x1f\x8b" { "gz" } else if raw[..3] == b"BZh" { "bz2" } else if raw[..6] == b"\xfd7zXZ\x00" { "xz" } else if raw[..4] == b"\x28\xb5\x2f\xfd" { "zstd" } else if raw[..5] == b"\x5d\x00\x00\x80\x00" { "lzma" } else { "" }
 }
 
 proc list_members(opts: Options) [fs, io, error, process, env, time] {
@@ -490,13 +559,18 @@ proc extract_one(member: Member, name: Str, destination: Destination, data: Byte
     "file" => {
       target.write(data[member.data..member.data + member.size])
       target.chmod(member.mode.bit_and(0o7777))
-      fs.set_times(target, mtime_ns: member.mtime * NANOS, follow_symlinks: false)
+      fs.set_times(target, mtime_ns: member.mtime * NANOS, follow_symlinks: false) unless opts.touch
     }
     "symlink" => target.symlink(to: fp"{member.link}")
     "hardlink" => fs.link(member_path(destination, strip_components(canonical(member.link), opts.strip), false)?, target, follow_symlinks: false)
     else => {}
   }
   Ok(null)
+}
+
+# Member names go to standard error when standard output carries the archive or its files.
+proc show_name(name: Str, output_taken: Bool) [io, error] {
+  if output_taken { eprint $name } else { print $name }
 }
 
 proc extract_members(opts: Options) [fs, io, error, process, env] {
@@ -510,6 +584,7 @@ proc extract_members(opts: Options) [fs, io, error, process, env] {
       let stripped = strip_components(name, opts.strip)
       continue when stripped == ""
       guard let destination = opened else {
+        show_name(member.name, true) when opts.verbose
         if member.kind == "file" { gnu.write_bytes(data[member.data..member.data + member.size]) }
         continue
       }
@@ -527,23 +602,24 @@ proc extract_members(opts: Options) [fs, io, error, process, env] {
     let fixup = fixups[fixups.len() - 1 - index]
     let target = member_path(destination, fixup.name, true)?
     target.chmod(fixup.mode.bit_and(0o7777))
-    fs.set_times(target, mtime_ns: fixup.mtime * NANOS, follow_symlinks: false)
+    fs.set_times(target, mtime_ns: fixup.mtime * NANOS, follow_symlinks: false) unless opts.touch
   }
   Ok()
 }
 
 # The ustar name field holds 100 bytes; a longer name is split at a '/' so the
 # prefix holds the leading part, up to 155 bytes, and the name holds the rest.
-pure split_name(name: Str) -> Result[SplitName] {
-  return Ok({name: name, prefix: ""}) when name.byte_len() <= NAME_FIELD
+# Null when no '/' stands in the right place.
+pure split_name(name: Str) -> SplitName? {
+  return {name: name, prefix: ""} when name.byte_len() <= NAME_FIELD
   var position = if name.byte_len() - 1 < PREFIX_FIELD { name.byte_len() - 1 } else { PREFIX_FIELD }
-  while position >= 0 and position >= name.byte_len() - NAME_FIELD - 1 {
-    if name.byte_slice(position, length: 1) == "/" {
-      return Ok({name: name.byte_slice(position + 1), prefix: name.byte_slice(0, length: position)})
+  while position > 0 and position >= name.byte_len() - NAME_FIELD - 1 {
+    if name.byte_at(position) == 47 and position < name.byte_len() - 1 {
+      return {name: name.byte_slice(position + 1), prefix: name.byte_slice(0, length: position)}
     }
     position -= 1
   }
-  Err(TarError.Invalid("names longer than 100 chars not supported"))
+  null
 }
 
 # A numeric field holds width - 1 octal digits and a NUL.
@@ -567,52 +643,133 @@ pure field(text: Str, width: Int) -> Str {
   result
 }
 
-pure header_text(name: Str, prefix: Str, flag: Str, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, link: Str, checksum: Str) -> Result[Str] {
-  Ok(f"{field(name, NAME_FIELD)}{field(octal_text(mode, 8)?, 8)}{field(octal_text(uid, 8)?, 8)}{field(octal_text(gid, 8)?, 8)}{field(octal_text(size, 12)?, 12)}{field(octal_text(mtime, 12)?, 12)}{checksum}{field(flag, 1)}{field(link, NAME_FIELD)}{field("ustar\0", 6)}{field("00", 2)}{field("", 32)}{field("", 32)}{field("", 8)}{field("", 8)}{field(prefix, PREFIX_FIELD)}{field("", 12)}")
+# What a header says besides the name and the link. DEVICE is the number of a device node.
+type HeaderFacts = {flag: Str, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, device: Int?}
+
+pure header_text(split: SplitName, facts: HeaderFacts, link: Str, checksum: Str) -> Result[Str] {
+  let device = facts.device
+  let major = if device == null { "" } else { octal_text(fs.dev_major(device), 8)? }
+  let minor = if device == null { "" } else { octal_text(fs.dev_minor(device), 8)? }
+  Ok(f"{field(split.name, NAME_FIELD)}{field(octal_text(facts.mode, 8)?, 8)}{field(octal_text(facts.uid, 8)?, 8)}{field(octal_text(facts.gid, 8)?, 8)}{field(octal_text(facts.size, 12)?, 12)}{field(octal_text(facts.mtime, 12)?, 12)}{checksum}{field(facts.flag, 1)}{field(link, NAME_FIELD)}{field("ustar\0", 6)}{field("00", 2)}{field("", 32)}{field("", 32)}{field(major, 8)}{field(minor, 8)}{field(split.prefix, PREFIX_FIELD)}{field("", 12)}")
 }
 
-# Builds one 512-byte ustar header. The checksum is computed over the header
-# with its own field counted as spaces, then written in its place.
-pure ustar_header(name: Str, flag: Str, mode: Int, uid: Int, gid: Int, size: Int, mtime: Int, link: Str) -> Result[Bytes] {
-  let split = split_name(name)?
-  let blank = header_text(split.name, split.prefix, flag, mode, uid, gid, size, mtime, link, "        ")?
+# One 512-byte header. The checksum is computed over the header with its own
+# field counted as spaces, then written in its place.
+pure header_block(split: SplitName, facts: HeaderFacts, link: Str) -> Result[Bytes] {
+  let blank = header_text(split, facts, link, "        ")?
   let total = header_sum(bytes.from_text(blank))
-  let checksum = f"{octal_text(total, 7)?} "
-  Ok(bytes.from_text(header_text(split.name, split.prefix, flag, mode, uid, gid, size, mtime, link, checksum)?))
+  Ok(bytes.from_text(header_text(split, facts, link, f"{octal_text(total, 7)?} ")?))
+}
+
+# TEXT with zeros up to the end of its last block.
+pure in_blocks(body: Bytes) -> Result[Bytes] {
+  Ok(bytes.concat([body, bytes.zero(padded(body.len()) - body.len())?]))
+}
+
+# GNU's record for a name or link that its header has no room for. It stands in front of that header.
+pure long_record(flag: Str, text: Str) -> Result[List[Bytes]] {
+  let body = bytes.from_text(f"{text}\0")
+  let facts = HeaderFacts(flag:, mode: 0o644, uid: 0, gid: 0, size: body.len(), mtime: 0, device: null)
+  Ok([header_block({name: LONG_RECORD_NAME, prefix: ""}, facts, "")?, in_blocks(body)?])
+}
+
+# The start of TEXT that fills a name field at most, without cutting a character apart.
+pure fitting(text: Str) -> Str {
+  let raw = bytes.from_text(text)
+  var end = if raw.len() < NAME_FIELD { raw.len() } else { NAME_FIELD }
+  loop {
+    if let Ok(start) = raw[..end].utf8() { return start }
+    end -= 1
+  }
+}
+
+# The header of a member, behind the records that its name or link needs.
+pure member_header(name: Str, facts: HeaderFacts, link: Str) -> Result[List[Bytes]] {
+  let split = split_name(name)
+  let long_name = if split == null { long_record("L", name)? } else { [] }
+  let long_link = if link.byte_len() > NAME_FIELD { long_record("K", link)? } else { [] }
+  let header = header_block(split ?? {name: fitting(name), prefix: ""}, facts, fitting(link))?
+  Ok([@long_link, @long_name, header])
+}
+
+# The file that an archive name stands for now, or null when it doesn't exist yet.
+type FileId = {dev: Int, ino: Int}
+proc file_id(name: Str?) [fs, error] -> FileId? {
+  return null when name == null
+  let info = fs.stat(fp"{name}") ?? { |_| return null }
+  {dev: info.dev, ino: info.ino}
+}
+
+# What becomes of one name: its blocks, and whether something could not be read.
+type Packed = {chunks: List[Bytes], failed: Bool}
+
+proc unread(name: Str, action: Str, failure: Error) [io, error, process, env] -> Packed {
+  gnu.error(f"{name}: Cannot {action}: {gnu.strerror(failure)}")
+  {chunks: [], failed: true}
 }
 
 # A member is its header and data; directories recurse in the order the
 # filesystem lists them, and excluded names are left out with their subtrees.
-proc member_chunks(name: Str, source: Path, opts: Options) [fs, error] -> Result[List[Bytes]] {
-  return Ok([]) when excluded(canonical(name), opts.excludes)
-  let info = fs.stat(source, follow_symlinks: false) ?? { |failure| return Err(TarError.Invalid(f"{name}: Cannot stat: {gnu.strerror(failure)}")) }
-  var chunks = []
-  if info.kind == "dir" {
-    let dir_name = if name.ends_with("/") { name } else { f"{name}/" }
-    if opts.verbose { print $dir_name }
-    chunks += [ustar_header(dir_name, "5", info.mode.bit_and(0o7777), info.uid, info.gid, 0, info.mtime_ns / NANOS, "")?]
-    for child in fs.children(source)?.collect() {
-      chunks += member_chunks(f"{dir_name}{child.name}", child.path, opts)?
+# What cannot be read is reported and left out, and the rest is still packed.
+# INSIDE holds the directories being packed around this one: with -h a link can
+# lead back to one of them, and following it would never end.
+proc member_chunks(name: Str, source: Path, opts: Options, archive_file: FileId?, inside: List[FileId]) [fs, io, error, process, env] -> Result[Packed] {
+  let nothing = Packed([], false)
+  return Ok(nothing) when excluded(canonical(name), opts.excludes)
+  let info = fs.stat(source, follow_symlinks: opts.dereference) ?? { |failure| return Ok(unread(name, "stat", failure)) }
+  if archive_file == FileId(dev: info.dev, ino: info.ino) {
+    gnu.error(f"{name}: file is the archive; not dumped")
+    return Ok(nothing)
+  }
+  let itself = FileId(dev: info.dev, ino: info.ino)
+  if info.kind == "dir" and itself in inside {
+    gnu.error(f"{name}: directory contains itself; not dumped")
+    return Ok({chunks: [], failed: true})
+  }
+  let mode = info.mode.bit_and(0o7777)
+  # A time before 1970 has no octal form.
+  let mtime = if info.mtime_ns < 0 { 0 } else { info.mtime_ns / NANOS }
+  let facts = HeaderFacts(flag: "0", mode:, uid: info.uid, gid: info.gid, size: 0, mtime:, device: null)
+  match info.kind {
+    "dir" => {
+      let dir_name = if name.ends_with("/") { name } else { f"{name}/" }
+      let children = fs.children(source) ?? { |failure| return Ok(unread(name, "open", failure)) }
+      show_name(dir_name, opts.archive_path == null) when opts.verbose
+      var failed = false
+      let chunks: List[Bytes] = collect {
+        yield @member_header(dir_name, {...facts, flag: "5"}, "")?
+        for child in children {
+          let packed = member_chunks(f"{dir_name}{child.name}", child.path, opts, archive_file, inside.push(itself))?
+          failed = true when packed.failed
+          yield @packed.chunks
+        }
+      }
+      return Ok({chunks, failed})
     }
-    return Ok(chunks)
+    "file" => {
+      let body = source.read_bytes() ?? { |failure| return Ok(unread(name, "open", failure)) }
+      show_name(name, opts.archive_path == null) when opts.verbose
+      return Ok({chunks: [@member_header(name, {...facts, size: body.len()}, "")?, in_blocks(body)?], failed: false})
+    }
+    "socket" => {
+      gnu.error(f"{name}: socket ignored")
+      return Ok(nothing)
+    }
+    else => {}
   }
-  if opts.verbose { print $name }
-  if info.kind == "file" {
-    let body = source.read_bytes()?
-    chunks += [ustar_header(name, "0", info.mode.bit_and(0o7777), info.uid, info.gid, body.len(), info.mtime_ns / NANOS, "")?]
-    chunks += [body]
-    chunks += [bytes.zero((BLOCK - body.len() % BLOCK) % BLOCK)?]
-  } else if info.kind == "symlink" {
-    let target = source.readlink()?
-    chunks += [ustar_header(name, "2", info.mode.bit_and(0o7777), info.uid, info.gid, 0, info.mtime_ns / NANOS, target.display())?]
-  } else {
-    return Err(TarError.Invalid(f"{name}: unknown file type"))
+  let link = if info.kind == "symlink" { (source.readlink() ?? { |failure| return Ok(unread(name, "readlink", failure)) }).display() } else { "" }
+  let flag = match info.kind { "symlink" => "2"; "char" => "3"; "block" => "4"; "fifo" => "6"; else => "" }
+  if flag == "" {
+    gnu.error(f"{name}: unknown file type; file ignored")
+    return Ok({chunks: [], failed: true})
   }
-  Ok(chunks)
+  show_name(name, opts.archive_path == null) when opts.verbose
+  let device: Int? = if flag in ["3", "4"] { info.rdev } else { null }
+  Ok({chunks: member_header(name, {...facts, flag: flag, device: device}, link)?, failed: false})
 }
 
 # Writes archive bytes to the archive file or standard output, through the
-# compression named by -z, -j or -J when one was given.
+# compression that an option or the archive's name asked for.
 proc write_archive(opts: Options, data: Bytes) [fs, io, error, process, env] {
   if opts.compression == "" {
     if opts.archive_path == null {
@@ -627,25 +784,61 @@ proc write_archive(opts: Options, data: Bytes) [fs, io, error, process, env] {
     let packed = fp"{scratch}/archive.out"
     raw.write(data)
     if opts.archive_path == null {
-      archive.compress(raw, packed, format: wrapping(opts.compression), collision: .Replace)
+      pack(raw, packed, opts.compression)
       gnu.write_bytes(packed.read_bytes()?)
     } else {
-      archive.compress(raw, fp"{opts.archive_path}", format: wrapping(opts.compression), collision: .Replace)
+      # A device, a pipe or a link that has the archive's name is written
+      # through; packing to it would put a file in its place.
+      let target = fp"{opts.archive_path}"
+      let there = fs.stat(target, follow_symlinks: false)
+      if there is Ok({kind: "file"}) or there is Err(_) {
+        pack(raw, target, opts.compression)
+      } else {
+        pack(raw, packed, opts.compression)
+        let _ = fs.copy_file(packed, target, overwrite: true)?
+      }
     }
   }
   Ok()
 }
 
+# The front of NAME that a member name leaves out: everything up to its last ".." part, and leading slashes.
+pure unsafe_prefix(name: Str) -> Str {
+  var end = 0
+  var position = 0
+  for part in name.split("/") {
+    position += part.byte_len() + 1
+    end = position when part == ".."
+  }
+  end = name.byte_len() when end > name.byte_len()
+  while name.byte_at(end) == 47 { end += 1 }
+  name.byte_slice(0, length: end)
+}
+
 proc create_archive(opts: Options) [fs, io, error, process, env] {
   if opts.members.is_empty() { return Err(TarError.Invalid("Cowardly refusing to create an empty archive")) }
-  let root = fp"{opts.root}"
-  let chunks = collect {
-    for operand in opts.members {
-      yield @member_chunks(operand, fp"{root}/{operand}", opts)?
+  let existing = file_id(opts.archive_path)
+  var failed = false
+  var told = []
+  let chunks: List[Bytes] = collect {
+    for index in range(opts.members.len()) {
+      let operand = opts.members[index]
+      let source = if operand.starts_with("/") { fp"{operand}" } else { fp"{opts.member_roots[index]}/{operand}" }
+      let front = unsafe_prefix(operand)
+      if front != "" and front not in told {
+        gnu.error(f"Removing leading `{front}' from member names")
+        told += [front]
+      }
+      let rest = operand.byte_slice(front.byte_len())
+      let packed = member_chunks(if rest == "" { "." } else { rest }, source, opts, existing, [])?
+      failed = true when packed.failed
+      yield @packed.chunks
     }
     yield bytes.zero(ZERO_BLOCKS)?
   }
   write_archive(opts, bytes.concat(chunks))
+  return Err(TarError.Invalid("Exiting with failure status due to previous errors")) when failed
+  Ok()
 }
 
 proc execute(opts: Options) [fs, io, error, process, env, time] -> Result[Unit] {
@@ -682,10 +875,70 @@ proc read_names(path_text: Str) [fs, error, process, env] -> List[Str] {
   }
 }
 
+# The option letter that a long option stands for.
+pure letter_of(long_name: Str) -> Str {
+  match long_name {
+    "create" => "c"
+    "list" => "t"
+    "extract" | "get" => "x"
+    "file" => "f"
+    "directory" => "C"
+    "verbose" => "v"
+    "to-stdout" => "O"
+    "keep-old-files" => "k"
+    "touch" => "m"
+    "no-same-owner" | "numeric-owner" => "o"
+    "preserve-permissions" | "same-permissions" => "p"
+    "dereference" => "h"
+    "auto-compress" => "a"
+    "gzip" | "gunzip" | "ungzip" => "z"
+    "bzip2" => "j"
+    "xz" => "J"
+    "exclude-from" => "X"
+    "files-from" => "T"
+    else => ""
+  }
+}
+
+# The filter that the end of an archive's name asks for.
+pure compression_of(name: Str) -> Str {
+  if rx"\.(gz|tgz|taz)$".matches(name) { "gz" } else if rx"\.(bz2|tbz2?|tz2)$".matches(name) { "bz2" } else if rx"\.(xz|txz)$".matches(name) { "xz" } else if rx"\.(zst|tzst)$".matches(name) { "zstd" } else if rx"\.(lzma|tlz)$".matches(name) { "lzma" } else { "" }
+}
+
+proc with_members(opts: Options, names: List[Str]) -> Options {
+  {...opts, members: [@opts.members, @names], member_roots: [@opts.member_roots, @[opts.root for _ in names]]}
+}
+
+proc with_letter(opts: Options, letter: Str, value: Str) [fs, error, process, env] -> Options {
+  match letter {
+    "f" => {...opts, archive_path: if value == "-" { null } else { value }}
+    "C" => {...opts, root: if value.starts_with("/") or opts.root == "." { value } else { f"{opts.root}/{value}" }}
+    "X" => {...opts, excludes: [@opts.excludes, @read_names(value)]}
+    "T" => with_members(opts, read_names(value))
+    "c" => {...opts, mode: choose_mode(opts.mode, "create")}
+    "t" => {...opts, mode: choose_mode(opts.mode, "list")}
+    "x" => {...opts, mode: choose_mode(opts.mode, "extract")}
+    "v" => {...opts, verbose: true}
+    "O" => {...opts, to_stdout: true}
+    "k" => {...opts, keep: true}
+    "m" => {...opts, touch: true}
+    "h" => {...opts, dereference: true}
+    "a" => {...opts, auto_compress: true}
+    "o" | "p" => opts
+    "z" => {...opts, compression: "gz"}
+    "j" => {...opts, compression: "bz2"}
+    "J" => {...opts, compression: "xz"}
+    else => {
+      gnu.usage_error(f"{if letter == "Z" { "unsupported" } else { "invalid" }} option -- '{letter}'")
+      opts
+    }
+  }
+}
+
 # Accepts the classic bundled form (`tar xvf ARCHIVE`) by treating a first word
 # without a dash as option letters, then parses long options and operands.
 proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
-  var opts: Options = Options(mode: "", verbose: false, archive_path: null, root: ".", compression: "", to_stdout: false, keep: false, overwrite: false, strip: 0, excludes: [], members: [], help: false, version: false)
+  var opts: Options = Options(mode: "", verbose: false, archive_path: null, root: ".", compression: "", to_stdout: false, keep: false, overwrite: false, strip: 0, excludes: [], members: [], member_roots: [], dereference: false, touch: false, auto_compress: false, help: false, version: false)
   var words = argv
   if ! words.is_empty() and ! words[0].starts_with("-") {
     words = [f"-{words[0]}", @words[1..]]
@@ -696,7 +949,7 @@ proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
     let word = words[index]
     index += 1
     if operands_only or word == "-" or ! word.starts_with("-") {
-      opts.members += [word]
+      opts = with_members(opts, [word])
       continue
     }
     if word == "--" {
@@ -707,26 +960,32 @@ proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
       let body = word.byte_slice(2)
       let equals = body.find("=") ?? -1
       let long_name = if equals < 0 { body } else { body.byte_slice(0, length: equals) }
-      var inline_value = null
-      if equals >= 0 { inline_value = body.byte_slice(equals + 1) }
+      let letter = letter_of(long_name)
+      var value = if equals < 0 { "" } else { body.byte_slice(equals + 1) }
+      if long_name in ["strip-components", "exclude"] or letter in ["f", "C", "X", "T"] {
+        if equals < 0 {
+          if index >= words.len() { gnu.usage_error(f"option '--{long_name}' requires an argument") }
+          value = words[index]
+          index += 1
+        }
+      } else if equals >= 0 and letter != "" { gnu.usage_error(f"option '--{long_name}' doesn't allow an argument") }
       match long_name {
         "overwrite" => opts.overwrite = true
         "help" => opts.help = true
         "version" => opts.version = true
+        "exclude" => opts.excludes += [value]
+        "zstd" | "lzma" => opts.compression = long_name
         "strip-components" => {
-          var value = inline_value ?? ""
-          if inline_value == null {
-            if index >= words.len() { gnu.usage_error("option '--strip-components' requires an argument") }
-            value = words[index]
-            index += 1
-          }
           if let Ok(count) = value.parse_int_decimal() {
             opts.strip = count
           } else {
             gnu.usage_error(f"invalid number of strip components {gnu.quote_value(value)}")
           }
         }
-        else => gnu.usage_error(f"unrecognized option '--{long_name}'")
+        else => {
+          if letter == "" { gnu.usage_error(f"unrecognized option '--{long_name}'") }
+          opts = with_letter(opts, letter, value)
+        }
       }
       continue
     }
@@ -734,40 +993,30 @@ proc parse_options(argv: List[Str]) [fs, error, process, env] -> Options {
     while position < word.byte_len() {
       let letter = word.byte_slice(position, length: 1)
       position += 1
+      var value = ""
       if letter in ["f", "C", "X", "T"] {
-        var value = word.byte_slice(position)
+        value = word.byte_slice(position)
         position = word.byte_len()
         if value == "" {
           if index >= words.len() { gnu.usage_error(f"option requires an argument -- '{letter}'") }
           value = words[index]
           index += 1
         }
-        match letter {
-          "f" => opts.archive_path = if value == "-" { null } else { value }
-          "C" => opts.root = value
-          "X" => opts.excludes += read_names(value)
-          else => opts.members += read_names(value)
-        }
-      } else {
-        match letter {
-          "c" => opts.mode = choose_mode(opts.mode, "create")
-          "t" => opts.mode = choose_mode(opts.mode, "list")
-          "x" => opts.mode = choose_mode(opts.mode, "extract")
-          "v" => opts.verbose = true
-          "O" => opts.to_stdout = true
-          "k" => opts.keep = true
-          "o" => {}
-          "z" => opts.compression = "gz"
-          "j" => opts.compression = "bz2"
-          "J" => opts.compression = "xz"
-          "a" | "h" | "m" | "p" | "Z" => gnu.usage_error(f"unsupported option -- '{letter}'")
-          else => gnu.usage_error(f"invalid option -- '{letter}'")
-        }
       }
+      opts = with_letter(opts, letter, value)
     }
   }
   if ! opts.help and ! opts.version and opts.mode == "" {
     gnu.usage_error("You must specify one of the '-Acdtrux' options")
+  }
+  if opts.auto_compress and opts.compression == "" {
+    let name = opts.archive_path ?? ""
+    opts.compression = compression_of(name)
+    # Its name would promise a format that nothing here can write.
+    if opts.mode == "create" and rx"\.(lz|lzo|Z|taZ)$".matches(name) {
+      gnu.error(f"{name}: no filter for this name; use .gz, .bz2, .xz, .zst or .lzma")
+      exit 2
+    }
   }
   opts
 }

@@ -111,6 +111,8 @@ sub handle {
     return;
   } elsif ($path =~ m{^/dir/([^/]*)$}) {
     reply($sock, $method, 200, 'OK', [], "named $1\n");
+  } elsif ($path eq '/named') {
+    reply($sock, $method, 200, 'OK', ['Content-Disposition: attachment; filename="../given name.txt"', 'Last-Modified: Fri, 05 Jan 2024 10:00:00 GMT'], "given\n");
   } elsif ($path eq '/ok') {
     reply($sock, $method, 200, 'OK', ['X-Fixture: yes'], "hello\n");
   } elsif ($path eq '/') {

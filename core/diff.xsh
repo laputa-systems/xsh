@@ -140,9 +140,7 @@ type Probe = {name: Str, kind: Str, size: Int, identity: Str, target: Str, mtime
 
 # A device number as "(major, minor)" in the Linux encoding.
 pure device_numbers(rdev: Int) -> Str {
-  let major = rdev / 256 % 4096 + rdev / 4294967296 * 4096
-  let minor = rdev % 256 + rdev / 4096 % 1048576 * 256
-  f"({major}, {minor})"
+  f"({fs.dev_major(rdev)}, {fs.dev_minor(rdev)})"
 }
 
 # GNU's wording for a file type in "File A is a T while file B is a T".

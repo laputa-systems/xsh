@@ -624,6 +624,35 @@ proc main() {
   linux.umount(two)
   for _ in [1, 2, 3, 4] { linux.umount(one) }
 
+  # A file with a filesystem is mounted through a device of its own, once, and that device goes with it.
+  let image = fp"{work}/image"
+  image.write("")
+  image.truncate(4194304)
+  run mke2fs -q -F -t ext4 $image
+  let loops = linux.loop_list()?.collect().len()
+  fp"{work}/fstab".write(f"{image} {one} ext4 loop,ro 0 0\n{image} {place} auto offset=0 0 0\n")
+  linux.mount_all()
+  let imaged = p"/proc/self/mounts".read_text()?
+  linux.mount_all()
+  test.eq(p"/proc/self/mounts".read_text()?, imaged)?
+  test.eq([line.words().collect()[2..4].join(" ") for line in imaged.lines() if f" {place} " in line or f" {one} " in line], ["ext4 ro,relatime", "ext4 rw,relatime"])?
+  linux.umount(two)
+  linux.umount(one)
+  linux.mount(bytes.from_text(f"{image}"), one, options: ["ro"])
+  linux.umount(one)
+  for _ in range(100) {
+    if linux.loop_list()?.collect().len() == loops { break }
+    time.sleep(10ms)?
+  }
+  test.eq(linux.loop_list()?.collect().len(), loops)?
+
+  # Also a bind asked for by itself takes what its options forbid.
+  linux.mount(bytes.from_text(first), one, fstype: "ext4", options: ["nosuid"])
+  linux.mount(bytes.from_text(f"{one}"), two, options: ["bind", "ro"])
+  test.eq(mounts()?["two"], f"{first} ro,nosuid,relatime")?
+  linux.umount(two)
+  linux.umount(one)
+
   # Two devices with one label: neither is a guess worth making.
   run mke2fs -q -F -t ext4 -L $label $second
   let twins = booted(f"{spec} {one} ext4 defaults 0 2\n")?
@@ -720,6 +749,41 @@ proc listed_until_released(device: Path) -> Bool {{
             String::from_utf8_lossy(&output.stderr)
         );
         assert_eq!(String::from_utf8(output.stdout).unwrap(), "detached\n");
+    });
+}
+
+/// An empty ext2 superblock with a label, which is all that a search for the label reads.
+fn write_labeled_image(path: &Path, label: &str) {
+    let mut image = vec![0_u8; 1 << 20];
+    image[1024 + 56..1024 + 58].copy_from_slice(&0xef53_u16.to_le_bytes());
+    image[1024 + 120..1024 + 120 + label.len()].copy_from_slice(label.as_bytes());
+    std::fs::write(path, image).expect("write labeled image");
+}
+
+#[test]
+#[ignore = "requires root; run by the privileged test stage"]
+fn linux_priv_two_devices_with_one_label_are_named_and_not_guessed() {
+    if !is_root() {
+        eprintln!("skipped: loop device access requires root and CAP_SYS_ADMIN");
+        return;
+    }
+    let label = format!("xsh{}", std::process::id());
+    with_loop_image(1, |first, image| {
+        write_labeled_image(image, &label);
+        let find = |expected: &str| {
+            let output = run_script(&format!(
+                "match linux.find_device(\"LABEL\", \"{label}\") {{\n  Ok(found) => print ${{found ?? p\"none\"}}\n  Err(failure) => print ${{failure.message}}\n}}\n"
+            ));
+            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert_eq!(String::from_utf8(output.stdout).unwrap().trim_end(), expected);
+        };
+        find(first.to_str().unwrap());
+        with_loop_image(1, |second, image| {
+            write_labeled_image(image, &label);
+            let mut both = [first.to_str().unwrap(), second.to_str().unwrap()];
+            both.sort_unstable();
+            find(&format!("{} all have LABEL={label}", both.join(", ")));
+        });
     });
 }
 

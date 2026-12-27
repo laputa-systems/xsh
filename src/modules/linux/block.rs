@@ -711,6 +711,14 @@ fn write_mbr_table(
         let signature = u32::from_str_radix(hex, 16)
             .map_err(|_| partition_write_error("invalid DOS disk identifier", span))?;
         sector0[440..444].copy_from_slice(&signature.to_le_bytes());
+    } else {
+        // A partition is found by PARTUUID through this number, so a table
+        // without one gets its own rather than the zero of a blank disk.
+        let mut signature = [0; 4];
+        while signature == [0; 4] {
+            random_bytes(&mut signature, span)?;
+        }
+        sector0[440..444].copy_from_slice(&signature);
     }
     for value in partitions {
         let Value::Record(record) = value else { unreachable!() };
@@ -734,7 +742,10 @@ fn write_mbr_table(
         if !record_str_field(record, "uuid")?.is_empty() || !record_str_field(record, "name")?.is_empty() {
             return Err(partition_write_error("DOS partitions cannot store UUIDs or names", span));
         }
-        sector0[offset] = 0;
+        sector0[offset] = match record.get("bootable") {
+            Some(Value::Bool(true)) => 0x80,
+            _ => 0,
+        };
         sector0[offset + 1..offset + 4].copy_from_slice(&[0xff, 0xff, 0xff]);
         sector0[offset + 4] = type_code;
         sector0[offset + 5..offset + 8].copy_from_slice(&[0xff, 0xff, 0xff]);
@@ -755,14 +766,32 @@ fn write_mbr_table(
     write_lba(device, 0, &sector0, span)
 }
 
+fn random_bytes(bytes: &mut [u8], span: Span) -> Result<(), RuntimeError> {
+    File::open("/dev/urandom").and_then(|mut file| file.read_exact(bytes))
+        .map_err(|error| RuntimeError::host("linux-write-partition-table", &error).with_span(span))
+}
+
+// The attribute bits of a GPT entry. The specification leaves bits 3 to 47
+// undefined and requires them to be zero.
+fn attribute_bits(record: &RecordMap, span: Span) -> Result<u64, RuntimeError> {
+    let Some(Value::List(bits)) = record.get("attributes") else { return Ok(0) };
+    let mut mask = 0;
+    for bit in bits {
+        match bit {
+            Value::Int(bit @ (0..=2 | 48..=63)) => mask |= 1_u64 << bit,
+            _ => return Err(partition_write_error("GPT attribute bits are 0 to 2 and 48 to 63", span)),
+        }
+    }
+    Ok(mask)
+}
+
 // Empty identifiers request a new UUID. Malformed and zero UUIDs must never
 // become an apparently successful table containing unusable identifiers.
 fn table_guid(record: &RecordMap, field: &str, generate: bool, span: Span) -> Result<[u8; 16], RuntimeError> {
     let value = record_str_field(record, field)?;
     if value.is_empty() && generate {
         let mut bytes = [0; 16];
-        File::open("/dev/urandom").and_then(|mut file| file.read_exact(&mut bytes))
-            .map_err(|error| RuntimeError::host("linux-write-partition-table", &error).with_span(span))?;
+        random_bytes(&mut bytes, span)?;
         bytes[6] = (bytes[6] & 0x0f) | 0x40;
         bytes[8] = (bytes[8] & 0x3f) | 0x80;
         return Ok(bytes);
@@ -823,6 +852,7 @@ fn write_gpt_table(
         entries[offset + 16..offset + 32].copy_from_slice(&guid_to_gpt(&part_guid));
         entries[offset + 32..offset + 40].copy_from_slice(&start.to_le_bytes());
         entries[offset + 40..offset + 48].copy_from_slice(&end.to_le_bytes());
+        entries[offset + 48..offset + 56].copy_from_slice(&attribute_bits(record, span)?.to_le_bytes());
         let name = record_str_field(record, "name")?;
         if name.encode_utf16().count() > 36 || name.contains('\0') {
             return Err(partition_write_error("GPT name exceeds 36 UTF-16 units or contains NUL", span));

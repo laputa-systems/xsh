@@ -189,6 +189,9 @@ test test_route_requests_carry_the_hop_priority_and_table_and_removal_keeps_the_
   let add = net_state.request(.AddRoute(default_route("192.0.2.1", 101)))?
   assert add.message_type == 24 and add.flags == 1541
   assert add.payload == b"\x02\x00\x00\x00\xfe\x03\x00\x01\x00\x00\x00\x00\x08\x00\x05\x00\xc0\x00\x02\x01\x08\x00\x04\x00\x07\x00\x00\x00\x08\x00\x06\x00\x65\x00\x00\x00\x08\x00\x0f\x00\xfe\x00\x00\x00"
+  # A replacement is one request that the kernel makes or refuses as a whole.
+  let replace = net_state.request(.ReplaceRoute(default_route("192.0.2.1", 101)))?
+  assert replace.message_type == 24 and replace.flags == 1285 and replace.payload == add.payload
   let remove = net_state.request(.RemoveRoute({...default_route("192.0.2.1", 0), other_attributes: [8]}))?
   assert remove.message_type == 25 and remove.flags == 5
   assert remove.payload == b"\x02\x00\x00\x00\xfe\x03\x00\x01\x00\x00\x00\x00\x08\x00\x05\x00\xc0\x00\x02\x01\x08\x00\x04\x00\x07\x00\x00\x00\x08\x00\x0f\x00\xfe\x00\x00\x00"

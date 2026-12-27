@@ -6,7 +6,10 @@ use lib.gnu
 type EntryKey = {tag: acl.Tag, id: Int?}
 type Options = {access: Bool, defaults: Bool, omit: Bool, all_effective: Bool, no_effective: Bool, skip: Bool, recursive: Bool, logical: Bool, physical: Bool, tabular: Bool, absolute: Bool, numeric: Bool, help: Bool, version: Bool, files: List[Str]}
 
-proc table(entries: List[acl.Entry], uid: Int, gid: Int, numeric: Bool) [fs, io, error] {
+proc table(listed: List[acl.Entry], uid: Int, gid: Int, numeric: Bool) [fs, io, error] {
+  # The default entry of a user or a group stands beside its other one.
+  let order = [acl.AclOwner, acl.AclUser, acl.AclGroupOwner, acl.AclGroup, acl.AclMask, acl.AclOther]
+  let entries = [entry for tag in order for entry in listed if entry.tag == tag]
   var keys: List[EntryKey] = []
   var width = 8
   for entry in entries {
@@ -80,13 +83,18 @@ proc main(...argv: List[Str]) [fs, process, env, io, error] {
         while shown.starts_with("/") { shown = shown.byte_slice(1) }
       }
       if ! opts.omit {
-        gnu.write_text("# file: " + fileattrs.quote_name(shown) + "\n# owner: " + acl.identity(stat.uid, false, opts.numeric) + "\n# group: " + acl.identity(stat.gid, true, opts.numeric) + "\n")
+        gnu.write_text("# file: " + fileattrs.quote_name(shown) + "\n")
+      }
+      if ! opts.omit and ! opts.tabular {
+        gnu.write_text("# owner: " + acl.identity(stat.uid, false, opts.numeric) + "\n# group: " + acl.identity(stat.gid, true, opts.numeric) + "\n")
         if stat.mode.bit_and(0o7000) != 0 { gnu.write_text("# flags: " + (if stat.mode.bit_and(0o4000) != 0 { "s" } else { "-" }) + (if stat.mode.bit_and(0o2000) != 0 { "s" } else { "-" }) + (if stat.mode.bit_and(0o1000) != 0 { "t" } else { "-" }) + "\n") }
       }
       let selected = collect { for entry in entries { yield entry when (entry.default and (! opts.access or opts.defaults)) or (! entry.default and (! opts.defaults or opts.access)) } }
       if opts.tabular { table(selected, stat.uid, stat.gid, opts.numeric) } else {
         for entry in selected {
-          var line = acl.text(entry, numeric: opts.numeric)
+          let text = acl.text(entry, numeric: opts.numeric)
+          # Default entries alone are written as setfacl -d reads them.
+          var line = if opts.defaults and ! opts.access { text.byte_slice("default:".byte_len()) } else { text }
           let effective = acl.effective(entry, entries)
           if ! opts.no_effective and entry.tag in [acl.AclUser, acl.AclGroup, acl.AclGroupOwner] and (opts.all_effective or effective != entry.permissions) { line += "\t#effective:" + acl.permissions(effective) }
           gnu.write_text(line + "\n")

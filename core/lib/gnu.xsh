@@ -227,8 +227,8 @@ pure quote_pieces(pieces: Pieces, always: Bool) -> Str {
   out
 }
 
-# Non-ASCII bytes print as themselves only in a UTF-8 locale.
-proc utf8_locale() [env] -> Bool {
+## Whether the locale is a UTF-8 one, in which non-ASCII text prints as itself.
+export proc utf8_locale() [env] -> Bool {
   var value = ""
 
   for name in ["LC_ALL", "LC_CTYPE", "LANG"] {
