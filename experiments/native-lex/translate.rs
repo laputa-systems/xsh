@@ -141,6 +141,7 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         }).chain([&**value]).collect(),
         Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
         | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+        Expr::Variant { fields, .. } => fields.iter().collect(),
     }
 }
 
@@ -411,7 +412,7 @@ impl Translator<'_> {
             Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => Ty::Result(Box::new(Ty::Bytes)),
             Expr::BytesFromText { .. } | Expr::BytesConcat { .. } => Ty::Bytes,
             Expr::BytesWith { .. } => optional(Ty::Bytes),
-            Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+            Expr::Tag { family, .. } | Expr::Variant { family, .. } => Ty::Tag(family.clone()),
             Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
@@ -791,6 +792,7 @@ impl Translator<'_> {
     fn place(&self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
             Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
+            Expr::Variant { .. } => false,
             Expr::List(_) => literal(expr).is_some(),
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
@@ -1331,6 +1333,10 @@ impl Translator<'_> {
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
+            Expr::Variant { family, variant, fields } => {
+                let fields = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
+                format!("rt.tag({family:?}, {variant:?}, vec![{}])", fields.join(", "))
+            }
             Expr::Slice { base, start, end, at: span } => {
                 let start = match start {
                     Some(start) => format!("Some({})", self.value(start, &Ty::Int)?),
