@@ -6004,7 +6004,7 @@ impl Evaluator {
     /// prefix small so a compiled loop can inline it without the signal hook
     /// and shutdown machinery. The order and the single signal snapshot are
     /// shared with the interpreter, including at a native back edge.
-    #[inline]
+    #[inline(always)]
     pub(super) fn service_pending_signal(&mut self, span: Span) -> Result<(), RuntimeError> {
         if self.stage_abandonment_pending() {
             return Err(self.deliver_stage_abandonment(span));
