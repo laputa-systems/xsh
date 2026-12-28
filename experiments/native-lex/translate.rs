@@ -5,7 +5,7 @@
 
 use std::fmt::Write;
 use xsh::native_lex::At;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, PackEndian, Part, Pattern, Returns, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, PackEndian, Part, Pattern, Returns, Stage, Step, Stmt, Ty};
 
 type Emit<T = String> = Result<T, String>;
 
@@ -105,6 +105,20 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             values
         }
         Expr::Enumerate { input } => vec![input],
+        Expr::Pipeline { input, stages, .. } => {
+            let mut values = vec![&**input];
+            for stage in stages {
+                match stage {
+                    Stage::Where { predicate, .. } => values.push(predicate),
+                    Stage::SortBy { key, descending, .. } => {
+                        values.push(key);
+                        if let Some(descending) = descending { values.push(descending); }
+                    }
+                    Stage::Sort { descending } => { if let Some(descending) = descending { values.push(descending); } }
+                }
+            }
+            values
+        }
         Expr::ZeroBytes { length, .. } => vec![length],
         Expr::BytesFromInts { values, .. } => vec![values],
         Expr::BytesFromText { text } => vec![text],
@@ -217,7 +231,7 @@ fn refused(body: &[Stmt]) -> Vec<&str> {
 /// Whether evaluating the expression needs the runtime for itself: a call, a loop or a statement.
 fn calls(expr: &Expr) -> bool {
     match expr {
-        Expr::Call { .. } | Expr::Comprehension { .. } => true,
+        Expr::Call { .. } | Expr::Comprehension { .. } | Expr::Pipeline { .. } => true,
         Expr::Block(body) => !matches!(&body[..], [Stmt::Value(value)] if !calls(value)),
         _ => children(expr).into_iter().any(calls),
     }
@@ -528,6 +542,10 @@ impl Translator<'_> {
             Expr::Require { ty, .. } if unsigned(ty) => return refuse("a requirement of UInt"),
             Expr::Require { ty, .. } => Ty::Result(Box::new(ty.clone())),
             Expr::Comprehension { value, .. } => list(self.ty(value)?),
+            Expr::Pipeline { input, .. } => match self.ty(input)? {
+                ty @ Ty::List(_) => ty,
+                other => return refuse(format!("a pipeline over {other:?}")),
+            },
             Expr::Block(body) => match body.last() {
                 Some(Stmt::Value(value)) => self.ty(value)?,
                 Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
@@ -600,6 +618,26 @@ impl Translator<'_> {
                     }
                     Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
                     Clause::If(_) => {}
+                }
+            }
+        }
+        if let Expr::Pipeline { input, stages, .. } = expr {
+            changed |= self.infer_expr(input)?;
+            let Ty::List(item) = self.ty(input)? else { return refuse("a pipeline over anything but a list") };
+            for stage in stages {
+                match stage {
+                    Stage::Where { slot, predicate } => {
+                        changed |= self.learn(*slot, &item)?;
+                        changed |= self.infer_expr(predicate)?;
+                    }
+                    Stage::SortBy { slot, key, descending } => {
+                        changed |= self.learn(*slot, &item)?;
+                        changed |= self.infer_expr(key)?;
+                        if let Some(descending) = descending { changed |= self.infer_expr(descending)?; }
+                    }
+                    Stage::Sort { descending } => {
+                        if let Some(descending) = descending { changed |= self.infer_expr(descending)?; }
+                    }
                 }
             }
         }
@@ -1281,6 +1319,40 @@ impl Translator<'_> {
         Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
     }
 
+    /// List pipeline stages (`where`, `sort-by`, `sort`) over the input list, in order.
+    fn pipeline(&mut self, input: &Expr, stages: &[Stage], span: At) -> Emit {
+        let Ty::List(item) = self.ty(input)? else { return refuse("a pipeline over anything but a list") };
+        let item = *item;
+        let span = at(span);
+        let mut code = format!("{{ let mut pipeline = {}; ", self.value(input, &Ty::Any)?);
+        for stage in stages {
+            match stage {
+                Stage::Where { slot, predicate } => {
+                    let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
+                    let keep = self.read(predicate)?;
+                    let _ = write!(code,
+                        "pipeline = {{ let input = pipeline; let mut out = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; if {keep} {{ out.push(value.to_owned()); }} position += 1; }} V::list(out) }}; ",
+                    );
+                }
+                Stage::SortBy { slot, key, descending } => {
+                    let bound = Self::found(Found::Borrowed, &item, &self.slots[*slot])?;
+                    let key_value = self.value(key, &Ty::Any)?;
+                    let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let _ = write!(code,
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\"); let mut s{slot} = {bound}; let key = {key_value}; pairs.push((key, value.to_owned())); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                    );
+                }
+                Stage::Sort { descending } => {
+                    let desc = match descending { Some(desc) => self.read(desc)?, None => "false".into() };
+                    let _ = write!(code,
+                        "pipeline = {{ let input = pipeline; let mut pairs: Vec<(V, V)> = Vec::new(); let mut position = 0_i64; let count = input.borrow().count(); while position < count {{ rt.poll({span})?; let value = input.borrow().get(position).expect(\"index in list\").to_owned(); pairs.push((value.to_owned(), value)); position += 1; }} rt.sort_pairs(&mut pairs, {desc}, {span})? }}; ",
+                    );
+                }
+            }
+        }
+        Ok(format!("{code}pipeline }}"))
+    }
+
     /// A match that tests its arms in order.
     fn choice(&mut self, value: &Expr, arms: &[(Pattern, Expr)], want: &Ty) -> Emit {
         let ty = self.ty(value)?;
@@ -1499,6 +1571,7 @@ impl Translator<'_> {
                 }
                 format!("{code}V::string(text) }}")
             }
+            Expr::Pipeline { input, stages, at: span } => self.pipeline(input, stages, *span)?,
             Expr::Comprehension { value, clauses } => {
                 let mut code = String::from("{ let mut items = Vec::new(); ");
                 for clause in clauses {

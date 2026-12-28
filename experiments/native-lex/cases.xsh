@@ -706,6 +706,20 @@ pure case_utf8_nullmatch(n: Int, text: Str) -> Result[List[Int]] {
   Ok([valid, measured, rejected, recovered.byte_len(), loose, missed, last])
 }
 
+type Row = {name: Str, at: Int}
+
+# List pipelines: sort-by a field, sort-by a closure, sort(), where a field, and chained stages.
+pure case_pipelines(n: Int, text: Str) -> List[Int] {
+  let rows = [Row("b", 2), Row("a", 1), Row("c", n)]
+  let ordered = rows |> sort-by .at
+  let named = ordered |> sort-by .name
+  let plain = [3, 1, 2] |> sort()
+  let kept = rows |> where .at >= 2
+  let indexes = [2, 0, 1] |> sort-by { |index| rows[index].at }
+  let chained = [3, 1, 2, 1] |> where . > 1 |> sort()
+  [ordered[0].at, ordered[2].at, named[0].at, named[2].at, plain[0], plain[2], kept.len(), kept[0].name.byte_len(), indexes[0], indexes[1], indexes[2], chained[0], chained.len(), text.byte_len()]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -992,4 +1006,5 @@ test test_long_list_emission_semantic_controls {
   assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
   assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
   assert case_utf8_nullmatch(6, "héllo")? == [6, 5, -2, 4, 7, -3, 20]
+  assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
 }
