@@ -7254,6 +7254,14 @@ impl Evaluator {
             callable; RuntimeOp::FsLockIdentity | RuntimeOp::FsUnlock | RuntimeOp::FsUnlockIfHeld if values.len() == 1 => return self.eval_lowered_fs_lock_handle_values(op, values, span),
             callable; RuntimeOp::FsSetRange | RuntimeOp::FsRangeBlocked if values.len() == 4 => return self.eval_lowered_fs_file_values(op, values, span),
             callable; RuntimeOp::FsMapShared if values.len() == 2 => return self.eval_lowered_fs_map_shared_values(values, span),
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmSetMemory if (6..=8).contains(&values.len()) => self.eval_lowered_kvm_set_memory(values, span)?,
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmMapVcpu if values.len() == 2 => self.eval_lowered_kvm_map_vcpu(values, span)?,
+            #[cfg(target_os = "linux")]
+            callable; RuntimeOp::LinuxKvmExitDescriptor | RuntimeOp::LinuxKvmRun | RuntimeOp::LinuxKvmTakeExit | RuntimeOp::LinuxKvmStop if values.len() == 1 => self.eval_lowered_kvm_vcpu(op, values, span)?,
+            #[cfg(not(target_os = "linux"))]
+            callable; RuntimeOp::LinuxKvmSetMemory | RuntimeOp::LinuxKvmMapVcpu | RuntimeOp::LinuxKvmExitDescriptor | RuntimeOp::LinuxKvmRun | RuntimeOp::LinuxKvmTakeExit | RuntimeOp::LinuxKvmStop => lowered_result_err_value(RuntimeError::new("unsupported", "KVM requires Linux").with_span(span)),
             callable; RuntimeOp::FsMapClose | RuntimeOp::FsMapCloseIfOpen | RuntimeOp::FsMapLen if values.len() == 1 => return self.eval_lowered_fs_map_values(op, values, span),
             callable; RuntimeOp::FsMapFence if values.len() == 2 => return self.eval_lowered_fs_map_values(op, values, span),
             callable; RuntimeOp::FsMapLoadU32 if values.len() == 3 => return self.eval_lowered_fs_map_values(op, values, span),

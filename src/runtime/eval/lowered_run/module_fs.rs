@@ -843,6 +843,88 @@ impl Evaluator {
         Ok(ControlFlow::Continue(value))
     }
 
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_map_vcpu(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "linux.kvm_map_vcpu";
+        let kvm = lowered_descriptor_arg(values.first().cloned(), OP, span)?;
+        let vcpu = lowered_descriptor_arg(values.get(1).cloned(), OP, span)?;
+        Ok(match fs_module::map_vcpu(kvm, vcpu, span) {
+            Ok(mapping) => {
+                let id = self.push_host_capability(super::super::HostCapability::Map(mapping));
+                lowered_result_ok(LoweredValue::SharedMap(super::super::SharedMapValue {
+                    id,
+                    owner: self.resource_owner.clone(),
+                }))
+            }
+            Err(error) => lowered_result_err_value(error),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_set_memory(
+        &mut self, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        const OP: &str = "linux.kvm_set_memory";
+        let count = |index: usize, name| lowered_byte_count_arg(values.get(index).cloned(), name, OP, "linux-kvm", span);
+        let vm = lowered_descriptor_arg(values.first().cloned(), OP, span)?;
+        let number = u32::try_from(count(1, "slot")?)
+            .map_err(|_| RuntimeError::new("invalid-argument", "slot is out of range").with_span(span))?;
+        let slot = crate::modules::linux::kvm::Slot {
+            number,
+            guest_address: count(2, "guest_address")?,
+            length: count(5, "length")?,
+            log_dirty: lowered_bool_arg_or(values.get(6).cloned(), false, OP, span)?,
+            read_only: lowered_bool_arg_or(values.get(7).cloned(), false, OP, span)?,
+        };
+        let offset = count(4, "offset")?;
+        let registered = self.lowered_active_map(values.get(3), span)?
+            .and_then(|mapping| mapping.register(vm, &slot, offset, span));
+        Ok(lowered_unit_result(registered))
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn eval_lowered_kvm_vcpu(
+        &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
+    ) -> Result<LoweredValue, RuntimeError> {
+        let vcpu = match self.lowered_active_map(values.first(), span)?.and_then(|mapping| mapping.vcpu(span)) {
+            Ok(vcpu) => vcpu,
+            Err(error) => return Ok(lowered_result_err_value(error)),
+        };
+        let done = match op {
+            RuntimeOp::LinuxKvmExitDescriptor => {
+                vcpu.exit_descriptor().map(|descriptor| LoweredValue::Int(std::os::fd::IntoRawFd::into_raw_fd(descriptor).into()))
+            }
+            RuntimeOp::LinuxKvmRun => vcpu.run().map(|()| LoweredValue::Unit),
+            RuntimeOp::LinuxKvmTakeExit => vcpu.take_exit().map(LoweredValue::Bool),
+            RuntimeOp::LinuxKvmStop => vcpu.stop().map(LoweredValue::Bool),
+            _ => unreachable!("unexpected vCPU operation"),
+        };
+        Ok(match done {
+            Ok(value) => lowered_result_ok(value),
+            Err(error) => lowered_result_err_value(RuntimeError::host("linux-kvm", &error).with_span(span)),
+        })
+    }
+
+    /// The mapping a SharedMap names, or the error of one that is closed.
+    #[cfg(target_os = "linux")]
+    fn lowered_active_map(
+        &self, value: Option<&LoweredValue>, span: Span,
+    ) -> Result<Result<&fs_module::SharedMapping, RuntimeError>, RuntimeError> {
+        let Some(LoweredValue::SharedMap(handle)) = value else {
+            return Err(RuntimeError::new("type-error", "expected SharedMap").with_span(span));
+        };
+        let mapping = std::sync::Arc::ptr_eq(&handle.owner, &self.resource_owner)
+            .then(|| handle.id.checked_sub(1).and_then(|index| usize::try_from(index).ok()))
+            .flatten()
+            .and_then(|index| self.host_capabilities.get(&index));
+        Ok(match mapping {
+            Some(super::super::OwnedHostCapability { value: super::super::HostCapability::Map(mapping), .. }) => Ok(mapping),
+            _ => Err(RuntimeError::new("fs-map", "shared map is not active").with_span(span)),
+        })
+    }
+
     pub(super) fn eval_lowered_fs_map_values(
         &mut self, op: RuntimeOp, values: NativeArgumentValues, span: Span,
     ) -> Result<ControlFlow<LoweredValue, LoweredValue>, RuntimeError> {
@@ -995,6 +1077,13 @@ impl Evaluator {
         };
         Ok(ControlFlow::Continue(value))
     }
+}
+
+#[cfg(target_os = "linux")]
+fn lowered_descriptor_arg(value: Option<LoweredValue>, operation: &str, span: Span) -> Result<i32, RuntimeError> {
+    i32::try_from(lowered_int_arg(value, operation, span)?).ok().filter(|fd| *fd >= 0).ok_or_else(|| {
+        RuntimeError::new("invalid-argument", "fd must be a non-negative descriptor number").with_span(span)
+    })
 }
 
 fn lowered_byte_count_arg(

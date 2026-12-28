@@ -1907,9 +1907,49 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Opens a private NETLINK_GENERIC socket; an unknown family fails with ENOENT. Use the id as the message type of requests on a NETLINK_GENERIC socket. Under a native-test linux fake with a netlink_fixture setting the id comes from the recorded genl_family line.",
             &["linux", "network", "netlink"],
         )),
+        ("linux", "kvm_set_memory") => Some((
+            "Registers part of a shared mapping as guest memory of a KVM VM, or deletes a slot.",
+            "vm is the descriptor KVM_CREATE_VM returned. guest_address, offset and length are multiples of the page size, and the range must lie within the mapping. Registering an existing slot again moves it or changes its flags; length 0 deletes it. log_dirty records the pages the guest writes for linux.kvm_dirty_log, and read_only turns guest writes into MMIO exits. The guest keeps the addresses of the pages, so a registered mapping stays in memory until the process ends, even after memory.close(). The run page of a vCPU is refused.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_dirty_log") => Some((
+            "Takes the record of the guest-written pages of a slot registered with log_dirty.",
+            "pages is the page count of the slot. Returns one bit for each page, the lowest page in the lowest bit of the first byte, and clears the record. A page the guest only read or executed may be reported as well. Writes made through the shared mapping are not guest writes and are not recorded.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_map_vcpu") => Some((
+            "Maps the kvm_run page of a vCPU, which is the handle that runs it.",
+            "kvm is an open /dev/kvm and vcpu the descriptor KVM_CREATE_VCPU returned. A vCPU has one such mapping at a time. Closing it stops the vCPU. Read the exit reason and its data from the mapping after linux.kvm_take_exit returns true, and write the reply to an exit there before the next linux.kvm_run.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_exit_fd") => Some((
+            "Opens a descriptor that is readable while a vCPU has an exit to take.",
+            "page is the mapping linux.kvm_map_vcpu returned. Pass the descriptor to unix.poll_fds, together with any others the monitor serves. Reading from it would hide an exit. The script owns it and closes it with unix.close_fd.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_run") => Some((
+            "Resumes a vCPU on its own thread.",
+            "page is the mapping linux.kvm_map_vcpu returned. The call does not wait: poll the descriptor of linux.kvm_exit_fd, then call linux.kvm_take_exit. A vCPU that is already running, or whose exit has not been taken, is left as it is. While a vCPU runs, linux.ioctl refuses requests on it. The runtime owns the immediate_exit byte of the page.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_take_exit") => Some((
+            "Takes the exit of a vCPU that linux.kvm_run started.",
+            "Returns true when the vCPU has stopped at an exit, which its kvm_run page describes, and false when it is still running or was stopped without one. A run the kernel refused fails with its errno.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "kvm_stop") => Some((
+            "Stops a vCPU and finishes the I/O of its last exit.",
+            "Returns true when an exit is waiting; take it with linux.kvm_take_exit, handle it and stop again. After false the vCPU is stopped and its registers are complete, so they can be saved. Stopping a stopped vCPU is allowed.",
+            &["linux", "kvm", "virtualization"],
+        )),
+        ("linux", "set_seccomp_filter") => Some((
+            "Installs a seccomp filter on every thread of the process.",
+            "program is a classic BPF program of 8-byte struct sock_filter instructions in native order, which the kernel verifies. It needs linux.set_no_new_privs first or CAP_SYS_ADMIN, applies to children too, and cannot be removed. It fails without effect when a thread already has a filter that this one does not extend. A process that runs a vCPU must keep ioctl, futex, tgkill, sendto, recvfrom, mmap, munmap and kcmp, or linux.kvm_stop may wait forever.",
+            &["linux", "seccomp", "security"],
+        )),
         ("linux", "ioctl") => Some((
-            "Issues a guarded ioctl on a network, sound or seat device.",
-            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ, SIOCOUTQ, SNDRV_CTL_IOCTL_*, SNDRV_PCM_IOCTL_*, DRM_IOCTL_*_MASTER, EVIOCREVOKE, VT_* and KD* requests named by net_constants are admitted; any other number fails with invalid-argument. input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. For SNDRV_CTL_IOCTL_TLV_READ and SNDRV_CTL_IOCTL_TLV_WRITE, input starts with the 8-byte snd_ctl_tlv header, whose length must fit the larger of input and out_len, at most 65536 bytes after the header. SNDRV_CTL_IOCTL_ELEM_ADD refuses enumerated elements, whose names the kernel reads through a pointer. VT_ACTIVATE, VT_WAITACTIVE, VT_RELDISP, KDSETMODE and KDSKBMODE take a non-negative integer by value: input is its 4 bytes in native order and out_len is 0. SNDRV_PCM_IOCTL_PREPARE, START, DROP and DRAIN, DRM_IOCTL_SET_MASTER, DRM_IOCTL_DROP_MASTER and EVIOCREVOKE take nothing: input is empty and out_len is 0. SNDRV_PCM_IOCTL_DRAIN on a blocking descriptor and VT_WAITACTIVE wait in the kernel without a deadline. PCM samples move through unix.read_fd and unix.write_fd in whole frames; open the device nonblocking and bound each wait with unix.poll_fd. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
+            "Issues a guarded ioctl on a network, TUN, sound, KVM or seat device.",
+            "Only the SIOCGIF*, SIOCSIF*, SIOCGARP/SIOCSARP/SIOCDARP, SIOCETHTOOL, SIOCGIWNAME, SIOCINQ, SIOCOUTQ, SNDRV_CTL_IOCTL_*, SNDRV_PCM_IOCTL_*, DRM_IOCTL_*_MASTER, EVIOCREVOKE, TUNSETIFF, TUNSETOFFLOAD, TUNSETVNETHDRSZ, KVM_*, VT_* and KD* requests named by net_constants are admitted; any other number fails with invalid-argument. KVM_GET_API_VERSION, KVM_GET_VCPU_MMAP_SIZE and KVM_GET_TSC_KHZ take empty input, and KVM_CHECK_EXTENSION, KVM_CREATE_VM and KVM_CREATE_VCPU take a non-negative integer as 4 bytes; all six require out_len 4 and return the result of the ioctl, a new descriptor for the two that create one. KVM structures have the x86-64 layouts, and those with a table, such as KVM_SET_CPUID2 and KVM_GET_MSRS, start with its entry count, which sizes the structure. No KVM_* request that takes a pointer is admitted: linux.kvm_set_memory, linux.kvm_dirty_log and linux.kvm_run are those. A KVM request on a running vCPU fails with invalid-argument. For buffer requests, input is copied into a zeroed struct of the request's size and out_len bytes of it are returned. For SIOCETHTOOL, input is the 16-byte interface name followed by the ethtool structure, which the kernel updates in place. For SNDRV_CTL_IOCTL_TLV_READ and SNDRV_CTL_IOCTL_TLV_WRITE, input starts with the 8-byte snd_ctl_tlv header, whose length must fit the larger of input and out_len, at most 65536 bytes after the header. SNDRV_CTL_IOCTL_ELEM_ADD refuses enumerated elements, whose names the kernel reads through a pointer. VT_ACTIVATE, VT_WAITACTIVE, VT_RELDISP, KDSETMODE, KDSKBMODE, KVM_SET_TSS_ADDR, KVM_SET_TSC_KHZ and TUNSETOFFLOAD take a non-negative integer by value: input is its 4 bytes in native order and out_len is 0. KVM_CREATE_IRQCHIP, KVM_NMI, KVM_KVMCLOCK_CTRL, SNDRV_PCM_IOCTL_PREPARE, START, DROP and DRAIN, DRM_IOCTL_SET_MASTER, DRM_IOCTL_DROP_MASTER and EVIOCREVOKE take nothing: input is empty and out_len is 0. SNDRV_PCM_IOCTL_DRAIN on a blocking descriptor and VT_WAITACTIVE wait in the kernel without a deadline. PCM samples move through unix.read_fd and unix.write_fd in whole frames; open the device nonblocking and bound each wait with unix.poll_fd. Interface configuration needs the kernel's usual capability; nothing in the runtime grants it.",
             &["linux", "network", "ioctl", "sound", "seat"],
         )),
         ("regex", "captures_bytes") => Some(("Matches POSIX byte captures at an input offset.", "Returns an empty list for no match; a match has ten nullable ranges, index zero for the full match and one through nine for captures. Offsets are absolute byte positions. Basic syntax is default; extended and ignore_case select POSIX flags. Patterns are validated even for empty input; NUL input and GNU word boundary escapes are rejected. A nonzero offset does not create a new beginning-of-line anchor.", &["regex", "bytes"])),
