@@ -563,6 +563,34 @@ pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
 }
 
 # Enum variants with fields: construction and equality compare the payload.
+# Patterns that bind variant fields: whole binding arms and nested field patterns.
+pure frame_size_sum(frame: Frame) -> Int {
+  match frame {
+    Idle => 0
+    Payload(value) => value
+    Note(at, label) => at + label.byte_len()
+  }
+}
+
+pure frame_rank(frame: Frame) -> Int {
+  match frame {
+    Idle => 0
+    Payload(1) => 11
+    Payload(value) => value
+    Note(2, "x") => 20
+    Note(at, _) => at
+  }
+}
+
+pure case_variant_patterns(n: Int, text: Str) -> List[Int] {
+  let idle: Frame = Idle
+  let payload = Payload(n + 1)
+  let note = Note(n, text)
+  let one = Payload(1)
+  let two = Note(2, "x")
+  [frame_size_sum(idle), frame_size_sum(payload), frame_size_sum(note), frame_rank(idle), frame_rank(payload), frame_rank(one), frame_rank(note), frame_rank(two)]
+}
+
 pure case_variant_fields(n: Int, text: Str) -> List[Bool] {
   let payload = Payload(n + 1)
   let twin = Payload(n + 1)
@@ -1015,4 +1043,6 @@ test test_long_list_emission_semantic_controls {
   assert case_str_methods(0, "zz")? == [2, 2, 2, 2, 3, 3, 3, 1, 0, 3, 1, 99, 100, 1, -1, 42, 0, 0, 0, 0]
   assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
   assert case_utf8_nullmatch(6, "héllo")? == [6, 5, -2, 4, 7, -3, 20]
+  assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
+  assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
 }

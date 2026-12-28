@@ -147,6 +147,8 @@ pub enum Pattern {
     Bind(usize),
     Is(Expr),
     Tag(String),
+    /// `Enum.Variant(a, b)`: the field patterns in order, each with the declared field type.
+    TagFields { variant: String, fields: Vec<Pattern>, types: Vec<Option<Ty>> },
     /// `Ok(value)` or `Ok`: the slot of the bound value, and whether the value must be unit.
     ResultOk(Option<usize>, bool),
     /// `Err(value)` or `Err`: the slot of the bound error, and whether the error must be unit.
@@ -653,16 +655,36 @@ impl Reader<'_, '_> {
         })
     }
 
+    /// A variant pattern with fields: its field patterns and the variant's declared field types.
+    fn tag_fields(&self, type_name: &str, variant: &str, fields: Vec<Pattern>) -> Read<Pattern> {
+        if fields.is_empty() { return Ok(Pattern::Tag(variant.to_string())); }
+        let types = match self.execution.pattern_variant_types(type_name, variant) {
+            Some(types) => types.iter().map(|field| Some(ty(field))).collect(),
+            None => Vec::new(),
+        };
+        Ok(Pattern::TagFields { variant: variant.to_string(), fields, types })
+    }
+
     fn pattern(&mut self, raw: u32) -> Read<Pattern> {
         let (tag, payload) = self.execution.pattern(raw)?;
         Ok(match PatternView::decode(self.execution, tag, payload)? {
             PatternView::Wildcard => Pattern::Any,
             PatternView::Bind { slot } => Pattern::Bind(slot),
             PatternView::Literal(value) => Pattern::Is(constant(&value.materialize()?)),
-            PatternView::Tag { name, slots, .. } => match slots.count() {
-                0 => Pattern::Tag(name.to_string()),
-                _ => Pattern::Refused("a pattern of a variant with fields".into()),
-            },
+            PatternView::Tag { type_name, name, slots } => {
+                let mut fields = Vec::new();
+                for slot in slots {
+                    fields.push(match slot? { Some(slot) => Pattern::Bind(slot), None => Pattern::Any });
+                }
+                self.tag_fields(type_name.as_str().as_str(), name.as_str().as_str(), fields)?
+            }
+            PatternView::TagTest { type_name, name, fields } => {
+                let mut read = Vec::new();
+                for field in fields {
+                    read.push(self.pattern(field?.raw())?);
+                }
+                self.tag_fields(type_name.as_str().as_str(), name.as_str().as_str(), read)?
+            }
             PatternView::ResultOk { slot, unit_only } => Pattern::ResultOk(slot, unit_only),
             PatternView::ResultErr { slot, unit_only } => Pattern::ResultErr(slot, unit_only),
             _ => Pattern::Refused(format!("pattern {tag:?}")),
