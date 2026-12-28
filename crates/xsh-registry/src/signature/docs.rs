@@ -581,6 +581,16 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "Uses the PureEd25519 variant and passes message bytes unchanged, without text decoding or prehashing. public_key must be 32 bytes and signature must be 64 bytes. A valid signature returns Ok(true); a well-sized invalid signature returns Ok(false). Malformed lengths, invalid public-key encodings, and provider failures return Err with kinds crypto-ed25519-public-key-length, crypto-ed25519-signature-length, crypto-ed25519-public-key, and crypto-ed25519-provider respectively. Missing CPU features return crypto-ed25519-hardware, naming the feature. Small-order public keys are accepted, as in OpenSSH; callers taking untrusted keys must check them. The operation has no host effects.",
             &["crypto", "ed25519", "verification", "signature"],
         )),
+        ("crypto", "ed25519_public") => Some((
+            "Derives the 32-byte RFC 8032 Ed25519 public key of a 32-byte seed.",
+            "secret must be exactly 32 bytes: the private seed (a keypair is a seed from random.secure_bytes(32) plus this key). Uses the PureEd25519 variant. A seed of another length returns crypto-ed25519-secret-length; missing CPU features return crypto-ed25519-hardware, naming the feature; provider failures return crypto-ed25519-provider. The operation has no host effects and copies the seed only for the derivation.",
+            &["crypto", "ed25519", "public-key", "derivation", "signing"],
+        )),
+        ("crypto", "ed25519_sign") => Some((
+            "Signs a message with a detached RFC 8032 Ed25519 signature.",
+            "Uses the PureEd25519 variant and signs the message bytes unchanged, without text decoding or prehashing. secret must be exactly 32 bytes (the seed) and the result is the 64-byte signature; verify it with crypto.ed25519_verify. A seed of another length returns crypto-ed25519-secret-length; missing CPU features return crypto-ed25519-hardware, naming the feature; provider failures return crypto-ed25519-provider. The operation has no host effects.",
+            &["crypto", "ed25519", "signing", "signature"],
+        )),
         ("crypto", "hmac_sha256") => Some((
             "Calculates the HMAC-SHA256 tag of a message as a Digest.",
             "The tag is the RFC 2104 HMAC over the bytes unchanged. A key of any length is accepted; 32 random bytes suit most uses. Check a received tag with crypto.hmac_sha256_verify, because comparing digests with == takes time that depends on where they differ. Missing CPU features return crypto-hmac-hardware, naming the feature.",
