@@ -63,3 +63,101 @@ a provisioned eligible host. Existing 2x ratchets gate applies later to actual
 consumer build plus run, cold and unchanged separately, including acquisition
 costs borne by the consumer. No performance or shipping claim from this proof,
 no automatic artifact release, no source overlap with #1672 owner.
+
+## Frozen proof entry points and required host separation
+
+The reviewed detached scripts are not installed as executables or used by
+`cargo dev native`. Run them only after an independent source review. No
+workflow is installed here. A future opt-in job must use distinct isolated
+producer and consumer containers, both from the exact independently pinned
+host toolchain envelope (include image manifest/architecture and actual
+Rust/Forge/backend/compiler/linker/Crabc/Buildlib/bootstrap identities).
+Record the actual digest rather than entering an unverified string. The
+consumer must be **network-disabled**, with only the verified kit/archive,
+externally frozen lock + manifest, proof scripts, pinned Buildlib modules and
+toolchain envelope visible. Do not mount the producer checkout/target/registry,
+Forge/Cargo store, or any host source/credential directory. The producer source
+and target absolute paths must not exist in the consumer; the Crabc product
+and toolchain may retain their pinned absolute paths in the envelope. Use a
+fresh read-only mount of the verified Crabc extraction on both sides. Keep
+private scratch disk and memory bounded; check free space before building,
+archiving and extracting, and preserve receipts on failure.
+
+- Verify the Crabc download against the predeclared archive SHA/size, extract
+  by pinned Buildlib safe extraction into a private staging path, validate
+  members and required static product, publish the verified tree as a
+  read-only toolchain input. The producer does not assert trust in a directory
+  simply because the archive exists; this extraction binding is an external
+  mandatory gate.
+- The producer uses `dev/libc.xsh` and `dev/targets.xsh` from the **exact
+  source checkout**; set the bootstrap's module path to checked-out dev and
+  use Buildlib v0.16.1 for the transport. Invoke a verified prebuilt bootstrap
+  XSH rather than Cargo bootstrapping XSH. Check the actual scripts with the
+  exact pinned toolchain/runtime before any long build.
+- `producer.xsh SOURCE WORK CRABC_ROOT CRABC_ARCHIVE PROOF_DIR FORGE BACKEND
+  BOOTSTRAP ENVELOPE_SHA256 HOST_LINKER`: exact virgin SOURCE at baseline
+  above, work absent (canonical existing parent). All paths absolute, tools
+  supplied by the verified envelope. Runtime/translator/interpreter build
+  uses existing Cargo/Forge verification profile, no default features,
+  explicit native-lex + allocator-bun/net/ssh/tools, target build-std, pinned
+  Crabc's actual target/host split and linker; producer-only private Forge
+  store, LTO and lazy library code disabled. Build existing runtime once,
+  package the separately frozen producer probe (expected 6 LF), and compile
+  one generated probe with the observational wrapper. Cargo's successful
+  generated receipt and actual generated image/trace are captured before
+  `kit.xsh stage`. If a path/flag is refused, archive the exact raw invocation;
+  do not silently substitute guessed options or retry a different architecture.
+- `transit.xsh pack KIT OUTPUT_ARCHIVE`: deterministic content package and
+  checksums. It prints actual archive length/SHA and manifest SHA. The
+  externally trusted producer/transport receipt must then freeze that actual
+  archive, digest and manifest outside the kit, next to the toolchain envelope.
+  This is evidence transport between qualifying jobs, not a release or a
+  floating latest pin. Make an ordinary Buildlib sources lock (schema_version
+  1, input name e.g. runtime-kit, version = baseline full SHA, target = exact
+  triple, size and sha256 as recorded, url = actual approved artifact location).
+  No invented URL or unverified archive identity. Separately pin the manifest
+  bytes/digest. A consumer never derives its expected values from the archive
+  it is verifying. Artifact upload/download and extraction are *not* claimed
+  by this source-only patch.
+- `transit.xsh unpack SOURCES_LOCK INPUT_NAME ARCHIVE EXTERNAL_MANIFEST
+  MANIFEST_SHA256 ENVELOPE_SHA256 OUT`: verify actual downloaded archive
+  size/digest via Buildlib locks, validate the independently supplied manifest,
+  apply an exact normalized-name allowlist in Buildlib safe_extract, verify all
+  extracted bytes/modes and archive again, atomically install the verified
+  directory. Buildlib normalizes empty/dot path components before the callback;
+  the allowlist is over those normalized names (duplicates, traversal and
+  non-regular members refused), not a proof of rejecting alternative raw
+  spellings. The producer's deterministic archive format and external lock
+  bind the raw bytes. Keep archive and external manifest mounted read-only
+  throughout the multi-pass check/extraction, including any negative control.
+- `consumer.xsh KIT MANIFEST_SHA256 ENVELOPE_SHA256 PROOF_DIR BOOTSTRAP WORK`
+  invokes the existing translator on the distinct smoke (seven steps, expected
+  70 LF), then `kit.xsh replay` with the captured and strictly relocated
+  compiler invocation. Proof must use the clean consumer environment above,
+  include actual link trace, compiler/backend identities, raw status and bytes,
+  and independent interpreted/native/dispatch results. The consumer driver
+  contains wrong-manifest, wrong-envelope, synthetic wrong-revision, and
+  missing-actual-member controls, all must stop before work/target publication.
+  Also test corrupt archive bytes against the original lock, wrong target,
+  and a corrupt single member on an isolated throwaway copy/overlay of the
+  real kit: no original artifact mutation. These latter controls and the actual
+  container separation remain an external qualification requirement.
+  Evidence-only generated crate compile stdout/stderr and link trace do not
+  establish the ratchets acceptance or cache reuse route.
+
+## Current evidence (source only)
+
+The proof scripts have been checked through the official published x86_64
+Crabc xsht 35e375a971999a07faafd7267932d69277ee4d91, using a read-only stdin
+check with cache off. Producer module checking used a separately available
+older dev source copy with compatible signatures; transport module checking
+used the available Buildlib d2cf4d149c76bf0046e13189de9f01abce1b78b3,
+not the exact v0.16.1 host kit. Both original probe and smoke source were
+run through that older published interpreter via stdin and gave status 0,
+6 LF and 70 LF respectively. These are source-check/small ordinary-oracle
+results, not exact-baseline native execution, Buildlib v0.16.1 qualification
+or proof that a captured real rustc argv will be admitted. The real producer
+build, complete link closure, verified host/image/runtime receipts,
+archive/clean-consumer execution, actual static link and dispatch, all actual
+negative controls, and production cold/unchanged ratchets qualification
+remain **unexecuted**. No performance or production adoption.
