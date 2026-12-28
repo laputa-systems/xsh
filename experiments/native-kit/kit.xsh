@@ -131,6 +131,12 @@ proc artifact(target: Path, kit: Path, value: Str, outputs: CargoOutputs) [fs, e
   f"@KIT@/artifacts/{rel}"
 }
 
+pure own_out_search(target: Path, producer_dir: Str, value: Str) -> Bool {
+  let prefix = f"{target}/{triple}/"
+  return false unless producer_dir.starts_with(prefix)
+  value == f"dependency={target}/{producer_dir[prefix.byte_len()..]}"
+}
+
 proc search_path(target: Path, kit: Path, value: Str, outputs: CargoOutputs, crabc: Path) [fs, error] -> Result[Str, Error] {
   let parts = value.split("=")
   guard parts.len() == 2 and parts[0] in ["dependency", "native"] else { fail f"unfamiliar link search: {value}" }
@@ -216,30 +222,36 @@ proc plan(root: Path, target: Path, kit: Path, raw: List[Str], outputs: CargoOut
       let value = raw[index]
       index += 1
       guard plain_value(value) else { fail "invalid paired compiler value" }
-      argv += [arg]
       match arg {
+        "-L" => {
+          # Cargo emits the generated unit's own out dir as a dependency search in the
+          # host layout (no triple segment); it holds no libraries, so the pair is dropped.
+          if !own_out_search(target, producer_dir, value) {
+            argv += [arg, search_path(target, kit, value, outputs, crabc)?]
+          }
+        }
         "--extern" => {
+          argv += [arg]
           let parts = value.split("=")
           guard parts.len() == 2 and !parts[0].is_empty() else { fail "unfamiliar extern" }
           let path = artifact(target, kit, parts[1], outputs)?
           argv += [f"{parts[0]}={path}"]
         }
-        "-L" => { argv += [search_path(target, kit, value, outputs, crabc)?] }
         "--out-dir" => {
           let _ = relative(target, fp"{value}")?
           out_dirs += 1
           producer_dir = value
-          argv += ["@OUT@"]
+          argv += [arg, "@OUT@"]
         }
         "--target" => {
           guard value == triple else { fail "wrong target" }
           own_target += 1
-          argv += [value]
+          argv += [arg, value]
         }
         "--crate-name" => {
           guard value == "native_program" else { fail "wrong generated crate" }
           crate += 1
-          argv += [value]
+          argv += [arg, value]
         }
         else => { fail "unreachable compiler option" }
       }
