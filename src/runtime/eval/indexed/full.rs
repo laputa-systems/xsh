@@ -8930,6 +8930,7 @@ impl<'p> FullExecution<'p> {
 
     /// The declared payload fields of a checked error variant, when the program
     /// names that variant in an error pattern.
+    #[cfg(feature = "native-lex")]
     pub(in crate::runtime::eval) fn error_pattern_field_types(
         &self,
         owner: &str,
@@ -8951,6 +8952,7 @@ impl<'p> FullExecution<'p> {
 
     /// The declared type of a named error payload field across the checked error
     /// variants of `owner` (or every family when `owner` is empty), when they agree.
+    #[cfg(feature = "native-lex")]
     pub(in crate::runtime::eval) fn error_field_type(&self, owner: &str, field: &str) -> Option<Type> {
         let field = Name::intern(field);
         let mut found: Option<Type> = None;
@@ -8969,6 +8971,7 @@ impl<'p> FullExecution<'p> {
 
     /// The declared field types of a checked enum variant, when the program names
     /// that variant in a `Tag` or `TagTest` pattern.
+    #[cfg(feature = "native-lex")]
     pub(in crate::runtime::eval) fn pattern_variant_types(
         &self,
         owner: &str,

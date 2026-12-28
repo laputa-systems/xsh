@@ -1224,6 +1224,24 @@ fn crypto_module() -> ModuleSig {
             ),
         ),
         (
+            "ed25519_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoEd25519Public,
+            ),
+        ),
+        (
+            "ed25519_sign",
+            sig(
+                vec![param("secret", Type::Bytes), param("message", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoEd25519Sign,
+            ),
+        ),
+        (
             "hmac_sha256",
             sig(
                 vec![param("key", Type::Bytes), param("message", Type::Bytes)],
