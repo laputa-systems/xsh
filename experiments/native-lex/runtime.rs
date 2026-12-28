@@ -482,9 +482,10 @@ impl<'e> Runtime<'e> {
     /// logical call site, unlike a for/comprehension's explicit value span.
     #[inline(always)]
     pub fn poll_while(&mut self, at: At) -> Result<(), Exit> {
-        let call_span = self.call_span;
-        self.evaluator.service_pending_signal_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)?;
-        self.evaluator.shutdown_abort_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)
+        let Runtime { evaluator, call_span, .. } = self;
+        let call_span: &Option<Span> = call_span;
+        evaluator.service_pending_signal_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)?;
+        evaluator.shutdown_abort_at(|| call_span.unwrap_or_else(|| at.span())).map_err(Exit::Fault)
     }
 
     pub fn shape<const N: usize>(&self, fields: [&str; N]) -> Shape<N> { Shape::new(fields) }
