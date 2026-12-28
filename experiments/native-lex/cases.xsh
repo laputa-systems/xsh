@@ -703,6 +703,30 @@ pure case_str_methods(n: Int, text: Str) -> Result[List[Int]] {
   Ok([upper.byte_len(), trimmed.byte_len(), trimmed_end.byte_len(), translated.byte_len(), fields.len(), parts.len(), keys.len(), keys[0].byte_len(), if compared.equal { 1 } else { 0 }, compared.byte, compared.line, compared.left, compared.right, if same.equal { 1 } else { 0 }, parsed, number, doubled, pad.byte_len(), zeros.len(), again])
 }
 
+type Rel = {offset: Int, value: Int}
+
+pure pick_rel(items: List[Rel], n: Int) -> Rel? {
+  for item in items { return item when item.offset >= n }
+  null
+}
+
+# `Bytes.utf8()` as a Result (match, if let, `??`, `?`), `decode_lossy()`, and a null match on a narrowed optional.
+pure case_utf8_nullmatch(n: Int, text: Str) -> Result[List[Int]] {
+  let raw = bytes.from_text(text)
+  let valid = if let Ok(t) = raw.utf8() { t.byte_len() } else { -1 }
+  let measured = raw.utf8()?.count_chars()
+  let bad = bytes.from_ints([255, 254, n % 128])?
+  let rejected = if let Ok(t) = bad.utf8() { t.byte_len() } else { -2 }
+  let recovered = bad.utf8() ?? "none"
+  let loose = bad.decode_lossy().byte_len()
+  let items = [Rel(offset: 1, value: 10), Rel(offset: 5, value: 50)]
+  let found = pick_rel(items, n)
+  let missed = if found == null { -3 } else { (found ?? Rel(offset: 0, value: 0)).value }
+  let hit = pick_rel([Rel(offset: 2, value: 20)], 1)
+  let last = if hit == null { -4 } else { (hit ?? Rel(offset: 0, value: 0)).value }
+  Ok([valid, measured, rejected, recovered.byte_len(), loose, missed, last])
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -989,4 +1013,6 @@ test test_long_list_emission_semantic_controls {
   assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
   assert case_str_methods(2, "a b")? == [3, 3, 3, 3, 4, 3, 3, 1, 0, 3, 1, 99, 100, 1, -1, 42, 4, 2, 2, 2]
   assert case_str_methods(0, "zz")? == [2, 2, 2, 2, 3, 3, 3, 1, 0, 3, 1, 99, 100, 1, -1, 42, 0, 0, 0, 0]
+  assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
+  assert case_utf8_nullmatch(6, "héllo")? == [6, 5, -2, 4, 7, -3, 20]
 }
