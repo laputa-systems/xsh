@@ -1345,8 +1345,9 @@ response, `Status` a response that `fail_status` turned into a failure,
 none naming a `Location`), `Unsupported` a scheme or method the module does not
 send, `Write` a failure on the destination file (it implements `HostIo`), `Io`
 a failure on an established connection, `MalformedHead` and `HeadTooLarge` a
-request head that `net.parse_request_head` refuses, and `Other` the rest, such
-as a malformed request. Callers branch on the variant: `Err(NetError.Connect)`.
+request head that `net.parse_request_head` refuses, `MalformedUrl` an address
+that `net.parse_url` refuses, and `Other` the rest, such as a malformed
+request. Callers branch on the variant: `Err(NetError.Connect)`.
 
 `ArchiveError` is the family of failures the `archive` module returns, along
 with `compression.compress` and `compression.decompress`. Every

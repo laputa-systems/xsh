@@ -877,6 +877,7 @@ pub enum RuntimeOp {
     CryptoRsaVerifyPkcs1Sha256,
     RandomSecureBytes,
     NetParseRequestHead,
+    NetParseUrl,
     BytesPackSigned,
     BytesUnpackSigned,
     BytesPackFloat,

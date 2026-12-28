@@ -1568,6 +1568,15 @@ fn net_module() -> ModuleSig {
             ),
         ),
         (
+            "parse_url",
+            sig(
+                vec![param("text", Type::Str), default_param("base", Type::Optional(Box::new(Type::Str)))],
+                net_result(crate::records::net_url_type()),
+                true,
+                RuntimeOp::NetParseUrl,
+            ),
+        ),
+        (
             "request",
             sig(
                 vec![param("request", Type::Record(BTreeMap::new()))],

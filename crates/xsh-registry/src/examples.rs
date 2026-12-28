@@ -43,6 +43,7 @@ pub(crate) fn source(id: &str) -> Option<String> {
         "module.net.validate_root_bundle" => {
             include_str!("../../../docs/snippets/api/net-validate-root-bundle.xsh")
         }
+        "module.net.parse_url" => include_str!("../../../docs/snippets/api/net-parse-url.xsh"),
         "module.crypto.ed25519_verify" => {
             include_str!("../../../docs/snippets/api/crypto-ed25519-verify.xsh")
         },
