@@ -807,6 +807,39 @@ pure case_error_patterns(n: Int, text: Str) -> List[Int] {
   [problem_size(small), problem_size(big), problem_size(plain), problem_result_size(problem_of(n)), problem_result_size(problem_of(n + 100)), problem_result_size(problem_of(5)), problem_result_size(Ok(n)), problem_result_size(missing), problem_text(small, "!"), problem_text(big, "")]
 }
 
+# Text matches: a Str switch with an else arm, as a value and as a statement.
+pure tag_name(tag: Str) -> Str {
+  match tag {
+    "b" => "bool"
+    "c" => "char"
+    "x" => "i64"
+    else => ""
+  }
+}
+
+pure code_of(problem: Str, n: Int) -> Int {
+  match problem {
+    "small" => n
+    "big" => n * 10
+    "five" => -5
+    else => -1
+  }
+}
+
+pure case_str_match(n: Int, text: Str) -> List[Int] {
+  let name = tag_name(text[0..1])
+  let first = match text { "ab" => 1, "xyz" => 2, else => 3 }
+  var total = 0
+  for piece in text.split(",") {
+    match piece {
+      "a" => total += n
+      "b" => total += n * 2
+      else => total += 100
+    }
+  }
+  [name.byte_len(), first, total, code_of("big", n), code_of("five", n), code_of(text, n), tag_name(text[0..1]).byte_len()]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -1102,4 +1135,7 @@ test test_long_list_emission_semantic_controls {
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
   assert case_error_patterns(13, "wxyz") == [18, 131, -1, 26, 226, -7, 13, 45, 9, 2]
+  assert case_str_match(2, "ab") == [0, 1, 100, 20, -5, -1, 0]
+  assert case_str_match(3, "xyz") == [3, 2, 100, 30, -5, -1, 3]
+  assert case_str_match(4, "a,b,z") == [0, 3, 112, 40, -5, -1, 0]
 }
