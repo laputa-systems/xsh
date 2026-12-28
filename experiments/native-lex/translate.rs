@@ -1747,6 +1747,23 @@ impl Translator<'_> {
                 format!("error_value({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", "))
             }
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
+            Expr::Binary { op: BinaryOp::Add, left, right, .. } if matches!(ty, Ty::List(_)) => {
+                if !matches!(self.ty(right)?, Ty::List(_)) { return refuse("a sum of a list and another value"); }
+                if calls(right) {
+                    // A calling operand can borrow the runtime mutably; bind it before `rt.list_concat` borrows it.
+                    let left_value = self.value(left, &ty)?;
+                    let right_value = self.value(right, &ty)?;
+                    format!("{{ let a0 = {left_value}; let a1 = {right_value}; rt.list_concat(a0, a1.borrow()) }}")
+                } else {
+                    let left_value = self.value(left, &ty)?;
+                    let right_value = self.whole(right)?;
+                    if calls(left) {
+                        format!("{{ let a0 = {left_value}; rt.list_concat(a0, {right_value}) }}")
+                    } else {
+                        format!("rt.list_concat({left_value}, {right_value})")
+                    }
+                }
+            }
             Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
                 let mut texts = Vec::new();
                 for text in Self::texts(expr) {

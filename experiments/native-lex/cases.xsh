@@ -898,6 +898,22 @@ pure case_loops(n: Int, text: Str) -> List[Int] {
   [find_limit(n, 10), count_bytes(text), early(n) ?? -1]
 }
 
+# List concatenation (`left + right`) of Ints, Strs, and a fallback-filled list.
+pure case_list_concat(n: Int, text: Str) -> List[Int] {
+  let left = [n, n + 1]
+  let right = [-n for _ in range(3)]
+  let joined = left + right
+  let first = [n * 2]
+  let marked = first + joined
+  var words = ["c"]
+  for item in [text, "b"] { let head = [item.upper()]; words = head + words }
+  let optional: List[Int]? = if n > 1 { joined } else { null }
+  let tail = [99]
+  let base = optional ?? [-1 for _ in range(2)]
+  let filled = base + tail
+  [joined.len(), marked[0], marked[1], words[0].byte_len(), words[2].byte_len(), filled.len(), filled[0], filled[-1]]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -1189,6 +1205,8 @@ test test_long_list_emission_semantic_controls {
   assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
   assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
+  assert case_list_concat(2, "ab") == [5, 4, 2, 1, 2, 6, 2, 99]
+  assert case_list_concat(5, "xyz") == [5, 10, 5, 1, 3, 6, 5, 99]
   assert case_loops(5, "a b") == [11, 203, 14]
   assert case_loops(12, "hello") == [26, 505, 14]
   assert case_loops(0, "") == [2, 0, 16]
