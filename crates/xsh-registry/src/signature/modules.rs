@@ -1324,6 +1324,80 @@ fn crypto_module() -> ModuleSig {
             ),
         ),
         (
+            "x25519_public",
+            sig(
+                vec![param("secret", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoX25519Public,
+            ),
+        ),
+        (
+            "x25519_shared",
+            sig(
+                vec![param("secret", Type::Bytes), param("peer_public", Type::Bytes)],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoX25519Shared,
+            ),
+        ),
+        (
+            "chacha20poly1305_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoChaCha20Poly1305Seal,
+            ),
+        ),
+        (
+            "chacha20poly1305_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoChaCha20Poly1305Open,
+            ),
+        ),
+        (
+            "xchacha20poly1305_seal",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("plaintext", Type::Bytes),
+                ],
+                result(Type::Bytes),
+                true,
+                RuntimeOp::CryptoXChaCha20Poly1305Seal,
+            ),
+        ),
+        (
+            "xchacha20poly1305_open",
+            sig(
+                vec![
+                    param("key", Type::Bytes),
+                    param("nonce", Type::Bytes),
+                    param("aad", Type::Bytes),
+                    param("sealed", Type::Bytes),
+                ],
+                result(Type::Optional(Box::new(Type::Bytes))),
+                true,
+                RuntimeOp::CryptoXChaCha20Poly1305Open,
+            ),
+        ),
+        (
             "hkdf_sha256_extract",
             sig(
                 vec![param("salt", Type::Bytes), param("ikm", Type::Bytes)],
