@@ -402,6 +402,7 @@ proc verified(kit: Path, expected: Str, envelope: Str) [fs, process, env, error]
   for tool in [manifest.compiler, manifest.backend, manifest.linker] {
     guard captured_tool(tool.path)? == tool else { fail "compiler/backend/linker identity mismatch" }
   }
+  guard identity(process.which("mold")?)? == manifest.linker else { fail "PATH selects a different linker" }
   let compiler = manifest.compiler.path
   guard (run.text $compiler -vV) == manifest.compiler_version and
     (run.text $compiler --print sysroot).trim() == manifest.sysroot else { fail "toolchain mismatch" }
