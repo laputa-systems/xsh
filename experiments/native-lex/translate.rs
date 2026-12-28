@@ -498,6 +498,8 @@ impl Translator<'_> {
                 (Ty::Bytes, "is_empty", 0) | (Ty::Bytes, "starts_with" | "ends_with", 1) => Ty::Bool,
                 (Ty::Bytes, "byte_at", 1) | (Ty::Bytes, "find", 1 | 2) => optional(Ty::Int),
                 (Ty::Bytes, "slice", 1 | 2) => Ty::Bytes,
+                (Ty::Bytes, "utf8", 0) => Ty::Result(Box::new(Ty::Str)),
+                (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
                 (Ty::Bytes, "hex", 0) | (Ty::Str, "replace", 2) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
@@ -1133,8 +1135,8 @@ impl Translator<'_> {
                 [(Pattern::Is(Expr::Null), missing), (Pattern::Bind(slot), arm)] => {
                     let ty = match self.ty(value)? {
                         Ty::Optional(ty) => ty,
-                        Ty::Int | Ty::Bool | Ty::Str => return self.bound(*slot, value, arm, want),
-                        _ => return refuse("a match for null on anything but an optional"),
+                        Ty::Null | Ty::Any | Ty::Unknown => return refuse("a match for null on a value that may be null"),
+                        _ => return self.bound(*slot, value, arm, want),
                     };
                     let (lookup, found) = self.option(value)?;
                     let bound = Self::found(found, &ty, &self.slots[*slot])?;
@@ -1145,8 +1147,12 @@ impl Translator<'_> {
             },
             Expr::Fallback { left, right } => {
                 let right = self.value(right, want)?;
+                let raised = match **left {
+                    Expr::Method { ref name, .. } => name == "utf8",
+                    _ => true,
+                };
                 match self.ty(left)? {
-                    Ty::Result(_) if !matches!(**left, Expr::Method { .. }) => format!(
+                    Ty::Result(_) if raised => format!(
                         "match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {right} }} }}",
                         self.attempt(left, want)?,
                     ),
@@ -1479,6 +1485,8 @@ impl Translator<'_> {
                     format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
                 }
                 ("hex", []) => format!("rt.bytes_hex({})", self.read(receiver)?),
+                ("utf8", []) => format!("rt.bytes_utf8({})", self.read(receiver)?),
+                ("decode_lossy", []) => format!("rt.bytes_decode_lossy({})", self.read(receiver)?),
                 ("replace", [from, to]) => {
                     format!("rt.text_replace({}, {}, {})", self.read(receiver)?, self.read(from)?, self.read(to)?)
                 }
@@ -1599,6 +1607,9 @@ impl Translator<'_> {
                         } else {
                             format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
                         }
+                    }
+                    Expr::Method { receiver, name, args, .. } if name == "utf8" && args.is_empty() => {
+                        format!("rt.bytes_utf8_result({})", self.read(receiver)?)
                     }
                     Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => match self.ty(receiver)? {
                         Ty::List(_) => format!("rt.list_get({}, {})", self.read(receiver)?, self.value(&args[0], &Ty::Int)?),

@@ -691,6 +691,31 @@ impl<'e> Runtime<'e> {
     /// `data.hex()`
     pub fn bytes_hex(&self, data: R<'_>) -> V { V::string(crate::modules::bytes::hex_encode(data.bytes())) }
 
+    /// `data.utf8()` as the `Result` value the interpreter produces.
+    pub fn bytes_utf8(&self, data: R<'_>) -> V {
+        match std::str::from_utf8(data.bytes()) {
+            Ok(text) => V(LoweredValue::ResultOk(Box::new(LoweredValue::Str(text.into())))),
+            Err(error) => V(LoweredValue::ResultErr(Box::new(error_constructor(
+                "invalid-utf8",
+                format!("byte data is not valid UTF-8 at byte {}", error.valid_up_to()),
+            )))),
+        }
+    }
+
+    /// `data.utf8()` whose error leaves the function as an `Exit`.
+    pub fn bytes_utf8_result(&self, data: R<'_>) -> Result<V, Exit> {
+        match std::str::from_utf8(data.bytes()) {
+            Ok(text) => Ok(V::str(text)),
+            Err(error) => Err(Self::result_error(RuntimeError::new(
+                "invalid-utf8",
+                format!("byte data is not valid UTF-8 at byte {}", error.valid_up_to()),
+            ))),
+        }
+    }
+
+    /// `data.decode_lossy()`
+    pub fn bytes_decode_lossy(&self, data: R<'_>) -> V { V::string(String::from_utf8_lossy(data.bytes()).into_owned()) }
+
     /// `text.replace(from, to)`
     pub fn text_replace(&self, text: &str, from: &str, to: &str) -> V { V::string(text.replace(from, to)) }
 
