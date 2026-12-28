@@ -889,6 +889,27 @@ impl Translator<'_> {
         })
     }
 
+    /// A declaration binding `expr` as an `R` to the local `name`, so a runtime call's
+    /// receiver borrow (`&self`) cannot meet a mutable borrow from a call in its argument.
+    fn bind_r(&mut self, name: &str, expr: &Expr) -> Emit<String> {
+        Ok(if self.place(expr)? {
+            format!("let {name} = {}; ", self.borrow_place(expr, "")?)
+        } else {
+            let value = self.value(expr, &Ty::Any)?;
+            format!("let {name}_value = {value}; let {name} = {name}_value.borrow(); ")
+        })
+    }
+
+    /// Like `bind_r`, for a `&str` argument.
+    fn bind_text(&mut self, name: &str, expr: &Expr) -> Emit<String> {
+        Ok(if self.place(expr)? {
+            format!("let {name} = {}; ", self.borrow_place(expr, ".text()")?)
+        } else {
+            let value = self.value(expr, &Ty::Str)?;
+            format!("let {name}_value = {value}; let {name} = {name}_value.text(); ")
+        })
+    }
+
     /// An expression of type R.
     fn whole(&mut self, expr: &Expr) -> Emit {
         let str_param = matches!(expr, Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str);
@@ -938,7 +959,15 @@ impl Translator<'_> {
         if let Expr::Method { receiver, name, args, .. } = expr {
             match (self.ty(receiver)?, name.as_str(), &args[..]) {
                 (Ty::List(_), "get", [index]) => {
-                    return Ok((format!("{}.get({})", self.operand(receiver)?, self.operand(index)?), Found::Borrowed));
+                    if !calls(receiver) && !calls(index) {
+                        return Ok((format!("{}.get({})", self.operand(receiver)?, self.operand(index)?), Found::Borrowed));
+                    }
+                    let index = self.value(index, &Ty::Int)?;
+                    if self.place(receiver)? {
+                        return Ok((format!("{{ let a1 = {index}; {}.get(a1) }}", self.borrow_place(receiver, "")?), Found::Borrowed));
+                    }
+                    let receiver = self.value(receiver, &Ty::Any)?;
+                    return Ok((format!("{{ let a1 = {index}; ({receiver}).borrow().get(a1).map(|value| value.to_owned()) }}"), Found::Owned));
                 }
                 (Ty::Map(..), "get", [key]) => {
                     let lookup = match self.ty(key)? {
@@ -946,11 +975,25 @@ impl Translator<'_> {
                         Ty::Int => "int_entry",
                         other => return refuse(format!("a map key of {other:?}")),
                     };
-                    return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
+                    if !calls(receiver) && !calls(key) {
+                        return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
+                    }
+                    let bound = if self.ty(key)? == Ty::Str {
+                        self.bind_text("a1", key)?
+                    } else {
+                        format!("let a1 = {}; ", self.value(key, &Ty::Int)?)
+                    };
+                    if self.place(receiver)? {
+                        return Ok((format!("{{ {bound}{}.{lookup}(a1) }}", self.borrow_place(receiver, "")?), Found::Borrowed));
+                    }
+                    let receiver = self.value(receiver, &Ty::Any)?;
+                    return Ok((format!("{{ {bound}({receiver}).borrow().{lookup}(a1).map(|value| value.to_owned()) }}"), Found::Owned));
                 }
                 (Ty::Str, "find", [needle, start]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let needle = self.bind_text("a1", needle)?;
                     let start = self.value(start, &Ty::Int)?;
-                    return Ok((format!("rt.text_find({}, {}, {start})", self.read(receiver)?, self.read(needle)?), Found::Int));
+                    return Ok((format!("{{ {receiver}{needle}let a2 = {start}; rt.text_find(a0, a1, a2) }}"), Found::Int));
                 }
                 (Ty::Str, "find" | "byte_at", [arg]) => {
                     return Ok((format!("{name}({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
@@ -959,11 +1002,15 @@ impl Translator<'_> {
                     return Ok((format!("rt.byte_at({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
                 }
                 (Ty::Bytes, "find", [needle]) => {
-                    return Ok((format!("rt.bytes_find({}, {}, 0)", self.read(receiver)?, self.read(needle)?), Found::Int));
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
+                    return Ok((format!("{{ {receiver}{needle}rt.bytes_find(a0, a1, 0_i64) }}"), Found::Int));
                 }
                 (Ty::Bytes, "find", [needle, start]) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
                     let start = self.value(start, &Ty::Int)?;
-                    return Ok((format!("rt.bytes_find({}, {}, {start})", self.read(receiver)?, self.read(needle)?), Found::Int));
+                    return Ok((format!("{{ {receiver}{needle}let a2 = {start}; rt.bytes_find(a0, a1, a2) }}"), Found::Int));
                 }
                 (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
                 _ => {}
@@ -1266,7 +1313,9 @@ impl Translator<'_> {
                     format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
                 }
                 ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
-                    format!("rt.bytes_{name}({}, {})", self.read(receiver)?, self.read(needle)?)
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
+                    format!("{{ {receiver}{needle}rt.bytes_{name}(a0, a1) }}")
                 }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
                 ("word_and" | "word_or" | "word_xor", [other]) => {
@@ -1474,9 +1523,15 @@ impl Translator<'_> {
                 ("get", [_]) if matches!(self.ty(receiver)?, Ty::List(_) | Ty::Map(..)) => {
                     format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
                 }
-                ("hex", []) => format!("rt.bytes_hex({})", self.read(receiver)?),
+                ("hex", []) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    format!("{{ {receiver}rt.bytes_hex(a0) }}")
+                }
                 ("replace", [from, to]) => {
-                    format!("rt.text_replace({}, {}, {})", self.read(receiver)?, self.read(from)?, self.read(to)?)
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let from = self.bind_text("a1", from)?;
+                    let to = self.bind_text("a2", to)?;
+                    format!("{{ {receiver}{from}{to}rt.text_replace(a0, a1, a2) }}")
                 }
                 _ => return refuse(format!("method {name}")),
             },
@@ -1596,15 +1651,27 @@ impl Translator<'_> {
                             format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
                         }
                     }
-                    Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => match self.ty(receiver)? {
-                        Ty::List(_) => format!("rt.list_get({}, {})", self.read(receiver)?, self.value(&args[0], &Ty::Int)?),
-                        Ty::Map(..) => match self.ty(&args[0])? {
-                            Ty::Str => format!("rt.text_map_get({}, {})", self.read(receiver)?, self.read(&args[0])?),
-                            Ty::Int => format!("rt.int_map_get({}, {})", self.read(receiver)?, self.value(&args[0], &Ty::Int)?),
-                            other => return refuse(format!("a map key of {other:?}")),
-                        },
-                        other => return refuse(format!("a get on {other:?}")),
-                    },
+                    Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => {
+                        let bound = self.bind_r("a0", receiver)?;
+                        match self.ty(receiver)? {
+                            Ty::List(_) => {
+                                let index = self.value(&args[0], &Ty::Int)?;
+                                format!("{{ {bound}let a1 = {index}; rt.list_get(a0, a1) }}")
+                            }
+                            Ty::Map(..) => match self.ty(&args[0])? {
+                                Ty::Str => {
+                                    let key = self.bind_text("a1", &args[0])?;
+                                    format!("{{ {bound}{key}rt.text_map_get(a0, a1) }}")
+                                }
+                                Ty::Int => {
+                                    let key = self.value(&args[0], &Ty::Int)?;
+                                    format!("{{ {bound}let a1 = {key}; rt.int_map_get(a0, a1) }}")
+                                }
+                                other => return refuse(format!("a map key of {other:?}")),
+                            },
+                            other => return refuse(format!("a get on {other:?}")),
+                        }
+                    }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
                 };
