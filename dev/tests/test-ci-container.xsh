@@ -353,6 +353,25 @@ test test_whole_program_suites_keep_the_pins_without_privileges {
   assert !has_pair(old, "-e", "GIT_CONFIG_COUNT=2")
 }
 
+test test_native_xld_gate_keeps_the_pins_without_privileges {
+  let target = ci.native_target("x86_64-unknown-linux-musl")?
+  let argv = ci.host_argv(ci.NativeXld, inputs(), target)
+  assert "--privileged" not in argv
+  assert has_pair(argv, "--platform", "linux/amd64")
+  assert has_pair(argv, "-e", "XSH_SOURCE_REVISION")
+  assert has_pair(argv, "-e", "XLD_SOURCE_REVISION")
+  assert has_pair(argv, "-e", f"GIT_CONFIG_VALUE_1={ci.CONTAINER_ROOT}/.work/native-xld/xld")
+  assert has_pair(argv, "-e", "FORGE_NO_LLVM_FALLBACK=1")
+  assert has_pair(argv, "-e", "HOST_UID=1000") == false
+  assert ci.host_suite(["native-xld"])? == .NativeXld
+  assert ci.container_suite(["--native-xld-container"])? == .NativeXld
+  assert argv[-5..] == ["pinned-image", "/opt/xsh/xsh", "dev/ci_container.xsh", "--", "--native-xld-container"]
+  assert ci.container_commands(ci.NativeXld, target) == [
+    ["cp", "-RP", "/opt/forge-install", "/opt/forge"],
+    ["/opt/xsh/xsh", "dev/ci_native_xld.xsh", "--", "gate", "x86_64-unknown-linux-musl"],
+  ]
+}
+
 proc refuse_after_evidence(root: Path) [fs, error] {
   defer { whole.publish_evidence(root) }
   fail "ordinary regeneration refusal"
