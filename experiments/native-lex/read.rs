@@ -199,6 +199,7 @@ pub enum Stmt {
     /// `match value { pattern => body ... }`; a guard is refused.
     Match { value: Expr, arms: Vec<(Pattern, Vec<Stmt>)>, at: At },
     While { condition: Expr, body: Vec<Stmt>, at: At },
+    Loop { body: Vec<Stmt>, at: At },
     For { slot: usize, iter: Expr, body: Vec<Stmt>, at: At },
     /// `for index, item in data`: `index` and `item` are slots, `None` for a discard.
     ForEnumerate { index: Option<usize>, value: Option<usize>, iter: Expr, body: Vec<Stmt>, at: At },
@@ -873,6 +874,7 @@ impl Reader<'_, '_> {
             StmtView::While { condition, body } => {
                 Stmt::While { condition: self.expr(condition.raw())?, body: self.block(body)?, at: here }
             }
+            StmtView::Loop { body } => Stmt::Loop { body: self.block(body)?, at: here },
             StmtView::WhileBool { condition, body } => {
                 Stmt::While { condition: self.expr(condition.raw())?, body: self.block(body)?, at: here }
             }

@@ -769,6 +769,47 @@ pure case_pipelines(n: Int, text: Str) -> List[Int] {
   [ordered[0].at, ordered[2].at, named[0].at, named[2].at, plain[0], plain[2], kept.len(), kept[0].name.byte_len(), indexes[0], indexes[1], indexes[2], chained[0], chained.len(), text.byte_len()]
 }
 
+# A `loop` statement: break, continue, and a return out of the loop.
+pure find_limit(n: Int, limit: Int) -> Int {
+  var total = 0
+  var step = 0
+  loop {
+    step += 1
+    continue when step % 3 == 0
+    total += step
+    break when total > n or step >= limit
+  }
+  total + step
+}
+
+pure count_bytes(text: Str) -> Int {
+  var count = 0
+  var index = 0
+  loop {
+    let ch = text.byte_at(index)
+    break when ch == null
+    index += 1
+    continue when ch == 32
+    count += 1
+  }
+  count * 100 + index
+}
+
+pure early(n: Int) -> Result[Int] {
+  var value = 0
+  var count = 0
+  loop {
+    value += n + 1
+    count += 1
+    return Ok(value + count) when value > 7
+    return Err(Case.Failed(message: "stuck", code: count)) when count > 100
+  }
+}
+
+pure case_loops(n: Int, text: Str) -> List[Int] {
+  [find_limit(n, 10), count_bytes(text), early(n) ?? -1]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -1060,4 +1101,7 @@ test test_long_list_emission_semantic_controls {
   assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
   assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
+  assert case_loops(5, "a b") == [11, 203, 14]
+  assert case_loops(12, "hello") == [26, 505, 14]
+  assert case_loops(0, "") == [2, 0, 16]
 }

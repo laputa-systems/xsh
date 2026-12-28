@@ -202,6 +202,7 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
                 walk_expr(value, visit);
                 walk(body, visit);
             }
+            Stmt::Loop { body, .. } => walk(body, visit),
             Stmt::ForEnumerate { iter, body, .. } | Stmt::ForMap { iter, body, .. } => {
                 walk_expr(iter, visit);
                 walk(body, visit);
@@ -265,7 +266,7 @@ fn used_once(expr: &Expr) -> Vec<usize> {
     let mut repeated = Vec::new();
     walk_expr(expr, &mut |node| match node {
         Node::Expr(loops @ Expr::Comprehension { .. }) => repeated.extend(uses(loops)),
-        Node::Stmt(Stmt::For { body, .. } | Stmt::While { body, .. }) => {
+        Node::Stmt(Stmt::For { body, .. } | Stmt::While { body, .. } | Stmt::Loop { body, .. }) => {
             walk(body, &mut |node| if let Node::Expr(Expr::Slot(slot)) = node { repeated.push(*slot); });
         }
         _ => {}
@@ -767,6 +768,9 @@ impl Translator<'_> {
                 }
                 Stmt::While { condition, body, .. } => {
                     changed |= self.infer_expr(condition)?;
+                    changed |= self.infer(body)?;
+                }
+                Stmt::Loop { body, .. } => {
                     changed |= self.infer(body)?;
                 }
                 Stmt::Match { value, arms, .. } => {
@@ -2337,6 +2341,9 @@ impl Translator<'_> {
             }
             Stmt::While { condition, body, at: span } => {
                 format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
+            }
+            Stmt::Loop { body, at: span } => {
+                format!("loop {{ rt.poll({})?; {} }}", at(*span), self.block(body)?)
             }
             Stmt::For { slot, iter: Expr::List(items), body, at: span } if self.slots[*slot] == Ty::Int && !items.is_empty() => {
                 let items = items.iter().map(|item| self.value(item, &Ty::Int)).collect::<Emit<Vec<_>>>()?;
