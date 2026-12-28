@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 730
+Next: 731
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -213,3 +213,13 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Acceptance:** A recorded measurement of a Crabc-linked static binary with the XSH TLS client stack (size breakdown, handshake and echo throughput, no OpenSSL) or a stated blocker showing why it cannot fit; the direct/relay parity gates (101%/100%, 96.99% DERP) unchanged by any change.
 - **Fix with:** none
 - **Effort:** L
+
+### XSH-730 · P2 · SharedMap has no 16-bit atomic load/store
+
+- **Area:** Filesystem, shared mappings, atomics
+- **Where:** `SharedMap` methods `load_u32`/`store_u32` in `crates/xsh-registry/src/signature/methods.rs`, lowering in `src/runtime/eval/lowered_run/module_fs.rs` (`FsMapLoadU32`/`FsMapStoreU32`), implementation in `src/modules/fs.rs` (`load_u32`/`store_u32`); `read_at`/`write_at` are checked copies, not atomic.
+- **Problem:** xvmm (campaign at 181/640; the pinned XSH runtime 3143553a3) keeps a two-byte virtqueue used index in a `SharedMap`, and updating it after a `fence(Release)` goes through the checked two-byte `write_at` copy — there is no atomic 16-bit store, and no 16-bit load either. Only 32-bit `AtomicU32` accesses exist, so a 16-bit field either cannot be updated atomically or must pad to 4 bytes and share a word with other fields.
+- **Recommendation:** Add `SharedMap.load_u16(offset, order) -> Result[UInt]` (Relaxed/Acquire/SeqCst; offset aligned to 2 bytes; bounds-checked within the mapping) and `SharedMap.store_u16(offset, value, order) -> Result[Unit]` (Relaxed/Release/SeqCst; value fits in 16 bits; 2-byte aligned) with the same fs-map failure semantics and `RuntimeOp` pattern as the 32-bit pair; also consider `u8` if other ring fields need it. Update the registry, eval lowering, the native translator's `SharedMap` method table, formal coverage entries for the new runtime ops, and the SPEC section for `SharedMap` atomics.
+- **Acceptance:** Two XSH processes mapping the same file: one stores a u16 with `Release` after a fence, the other loads it with `Acquire` and observes the value; a misaligned offset or out-of-range offset returns the documented fs-map error; a value above 65535 is refused; the existing `load_u32`/`store_u32` and `read_at` semantics are unchanged; the xvmm virtqueue used-index update compiles and behaves with the u16 atomic pair.
+- **Fix with:** os-boundaries
+- **Effort:** S
