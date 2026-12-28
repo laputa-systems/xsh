@@ -41,12 +41,12 @@ pure sequence_bytes(id: Str) -> Result[Bytes, Error] {
     fail "sequence too large" when hi >= radix
     lo = next % radix
   }
-  var out: List[Int] = []
+  var out = []
   loop {
     let digit = lo % 128
-    lo = lo / 128 + (hi % 128) * (radix / 128)
+    lo = lo / 128 + hi % 128 * (radix / 128)
     hi = hi / 128
-    if hi == 0 and lo == 0 { return bytes.from_ints(out + [digit]) }
+    return bytes.from_ints([@out, digit]) when hi == 0 and lo == 0
     out += [128 + digit]
   }
 }
