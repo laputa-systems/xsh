@@ -114,6 +114,8 @@ pub enum Expr {
     Range { start: Box<Expr>, end: Box<Expr>, at: At },
     Error { family: String, identity: String, variant: String, fields: Vec<(String, Expr)> },
     Match { value: Box<Expr>, arms: Vec<(Pattern, Expr)> },
+    /// `match text { "arm" => value ... else => fallback }` over a Str.
+    StrMatch { value: Box<Expr>, arms: Vec<(String, Expr)>, fallback: Option<Box<Expr>>, at: At },
     /// `if let slot = value { then } else { otherwise }` for a value that may be null.
     IfLet { slot: usize, value: Box<Expr>, then: Box<Expr>, otherwise: Box<Expr> },
     /// `if let Ok(slot) = value { then } else { otherwise }`, and the same for `Err`.
@@ -202,6 +204,8 @@ pub enum Stmt {
     If { branches: Vec<(Expr, Vec<Stmt>)>, otherwise: Vec<Stmt> },
     /// `match value { pattern => body ... }`; a guard is refused.
     Match { value: Expr, arms: Vec<(Pattern, Vec<Stmt>)>, at: At },
+    /// `match text { "arm" => body ... else => body }` over a Str.
+    StrMatch { value: Expr, arms: Vec<(String, Vec<Stmt>)>, fallback: Option<Vec<Stmt>>, at: At },
     While { condition: Expr, body: Vec<Stmt>, at: At },
     For { slot: usize, iter: Expr, body: Vec<Stmt>, at: At },
     /// `for index, item in data`: `index` and `item` are slots, `None` for a discard.
@@ -683,6 +687,16 @@ impl Reader<'_, '_> {
                 }
                 Expr::Match { value, arms: read }
             }
+            ExprView::StrMatchExpr { value, arms, fallback, span } => {
+                let mut read = Vec::new();
+                for arm in arms {
+                    let (key, result) = arm?;
+                    read.push((key.to_string(), self.expr(result.raw())?));
+                }
+                read.sort_by(|left, right| left.0.cmp(&right.0));
+                let fallback = fallback.map(|value| self.expr(value.raw())).transpose()?.map(Box::new);
+                Expr::StrMatch { value: Box::new(self.expr(value.raw())?), arms: read, fallback, at: at(span) }
+            }
             ExprView::CheckedValue { value, check: ValueCheckView::Ground(ground), span } => Expr::Checked {
                 value: Box::new(self.expr(value.raw())?),
                 check: check(ground)?,
@@ -950,6 +964,16 @@ impl Reader<'_, '_> {
                     return Ok(Stmt::Refused("a record target in a for loop that is not key and value".into()));
                 }
                 Stmt::ForMap { key: key.flatten(), value: value.flatten(), iter, body: self.block(body)?, at: at(span) }
+            }
+            StmtView::StrMatch { value, arms, fallback, span } => {
+                let mut read = Vec::new();
+                for arm in arms {
+                    let (key, body) = arm?;
+                    read.push((key.to_string(), self.block(body)?));
+                }
+                read.sort_by(|left, right| left.0.cmp(&right.0));
+                let fallback = fallback.map(|body| self.block(body)).transpose()?;
+                Stmt::StrMatch { value: self.expr(value.raw())?, arms: read, fallback, at: at(span) }
             }
             StmtView::Match { value, arms, span } => {
                 let value = self.expr(value.raw())?;

@@ -824,6 +824,39 @@ pure case_path_stores(n: Int, text: Str) -> List[Int] {
 }
 
 
+# Text matches: a Str switch with an else arm, as a value and as a statement.
+pure tag_name(tag: Str) -> Str {
+  match tag {
+    "b" => "bool"
+    "c" => "char"
+    "x" => "i64"
+    else => ""
+  }
+}
+
+pure code_of(problem: Str, n: Int) -> Int {
+  match problem {
+    "small" => n
+    "big" => n * 10
+    "five" => -5
+    else => -1
+  }
+}
+
+pure case_str_match(n: Int, text: Str) -> List[Int] {
+  let name = tag_name(text[0..1])
+  let first = match text { "ab" => 1, "xyz" => 2, else => 3 }
+  var total = 0
+  for piece in text.split(",") {
+    match piece {
+      "a" => total += n
+      "b" => total += n * 2
+      else => total += 100
+    }
+  }
+  [name.byte_len(), first, total, code_of("big", n), code_of("five", n), code_of(text, n), tag_name(text[0..1]).byte_len()]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -1115,6 +1148,9 @@ test test_long_list_emission_semantic_controls {
   assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
   assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
+  assert case_str_match(2, "ab") == [0, 1, 100, 20, -5, -1, 0]
+  assert case_str_match(3, "xyz") == [3, 2, 100, 30, -5, -1, 3]
+  assert case_str_match(4, "a,b,z") == [0, 3, 112, 40, -5, -1, 0]
   assert case_path_stores(5, "ab") == [2, 15, 3, 1, 0, 4, 1, 0]
   assert case_path_stores(2, "xyz") == [2, 12, 4, 1, 1, 3, 1, 0]
   assert case_error_patterns(1, "ab") == [4, 11, -1, 2, 202, -7, 1, 9, 5, 2]
