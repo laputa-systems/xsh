@@ -2164,7 +2164,10 @@ below it:
 
 **Next.**
 
-1. The four constructs for `dev/ratchets.xsh check`, and the prebuilt runtime that its second condition needs.
+1. [The prebuilt kit](../experiments/native-kit/README.md#verified-consumers-and-remaining-gates)
+   ran `dev/ratchets.xsh check` and the failure controls on Linux x86-64.
+   Qualify distribution, stale-input rejection and total cold and unchanged-source
+   cost against conditions 2 and 3 before changing the default gate.
 2. The proof beside the embedded image, so that a small input is not slower than `xsh`.
 3. The rest of XTS. It needs recursion: a depth counter that reports the interpreter's stack overflow at 100,000
    open calls, and a native stack reserved for that depth.

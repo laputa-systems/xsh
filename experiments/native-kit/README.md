@@ -181,19 +181,40 @@ a separate run requires actual `xsh-native-dispatch` naming the `sum` function,
 not an inference from aggregate calls. Consumer also verifies the linker
 selected by PATH against the captured exact linker identity.
 
-## Current evidence (source only)
+## Verified consumers and remaining gates
 
-The proof scripts have been checked through the official published x86_64
-Crabc xsht 35e375a971999a07faafd7267932d69277ee4d91, using a read-only stdin
-check with cache off. Producer module checking used a separately available
-older dev source copy with compatible signatures; transport module checking
-used the available Buildlib d2cf4d149c76bf0046e13189de9f01abce1b78b3,
-not the exact v0.16.1 host kit. Both original probe and smoke source were
-run through that older published interpreter via stdin and gave status 0,
-6 LF and 70 LF respectively. These are source-check/small ordinary-oracle
-results, not exact-baseline native execution, Buildlib v0.16.1 qualification
-or proof that a captured real rustc argv will be admitted. The real producer
-build, complete link closure, verified host/image/runtime receipts,
-archive/clean-consumer execution, actual static link and dispatch, all actual
-negative controls, and production cold/unchanged ratchets qualification
-remain **unexecuted**. No performance or production adoption.
+[Run 52312971178](https://github.com/laputa-systems/xsh/actions/runs/52312971178)
+produced the kit and passed the independent consumer, including the dispatch
+witness and the refusal cases above. The artifact belongs to that run. It
+has no release lifetime or distribution guarantee.
+
+To repeat the Linux x86-64 ratchets trial, use that run's locked artifact and
+the consumer environment in `host-proof.sh`. Check the archive, external
+manifest and independently computed envelope before unpacking. Mount the
+extracted kit read-only at `/relocated-kit`. Mount only `dev/ratchets.xsh`
+and `dev/source_metrics.xsh` from `ed6672896` in a read-only `/program`.
+Use a fresh writable `/consumer`. Keep Cargo masked and networking off.
+
+```sh
+XSH_MODULE_PATH=/program /opt/xsh/xsh /proof/kit.xsh -- replay \
+  /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" \
+  /program/ratchets.xsh /consumer/work /consumer/ratchets
+```
+
+Run `check --root TREE --report FILE` on the **whole** source tree. Scanning
+just the two source roots misses the path import into `crates/xshi`.
+Compare the executable with `/relocated-kit/bin/xsh /program/ratchets.xsh --`
+on identical inputs with `XSH_PREPARED_CACHE=off`. Compare both output
+streams, exit status and report bytes. Use the ratchet cases in
+[`ci_native_program.xsh`](../../dev/ci_native_program.xsh) for failed checks
+and the `join_tokens` dispatch witness.
+
+On 2026-12-28 the static PIE compiled 27 of 51 functions. Both programs
+agreed on all 11 real metrics, the compact tree and 17 expected failures.
+The disk hook in [usr #474](https://github.com/joshuarli/usr/pull/474)
+also built from this kit. It compiled 7 of 29 functions.
+
+Keep the interpreted gate in place. The local trial starts with a verified,
+extracted kit. Shipping still requires a durable pinned input, invalidation
+when either module or the builder/runtime changes, and paired cold and
+unchanged-source measurements including all work the gate performs.
