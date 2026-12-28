@@ -631,6 +631,23 @@ pure case_bytes_loop_slice(n: Int, text: Str) -> List[Int] {
   [total, count, chosen_total, patched]
 }
 
+# Str-keyed map stores and `key in map` membership.
+pure case_str_map(n: Int, text: Str) -> List[Int] {
+  var marked: Map[Bool] = {}
+  marked[text] = true
+  marked["fixed"] = n > 1
+  let present = if text in marked { 1 } else { 0 }
+  let absent = if "missing" in marked { 1 } else { 0 }
+  let known = if "fixed" in marked { 1 } else { 0 }
+  var counts: Map[Int] = {}
+  counts[text] = n
+  counts["other"] = n + 1
+  let got = marked.get(text) ?? false
+  let count = counts.get(text) ?? -1
+  let other = counts.get("other") ?? -1
+  var empty_counts: Map[Int] = {}
+  [present, absent, known, if got { 1 } else { 0 }, count, other, marked.len(), counts.len(), if marked.is_empty() { 1 } else { 0 }, if empty_counts.is_empty() { 1 } else { 0 }]
+}
 # Compound stores into lists: List[Int] `+=`/`-=` and List[List[Int]] `+=` a list.
 pure case_compound_stores(n: Int, text: Str) -> List[Int] {
   var counts = [0, 1, 2, 3]
@@ -922,6 +939,8 @@ test test_long_list_emission_semantic_controls {
   assert case_list_slice(-5, "x") == [2, 2, 2, 2, 0, 2, 2, 2, 2, 25]
   assert case_bytes_loop_slice(2, "x") == [3048642, 2, 603, 34407]
   assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
+  assert case_str_map(1, "ab") == [1, 0, 1, 1, 1, 2, 2, 2, 0, 1]
+  assert case_str_map(4, "xy") == [1, 0, 1, 1, 4, 5, 2, 2, 0, 1]
   assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
   assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
 }
