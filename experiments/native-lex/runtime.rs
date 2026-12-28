@@ -662,6 +662,38 @@ impl<'e> Runtime<'e> {
         Ok(V(super::lowered_bytes_view_value(backing, start + range.start, start + range.end)))
     }
 
+    /// `data.starts_with(prefix)`
+    #[inline]
+    pub fn bytes_starts_with(&self, data: R<'_>, prefix: R<'_>) -> bool {
+        data.bytes().starts_with(prefix.bytes())
+    }
+
+    /// `data.ends_with(suffix)`
+    #[inline]
+    pub fn bytes_ends_with(&self, data: R<'_>, suffix: R<'_>) -> bool {
+        data.bytes().ends_with(suffix.bytes())
+    }
+
+    /// `data.find(needle, start)`: the byte offset of `needle`, or nothing.
+    #[inline]
+    pub fn bytes_find(&self, data: R<'_>, needle: R<'_>, start: i64) -> Option<i64> {
+        let position = lowered_ops::lowered_find_bytes(data.bytes(), needle.bytes(), start);
+        (position >= 0).then_some(position)
+    }
+
+    /// `text.find(needle, start)`: the byte offset of `needle`, or nothing.
+    #[inline]
+    pub fn text_find(&self, text: &str, needle: &str, start: i64) -> Option<i64> {
+        let position = lowered_ops::lowered_find_text_bytes(text, needle, start);
+        (position >= 0).then_some(position)
+    }
+
+    /// `data.hex()`
+    pub fn bytes_hex(&self, data: R<'_>) -> V { V::string(crate::modules::bytes::hex_encode(data.bytes())) }
+
+    /// `text.replace(from, to)`
+    pub fn text_replace(&self, text: &str, from: &str, to: &str) -> V { V::string(text.replace(from, to)) }
+
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
         lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
@@ -672,6 +704,42 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
         list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+    }
+
+    /// `list.get(index)` as a `Result` value: `Ok(item)` or `Err(index-out-of-bounds)`.
+    #[inline]
+    pub fn list_get(&self, list: R<'_>, index: i64) -> Result<V, Exit> {
+        match list.get(index) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "index-out-of-bounds",
+                format!("list index {index} is out of bounds"),
+            ))),
+        }
+    }
+
+    /// `map.get(key)` for a `Str` key, as a `Result` value: `Ok(value)` or `Err(map-missing)`.
+    #[inline]
+    pub fn text_map_get(&self, map: R<'_>, key: &str) -> Result<V, Exit> {
+        match map.text_entry(key) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "map-missing",
+                format!("map has no key Str({key:?})"),
+            ))),
+        }
+    }
+
+    /// `map.get(key)` for an `Int` key, as a `Result` value: `Ok(value)` or `Err(map-missing)`.
+    #[inline]
+    pub fn int_map_get(&self, map: R<'_>, key: i64) -> Result<V, Exit> {
+        match map.int_entry(key) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "map-missing",
+                format!("map has no key Int({key})"),
+            ))),
+        }
     }
 
     /// `map[key]` for an `Int` key.
