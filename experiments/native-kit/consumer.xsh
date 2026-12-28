@@ -59,19 +59,23 @@ proc main(...args: List[Str]) [fs, process, env, error, io] {
       fail f"{name} differs from independent smoke oracle"
     }
   }
-  env ({LC_ALL: "C", XSH_PREPARED_CACHE: "off", XSH_NATIVE_BOUNDARY_STATS: "1"}) {
+  env ({LC_ALL: "C", XSH_PREPARED_CACHE: "off", XSH_NATIVE_BOUNDARY_STATS: "0", XSH_NATIVE_TEST_DISPATCH: "1"}) {
     observe(output, [], work, work, "dispatch")
   }
-  let stderr = fp"{work}/dispatch.stderr".read_text()?.trim()
-  let columns = stderr.words()
-  guard fp"{work}/dispatch.stdout".read_bytes()? == b"70\n" and columns.len() == 3 and
-    columns[0] == "xsh-native-boundary" and columns[1].starts_with("calls=") and
-    columns[2].starts_with("ns=") and columns[1][6..] as Int > 0 and columns[2][3..] as Int >= 0 else {
-    fail "missing actual native execution witness"
+  let trace = fp"{work}/dispatch.stderr".read_lines()?
+  var named = 0
+  for line in trace {
+    let columns = line.split("\t")
+    guard columns.len() == 3 and columns[0] == "xsh-native-dispatch" and
+      rx"^[0-9]+$".matches(columns[1]) and columns[2] != "" else {
+      fail "malformed dispatch witness"
+    }
+    if columns[2] == "sum" or columns[2].ends_with(".sum") or columns[2].ends_with("::sum") {
+      named += 1
+    }
   }
-  let report = fp"{work}/compile/package.log".read_lines()?
-  guard (report |> any .starts_with("compiled: ")) and !(report |> any .starts_with("interpreted: sum:")) else {
-    fail "the smoke sum function was not admitted"
+  guard fp"{work}/dispatch.stdout".read_bytes()? == b"70\n" and named > 0 else {
+    fail "missing direct native sum dispatch"
   }
   print "prebuilt-kit smoke: exact interpreted/native/independent output and native dispatch"
 }
