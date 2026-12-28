@@ -28,3 +28,13 @@ test test_posix_basic_nested_counted_repetitions_keep_terminal_positions_distinc
   assert captures[0] == {start: 0, end: 3}
   assert (regex.captures_bytes(r"\(\(ab\{2\}\)\{0,1\}x\)\{2\}.", b"abbxabxy")?).is_empty()
 }
+
+test test_posix_nested_repetitions_preserve_sparse_copy_boundaries {
+  let suffix = regex.captures_bytes("((a{2}){0}(b{2})?c){2}d", b"bccd", extended: true)?
+  assert suffix[0] == {start: 1, end: 4}
+
+  let pattern = "((a{2}b{0})?c){2}d"
+  assert (regex.captures_bytes(pattern, b"aacd", extended: true)?).is_empty()
+  let accepted = regex.captures_bytes(pattern, b"aaccd", extended: true)?
+  assert accepted[0] == {start: 0, end: 5}
+}

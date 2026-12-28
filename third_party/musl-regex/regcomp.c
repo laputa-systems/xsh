@@ -1690,7 +1690,7 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 {
   reg_errcode_t status = REG_OK;
   int bottom = tre_stack_num_objects(stack);
-  int num_copied = 0;
+  int first_pos = INT_MAX, last_pos = -1;
   int first_tag = 1;
   tre_ast_node_t **result = copy;
   tre_copyast_symbol_t symbol;
@@ -1722,11 +1722,11 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		int max = lit->code_max;
 		if (!IS_SPECIAL(lit) || IS_BACKREF(lit))
 		  {
-		    /* XXX - e.g. [ab] has only one position but two
-		       nodes, so we are creating holes in the state space
-		       here.  Not fatal, just wastes memory. */
+		    if (pos > INT_MAX - *pos_add)
+		      return REG_ESPACE;
+		    first_pos = MIN(first_pos, pos);
+		    last_pos = MAX(last_pos, pos);
 		    pos += *pos_add;
-		    num_copied++;
 		  }
 		else if (IS_TAG(lit) && (flags & COPY_REMOVE_TAGS))
 		  {
@@ -1820,7 +1820,14 @@ tre_copy_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 	  break;
 	}
     }
-  *pos_add += num_copied;
+  if (last_pos >= first_pos)
+    {
+      /* Count the position span, not the leaves. A {0} repetition can
+         leave a hole, while bracket ranges can share a position. */
+      if (last_pos - first_pos >= INT_MAX - *pos_add)
+	return REG_ESPACE;
+      *pos_add += last_pos - first_pos + 1;
+    }
   return status;
 }
 
@@ -1838,7 +1845,7 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
   reg_errcode_t status = REG_OK;
   int bottom = tre_stack_num_objects(stack);
   int pos_add = 0;
-  int max_pos = 0;
+  int max_pos = -1;
 
   STACK_PUSHR(stack, voidptr, ast);
   STACK_PUSHR(stack, int, EXPAND_RECURSE);
@@ -1862,6 +1869,8 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		tre_literal_t *lit= node->obj;
 		if (!IS_SPECIAL(lit) || IS_BACKREF(lit))
 		  {
+		    if (lit->position > INT_MAX - pos_add)
+		      return REG_ESPACE;
 		    lit->position += pos_add;
 		    if (lit->position > max_pos)
 		      max_pos = lit->position;
@@ -1980,6 +1989,8 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 		      }
 		  }
 
+		if (nested_pos_add > INT_MAX - pos_add_save)
+		  return REG_ESPACE;
 		pos_add = pos_add_save + nested_pos_add;
 		if (seq1 == NULL)
 		  seq1 = seq2;
@@ -2002,14 +2013,9 @@ tre_expand_ast(tre_mem_t mem, tre_stack_t *stack, tre_ast_node_t *ast,
 	}
     }
 
-  *position += pos_add;
-
-  /* `max_pos' should never be larger than `*position' if the above
-     code works, but just an extra safeguard let's make sure
-     `*position' is set large enough so enough memory will be
-     allocated for the transition table. */
-  if (max_pos > *position)
-    *position = max_pos;
+  if (pos_add >= INT_MAX - *position || max_pos >= INT_MAX - 1)
+    return REG_ESPACE;
+  *position = MAX(*position + pos_add, max_pos + 1);
 
   return status;
 }
