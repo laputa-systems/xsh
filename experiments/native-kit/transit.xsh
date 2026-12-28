@@ -20,6 +20,7 @@ proc external(path: Path, expected: Str) -> Result[Manifest, Error] {
   var names: List[Str] = []
   for row in found.members {
     guard row.name != "" and !row.name.starts_with("/") and row.name != "manifest.json" and
+      "\n" not in row.name and "\r" not in row.name and "\t" not in row.name and "@" not in row.name and
       (row.name.split("/") |> all . != "." and . != ".." and . != "") and row.name not in names and
       rx"^[0-9a-f]{64}$".matches(row.sha256) and row.size >= 0 and row.mode in [0o644, 0o755] else {
       fail "invalid external member identity"
