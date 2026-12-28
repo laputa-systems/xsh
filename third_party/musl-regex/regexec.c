@@ -831,6 +831,9 @@ tre_tnfa_run_backtrack(const tre_tnfa_t *tnfa, const void *string,
 			  tnfa, tags, pos);
 	  so = pmatch[bt].rm_so;
 	  eo = pmatch[bt].rm_eo;
+	  /* A nonparticipating group is not a matched empty substring. */
+	  if (so < 0 || eo < so)
+	    goto backtrack;
 	  bt_len = eo - so;
 
 	  result = strncmp((const char*)string + so, str_byte - 1,

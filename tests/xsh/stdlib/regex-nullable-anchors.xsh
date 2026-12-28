@@ -59,3 +59,19 @@ test test_posix_nested_capture_is_local_to_its_reported_parent {
   assert captures[1] == {start: 3, end: 4}
   assert captures[2] == null
 }
+
+test test_posix_offset_word_guard_absent_backref_is_not_empty {
+  let pattern = r"\(\b\)\{0,1\}a\1"
+  let taken = regex.captures_bytes(pattern, b" a", offset: 1)?
+  assert taken[0] == {start: 1, end: 2}
+  assert taken[1] == {start: 1, end: 1}
+  assert regex.captures_bytes(pattern, b"xa", offset: 1)?.is_empty()
+
+  assert regex.captures_bytes(r"\(a\)\{0,1\}b\1", b"b")?.is_empty()
+  let empty = regex.captures_bytes(r"\(a*\)b\1", b"b")?
+  assert empty[0] == {start: 0, end: 1}
+  assert empty[1] == {start: 0, end: 0}
+  let nonempty = regex.captures_bytes(r"\(a\)\{0,1\}b\1", b"aba")?
+  assert nonempty[0] == {start: 0, end: 3}
+  assert nonempty[1] == {start: 0, end: 1}
+}
