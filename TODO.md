@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 732
+Next: 733
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,16 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-732 · P2 · The Linux gate reads a Linux hostname file on macOS
+
+- **Area:** Development gates
+- **Where:** dev/docker.xsh registry_prefix and dev/tests/test-lifecycle.xsh
+- **Problem:** On Darwin arm64 at 1c861fcb6, DOCKER_CONTEXT=ctrs cargo dev gate --target aarch64-unknown-linux-musl --case native-tests/xsh/stdlib exits 1 before launching the container. It reports /proc/sys/kernel/hostname: No such file or directory. Docker 27.3.1 reports a Linux arm64 server on that context. The extensions URL port needs Linux verification for cases skipped on Darwin.
+- **Recommendation:** Use a portable host identity for the cancellation registry and its lifecycle fixtures. Preserve separation between host and container PID namespaces.
+- **Acceptance:** The command reaches the Linux test runner from macOS. Lifecycle tests verify that cleanup leaves another host’s registry alone and handles PID reuse.
+- **Fix with:** root-cause
+- **Effort:** S
 
 ### XSH-725 · P2 · A dense Bool scalar list still stores a full value per element
 
