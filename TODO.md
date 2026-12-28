@@ -31,15 +31,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-720 · P1 · Ed25519 signing and public-key derivation are absent while the verifier exists
-
-- **Area:** Crypto module
-- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `CryptoEd25519Verify` in `src/runtime/eval/lowered_run`; `crates/oxish-client/vendor/graviola/src/high/ed25519.rs`
-- **Problem:** `crypto.ed25519_verify` exists but there is no `crypto.ed25519_sign` or public-key derivation, so xnet cannot sign device control-key challenges in XSH (`xsht api api:crypto.ed25519_sign` is missing). The vendored graviola already implements `Ed25519SigningKey` (`PureEd25519`), so the operation is available.
-- **Recommendation:** Add `crypto.ed25519_public(secret: Bytes) -> Result[Bytes]` (32-byte seed to 32-byte public key) and `crypto.ed25519_sign(secret: Bytes, message: Bytes) -> Result[Bytes]` (64-byte RFC 8032 signature) beside the verifier, with the same `crypto-ed25519-*` error kinds and hardware feature reporting. A keypair is seed from `random.secure_bytes(32)` plus `ed25519_public`.
-- **Acceptance:** RFC 8032 test vectors sign and verify, `ed25519_public(seed)` matches the vector public key, a modified message fails verification, and the module docs list both functions.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** S
 
 ### XSH-722 · P2 · tls_accept cannot request client certificates
 
