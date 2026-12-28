@@ -807,6 +807,23 @@ pure case_error_patterns(n: Int, text: Str) -> List[Int] {
   [problem_size(small), problem_size(big), problem_size(plain), problem_result_size(problem_of(n)), problem_result_size(problem_of(n + 100)), problem_result_size(problem_of(5)), problem_result_size(Ok(n)), problem_result_size(missing), problem_text(small, "!"), problem_text(big, "")]
 }
 
+type Slot = {start: Int, name: Str, items: List[Int]}
+
+# Stores through paths: a field of a list element, a field push on a list element, and a nested list element.
+pure case_path_stores(n: Int, text: Str) -> List[Int] {
+  var slots = [Slot(1, text, []), Slot(2, "b", [7])]
+  slots[1].start = n + 10
+  slots[0].start += 1
+  slots[0].name = f"{text}!"
+  slots[n % 2].items += [n]
+  slots[1].items += [3, 4]
+  var grid = [[false, false], [false, true]]
+  grid[0][1] = true
+  grid[1][1] = false
+  [slots[0].start, slots[1].start, slots[0].name.byte_len(), slots[1].name.byte_len(), slots[0].items.len(), slots[1].items.len(), if grid[0][1] { 1 } else { 0 }, if grid[1][1] { 1 } else { 0 }]
+}
+
+
 # Text matches: a Str switch with an else arm, as a value and as a statement.
 pure tag_name(tag: Str) -> Str {
   match tag {
@@ -1131,11 +1148,13 @@ test test_long_list_emission_semantic_controls {
   assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
   assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
+  assert case_str_match(2, "ab") == [0, 1, 100, 20, -5, -1, 0]
+  assert case_str_match(3, "xyz") == [3, 2, 100, 30, -5, -1, 3]
+  assert case_str_match(4, "a,b,z") == [0, 3, 112, 40, -5, -1, 0]
+  assert case_path_stores(5, "ab") == [2, 15, 3, 1, 0, 4, 1, 0]
+  assert case_path_stores(2, "xyz") == [2, 12, 4, 1, 1, 3, 1, 0]
   assert case_error_patterns(1, "ab") == [4, 11, -1, 2, 202, -7, 1, 9, 5, 2]
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
   assert case_error_patterns(13, "wxyz") == [18, 131, -1, 26, 226, -7, 13, 45, 9, 2]
-  assert case_str_match(2, "ab") == [0, 1, 100, 20, -5, -1, 0]
-  assert case_str_match(3, "xyz") == [3, 2, 100, 30, -5, -1, 3]
-  assert case_str_match(4, "a,b,z") == [0, 3, 112, 40, -5, -1, 0]
 }
