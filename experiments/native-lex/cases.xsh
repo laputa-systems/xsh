@@ -769,21 +769,6 @@ pure case_pipelines(n: Int, text: Str) -> List[Int] {
   [ordered[0].at, ordered[2].at, named[0].at, named[2].at, plain[0], plain[2], kept.len(), kept[0].name.byte_len(), indexes[0], indexes[1], indexes[2], chained[0], chained.len(), text.byte_len()]
 }
 
-type Slot = {start: Int, name: Str, items: List[Int]}
-
-# Stores through paths: a field of a list element, a field push on a list element, and a nested list element.
-pure case_path_stores(n: Int, text: Str) -> List[Int] {
-  var slots = [Slot(1, text, []), Slot(2, "b", [7])]
-  slots[1].start = n + 10
-  slots[0].start += 1
-  slots[0].name = f"{text}!"
-  slots[n % 2].items += [n]
-  slots[1].items += [3, 4]
-  var grid = [[false, false], [false, true]]
-  grid[0][1] = true
-  grid[1][1] = false
-  [slots[0].start, slots[1].start, slots[0].name.byte_len(), slots[1].name.byte_len(), slots[0].items.len(), slots[1].items.len(), if grid[0][1] { 1 } else { 0 }, if grid[1][1] { 1 } else { 0 }]
-||||||| bba44ad08
 error Problem = Small(value: Int, message: Str) | Big(value: Int, message: Str) | Plain
 
 pure problem_of(n: Int) -> Result[Int, Problem] {
@@ -821,6 +806,23 @@ pure case_error_patterns(n: Int, text: Str) -> List[Int] {
   let missing: Result[Int, Problem] = Err(.Small(value: n + 2, message: "m"))
   [problem_size(small), problem_size(big), problem_size(plain), problem_result_size(problem_of(n)), problem_result_size(problem_of(n + 100)), problem_result_size(problem_of(5)), problem_result_size(Ok(n)), problem_result_size(missing), problem_text(small, "!"), problem_text(big, "")]
 }
+
+type Slot = {start: Int, name: Str, items: List[Int]}
+
+# Stores through paths: a field of a list element, a field push on a list element, and a nested list element.
+pure case_path_stores(n: Int, text: Str) -> List[Int] {
+  var slots = [Slot(1, text, []), Slot(2, "b", [7])]
+  slots[1].start = n + 10
+  slots[0].start += 1
+  slots[0].name = f"{text}!"
+  slots[n % 2].items += [n]
+  slots[1].items += [3, 4]
+  var grid = [[false, false], [false, true]]
+  grid[0][1] = true
+  grid[1][1] = false
+  [slots[0].start, slots[1].start, slots[0].name.byte_len(), slots[1].name.byte_len(), slots[0].items.len(), slots[1].items.len(), if grid[0][1] { 1 } else { 0 }, if grid[1][1] { 1 } else { 0 }]
+}
+
 
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
@@ -1115,7 +1117,6 @@ test test_long_list_emission_semantic_controls {
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
   assert case_path_stores(5, "ab") == [2, 15, 3, 1, 0, 4, 1, 0]
   assert case_path_stores(2, "xyz") == [2, 12, 4, 1, 1, 3, 1, 0]
-||||||| bba44ad08
   assert case_error_patterns(1, "ab") == [4, 11, -1, 2, 202, -7, 1, 9, 5, 2]
   assert case_error_patterns(7, "xy") == [10, 71, -1, 14, 214, -7, 7, 27, 5, 2]
   assert case_error_patterns(11, "z") == [13, 111, -1, 22, 222, -7, 11, 39, 3, 2]
