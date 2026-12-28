@@ -1,5 +1,5 @@
 Prefix: XSH
-Next: 725
+Next: 726
 
 Apply the [design principles](docs/DESIGN.md) to each slice: prefer reusable
 host boundaries and ordinary XSH policy over command-specific runtime growth.
@@ -10,6 +10,16 @@ owns VM milestones. Implement each item in its owning repository.
 
 Runtime proof limits appear in each ticket. Findings marked unproven need a
 reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
+
+### XSH-725 · P2 · A dense Bool scalar list still stores a full value per element
+
+- **Area:** Dense scalar lists / lowered value representation
+- **Where:** `DenseList` in `src/runtime/eval.rs` (`Ints`, `OptInts`); its constructors and readers in `src/runtime/eval/lowered_ops.rs`, `src/runtime/eval/indexed/full/program_image.rs`; evidence in `joshuarli/lab` master 3e8f7ed9 `docs/research/LAB-11-xld-dense-arrays.md` ("Proposed follow-up (2026-12-28): dense Bool scalar lists")
+- **Problem:** `List[Bool]` elements are full lowered values (32 bytes each), so xld's per-symbol redirect, live and per-section flag lists in `resolve/gc.xsh`, `resolve/comdat.xsh`, `resolve/icf.xsh`, `layout/thunks.xsh`, `layout/merge.xsh`, `version/pattern.xsh`, `report/trace.xsh` and others spend ~100 KB where a bitmap is ~1 bit per element. `List[Float]` and `List[UInt]` are rare (1 and 0 source lines).
+- **Recommendation:** Add `DenseList::Bools` holding a bitmap (or byte) buffer behind the same 16-element threshold, copy-on-write sharing and borrow-only reads as `Ints`/`OptInts`, with a tagged image row that validates the width and bitmap length on load.
+- **Acceptance:** A `List[Bool]` program with at least 16 elements narrows to the bitmap representation, round-trips through the package image, shares without copying on read, and matches the interpreter on mutation and iteration; the reduced-kernel harness shows the per-element footprint drop.
+- **Fix with:** make-invalid-states-unrepresentable
+- **Effort:** M
 
 ### XSH-719 · P1 · A TUN device cannot be opened without an ioctl number outside the guarded catalogue
 

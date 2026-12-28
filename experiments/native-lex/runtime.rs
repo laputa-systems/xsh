@@ -783,6 +783,24 @@ impl<'e> Runtime<'e> {
     /// `text.replace(from, to)`
     pub fn text_replace(&self, text: &str, from: &str, to: &str) -> V { V::string(text.replace(from, to)) }
 
+    /// Stable sort of `(key, item)` pairs by the interpreter's sort key order.
+    pub fn sort_pairs(&self, pairs: &mut Vec<(V, V)>, descending: bool, at: At) -> Result<V, Exit> {
+        for (key, _) in pairs.iter() {
+            if !lowered_ops::lowered_sort_key_orderable(&key.0) {
+                let message = format!(
+                    "sort-by keys must be Int, Str, Bool, Path, or Records of supported keys; found {}",
+                    key.0.type_name()
+                );
+                return Err(self.fault("stream-sort-key", &message, at));
+            }
+        }
+        pairs.sort_by(|(left, _), (right, _)| {
+            let ordering = lowered_ops::compare_lowered_sort_keys(&left.0, &right.0);
+            if descending { ordering.reverse() } else { ordering }
+        });
+        Ok(V::list(std::mem::take(pairs).into_iter().map(|(_, item)| item).collect()))
+    }
+
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
         lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
