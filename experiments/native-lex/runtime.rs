@@ -1130,6 +1130,29 @@ impl<'a> R<'a> {
         }
     }
 
+    /// How many fields a checked variant value carries.
+    #[inline]
+    pub fn tag_arity(self) -> usize {
+        match self.borrowed() {
+            LoweredValue::Tag(tag) => tag.fields.len(),
+            other => unreachable!("a checked enum, not {}", other.type_name()),
+        }
+    }
+
+    /// Field `index` of a checked variant value, borrowed in place.
+    pub fn tag_field(self, index: usize, at: At) -> Result<R<'a>, Exit> {
+        match self.borrowed() {
+            LoweredValue::Tag(tag) => match tag.fields.get(index) {
+                Some(field) => Ok(R::borrow(field)),
+                None => {
+                    let message = format!("variant {} has no field {index}", tag.name);
+                    Err(Exit::Fault(RuntimeError::new("type-error", &message).with_span(at.span())))
+                }
+            },
+            other => unreachable!("a checked enum, not {}", other.type_name()),
+        }
+    }
+
     #[inline]
     pub fn is_null(self) -> bool { matches!(self.0, ReadValue::Null | ReadValue::Borrowed(LoweredValue::Null)) }
 
