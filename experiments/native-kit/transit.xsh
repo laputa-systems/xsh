@@ -75,7 +75,7 @@ proc verify_tree(root: Path, path: Path, digest: Str) -> Result[Unit, Error] {
     guard name not in seen else { fail "duplicate extracted member" }
     let stat = fs.stat(item.path, follow_symlinks: false)?
     let sha = hash.sha256(item.path)?.hex()
-    guard (manifest.members |> any { |row| row.name == name and row.size == stat.size and row.sha256 == sha and row.mode == stat.mode % 512 }) else {
+    guard manifest.members |> any { |row| row.name == name and row.size == stat.size and row.sha256 == sha and row.mode == stat.mode % 512 } else {
       fail f"extracted member mismatch: {name}"
     }
     seen += [name]
