@@ -20,6 +20,16 @@ tree_hash() (
     cd "$1"
     tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner --format=gnu -cf - . | sha256sum | cut -d ' ' -f 1
 )
+verify_oci_json() {
+    # buildx may append a display LF. Accept only bytes whose actual digest
+    # matches the lock; remove at most one trailing LF and recheck.
+    local file=$1 expected=$2
+    if test "$(hash "$file")" != "$expected"; then
+      test "$(tail -c 1 "$file" | od -An -tu1 | tr -d ' ')" = 10
+      truncate -s -1 "$file"
+      test "$(hash "$file")" = "$expected"
+    fi
+}
 fetch() {
     local url=$1 size=$2 sha=$3 dest=$4
     [[ "$url" == https://* && "$size" =~ ^[1-9][0-9]*$ && "$sha" =~ ^[a-f0-9]{64}$ ]]
@@ -40,13 +50,16 @@ prepare() {
     image_index=$(sed -n '1p' "$inputs/images.lock")
     [[ "$image_index" == oci.17166969.xyz/xsh/test@sha256:b95d844cc19c1534c80a0ee1908537fca29b9f972cf1dce8d36491669491d80f ]]
     docker buildx imagetools inspect --raw "$image_index" > "$receipts/image-index.json"
-    test "$(hash "$receipts/image-index.json")" = "${image_index##*sha256:}"
+    verify_oci_json "$receipts/image-index.json" "${image_index##*sha256:}"
     manifest=$(jq -er '[.manifests[]|select(.platform.os=="linux" and .platform.architecture=="amd64")]|if length==1 then .[0].digest else error("ambiguous image") end' "$receipts/image-index.json")
     [[ "$manifest" =~ ^sha256:[0-9a-f]{64}$ ]]
     image="${image_index%@*}@$manifest"
+    docker buildx imagetools inspect --raw "$image" > "$receipts/image-manifest.json"
+    verify_oci_json "$receipts/image-manifest.json" "${manifest#sha256:}"
     docker pull --platform linux/amd64 "$image"
     test "$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image")" = linux/amd64
     image_id=$(docker image inspect --format '{{.Id}}' "$image")
+    test "$image_id" = "$(jq -er .config.digest "$receipts/image-manifest.json")"
     [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
     printf '%s\n' "$image" > "$inputs/image"
     read -r target url size sha revision extra < <(grep "^$triple " "$inputs/xsh-runtime.lock")
@@ -96,7 +109,7 @@ container_common() {
         --mount "type=bind,src=$inputs/forge,dst=/opt/forge,readonly"
         --mount "type=bind,src=$inputs/crabc,dst=/opt/crabc,readonly"
         --mount "type=bind,src=$inputs/crabc.tar.xz,dst=/input/crabc.tar.xz,readonly"
-        --mount "type=bind,src=$inputs/xsh,dst=/opt/xsh,readonly"
+        --mount "type=bind,src=$inputs/xsh,dst=/opt/xsh/xsh,readonly"
         -e XSH_PREPARED_CACHE=off -e LC_ALL=C -e XSH_MODULE_PATH=/buildlib
         -e FORGE_HOME=/tmp/forge-home)
 }
@@ -112,11 +125,11 @@ produce() {
       -e "ENVELOPE=$(cat "$inputs/envelope.sha256")" \
       -w /kit-producer-source "$image" /bin/bash -euc '
         export XSH_MODULE_PATH=/kit-producer-source/dev
-        /opt/xsh /proof/producer.xsh -- /kit-producer-source /kit-producer/work /opt/crabc \
+        /opt/xsh/xsh /proof/producer.xsh -- /kit-producer-source /kit-producer/work /opt/crabc \
           /input/crabc.tar.xz /proof /opt/forge/bin/forge /opt/forge/lib/librustc_codegen_forge.so \
-          /opt/xsh "$ENVELOPE" "$(command -v rust-lld)"
+          /opt/xsh/xsh "$ENVELOPE" "$(command -v rust-lld)"
         export XSH_MODULE_PATH=/buildlib
-        /opt/xsh /proof/transit.xsh -- pack /kit-producer/work/kit /handoff/runtime-kit.tar.xz \
+        /opt/xsh/xsh /proof/transit.xsh -- pack /kit-producer/work/kit /handoff/runtime-kit.tar.xz \
           > /handoff/pack.txt
         cp /kit-producer/work/kit/manifest.json /handoff/manifest.json
       ' 2>&1 | tee "$receipts/producer.log"
@@ -156,13 +169,13 @@ consume() {
     docker run "${consumer_args[@]}" \
       --mount "type=bind,src=$KIT_HOST/extract,dst=/extract" "$image" /bin/bash -euc '
         test ! -e /kit-producer-source && test ! -e /kit-producer
-        ! command -v cargo
+        if command -v cargo; then echo "unexpected Cargo access" >&2; exit 1; fi
         test ! -e /root/.cargo/registry
-        /opt/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /handoff/runtime-kit.tar.xz \
+        /opt/xsh/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /handoff/runtime-kit.tar.xz \
           /handoff/manifest.json "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /extract/kit
         cp /handoff/runtime-kit.tar.xz /extract/corrupt.tar.xz
         printf x >>/extract/corrupt.tar.xz
-        if /opt/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /extract/corrupt.tar.xz \
+        if /opt/xsh/xsh /proof/transit.xsh -- unpack /input/kit.lock.json runtime-kit /extract/corrupt.tar.xz \
           /handoff/manifest.json "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /extract/refused \
           > /extract/corrupt.stdout 2>/extract/corrupt.stderr; then exit 1; fi
         test ! -e /extract/refused
@@ -172,10 +185,10 @@ consume() {
       --mount "type=bind,src=$KIT_HOST/extract/kit,dst=/relocated-kit,readonly" \
       --mount "type=bind,src=$KIT_HOST/consumer,dst=/consumer" "$image" /bin/bash -euc '
         test ! -e /kit-producer-source && test ! -e /kit-producer && test ! -e /extract
-        ! command -v cargo
+        if command -v cargo; then echo "unexpected Cargo access" >&2; exit 1; fi
         test ! -e /root/.cargo/registry
-        /opt/xsh /proof/consumer.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh /consumer/smoke-run
-        /opt/xsh /proof/negative.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh /consumer/negative-run
+        /opt/xsh/xsh /proof/consumer.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh/xsh /consumer/smoke-run
+        /opt/xsh/xsh /proof/negative.xsh -- /relocated-kit "$KIT_MANIFEST_SHA" "$KIT_ENVELOPE" /proof /opt/xsh/xsh /consumer/negative-run
       ' 2>&1 | tee "$receipts/consumer.log"
 }
 case "${1:-}" in
