@@ -753,6 +753,15 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// `map[key] = value` for a map whose keys are `Str`.
+    #[inline]
+    pub fn text_map_store(&self, map: &mut V, key: &str, value: V) {
+        match &mut map.0 {
+            LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Str(key), value.0),
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
 }
 
 impl V {
@@ -813,6 +822,7 @@ impl<'a> R<'a> {
             LoweredValue::Bytes(bytes) => bytes.len(),
             LoweredValue::BytesView(view) => view.as_slice().len(),
             LoweredValue::Str(text) => text.len(),
+            LoweredValue::Map(entries) => entries.len(),
             _ => self.items().len(),
         }
     }
