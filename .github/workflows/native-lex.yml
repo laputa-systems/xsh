@@ -3,6 +3,15 @@ name: Native lex qualification
 on:
   pull_request:
     types: [opened, synchronize, reopened, edited]
+  push:
+    branches: [master]
+    paths:
+      - experiments/native-lex/**
+      - src/runtime/eval/**
+      - src/sema/**
+      - dev/ci_native_xld.xsh
+      - dev/ci_container.xsh
+      - .github/workflows/native-lex.yml
 
 permissions: {}
 
@@ -148,13 +157,14 @@ jobs:
     # to a reviewed revision; a reviewer bumps it when a translator change
     # needs newer xld input.
     if: >-
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      github.event.action != 'edited' 
+      github.event_name == 'push' ||
+      (github.event.pull_request.head.repo.full_name == github.repository &&
+       github.event.action != 'edited')
     name: Build the generated xld program (Linux x86-64 musl)
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     concurrency:
-      group: native-xld-${{ github.event.pull_request.number }}
+      group: native-xld-${{ github.event.pull_request.number || github.ref_name }}
       cancel-in-progress: true
     permissions:
       contents: read
@@ -174,26 +184,38 @@ jobs:
       - name: Verify the exact tested source and toolchain pins
         id: changed
         env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          CANDIDATE: ${{ github.event.pull_request.head.sha }}
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event_name == 'push' && github.event.before || github.event.pull_request.base.sha }}
+          CANDIDATE: ${{ github.event_name == 'push' && github.sha || github.event.pull_request.head.sha }}
         run: |
           test "$(uname -s):$(uname -m)" = Linux:x86_64
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
-          test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
-          test -z "$(git status --porcelain --untracked-files=no)"
-          git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
-            .cargo/config.toml .github/tools.lock.json .github/forge.env \
-            Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
-          if git diff --name-only "$BASE" HEAD | grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)'; then
-            echo "translator=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "pull_request" ]; then
+            test "$(git show -s --format=%P HEAD)" = "$BASE $CANDIDATE"
           else
-            echo "translator=false" >> "$GITHUB_OUTPUT"
-            echo "native-xld: no translator change; skipping the generated xld build"
+            git fetch -q --no-tags --depth=1 origin "$BASE" 2>/dev/null || true
           fi
+          test -z "$(git status --porcelain --untracked-files=no)"
           mkdir -p .work/native-xld
+          if git rev-parse -q --verify "$BASE^{commit}" >/dev/null 2>&1; then
+            git diff --exit-code "$BASE" HEAD -- Cargo.lock rust-toolchain.toml \
+              .cargo/config.toml .github/tools.lock.json .github/forge.env \
+              Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
+            if git diff --name-only "$BASE" HEAD | grep -Eq '^(experiments/native-lex/|src/runtime/eval/|src/sema/|dev/ci_native_xld\.xsh$|dev/ci_container\.xsh$|\.github/workflows/native-lex\.yml$)'; then
+              echo "translator=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "translator=false" >> "$GITHUB_OUTPUT"
+              echo "native-xld: no translator change; skipping the generated xld build"
+            fi
+            base_tree="$(git rev-parse "$BASE^{tree}")"
+          else
+            echo "translator=true" >> "$GITHUB_OUTPUT"
+            echo "native-xld: base $BASE is unavailable; running the gate for the change"
+            base_tree="unknown"
+          fi
           {
             printf 'base=%s\nhead=%s\nmerge=%s\n' "$BASE" "$CANDIDATE" "$GITHUB_SHA"
-            printf 'base_tree=%s\nmerge_tree=%s\n' "$(git rev-parse "$BASE^{tree}")" "$(git rev-parse HEAD^{tree})"
+            printf 'base_tree=%s\nmerge_tree=%s\n' "$base_tree" "$(git rev-parse HEAD^{tree})"
             sha256sum Cargo.lock rust-toolchain.toml .cargo/config.toml .github/tools.lock.json \
               .github/forge.env Dockerfile.test dev/images.lock dev/bootstrap/xsh-runtime.lock
           } | tee .work/native-xld/identity.txt
