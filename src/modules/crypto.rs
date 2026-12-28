@@ -1,9 +1,10 @@
 use crate::runtime::value::RuntimeError;
 use crate::source::Span;
 use graviola::Error as GraviolaError;
-use graviola::aead::AesGcm;
+use graviola::aead::{AesGcm, ChaCha20Poly1305, XChaCha20Poly1305};
 use graviola::hashing::{HashOutput, Sha256, hmac::Hmac};
 use graviola::key_agreement::p256 as p256_agreement;
+use graviola::key_agreement::x25519 as x25519_agreement;
 use graviola::signing::ecdsa::{P256, SigningKey, VerifyingKey};
 use graviola::signing::eddsa::{Ed25519SigningKey, Ed25519VerifyingKey};
 use graviola::signing::rsa::VerifyingKey as RsaVerifyingKey;
@@ -290,6 +291,197 @@ pub(crate) fn p256_ecdh(secret: &[u8], peer_public: &[u8], span: Span) -> Result
         .with_span(span)
     })?;
     Ok(shared.0.to_vec())
+}
+
+/// The 32-byte RFC 7748 X25519 public key of a 32-byte secret scalar.
+pub(crate) fn x25519_public(secret: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-x25519-hardware", error.to_string()).with_span(span))?;
+    let secret = x25519_secret(secret, "crypto.x25519_public", span)?;
+    Ok(secret.public_key().as_bytes().to_vec())
+}
+
+/// The 32-byte RFC 7748 X25519 shared secret of a secret scalar and a peer's public key.
+pub(crate) fn x25519_shared(secret: &[u8], peer_public: &[u8], span: Span) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-x25519-hardware", error.to_string()).with_span(span))?;
+    let secret = x25519_secret(secret, "crypto.x25519_shared", span)?;
+    if peer_public.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-x25519-public-key-length",
+            "crypto.x25519_shared: X25519 public key must be exactly 32 bytes",
+        )
+        .with_span(span));
+    }
+    let peer = x25519_agreement::PublicKey::try_from_slice(peer_public).map_err(|error| {
+        RuntimeError::new(
+            "crypto-x25519-public-key",
+            format!("crypto.x25519_shared: invalid X25519 public key: {error}"),
+        )
+        .with_span(span)
+    })?;
+    let shared = secret.diffie_hellman(&peer).map_err(|error| match error {
+        GraviolaError::NotOnCurve => RuntimeError::new(
+            "crypto-x25519-public-key",
+            "crypto.x25519_shared: X25519 public key is a low-order point and gives the all-zero shared secret",
+        )
+        .with_span(span),
+        _ => RuntimeError::new(
+            "crypto-x25519-provider",
+            format!("crypto.x25519_shared: key agreement provider failed: {error}"),
+        )
+        .with_span(span),
+    })?;
+    Ok(shared.as_bytes().to_vec())
+}
+
+fn x25519_secret(secret: &[u8], operation: &str, span: Span) -> Result<x25519_agreement::StaticPrivateKey, RuntimeError> {
+    if secret.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-x25519-secret-length",
+            format!("{operation}: X25519 secret key must be exactly 32 bytes"),
+        )
+        .with_span(span));
+    }
+    x25519_agreement::StaticPrivateKey::try_from_slice(secret).map_err(|error| {
+        RuntimeError::new(
+            "crypto-x25519-secret",
+            format!("{operation}: invalid X25519 secret key: {error}"),
+        )
+        .with_span(span)
+    })
+}
+
+fn chacha20poly1305_key(key: &[u8], operation: &str, span: Span) -> Result<[u8; 32], RuntimeError> {
+    if key.len() != 32 {
+        return Err(RuntimeError::new(
+            "crypto-chacha20poly1305-key-length",
+            format!("{operation}: ChaCha20-Poly1305 key must be exactly 32 bytes"),
+        )
+        .with_span(span));
+    }
+    let mut fixed = [0u8; 32];
+    fixed.copy_from_slice(key);
+    Ok(fixed)
+}
+
+fn chacha20poly1305_nonce<const N: usize>(nonce: &[u8], operation: &str, span: Span) -> Result<[u8; N], RuntimeError> {
+    if nonce.len() != N {
+        return Err(RuntimeError::new(
+            "crypto-chacha20poly1305-nonce-length",
+            format!("{operation}: ChaCha20-Poly1305 nonce must be exactly {N} bytes"),
+        )
+        .with_span(span));
+    }
+    let mut fixed = [0u8; N];
+    fixed.copy_from_slice(nonce);
+    Ok(fixed)
+}
+
+/// ChaCha20-Poly1305 sealing: returns the ciphertext followed by its 16-byte tag.
+pub(crate) fn chacha20poly1305_seal(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-chacha20poly1305-hardware", error.to_string()).with_span(span))?;
+    let key = chacha20poly1305_key(key, "crypto.chacha20poly1305_seal", span)?;
+    let nonce = chacha20poly1305_nonce::<12>(nonce, "crypto.chacha20poly1305_seal", span)?;
+    let cipher = ChaCha20Poly1305::new(key);
+    let mut output = vec![0u8; plaintext.len() + 16];
+    let (body, tag) = output.split_at_mut(plaintext.len());
+    body.copy_from_slice(plaintext);
+    let mut tag_out = [0u8; 16];
+    cipher.encrypt(&nonce, aad, body, &mut tag_out);
+    tag.copy_from_slice(&tag_out);
+    Ok(output)
+}
+
+/// ChaCha20-Poly1305 opening: returns the plaintext, or `None` when the tag does
+/// not authenticate the ciphertext and associated data.
+pub(crate) fn chacha20poly1305_open(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-chacha20poly1305-hardware", error.to_string()).with_span(span))?;
+    let key = chacha20poly1305_key(key, "crypto.chacha20poly1305_open", span)?;
+    let nonce = chacha20poly1305_nonce::<12>(nonce, "crypto.chacha20poly1305_open", span)?;
+    if sealed.len() < 16 {
+        return Err(RuntimeError::new(
+            "crypto-chacha20poly1305-length",
+            "crypto.chacha20poly1305_open: sealed data must hold at least the 16-byte tag",
+        )
+        .with_span(span));
+    }
+    let (body, tag) = sealed.split_at(sealed.len() - 16);
+    let mut plaintext = body.to_vec();
+    let cipher = ChaCha20Poly1305::new(key);
+    match cipher.decrypt(&nonce, aad, &mut plaintext, tag) {
+        Ok(()) => Ok(Some(plaintext)),
+        Err(GraviolaError::DecryptFailed) => Ok(None),
+        Err(error) => Err(RuntimeError::new(
+            "crypto-chacha20poly1305-provider",
+            format!("crypto.chacha20poly1305_open: decryption provider failed: {error}"),
+        )
+        .with_span(span)),
+    }
+}
+
+/// XChaCha20-Poly1305 sealing: returns the ciphertext followed by its 16-byte tag.
+pub(crate) fn xchacha20poly1305_seal(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    plaintext: &[u8],
+    span: Span,
+) -> Result<Vec<u8>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-chacha20poly1305-hardware", error.to_string()).with_span(span))?;
+    let key = chacha20poly1305_key(key, "crypto.xchacha20poly1305_seal", span)?;
+    let nonce = chacha20poly1305_nonce::<24>(nonce, "crypto.xchacha20poly1305_seal", span)?;
+    let cipher = XChaCha20Poly1305::new(key);
+    let mut output = vec![0u8; plaintext.len() + 16];
+    let (body, tag) = output.split_at_mut(plaintext.len());
+    body.copy_from_slice(plaintext);
+    let mut tag_out = [0u8; 16];
+    cipher.encrypt(&nonce, aad, body, &mut tag_out);
+    tag.copy_from_slice(&tag_out);
+    Ok(output)
+}
+
+/// XChaCha20-Poly1305 opening: returns the plaintext, or `None` when the tag does
+/// not authenticate the ciphertext and associated data.
+pub(crate) fn xchacha20poly1305_open(
+    key: &[u8],
+    nonce: &[u8],
+    aad: &[u8],
+    sealed: &[u8],
+    span: Span,
+) -> Result<Option<Vec<u8>>, RuntimeError> {
+    graviola_cpu::require().map_err(|error| RuntimeError::new("crypto-chacha20poly1305-hardware", error.to_string()).with_span(span))?;
+    let key = chacha20poly1305_key(key, "crypto.xchacha20poly1305_open", span)?;
+    let nonce = chacha20poly1305_nonce::<24>(nonce, "crypto.xchacha20poly1305_open", span)?;
+    if sealed.len() < 16 {
+        return Err(RuntimeError::new(
+            "crypto-chacha20poly1305-length",
+            "crypto.xchacha20poly1305_open: sealed data must hold at least the 16-byte tag",
+        )
+        .with_span(span));
+    }
+    let (body, tag) = sealed.split_at(sealed.len() - 16);
+    let mut plaintext = body.to_vec();
+    let cipher = XChaCha20Poly1305::new(key);
+    match cipher.decrypt(&nonce, aad, &mut plaintext, tag) {
+        Ok(()) => Ok(Some(plaintext)),
+        Err(GraviolaError::DecryptFailed) => Ok(None),
+        Err(error) => Err(RuntimeError::new(
+            "crypto-chacha20poly1305-provider",
+            format!("crypto.xchacha20poly1305_open: decryption provider failed: {error}"),
+        )
+        .with_span(span)),
+    }
 }
 
 fn aes128_gcm_key<'a>(

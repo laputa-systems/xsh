@@ -636,6 +636,36 @@ fn function_doc(module: &str, function: &str) -> Option<DocRow> {
             "key must be 16 bytes, nonce 12 bytes and sealed at least 16 bytes (ciphertext followed by the tag). A tag mismatch returns Ok(null), never partial plaintext.",
             &["crypto", "aes", "gcm", "aead", "decryption"],
         )),
+        ("crypto", "x25519_public") => Some((
+            "Derives the 32-byte RFC 7748 X25519 public key of a 32-byte secret scalar.",
+            "secret must be exactly 32 bytes; X25519 clamps it as RFC 7748 specifies before deriving the public key. A seed of another length returns crypto-x25519-secret-length; missing CPU features return crypto-x25519-hardware, naming the feature. The operation has no host effects.",
+            &["crypto", "x25519", "curve25519", "public-key", "derivation"],
+        )),
+        ("crypto", "x25519_shared") => Some((
+            "Computes the 32-byte RFC 7748 X25519 shared secret of a secret key and a peer's public key.",
+            "secret and peer_public must both be exactly 32 bytes. A peer key that is a low-order point and yields the all-zero shared secret is rejected with crypto-x25519-public-key, as RFC 7748 section 6.1 requires. Wrong lengths return crypto-x25519-secret-length or crypto-x25519-public-key-length; missing CPU features return crypto-x25519-hardware.",
+            &["crypto", "x25519", "curve25519", "ecdh", "key-agreement"],
+        )),
+        ("crypto", "chacha20poly1305_seal") => Some((
+            "Seals plaintext with ChaCha20-Poly1305 (RFC 8439), returning ciphertext followed by a 16-byte tag.",
+            "key must be 32 bytes and nonce 12 bytes; aad is authenticated without being encrypted. Open with crypto.chacha20poly1305_open. Wrong lengths return crypto-chacha20poly1305-key-length or crypto-chacha20poly1305-nonce-length; missing CPU features return crypto-chacha20poly1305-hardware.",
+            &["crypto", "chacha20", "poly1305", "aead", "encryption"],
+        )),
+        ("crypto", "chacha20poly1305_open") => Some((
+            "Opens ChaCha20-Poly1305 sealed data, returning the plaintext or Ok(null) when authentication fails.",
+            "key must be 32 bytes, nonce 12 bytes and sealed at least 16 bytes (ciphertext followed by the tag). A tag mismatch returns Ok(null), never partial plaintext. Wrong lengths return crypto-chacha20poly1305-key-length, crypto-chacha20poly1305-nonce-length or crypto-chacha20poly1305-length; missing CPU features return crypto-chacha20poly1305-hardware.",
+            &["crypto", "chacha20", "poly1305", "aead", "decryption"],
+        )),
+        ("crypto", "xchacha20poly1305_seal") => Some((
+            "Seals plaintext with XChaCha20-Poly1305, returning ciphertext followed by a 16-byte tag.",
+            "key must be 32 bytes and nonce 24 bytes; aad is authenticated without being encrypted. Open with crypto.xchacha20poly1305_open. Wrong lengths return crypto-chacha20poly1305-key-length or crypto-chacha20poly1305-nonce-length; missing CPU features return crypto-chacha20poly1305-hardware.",
+            &["crypto", "xchacha20", "chacha20", "poly1305", "aead", "encryption"],
+        )),
+        ("crypto", "xchacha20poly1305_open") => Some((
+            "Opens XChaCha20-Poly1305 sealed data, returning the plaintext or Ok(null) when authentication fails.",
+            "key must be 32 bytes, nonce 24 bytes and sealed at least 16 bytes (ciphertext followed by the tag). A tag mismatch returns Ok(null), never partial plaintext. Wrong lengths return crypto-chacha20poly1305-key-length, crypto-chacha20poly1305-nonce-length or crypto-chacha20poly1305-length; missing CPU features return crypto-chacha20poly1305-hardware.",
+            &["crypto", "xchacha20", "chacha20", "poly1305", "aead", "decryption"],
+        )),
         ("crypto", "hkdf_sha256_extract") => Some((
             "Performs the RFC 5869 HKDF-SHA256 extract step, returning the 32-byte pseudorandom key.",
             "The extract step is HMAC-SHA256 with salt as the key over ikm; an empty salt uses an all-zero key of the hash length. Expand with crypto.hkdf_sha256_expand.",

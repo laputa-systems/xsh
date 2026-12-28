@@ -31,15 +31,6 @@ reproducer. The [roadmap](docs/roadmap.md) owns campaign status and sequence.
 - **Fix with:** os-boundaries
 - **Effort:** M
 
-### XSH-721 · P2 · X25519 and ChaCha20-Poly1305 exist in graviola but not in the crypto module
-
-- **Area:** Crypto module
-- **Where:** `crypto_module` in `crates/xsh-registry/src/signature/modules.rs`; `crates/oxish-client/vendor/graviola/src/mid/{x25519,chacha20poly1305,xchacha20poly1305}.rs`
-- **Problem:** xnet N0 reports no X25519 or ChaCha20-Poly1305 surface. `crypto` has P-256 key agreement and AES-128-GCM, but not the Curve25519/ChaCha primitives WireGuard-style protocols use; graviola already implements X25519, ChaCha20Poly1305 and XChaCha20Poly1305.
-- **Recommendation:** Expose `crypto.x25519_public(secret) -> Result[Bytes]`, `crypto.x25519_shared(secret, peer_public) -> Result[Bytes]`, and `crypto.chacha20poly1305_seal`/`open` with the same key/nonce/aad/plaintext shapes as the AES-GCM pair, plus the XChaCha variant for 24-byte nonces. BLAKE2s is absent from graviola; file it separately if a consumer needs more than the kernel support xnet plans to use.
-- **Acceptance:** RFC 7748 X25519 vectors and RFC 8439 ChaCha20-Poly1305 vectors pass through the sealed/open pair; a tampered ciphertext returns null from `open`.
-- **Fix with:** api-surface-and-module-boundaries
-- **Effort:** M
 
 ### XSH-722 · P2 · tls_accept cannot request client certificates
 
