@@ -86,6 +86,12 @@ pub(crate) const CATALOG: &[StdlibModule] = &[
         source: include_str!("../stdlib/process.xsh"),
     },
     StdlibModule {
+        identity: "shlex",
+        label: "<xsh-stdlib:shlex>",
+        bridges: &[],
+        source: include_str!("../stdlib/shlex.xsh"),
+    },
+    StdlibModule {
         identity: "sqlite",
         label: "<xsh-stdlib:sqlite>",
         bridges: &[],

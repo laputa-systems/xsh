@@ -97,3 +97,17 @@ test test_shlex_split_inverts_join_for_ordinary_and_literal_words {
     assert shlex.split(shlex.join(words))? == words
   }
 }
+
+test test_shlex_split_preserves_unicode_nul_and_escape_failure_order {
+  assert shlex.split("😀\\é 'a\0b' \"x\\😀y\"")? == ["😀é", "a\0b", "x\\😀y"]
+  let long = "a".repeat(100000)?
+  assert shlex.split(f"'{long}' tail")? == [long, "tail"]
+  match shlex.split("\"unfinished\\") {
+    Err(error) => assert error.message == "trailing escape"
+    else => fail "expected trailing escape"
+  }
+  match shlex.split("'unfinished") {
+    Err(error) => assert error.message == "unterminated quote"
+    else => fail "expected unterminated quote"
+  }
+}

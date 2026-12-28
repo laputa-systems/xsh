@@ -1471,11 +1471,13 @@ fn shlex_module() -> ModuleSig {
         ),
         (
             "split",
-            sig(
+            script_sig(
                 vec![param("text", Type::Str)],
                 result(Type::List(Box::new(Type::Str))),
                 true,
                 RuntimeOp::ShlexSplit,
+                "shlex",
+                "split",
             ),
         ),
     ])
