@@ -652,6 +652,19 @@ pure case_bytes_loop_slice(n: Int, text: Str) -> List[Int] {
   [total, count, chosen_total, patched]
 }
 
+# Compound stores into lists: List[Int] `+=`/`-=` and List[List[Int]] `+=` a list.
+pure case_compound_stores(n: Int, text: Str) -> List[Int] {
+  var counts = [0, 1, 2, 3]
+  counts[n % 4] += 5
+  counts[0] -= 1
+  counts[text.byte_len() % 4] += n * 2
+  var groups: List[List[Int]] = [[], [1]]
+  groups[n % 2] += [n + 7]
+  groups[0] += [4, 5]
+  groups[1] += [text.byte_len()]
+  [counts[0], counts[1], counts[2], counts[3], groups[0].len(), groups[1].len(), groups[n % 2][0], groups[0][0] + groups[0][1], groups[1][groups[1].len() - 1]]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -932,4 +945,6 @@ test test_long_list_emission_semantic_controls {
   assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
   assert case_method_call_args(1, "ab")? == [20, -1, 6, -3, 1, 0, 12, 2, -4]
   assert case_method_call_args(0, "ab")? == [10, -1, -2, 0, 1, 0, 12, 2, -4]
+  assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
+  assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
 }
