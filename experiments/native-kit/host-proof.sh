@@ -127,8 +127,21 @@ prepare() {
       printf 'native-kit prepare: image-id inspect failed status=%s\n' "$rc" >&2
       return "$rc"
     }
-    guard_eq image-id-vs-manifest-config "$image_id" "$(jq -er .config.digest "$receipts/image-manifest.json")"
+    config_digest=$(jq -er .config.digest "$receipts/image-manifest.json") || {
+      local rc=$?
+      printf 'native-kit prepare: image-manifest config digest read failed status=%s\n' "$rc" >&2
+      return "$rc"
+    }
     guard_digest image-id-digest "$image_id"
+    # Docker 29's containerd image store reports the manifest digest as `.Id`;
+    # the classic graph driver reports the config digest. Either identifies the
+    # image pulled from the manifest verified above; the envelope records the
+    # manifest's config digest on both stores.
+    if test "$image_id" != "$config_digest" && test "$image_id" != "$manifest"; then
+      guard_eq image-id-vs-manifest-config "$image_id" "$config_digest"
+      return $?
+    fi
+    image_id=$config_digest
     printf '%s\n' "$image" > "$inputs/image"
     read -r target url size sha revision extra < <(grep "^$triple " "$inputs/xsh-runtime.lock") || {
       local rc=$?
