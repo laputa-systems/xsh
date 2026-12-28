@@ -736,6 +736,38 @@ pure case_for_map(n: Int, text: Str) -> List[Int] {
   out
 }
 
+# Bytes predicates and finds, List/Map get as Result values, hex and replace.
+pure case_method_results(n: Int, text: Str) -> Result[List[Int]] {
+  let items = [10, 20, 30]
+  var out = []
+  let data = b"abcdef"
+  out += [if data.starts_with(b"abc") { 1 } else { 0 }]
+  out += [if data.starts_with(b"def") { 1 } else { 0 }]
+  out += [if data.ends_with(b"def") { 1 } else { 0 }]
+  out += [data.find(b"cd") ?? -1]
+  out += [data.find(b"cd", start: 3) ?? -1]
+  out += [data.find(b"zz") ?? -1]
+  out += [data.find(bytes.from_text(text), start: n) ?? -2]
+  out += [if let Ok(value) = items.get(n) { value } else { -1 }]
+  out += [if let Ok(value) = items.get(2) { value } else { -1 }]
+  if let Ok(value) = items.get(n + 1) { out += [value] }
+  let chosen = items.get(1)?
+  out += [chosen]
+  var counts: Map[Int, Int] = {}
+  counts[1] = 7
+  counts[2] = n
+  out += [for_text_map.get("a") ?? -3]
+  out += [if let Ok(value) = for_text_map.get("zz") { value } else { -4 }]
+  out += [counts.get(2)?]
+  out += [if let Ok(value) = counts.get(9) { value } else { -5 }]
+  out += [names.get("ab")?.byte_len()]
+  out += [text.find("a", start: n) ?? -6]
+  out += [text.find("a", start: 2) ?? -6]
+  out += [data.hex().byte_len()]
+  out += [text.replace("a", with: "xy").byte_len()]
+  Ok(out)
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -784,6 +816,8 @@ test test_cases_keep_their_results {
   assert case_map_index(2, "a,éb") == 8
   assert case_join(2, "a,b") == "a+bab2a,ba,b"
   assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
+  assert case_method_results(1, "banana")? == [1, 0, 1, 2, -1, -1, -2, 20, 30, 30, 20, 1, -4, 1, -5, 6, 1, 3, 12, 9]
+  assert case_method_results(5, "aa")? == [1, 0, 1, 2, -1, -1, -2, -1, 30, 20, 1, -4, 5, -5, 6, -6, -6, 12, 4]
 }
 
 test test_record_semantic_controls {
