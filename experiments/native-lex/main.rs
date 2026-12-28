@@ -8,8 +8,10 @@ mod generated_cases;
 mod generated_inventory;
 mod translate;
 
+use std::fmt::Write as _;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+use xsh::native_lex::read::Function;
 use xsh::native_lex::{Interruption, Native, Program, RuntimeError, V};
 
 #[cfg(target_os = "linux")]
@@ -202,6 +204,341 @@ fn package(script: &str, directory: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// One `pure` or `proc` site of an `xsht profile --json` report: the definition it names and its exclusive time.
+struct SiteRecord { name: String, file: String, start: usize, exclusive_ns: u64, calls: u64 }
+
+/// The profile-weighted coverage of a program: what compiles, how much profiled exclusive time
+/// that is, and which constructs hold back the uncovered time.
+struct Analysis {
+    names: Vec<String>,
+    blockers: Vec<Option<Vec<String>>>,
+    profiled_exclusive: Vec<u64>,
+    profiled_calls: Vec<u64>,
+    covered_functions: usize,
+    total_exclusive: u64,
+    covered_exclusive: u64,
+    unmatched_sites: usize,
+    unmatched_exclusive: u64,
+    weights: Vec<(String, u64, usize)>,
+    steps: Vec<(String, u64, usize, u64)>,
+    hotspots: Vec<usize>,
+}
+
+fn share(part: u64, whole: u64) -> f64 { if whole == 0 { 0.0 } else { part as f64 / whole as f64 } }
+
+fn seconds(ns: u64) -> f64 { ns as f64 / 1e9 }
+
+fn canonical(name: &str) -> String {
+    std::fs::canonicalize(name).map(|path| path.to_string_lossy().into_owned()).unwrap_or_else(|_| name.to_string())
+}
+
+fn escaped(text: &str) -> String {
+    let mut out = String::new();
+    for character in text.chars() {
+        match character {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other if (other as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", other as u32)),
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+/// The `pure` and `proc` sites of a profile report. A site without a definition keeps a start no
+/// function has, so it is counted as unmatched.
+fn read_sites(text: &str) -> Result<Vec<SiteRecord>, String> {
+    let document = V::json(text)?;
+    let root = document.borrow();
+    let sites = root.field_entry("sites").ok_or("the profile has no sites")?;
+    let mut records = Vec::new();
+    for at in 0..sites.count() {
+        let Some(site) = sites.get(at) else { continue };
+        let kind = site.field_entry("kind").map(|kind| kind.text()).unwrap_or("");
+        if kind != "pure" && kind != "proc" {
+            continue;
+        }
+        let exclusive_ns = site.field_entry("exclusive_ns").map_or(0, |value| value.int().max(0) as u64);
+        let calls = site.field_entry("calls").map_or(0, |value| value.int().max(0) as u64);
+        let name = site.field_entry("name").map(|name| name.text().to_string()).unwrap_or_default();
+        let (file, start) = match site.field_entry("definition_span") {
+            Some(span) if !span.is_null() => (
+                span.field_entry("file").map(|file| file.text().to_string()).unwrap_or_default(),
+                span.field_entry("start").map_or(usize::MAX, |value| value.int().max(0) as usize),
+            ),
+            _ => (String::new(), usize::MAX),
+        };
+        records.push(SiteRecord { name, file, start, exclusive_ns, calls });
+    }
+    Ok(records)
+}
+
+/// Matches profile sites to functions by definition span, sums each function's exclusive time,
+/// weights the refusal constructs by the time of the functions they block, and ranks the
+/// constructs by the time admitting each alone would unlock.
+fn analyze(functions: &[Function], blockers: Vec<Option<Vec<String>>>, covered_functions: usize, sites: &[SiteRecord], top: usize) -> Analysis {
+    let mut by_span: std::collections::HashMap<(String, usize), usize> = std::collections::HashMap::new();
+    let mut by_start: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::new();
+    for (position, function) in functions.iter().enumerate() {
+        if let Some((file, start, _)) = &function.definition {
+            by_span.insert((canonical(file), *start), position);
+            by_start.entry(*start).or_default().push(position);
+        }
+    }
+    let mut profiled_exclusive = vec![0u64; functions.len()];
+    let mut profiled_calls = vec![0u64; functions.len()];
+    let mut total_exclusive = 0u64;
+    let mut unmatched_exclusive = 0u64;
+    let mut unmatched_sites = 0usize;
+    for site in sites {
+        total_exclusive += site.exclusive_ns;
+        let mut found = by_span.get(&(canonical(&site.file), site.start)).copied();
+        if found.is_none() && site.start != usize::MAX && let Some(candidates) = by_start.get(&site.start) {
+            let suffix = |left: &str, right: &str| left == right || left.ends_with(&format!("/{right}")) || right.ends_with(&format!("/{left}"));
+            found = candidates.iter().copied().find(|position| {
+                let own = &functions[*position];
+                let own_file = own.definition.as_ref().map(|(file, _, _)| file.as_str()).unwrap_or("");
+                suffix(&site.file, own_file) || own.name == site.name || own.name.ends_with(&format!(".{}", site.name))
+            });
+            if found.is_none() && candidates.len() == 1 {
+                found = Some(candidates[0]);
+            }
+        }
+        match found {
+            Some(position) => {
+                profiled_exclusive[position] += site.exclusive_ns;
+                profiled_calls[position] += site.calls;
+            }
+            None => {
+                unmatched_exclusive += site.exclusive_ns;
+                unmatched_sites += 1;
+            }
+        }
+    }
+    let covered_exclusive: u64 = (0..functions.len())
+        .filter(|position| blockers[*position].is_none())
+        .map(|position| profiled_exclusive[position])
+        .sum();
+    let mut weights: Vec<(String, u64, usize)> = Vec::new();
+    for position in 0..functions.len() {
+        let Some(constructs) = &blockers[position] else { continue };
+        for construct in constructs {
+            match weights.iter_mut().find(|known| known.0 == *construct) {
+                Some(known) => {
+                    known.1 += profiled_exclusive[position];
+                    known.2 += 1;
+                }
+                None => weights.push((construct.clone(), profiled_exclusive[position], 1)),
+            }
+        }
+    }
+    weights.sort_by(|left, right| right.1.cmp(&left.1).then(left.0.cmp(&right.0)));
+    let mut remaining: Vec<usize> = (0..functions.len()).filter(|position| blockers[*position].is_some()).collect();
+    let mut admitted: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut unlocked_total = 0u64;
+    let mut steps: Vec<(String, u64, usize, u64)> = Vec::new();
+    loop {
+        let mut candidates: std::collections::HashMap<String, (u64, usize)> = std::collections::HashMap::new();
+        for position in &remaining {
+            let constructs = blockers[*position].as_ref().expect("a remaining function is refused");
+            let mut pending = constructs.iter().filter(|construct| !admitted.contains(*construct));
+            let Some(first) = pending.next() else { continue };
+            if pending.next().is_some() {
+                continue;
+            }
+            let entry = candidates.entry(first.clone()).or_default();
+            entry.0 += profiled_exclusive[*position];
+            entry.1 += 1;
+        }
+        let Some((construct, (ns, count))) = candidates
+            .into_iter()
+            .max_by(|left, right| left.1.0.cmp(&right.1.0).then(left.1.1.cmp(&right.1.1)).then(right.0.cmp(&left.0)))
+        else {
+            break;
+        };
+        unlocked_total += ns;
+        admitted.insert(construct.clone());
+        remaining.retain(|position| {
+            blockers[*position].as_ref().is_some_and(|constructs| constructs.iter().any(|construct| !admitted.contains(construct)))
+        });
+        steps.push((construct, ns, count, unlocked_total));
+    }
+    let mut hotspots: Vec<usize> = (0..functions.len())
+        .filter(|position| blockers[*position].is_some() && profiled_exclusive[*position] > 0)
+        .collect();
+    hotspots.sort_by(|left, right| {
+        profiled_exclusive[*right].cmp(&profiled_exclusive[*left]).then(functions[*left].name.cmp(&functions[*right].name))
+    });
+    hotspots.truncate(top);
+    Analysis {
+        names: functions.iter().map(|function| function.name.clone()).collect(),
+        blockers,
+        profiled_exclusive,
+        profiled_calls,
+        covered_functions,
+        total_exclusive,
+        covered_exclusive,
+        unmatched_sites,
+        unmatched_exclusive,
+        weights,
+        steps,
+        hotspots,
+    }
+}
+
+fn render_json(analysis: &Analysis) -> String {
+    let total_functions = analysis.names.len();
+    let mut out = String::new();
+    out.push_str("{\n");
+    out.push_str("  \"format\": \"xsh-native-coverage/1\",\n");
+    let _ = writeln!(out, "  \"functions\": {{\"total\": {total_functions}, \"covered\": {}, \"ratio\": {:.6}}},", analysis.covered_functions, share(analysis.covered_functions as u64, total_functions as u64));
+    let _ = writeln!(out, "  \"exclusive\": {{\"total_ns\": {}, \"covered_ns\": {}, \"ratio\": {:.6}}},", analysis.total_exclusive, analysis.covered_exclusive, share(analysis.covered_exclusive, analysis.total_exclusive));
+    let _ = writeln!(out, "  \"unmatched\": {{\"sites\": {}, \"exclusive_ns\": {}}},", analysis.unmatched_sites, analysis.unmatched_exclusive);
+    out.push_str("  \"hotspots\": [\n");
+    for (at, index) in analysis.hotspots.iter().enumerate() {
+        let list: Vec<String> = analysis.blockers[*index].as_ref().expect("an uncovered function is refused").iter().map(|construct| format!("\"{}\"", escaped(construct))).collect();
+        let _ = writeln!(
+            out,
+            "    {{\"name\": \"{}\", \"exclusive_ns\": {}, \"share\": {:.6}, \"calls\": {}, \"blockers\": [{}]}}{}",
+            escaped(&analysis.names[*index]), analysis.profiled_exclusive[*index], share(analysis.profiled_exclusive[*index], analysis.total_exclusive), analysis.profiled_calls[*index], list.join(", "), if at + 1 == analysis.hotspots.len() { "" } else { "," }
+        );
+    }
+    out.push_str("  ],\n  \"constructs\": [\n");
+    for (at, (construct, ns, count)) in analysis.weights.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "    {{\"construct\": \"{}\", \"exclusive_ns\": {ns}, \"share\": {:.6}, \"functions\": {count}}}{}",
+            escaped(construct), share(*ns, analysis.total_exclusive), if at + 1 == analysis.weights.len() { "" } else { "," }
+        );
+    }
+    out.push_str("  ],\n  \"unlock\": [\n");
+    for (at, (construct, ns, count, cumulative)) in analysis.steps.iter().enumerate() {
+        let _ = writeln!(
+            out,
+            "    {{\"construct\": \"{}\", \"unlocked_ns\": {ns}, \"functions\": {count}, \"cumulative_ns\": {cumulative}, \"cumulative_share\": {:.6}}}{}",
+            escaped(construct), share(*cumulative, analysis.total_exclusive), if at + 1 == analysis.steps.len() { "" } else { "," }
+        );
+    }
+    out.push_str("  ]\n}\n");
+    out
+}
+
+fn render_text(analysis: &Analysis) -> String {
+    let total_functions = analysis.names.len();
+    let mut out = String::new();
+    let _ = writeln!(out, "functions: covered {} of {total_functions} ({:.1}%)", analysis.covered_functions, 100.0 * share(analysis.covered_functions as u64, total_functions as u64));
+    let _ = writeln!(out, "profile-weighted exclusive: {:.2} s of {:.2} s ({:.2}%) in covered functions", seconds(analysis.covered_exclusive), seconds(analysis.total_exclusive), 100.0 * share(analysis.covered_exclusive, analysis.total_exclusive));
+    if analysis.unmatched_sites > 0 {
+        let _ = writeln!(out, "unmatched sites: {} ({:.2} s of {:.2} s)", analysis.unmatched_sites, seconds(analysis.unmatched_exclusive), seconds(analysis.total_exclusive));
+    }
+    let _ = writeln!(out, "top uncovered functions by exclusive time (shown {} of {}):", analysis.hotspots.len(), total_functions - analysis.covered_functions);
+    for index in &analysis.hotspots {
+        let ns = analysis.profiled_exclusive[*index];
+        let _ = writeln!(
+            out, "  {:>7.2} s {:>5.1}%  {:<34} {}",
+            seconds(ns), 100.0 * share(ns, analysis.total_exclusive), analysis.names[*index],
+            analysis.blockers[*index].as_ref().map(|constructs| constructs.join(", ")).unwrap_or_default()
+        );
+    }
+    let _ = writeln!(out, "constructs by exclusive time of uncovered functions:");
+    for (construct, ns, count) in &analysis.weights {
+        let _ = writeln!(out, "  {:>7.2} s {:>5.1}%  {:>4} fns  {}", seconds(*ns), 100.0 * share(*ns, analysis.total_exclusive), count, construct);
+    }
+    let _ = writeln!(out, "greedy unlock order (admit one construct at a time, always the most time it alone unlocks):");
+    for (at, (construct, ns, count, cumulative)) in analysis.steps.iter().enumerate() {
+        let _ = writeln!(
+            out, "  {:>2}. +{:.2} s {:>4} fns  cumulative {:.1}%  {}",
+            at + 1, seconds(*ns), count, 100.0 * share(*cumulative, analysis.total_exclusive), construct
+        );
+    }
+    out
+}
+
+/// Profile-weighted coverage: the compiled function count, the share of profiled exclusive time
+/// in compiled functions, and the constructs that block the hottest functions that do not
+/// compile, weighted by the time they hold. The profile is an `xsht profile --json` report of
+/// `script`; functions match their sites by definition span.
+fn coverage(script: &str, profile_path: &str, top: usize, json: bool) -> Result<(), String> {
+    let package = xsh::native_program::package(script)?;
+    let every: Vec<usize> = (0..package.functions.len()).collect();
+    let translation = translate::translate(&package.functions, &every)?;
+    let mut blockers: Vec<Option<Vec<String>>> = vec![None; package.functions.len()];
+    for (index, constructs) in translation.required {
+        if let Some(slot) = blockers.get_mut(index) {
+            *slot = Some(constructs);
+        }
+    }
+    let sites = read_sites(&read(profile_path)?)?;
+    let analysis = analyze(&package.functions, blockers, translation.covered, &sites, top);
+    if json { print!("{}", render_json(&analysis)); } else { print!("{}", render_text(&analysis)); }
+    Ok(())
+}
+
+/// Checks the coverage ranking on a small program with a synthetic profile.
+fn check_coverage() -> Result<(), String> {
+    let source = "pure leaf(n: Int) -> Int { n + 1 }\npure caller(n: Int) -> Int { leaf(n) }\npure bytes_param(b: Bytes) -> Int { 0 }\npure unsigned_param(n: UInt) -> Int { 0 }\npure bad_body(n: Int) -> Int { n.bit_and(3) }\npure uses_bad(n: Int) -> Int { bad_body(n) }\n";
+    let functions = Program::load("coverage.xsh", source)?.read()?;
+    let every: Vec<usize> = (0..functions.len()).collect();
+    let translation = translate::translate(&functions, &every)?;
+    if translation.covered != 3 {
+        return Err(format!("coverage check: {} functions covered, expected 3: {:?}", translation.covered, translation.refusals));
+    }
+    let mut blockers: Vec<Option<Vec<String>>> = vec![None; functions.len()];
+    for (index, constructs) in translation.required {
+        if let Some(slot) = blockers.get_mut(index) {
+            *slot = Some(constructs);
+        }
+    }
+    let position = |name: &str| -> Result<usize, String> {
+        functions.iter().position(|function| function.name == name).ok_or_else(|| format!("coverage check: no function {name}"))
+    };
+    let site = |name: &str, exclusive_ns: u64| -> Result<SiteRecord, String> {
+        let function = &functions[position(name)?];
+        let (file, start, _) = function.definition.clone().ok_or_else(|| format!("coverage check: {name} has no definition"))?;
+        Ok(SiteRecord { name: name.into(), file, start, exclusive_ns, calls: 1 })
+    };
+    let mut sites = vec![
+        site("leaf", 1_000)?,
+        site("caller", 4_000)?,
+        site("bytes_param", 20_000)?,
+        site("unsigned_param", 9_000)?,
+        site("bad_body", 30_000)?,
+        site("uses_bad", 2_000)?,
+    ];
+    sites.push(SiteRecord { name: "ghost".into(), file: "ghost.xsh".into(), start: usize::MAX, exclusive_ns: 500, calls: 1 });
+    let analysis = analyze(&functions, blockers, translation.covered, &sites, 10);
+    let fail = |message: String| Err(format!("coverage check: {message}"));
+    if analysis.total_exclusive != 66_500 || analysis.covered_exclusive != 25_000 {
+        return fail(format!("exclusive time {} of {}, expected 25,000 of 66,500", analysis.covered_exclusive, analysis.total_exclusive));
+    }
+    if analysis.unmatched_sites != 1 || analysis.unmatched_exclusive != 500 {
+        return fail(format!("unmatched {} sites with {} ns, expected 1 with 500 ns", analysis.unmatched_sites, analysis.unmatched_exclusive));
+    }
+    if analysis.hotspots != vec![position("bad_body")?, position("unsigned_param")?, position("uses_bad")?] {
+        return fail(format!("hotspots {:?}, expected bad_body, unsigned_param, uses_bad", analysis.hotspots.iter().map(|index| &analysis.names[*index]).collect::<Vec<_>>()));
+    }
+    let names: Vec<&str> = analysis.steps.iter().map(|step| step.0.as_str()).collect();
+    let bit_and = "method bit_and with 1 arguments on Int";
+    if names != [bit_and, "a parameter of UInt"] {
+        return fail(format!("unlock order {names:?}"));
+    }
+    if analysis.steps[0].1 != 32_000 || analysis.steps[0].2 != 2 || analysis.steps[0].3 != 32_000
+        || analysis.steps[1].1 != 9_000 || analysis.steps[1].2 != 1 || analysis.steps[1].3 != 41_000
+    {
+        return fail(format!("unlock time {:?}", analysis.steps));
+    }
+    if analysis.weights.first().map(|known| (known.0.as_str(), known.1, known.2)) != Some((bit_and, 32_000, 2)) {
+        return fail(format!("construct weights {:?}", analysis.weights));
+    }
+    if !render_json(&analysis).starts_with("{\n  \"format\": \"xsh-native-coverage/1\"") {
+        return fail("the JSON report has no format header".into());
+    }
+    Ok(())
+}
+
 fn compare_cases(path: &str, comparison: &mut Comparison) -> Result<(), String> {
     let mut cases = load(path, generated_cases::Image::new)?;
     let long = "a".repeat(5000);
@@ -262,6 +599,7 @@ fn compare(paths: &[String]) -> Result<(), String> {
             return Err(format!("{source}\nis not refused for {construct}: {refusals:?}"));
         }
     }
+    check_coverage()?;
     let mut comparison = Comparison::default();
     compare_cases(CASES, &mut comparison)?;
     compare_interruptions(&mut comparison)?;
@@ -327,6 +665,35 @@ fn run(arguments: &[String]) -> Result<(), String> {
             Ok(())
         }
         [command, script, directory] if command == "package" => package(script, directory),
+        [command, script, rest @ ..] if command == "coverage" => {
+            let (mut profile, mut top, mut json) = (None, 25usize, false);
+            let mut rest: &[String] = rest;
+            while let [option, tail @ ..] = rest {
+                match option.as_str() {
+                    "--profile" => match tail {
+                        [path, tail @ ..] => {
+                            profile = Some(path.clone());
+                            rest = tail;
+                        }
+                        [] => return Err("--profile needs a report file".into()),
+                    },
+                    "--top" => match tail {
+                        [count, tail @ ..] => {
+                            top = count.parse().map_err(|_| format!("not a count: {count}"))?;
+                            rest = tail;
+                        }
+                        [] => return Err("--top needs a count".into()),
+                    },
+                    "--json" => {
+                        json = true;
+                        rest = tail;
+                    }
+                    other => return Err(format!("unknown coverage option: {other}")),
+                }
+            }
+            let profile = profile.ok_or("coverage needs --profile FILE from xsht profile --json")?;
+            coverage(script, &profile, top, json)
+        }
         [command, module] if command == "translate-cases" => {
             let (code, refusals) = translate_cases(module)?;
             print!("{code}");
@@ -344,7 +711,8 @@ fn run(arguments: &[String]) -> Result<(), String> {
             measure(Engine::parse(engine)?, repeat, paths)
         }
         _ => Err("usage: native-lex run ENGINE COUNT FILE.. | compare FILE.. | compare-cases MODULE \
-            | translate MODULE FUNCTION | translate-cases MODULE | package SCRIPT DIRECTORY".into()),
+            | translate MODULE FUNCTION | translate-cases MODULE | package SCRIPT DIRECTORY \
+            | coverage SCRIPT --profile FILE [--top N] [--json]".into()),
     }
 }
 

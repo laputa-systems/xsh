@@ -1070,7 +1070,6 @@ struct SchemeGuardBuildFacts {
 
 #[derive(Clone, Debug, Default)]
 struct BuildScratch {
-    producer_demand: Option<ProducerDemand>,
     prepared_schemas: Vec<(Type, Arc<require::PreparedSchema>)>,
     prepared_constants: FxHashMap<crate::syntax::arena::ExprId, PreparedConstantValue>,
     expressions: Vec<BuildExprRow>,
@@ -1153,173 +1152,6 @@ enum CheckedExprPurpose {
     },
     ProducerContext,
     CapturedErrorContract,
-}
-
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-enum ProducerDemand {
-    #[default]
-    Absent,
-    Needed,
-}
-
-impl ProducerDemand {
-    fn for_scheme_body(facts: &crate::sema::schemes::SchemeBodyFacts) -> Self {
-        if facts.scheme().kind() == CallableKind::Stream || !facts.registered_calls().is_empty() || !facts.noncompleting_expressions().is_empty() {
-            Self::Needed
-        } else { Self::Absent }
-    }
-
-    fn for_declarations(
-        program: &crate::syntax::arena::ArenaProgram,
-        declarations: &crate::sema::check::CompactDeclOutput,
-    ) -> Self {
-        if declarations.scheme_bodies.values().any(|facts| Self::for_scheme_body(facts) == Self::Needed)
-            || Self::checked_result_constructors(program, declarations).next().is_some()
-            || Self::native_producer_calls(program, declarations).next().is_some()
-            || Self::erased_callable_calls(program, declarations).next().is_some()
-            || Self::typed_callable_calls(program, declarations).next().is_some()
-            || Self::instantiated_calls(program, declarations).next().is_some()
-            || Self::condition_operations(program, declarations).next().is_some()
-            || Self::body_producer_operations(program, declarations).next().is_some()
-            || Self::environment_path_operations(program, declarations).next().is_some()
-            || Self::process_operations(program, declarations).next().is_some()
-        {
-            Self::Needed
-        } else {
-            Self::Absent
-        }
-    }
-
-    fn body_producer_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            let expression = program.arena.expr(*expression);
-            (stream_return_item(ty).is_some()
-                || matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Capture(_) | crate::syntax::arena::ArenaExprKind::Retry { .. })
-                || (matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Collect { .. }) && ty.has_unsigned_constraint())).then_some(expression.span)
-        })
-    }
-
-    fn environment_path_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(id, ty)| {
-            if ty != &Type::EnvPathList { return None; }
-            let expression = program.arena.expr(*id);
-            let path_view = match expression.kind {
-                crate::syntax::arena::ArenaExprKind::EnvPathList => true,
-                crate::syntax::arena::ArenaExprKind::Field { base, name } => name == "PATH"
-                    && matches!(program.arena.expr(base).kind, crate::syntax::arena::ArenaExprKind::Ident(name) if name == "env"),
-                _ => false,
-            };
-            path_view.then_some(expression.span)
-        })
-    }
-
-    fn process_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, crate::syntax::arena::ArenaExprKind::Spawn(_) | crate::syntax::arena::ArenaExprKind::Wait(_)).then_some(expression.span)
-        })
-    }
-
-    fn native_producer_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::ArenaExprKind;
-        declarations.bodies.api_calls.iter().filter_map(move |(expression, call)| {
-            let expression = program.arena.expr(*expression);
-            if crate::modules::signature::native_call_requires_producer_proof(call.receiver, call.sig) {
-                return Some(expression.span);
-            }
-            if call.receiver.is_some()
-                && matches!(call.sig.binding, crate::modules::signature::ImplBinding::Native)
-                && let ArenaExprKind::Call { callee, .. } = expression.kind
-                && let ArenaExprKind::Field { base, .. } = program.arena.expr(callee).kind
-                && matches!(program.arena.expr(base).kind, ArenaExprKind::Collect { .. } | ArenaExprKind::Index { .. })
-            {
-                return Some(expression.span);
-            }
-            None
-        })
-    }
-
-    fn erased_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            let crate::syntax::arena::ArenaExprKind::Field { base, name } = program.arena.expr(callee).kind else { return None };
-            (name.as_str().as_str() == "call" && matches!(declarations.bodies.expr_types.get(&base), Some(Type::Function(_)))).then_some(expression.span)
-        })
-    }
-
-    fn typed_callable_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            let crate::syntax::arena::ArenaExprKind::Call { callee, .. } = expression.kind else { return None };
-            matches!(declarations.bodies.expr_types.get(&callee), Some(Type::Callable(_))).then_some(expression.span)
-        })
-    }
-
-    fn instantiated_calls<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.call_instantiations.keys().filter_map(move |site| {
-            use crate::{sema::schemes::InstantiationRole as Role, syntax::arena::ArenaExprKind as E};
-            let expression = program.arena.expr(site.source);
-            match (site.role, expression.kind) {
-                (Role::Call, E::Call { .. }) | (Role::Value, E::Field { .. }) => true,
-                (Role::Value, E::Ident(_)) => declarations.bodies.resolved_bindings.expressions.contains_key(&site.source),
-                _ => false,
-            }.then_some(expression.span)
-        })
-    }
-
-    fn condition_operations<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        use crate::syntax::arena::{ArenaExprKind as E, ArenaStmtKind as S, StmtId};
-        let statements = (0..program.arena.stmt_tags.len()).filter_map(move |index| {
-            let statement = program.arena.stmt(StmtId::from_index(index));
-            matches!(statement.kind, S::If { .. } | S::While { .. } | S::Match { .. } | S::Assert { .. }).then_some(statement.span)
-        });
-        statements.chain(declarations.bodies.expr_types.keys().filter_map(move |expression| {
-            let expression = program.arena.expr(*expression);
-            matches!(expression.kind, E::If { .. } | E::Match { .. } | E::PatternTest { .. }
-                | E::ListComp { .. } | E::MapComp { .. }
-                | E::Pipeline { .. } | E::StructuredPipeline { .. }).then_some(expression.span)
-        }))
-    }
-
-    fn checked_result_constructors<'a>(
-        program: &'a crate::syntax::arena::ArenaProgram,
-        declarations: &'a crate::sema::check::CompactDeclOutput,
-    ) -> impl Iterator<Item = Span> + 'a {
-        declarations.bodies.expr_types.iter().filter_map(move |(expression, ty)| {
-            if !matches!(ty, Type::Result(_, _)) || ty.contains_typed_callable()
-                || ty.contains_inference() || ty.contains_recovery()
-            {
-                return None;
-            }
-            let span = program.arena.expr(*expression).span;
-            declarations.bodies.checked_control_flow.result_constructors.contains_key(&span).then_some(span)
-        })
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
@@ -2670,6 +2502,15 @@ impl DenseList {
         }
     }
 
+    /// Whether any element is an integer rather than null. A dense list of
+    /// only nulls fits any `List[T?]`, not just `List[Int?]`.
+    fn has_int(&self) -> bool {
+        match self {
+            Self::Ints(values) => !values.is_empty(),
+            Self::OptInts(values) => (0..values.len()).any(|index| values.is_present(index)),
+        }
+    }
+
     fn get(&self, index: usize) -> Option<LoweredValue> {
         match self {
             Self::Ints(values) => values.get(index).map(|value| LoweredValue::Int(*value)),
@@ -3537,7 +3378,30 @@ mod semantic_float_equality_tests {
     }
 }
 
-const SHARED_LIST_FACT_CACHE: usize = 16;
+/// The slot of an allocation address in a fixed-size cache. The address is
+/// scattered with the splitmix64 finalizer, so page-aligned allocations, whose
+/// low bits are all zero, spread over the whole table instead of colliding in
+/// its first slot.
+pub(super) fn allocation_slot(address: usize, slots: usize) -> usize {
+    let mut mixed = address as u64;
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    mixed ^= mixed >> 33;
+    mixed = mixed.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    mixed ^= mixed >> 33;
+    mixed as usize % slots
+}
+
+#[cfg(test)]
+#[test]
+fn allocation_slot_spreads_page_aligned_addresses() {
+    let slots = 256;
+    let mapped: std::collections::BTreeSet<usize> =
+        (0..slots).map(|page| allocation_slot((page + 1) * 0x1000, slots)).collect();
+    assert!(mapped.len() > slots / 2, "page-aligned addresses collide in {} of {slots} slots", slots - mapped.len());
+}
+
+const SHARED_LIST_FACT_CACHE: usize = 64;
 const SHARED_LIST_FACT_MIN_LEN: usize = 64;
 
 #[derive(Clone, Copy, Default)]
@@ -3590,7 +3454,7 @@ fn shared_list_is_context_plain(items: &Arc<Vec<LoweredValue>>) -> bool {
 
 fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow(|cache| cache[entry].as_ref()
         .filter(|known| std::ptr::eq(known.items.as_ptr(), address))
         .map_or_else(SharedListFacts::default, |known| known.facts))
@@ -3600,7 +3464,7 @@ fn known_shared_list_facts(items: &Arc<Vec<LoweredValue>>) -> SharedListFacts {
 /// entry exists, so a memoized identity always names the contents it proved.
 fn remember_shared_list_facts(items: &Arc<Vec<LoweredValue>>, facts: SharedListFacts) {
     let address = Arc::as_ptr(items);
-    let entry = (address as usize >> 4) % SHARED_LIST_FACT_CACHE;
+    let entry = allocation_slot(address as usize, SHARED_LIST_FACT_CACHE);
     SHARED_LIST_FACTS.with_borrow_mut(|cache| {
         match &mut cache[entry] {
             Some(known) if std::ptr::eq(known.items.as_ptr(), address) => {
@@ -3683,7 +3547,7 @@ fn restore_shared_list_item_evidence(items: &Arc<Vec<LoweredValue>>, evidence: S
     }
 }
 
-const LIST_EXTENSION_CACHE: usize = 16;
+const LIST_EXTENSION_CACHE: usize = 64;
 const LIST_EXTENSION_DEPTH: usize = 4;
 
 struct ListExtension {
@@ -3740,7 +3604,7 @@ fn append_shared_list(items: &mut Arc<Vec<LoweredValue>>, suffix: &mut Vec<Lower
         remember_shared_list_facts(items, SharedListFacts { inert, context_plain });
     }
     let target = Arc::downgrade(items);
-    let entry = (Arc::as_ptr(items) as usize >> 4) % LIST_EXTENSION_CACHE;
+    let entry = allocation_slot(Arc::as_ptr(items) as usize, LIST_EXTENSION_CACHE);
     LIST_EXTENSIONS.with_borrow_mut(|cache| cache[entry] = Some(ListExtension { source, prefix, target }));
 }
 
@@ -3836,7 +3700,7 @@ fn shared_list_extension(accepted: &std::sync::Weak<Vec<LoweredValue>>, items: &
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();
@@ -3853,7 +3717,7 @@ fn shared_list_accepted_prefix(items: &Arc<Vec<LoweredValue>>, mut accepted: imp
     let mut prefix = items.len();
     LIST_EXTENSIONS.with_borrow(|cache| {
         for _ in 0..LIST_EXTENSION_DEPTH {
-            let entry = cache[(current as usize >> 4) % LIST_EXTENSION_CACHE].as_ref()
+            let entry = cache[allocation_slot(current as usize, LIST_EXTENSION_CACHE)].as_ref()
                 .filter(|entry| std::ptr::eq(entry.target.as_ptr(), current))?;
             prefix = prefix.min(entry.prefix);
             current = entry.source.as_ptr();

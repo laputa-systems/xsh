@@ -5,13 +5,21 @@
 
 use std::fmt::Write;
 use xsh::native_lex::At;
-use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, Part, Pattern, Returns, Step, Stmt, Ty};
+use xsh::native_lex::read::{AssignOp, BinaryOp, Check, Clause, Expr, Function, PackEndian, Part, Pattern, Returns, Step, Stmt, Ty};
 
 type Emit<T = String> = Result<T, String>;
 
 fn refuse<T>(construct: impl Into<String>) -> Emit<T> { Err(construct.into()) }
 
 fn scalar(ty: &Ty) -> bool { matches!(ty, Ty::Int | Ty::Bool) }
+
+/// The name of a type in a refusal.
+fn described(ty: &Ty) -> String {
+    match ty {
+        Ty::Other(name) => name.clone(),
+        other => format!("{other:?}"),
+    }
+}
 
 fn list(item: Ty) -> Ty { Ty::List(Box::new(item)) }
 
@@ -35,6 +43,7 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
         (Ty::Unknown, other) | (other, Ty::Unknown) => other.clone(),
         (Ty::Any, _) | (_, Ty::Any) => Ty::Any,
         (left, right) if left == right => left.clone(),
+        (Ty::Error(left), Ty::Error(right)) if error_family(left) == error_family(right) => Ty::Error(left.clone()),
         (Ty::Null, other) | (other, Ty::Null) => optional(other.clone()),
         (Ty::Optional(value), Ty::Optional(other)) => optional(join(value, other)?),
         (Ty::Optional(value), other) | (other, Ty::Optional(value)) => optional(join(value, other)?),
@@ -53,10 +62,17 @@ fn join(left: &Ty, right: &Ty) -> Emit<Ty> {
     })
 }
 
+/// The last segment of an error family name: a signature names the family `LinkError` where an
+/// expression names it with its module path.
+fn error_family(name: &str) -> &str {
+    name.rsplit(['.', '/']).next().unwrap_or(name)
+}
+
 /// Whether a value of type `from` needs no check to be used as `want`. The checker has narrowed an optional.
 fn fits(from: &Ty, want: &Ty) -> bool {
     match (from, want) {
         (Ty::Unknown, _) | (_, Ty::Any | Ty::Unknown) => true,
+        (Ty::Error(a), Ty::Error(b)) => error_family(a) == error_family(b),
         (Ty::Null, Ty::Optional(_)) => true,
         (Ty::Optional(from), Ty::Optional(want)) => fits(from, want),
         (Ty::Optional(from), want) => fits(from, want),
@@ -78,12 +94,40 @@ fn children(expr: &Expr) -> Vec<&Expr> {
         Expr::Ok(value) | Expr::Err(value) | Expr::Try { value, .. } | Expr::Failure(value)
         | Expr::Checked { value, .. } | Expr::Require { value, .. } => vec![value],
         Expr::Field { base, .. } | Expr::FromEnd { base, .. } | Expr::Decode { text: base, .. } => vec![base],
+        Expr::ReadBytes { data, width, offset, .. } => {
+            let mut values = vec![&**data, &**width];
+            if let Some(offset) = offset { values.push(offset); }
+            values
+        }
+        Expr::PackBytes { value, width, endian, .. } => {
+            let mut values = vec![&**value, &**width];
+            if let PackEndian::Signed(endian) = endian { values.push(endian); }
+            values
+        }
+        Expr::Enumerate { input } => vec![input],
+        Expr::ZeroBytes { length, .. } => vec![length],
+        Expr::BytesFromInts { values, .. } => vec![values],
+        Expr::BytesFromText { text } => vec![text],
+        Expr::BytesConcat { chunks, .. } => vec![chunks],
+        Expr::BytesWith { data, offset, patch, .. } => vec![data, offset, patch],
         Expr::Binary { left, right, .. } | Expr::Fallback { left, right } | Expr::Range { start: left, end: right, .. } => vec![left, right],
         Expr::Index { base, index, .. } => vec![base, index],
+        Expr::Slice { base, start, end, .. } => {
+            let mut parts = vec![&**base];
+            if let Some(start) = start { parts.push(&**start); }
+            if let Some(end) = end { parts.push(&**end); }
+            parts
+        }
         Expr::If { branches, otherwise } => {
             branches.iter().flat_map(|(condition, value)| [condition, value]).chain([&**otherwise]).collect()
         }
+        Expr::IfLet { value, then, otherwise, .. } | Expr::IfLetResult { value, then, otherwise, .. } => {
+            vec![&**value, &**then, &**otherwise]
+        }
         Expr::Record(fields) | Expr::Error { fields, .. } => fields.iter().map(|(_, value)| value).collect(),
+        Expr::RecordSpread { base, fields } => {
+            std::iter::once(&**base).chain(fields.iter().map(|(_, value)| value)).collect()
+        }
         Expr::Method { receiver, args, .. } => std::iter::once(&**receiver).chain(args).collect(),
         Expr::Call { args, .. } => args.iter().collect(),
         Expr::Match { value, arms } => std::iter::once(&**value).chain(arms.iter().map(|(_, value)| value)).collect(),
@@ -92,11 +136,12 @@ fn children(expr: &Expr) -> Vec<&Expr> {
             Part::Text(_) => None,
         }).collect(),
         Expr::Comprehension { value, clauses } => clauses.iter().map(|clause| match clause {
-            Clause::For { iter, .. } => iter,
+            Clause::For { iter, .. } | Clause::ForDiscard { iter, .. } => iter,
             Clause::If(condition) => condition,
         }).chain([&**value]).collect(),
-        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::EmptyMap | Expr::Slot(_)
+        Expr::Null | Expr::Unit | Expr::Int(_) | Expr::Bool(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::EmptyMap | Expr::Slot(_)
         | Expr::Tag { .. } | Expr::Prepared { .. } | Expr::Omitted(_) | Expr::Block(_) | Expr::Refused(_) => Vec::new(),
+        Expr::Variant { fields, .. } => fields.iter().collect(),
     }
 }
 
@@ -115,7 +160,7 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
         match statement {
             Stmt::Let { value, .. } | Stmt::Assign { value, .. } | Stmt::Expr { value, .. }
             | Stmt::Value(value) | Stmt::Return(value) | Stmt::Default { value, .. } => walk_expr(value, visit),
-            Stmt::IfLet { value, body, otherwise, .. } => {
+            Stmt::IfLet { value, body, otherwise, .. } | Stmt::IfLetResult { value, body, otherwise, .. } => {
                 walk_expr(value, visit);
                 walk(body, visit);
                 walk(otherwise, visit);
@@ -135,8 +180,16 @@ fn walk<'f>(body: &'f [Stmt], visit: &mut dyn FnMut(Node<'f>)) {
                 }
                 walk(otherwise, visit);
             }
+            Stmt::Match { value, arms, .. } => {
+                walk_expr(value, visit);
+                for (_, body) in arms { walk(body, visit); }
+            }
             Stmt::While { condition: value, body, .. } | Stmt::For { iter: value, body, .. } => {
                 walk_expr(value, visit);
+                walk(body, visit);
+            }
+            Stmt::ForEnumerate { iter, body, .. } | Stmt::ForMap { iter, body, .. } => {
+                walk_expr(iter, visit);
                 walk(body, visit);
             }
             Stmt::Break | Stmt::Continue | Stmt::Refused(_) => {}
@@ -214,7 +267,7 @@ fn items(body: &[Stmt]) -> Vec<usize> {
         Node::Stmt(Stmt::For { slot, .. }) => items.push(*slot),
         Node::Expr(Expr::Comprehension { clauses, .. }) => items.extend(clauses.iter().filter_map(|clause| match clause {
             Clause::For { slot, .. } => Some(*slot),
-            Clause::If(_) => None,
+            Clause::ForDiscard { .. } | Clause::If(_) => None,
         })),
         _ => {}
     });
@@ -239,6 +292,7 @@ fn literal(expr: &Expr) -> Option<String> {
         Expr::Int(value) => Some(format!("V::int({value}_i64)")),
         Expr::Bool(value) => Some(format!("V::bool({value})")),
         Expr::Str(value) => Some(format!("V::str({value:?})")),
+        Expr::Bytes(value) => Some(format!("V::bytes(&{value:?})")),
         Expr::Tag { function, id, .. } | Expr::Prepared { function, id, .. } => Some(format!("rt.prepared({function}, {id})?")),
         Expr::List(items) if !items.is_empty() => {
             Some(format!("V::list(vec![{}])", items.iter().map(literal).collect::<Option<Vec<_>>>()?.join(", ")))
@@ -352,7 +406,14 @@ impl Translator<'_> {
             Expr::Int(_) => Ty::Int,
             Expr::Bool(_) => Ty::Bool,
             Expr::Str(_) | Expr::Format(_) => Ty::Str,
-            Expr::Tag { family, .. } => Ty::Tag(family.clone()),
+            Expr::Bytes(_) => Ty::Bytes,
+            Expr::ReadBytes { .. } => optional(Ty::Int),
+            Expr::PackBytes { .. } => Ty::Result(Box::new(Ty::Bytes)),
+            Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => Ty::Result(Box::new(Ty::Bytes)),
+            Expr::BytesFromText { .. } | Expr::BytesConcat { .. } => Ty::Bytes,
+            Expr::BytesWith { .. } => optional(Ty::Bytes),
+            Expr::Tag { family, .. } | Expr::Variant { family, .. } => Ty::Tag(family.clone()),
+            Expr::Error { family, .. } => Ty::Error(family.clone()),
             Expr::Prepared { ty, .. } => ty.clone(),
             Expr::Decode { .. } => Ty::Result(Box::new(Ty::Any)),
             Expr::Omitted(_) => return refuse("a default outside a call"),
@@ -375,6 +436,9 @@ impl Translator<'_> {
                 for (_, value) in branches { ty = join(&ty, &self.ty(value)?)?; }
                 ty
             }
+            Expr::IfLet { then, otherwise, .. } | Expr::IfLetResult { then, otherwise, .. } => {
+                join(&self.ty(then)?, &self.ty(otherwise)?)?
+            }
             Expr::Fallback { left, right } => match self.ty(left)? {
                 Ty::Result(value) | Ty::Optional(value) => join(&value, &self.ty(right)?)?,
                 Ty::Any => Ty::Any,
@@ -387,6 +451,25 @@ impl Translator<'_> {
                 fields.sort_by(|left, right| left.0.cmp(&right.0));
                 Ty::Record(fields)
             }
+            Expr::RecordSpread { base, fields } => {
+                let mut all = match self.ty(base)? {
+                    Ty::Record(known) => known,
+                    other => return refuse(format!("a record spread of {other:?}")),
+                };
+                for (name, value) in fields {
+                    let ty = self.ty(value)?;
+                    match all.iter_mut().find(|(field, _)| field == name) {
+                        Some(field) => field.1 = ty,
+                        None => all.push((name.clone(), ty)),
+                    }
+                }
+                all.sort_by(|left, right| left.0.cmp(&right.0));
+                Ty::Record(all)
+            }
+            Expr::Slice { base, .. } => match self.ty(base)? {
+                Ty::List(_) | Ty::Str | Ty::Bytes => self.ty(base)?,
+                other => return refuse(format!("a slice of {other:?}")),
+            },
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } => match self.ty(base)? {
                 Ty::List(item) => *item,
                 Ty::Map(key, value) if *key == Ty::Int && matches!(expr, Expr::Index { .. }) => *value,
@@ -404,12 +487,20 @@ impl Translator<'_> {
             Expr::Method { receiver, name, args, .. } => match (self.ty(receiver)?, name.as_str(), args.len()) {
                 (Ty::Unknown, ..) => Ty::Unknown,
                 (Ty::Str, "split", 1) => list(Ty::Str),
-                (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_), "len", 0) => Ty::Int,
-                (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_), "is_empty", 0) => Ty::Bool,
-                (Ty::Str, "byte_slice", 2) | (Ty::Str, "lower", 0) => Ty::Str,
+                (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_) | Ty::Map(..), "len", 0) => Ty::Int,
+                (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_) | Ty::Map(..), "is_empty", 0) => Ty::Bool,
+                (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower", 0) => Ty::Str,
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
-                (Ty::Str, "find" | "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
+                (Ty::Str, "find", 1 | 2) | (Ty::Str, "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
                 (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
+                (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
+                (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
+                (Ty::Bytes, "is_empty", 0) | (Ty::Bytes, "starts_with" | "ends_with", 1) => Ty::Bool,
+                (Ty::Bytes, "byte_at", 1) | (Ty::Bytes, "find", 1 | 2) => optional(Ty::Int),
+                (Ty::Bytes, "slice", 1 | 2) => Ty::Bytes,
+                (Ty::Bytes, "utf8", 0) => Ty::Result(Box::new(Ty::Str)),
+                (Ty::Bytes, "decode_lossy", 0) => Ty::Str,
+                (Ty::Bytes, "hex", 0) | (Ty::Str, "replace", 2) => Ty::Str,
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -442,7 +533,8 @@ impl Translator<'_> {
                 Some(Stmt::Return(_) | Stmt::Break | Stmt::Continue) => Ty::Unknown,
                 _ => Ty::Unit,
             },
-            Expr::Error { .. } | Expr::Failure(_) => return refuse("an error outside Err"),
+            Expr::Enumerate { .. } => return refuse("enumerate outside a loop"),
+            Expr::Failure(_) => return refuse("an error outside Err"),
             Expr::Refused(construct) => return refuse(construct),
         })
     }
@@ -469,9 +561,21 @@ impl Translator<'_> {
         match expr {
             Expr::Block(body) => return self.infer(body),
             Expr::If { .. } | Expr::Match { .. } | Expr::Fallback { .. } | Expr::Checked { .. }
+            | Expr::IfLet { .. } | Expr::IfLetResult { .. }
             | Expr::Ok(_) | Expr::Err(_) | Expr::Try { .. } => {}
             expr if children(expr).into_iter().any(writes) => return refuse("a write inside an operand"),
             _ => {}
+        }
+        if let Expr::IfLet { slot, value, .. } = expr {
+            changed |= self.infer_expr(value)?;
+            changed |= self.learn_present(*slot, value)?;
+        }
+        if let Expr::IfLetResult { ok, slot: Some(slot), value, .. } = expr {
+            changed |= self.infer_expr(value)?;
+            let ty = self.ty(value)?;
+            let Ty::Result(ok_ty) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+            let bound = if *ok { ok_ty } else { Box::new(Ty::Error(String::new())) };
+            changed |= self.learn(*slot, &bound)?;
         }
         if let Expr::Match { value, arms } = expr {
             changed |= self.infer_expr(value)?;
@@ -483,15 +587,19 @@ impl Translator<'_> {
                         changed |= self.learn(*slot, &ty)?;
                     }
                     Pattern::Refused(construct) => return refuse(construct),
-                    Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => {}
+                    pattern => changed |= self.learn_pattern(pattern, value)?,
                 }
             }
         }
         if let Expr::Comprehension { clauses, .. } = expr {
             for clause in clauses {
-                if let Clause::For { slot, iter, .. } = clause {
-                    changed |= self.infer_expr(iter)?;
-                    changed |= self.learn_item(*slot, iter)?;
+                match clause {
+                    Clause::For { slot, iter, .. } => {
+                        changed |= self.infer_expr(iter)?;
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    Clause::ForDiscard { iter, .. } => changed |= self.infer_expr(iter)?,
+                    Clause::If(_) => {}
                 }
             }
         }
@@ -503,7 +611,26 @@ impl Translator<'_> {
         if matches!(iter, Expr::Range { .. }) { return self.learn(slot, &Ty::Int); }
         match self.ty(iter)? {
             Ty::List(item) => self.learn(slot, &item),
+            Ty::Bytes => self.learn(slot, &Ty::Int),
             other => refuse(format!("a loop over {other:?}")),
+        }
+    }
+
+    /// Learns the types a Result pattern binds: the ok type of the subject, or an error.
+    fn learn_pattern(&mut self, pattern: &Pattern, value: &Expr) -> Emit<bool> {
+        match pattern {
+            Pattern::ResultOk(slot, _) => {
+                let Some(slot) = slot else { return Ok(false) };
+                let ty = self.ty(value)?;
+                let Ty::Result(ok) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+                self.learn(*slot, &ok)
+            }
+            Pattern::ResultErr(slot, _) => {
+                let Some(slot) = slot else { return Ok(false) };
+                self.learn(*slot, &Ty::Error(String::new()))
+            }
+            Pattern::Bind(_) | Pattern::Any | Pattern::Is(_) | Pattern::Tag(_) => Ok(false),
+            Pattern::Refused(construct) => refuse(construct),
         }
     }
 
@@ -525,6 +652,20 @@ impl Translator<'_> {
                 Stmt::IfLet { slot, value, body, otherwise } => {
                     changed |= self.infer_expr(value)?;
                     changed |= self.learn_present(*slot, value)?;
+                    changed |= self.infer(body)?;
+                    changed |= self.infer(otherwise)?;
+                }
+                Stmt::IfLetResult { ok, slot: Some(slot), value, body, otherwise, .. } => {
+                    changed |= self.infer_expr(value)?;
+                    let ty = self.ty(value)?;
+                    let Ty::Result(ok_ty) = ty else { return refuse(format!("a Result pattern on {ty:?}")) };
+                    let bound = if *ok { ok_ty } else { Box::new(Ty::Error(String::new())) };
+                    changed |= self.learn(*slot, &bound)?;
+                    changed |= self.infer(body)?;
+                    changed |= self.infer(otherwise)?;
+                }
+                Stmt::IfLetResult { value, body, otherwise, .. } => {
+                    changed |= self.infer_expr(value)?;
                     changed |= self.infer(body)?;
                     changed |= self.infer(otherwise)?;
                 }
@@ -568,9 +709,37 @@ impl Translator<'_> {
                     changed |= self.infer_expr(condition)?;
                     changed |= self.infer(body)?;
                 }
+                Stmt::Match { value, arms, .. } => {
+                    changed |= self.infer_expr(value)?;
+                    for (pattern, body) in arms {
+                        changed |= self.learn_pattern(pattern, value)?;
+                        changed |= self.infer(body)?;
+                    }
+                }
                 Stmt::For { slot, iter, body, .. } => {
                     changed |= self.infer_expr(iter)?;
                     changed |= self.learn_item(*slot, iter)?;
+                    changed |= self.infer(body)?;
+                }
+                Stmt::ForEnumerate { index, value, iter, body, .. } => {
+                    changed |= self.infer_expr(iter)?;
+                    if let Some(slot) = index {
+                        changed |= self.learn(*slot, &Ty::Int)?;
+                    }
+                    if let Some(slot) = value {
+                        changed |= self.learn_item(*slot, iter)?;
+                    }
+                    changed |= self.infer(body)?;
+                }
+                Stmt::ForMap { key, value, iter, body, .. } => {
+                    changed |= self.infer_expr(iter)?;
+                    let Ty::Map(key_ty, value_ty) = self.ty(iter)? else { return refuse(format!("a record loop over {:?}", self.ty(iter)?)) };
+                    if let Some(slot) = key {
+                        changed |= self.learn(*slot, &key_ty)?;
+                    }
+                    if let Some(slot) = value {
+                        changed |= self.learn(*slot, &value_ty)?;
+                    }
                     changed |= self.infer(body)?;
                 }
                 Stmt::Break | Stmt::Continue | Stmt::Default { .. } => {}
@@ -624,7 +793,8 @@ impl Translator<'_> {
     /// Whether borrowing the expression borrows something that outlives the statement.
     fn place(&self, expr: &Expr) -> Emit<bool> {
         Ok(match expr {
-            Expr::Slot(_) | Expr::Str(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
+            Expr::Slot(_) | Expr::Str(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => true,
+            Expr::Variant { .. } => false,
             Expr::List(_) => literal(expr).is_some(),
             Expr::Index { base, .. } | Expr::FromEnd { base, .. } | Expr::Field { base, .. } => self.place(base)?,
             Expr::Checked { value, .. } => self.place(value)?,
@@ -661,7 +831,7 @@ impl Translator<'_> {
         }
         Ok(match expr {
             Expr::Str(value) if part == ".text()" => format!("{value:?}"),
-            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => {
                 format!("{}.borrow(){part}", self.constant(expr).ok_or("a list that changes")?)
             }
             Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str => match part {
@@ -710,6 +880,38 @@ impl Translator<'_> {
         Ok(format!("({}).borrow(){}", self.value(expr, &ty)?, part(&ty)))
     }
 
+    /// Declares `let bytes` as an R for a loop over a value whose borrow must outlive the
+    /// binding: a slice or `if` expression yields a temporary, so bind it before borrowing.
+    fn bytes_bind(&mut self, expr: &Expr) -> Emit {
+        Ok(if self.place(expr)? {
+            format!("let bytes = {}; ", self.borrow_place(expr, "")?)
+        } else {
+            let value = self.value(expr, &Ty::Bytes)?;
+            format!("let bytes_value = {value}; let bytes = bytes_value.borrow(); ")
+        })
+    }
+
+    /// A declaration binding `expr` as an `R` to the local `name`, so a runtime call's
+    /// receiver borrow (`&self`) cannot meet a mutable borrow from a call in its argument.
+    fn bind_r(&mut self, name: &str, expr: &Expr) -> Emit<String> {
+        Ok(if self.place(expr)? {
+            format!("let {name} = {}; ", self.borrow_place(expr, "")?)
+        } else {
+            let value = self.value(expr, &Ty::Any)?;
+            format!("let {name}_value = {value}; let {name} = {name}_value.borrow(); ")
+        })
+    }
+
+    /// Like `bind_r`, for a `&str` argument.
+    fn bind_text(&mut self, name: &str, expr: &Expr) -> Emit<String> {
+        Ok(if self.place(expr)? {
+            format!("let {name} = {}; ", self.borrow_place(expr, ".text()")?)
+        } else {
+            let value = self.value(expr, &Ty::Str)?;
+            format!("let {name}_value = {value}; let {name} = {name}_value.text(); ")
+        })
+    }
+
     /// An expression of type R.
     fn whole(&mut self, expr: &Expr) -> Emit {
         let str_param = matches!(expr, Expr::Slot(slot) if self.param(*slot) && self.slots[*slot] == Ty::Str);
@@ -719,10 +921,55 @@ impl Translator<'_> {
 
     /// An Option of what the expression finds, for a caller that replaces a failure.
     fn option(&mut self, expr: &Expr) -> Emit<(String, Found)> {
+        if let Expr::BytesWith { data, offset, patch, at: span } = expr {
+            if self.ty(data)? != Ty::Bytes || self.ty(offset)? != Ty::Int || self.ty(patch)? != Ty::Bytes {
+                return refuse("bytes.with_bytes of arguments that are not Bytes, Int and Bytes");
+            }
+            if calls(data) || calls(offset) || calls(patch) {
+                let data = self.value(data, &Ty::Any)?;
+                let offset = self.value(offset, &Ty::Int)?;
+                let patch = self.value(patch, &Ty::Any)?;
+                return Ok((
+                    format!("{{ let a0 = {data}; let a1 = {offset}; let a2 = {patch}; rt.bytes_with(a0.borrow(), a1, a2.borrow(), {}) }}", at(*span)),
+                    Found::Owned,
+                ));
+            }
+            let offset = self.value(offset, &Ty::Int)?;
+            return Ok((format!("rt.bytes_with({}, {offset}, {}, {})", self.read(data)?, self.read(patch)?, at(*span)), Found::Owned));
+        }
+        if let Expr::ReadBytes { data, width, offset, big, .. } = expr {
+            if self.ty(data)? != Ty::Bytes || self.ty(width)? != Ty::Int { return refuse("bytes.read of arguments that are not Bytes and Int"); }
+            let offset = match offset {
+                Some(offset) if self.ty(offset)? == Ty::Int => Some(offset),
+                Some(_) => return refuse("bytes.read with an offset that is not Int"),
+                None => None,
+            };
+            let call = if *big { "bytes_read_be" } else { "bytes_read_le" };
+            if calls(data) || calls(width) || offset.is_some_and(|offset| calls(offset)) {
+                let data = self.value(data, &Ty::Any)?;
+                let width = self.value(width, &Ty::Int)?;
+                let offset = match offset { Some(offset) => self.value(offset, &Ty::Int)?, None => "(0_i64)".into() };
+                return Ok((
+                    format!("{{ let a0 = {data}; let a1 = {width}; let a2 = {offset}; rt.{call}(a0.borrow(), a1, a2) }}"),
+                    Found::Int,
+                ));
+            }
+            let offset = match offset { Some(offset) => self.value(offset, &Ty::Int)?, None => "(0_i64)".into() };
+            let width = self.value(width, &Ty::Int)?;
+            return Ok((format!("rt.{call}({}, {width}, {offset})", self.read(data)?), Found::Int));
+        }
         if let Expr::Method { receiver, name, args, .. } = expr {
             match (self.ty(receiver)?, name.as_str(), &args[..]) {
                 (Ty::List(_), "get", [index]) => {
-                    return Ok((format!("{}.get({})", self.operand(receiver)?, self.operand(index)?), Found::Borrowed));
+                    if !calls(receiver) && !calls(index) {
+                        return Ok((format!("{}.get({})", self.operand(receiver)?, self.operand(index)?), Found::Borrowed));
+                    }
+                    let index = self.value(index, &Ty::Int)?;
+                    if self.place(receiver)? {
+                        return Ok((format!("{{ let a1 = {index}; {}.get(a1) }}", self.borrow_place(receiver, "")?), Found::Borrowed));
+                    }
+                    let receiver = self.value(receiver, &Ty::Any)?;
+                    return Ok((format!("{{ let a1 = {index}; ({receiver}).borrow().get(a1).map(|value| value.to_owned()) }}"), Found::Owned));
                 }
                 (Ty::Map(..), "get", [key]) => {
                     let lookup = match self.ty(key)? {
@@ -730,10 +977,42 @@ impl Translator<'_> {
                         Ty::Int => "int_entry",
                         other => return refuse(format!("a map key of {other:?}")),
                     };
-                    return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
+                    if !calls(receiver) && !calls(key) {
+                        return Ok((format!("{}.{lookup}({})", self.operand(receiver)?, self.operand(key)?), Found::Borrowed));
+                    }
+                    let bound = if self.ty(key)? == Ty::Str {
+                        self.bind_text("a1", key)?
+                    } else {
+                        format!("let a1 = {}; ", self.value(key, &Ty::Int)?)
+                    };
+                    if self.place(receiver)? {
+                        return Ok((format!("{{ {bound}{}.{lookup}(a1) }}", self.borrow_place(receiver, "")?), Found::Borrowed));
+                    }
+                    let receiver = self.value(receiver, &Ty::Any)?;
+                    return Ok((format!("{{ {bound}({receiver}).borrow().{lookup}(a1).map(|value| value.to_owned()) }}"), Found::Owned));
+                }
+                (Ty::Str, "find", [needle, start]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let needle = self.bind_text("a1", needle)?;
+                    let start = self.value(start, &Ty::Int)?;
+                    return Ok((format!("{{ {receiver}{needle}let a2 = {start}; rt.text_find(a0, a1, a2) }}"), Found::Int));
                 }
                 (Ty::Str, "find" | "byte_at", [arg]) => {
                     return Ok((format!("{name}({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
+                }
+                (Ty::Bytes, "byte_at", [arg]) => {
+                    return Ok((format!("rt.byte_at({}, {})", self.read(receiver)?, self.read(arg)?), Found::Int));
+                }
+                (Ty::Bytes, "find", [needle]) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
+                    return Ok((format!("{{ {receiver}{needle}rt.bytes_find(a0, a1, 0_i64) }}"), Found::Int));
+                }
+                (Ty::Bytes, "find", [needle, start]) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
+                    let start = self.value(start, &Ty::Int)?;
+                    return Ok((format!("{{ {receiver}{needle}let a2 = {start}; rt.bytes_find(a0, a1, a2) }}"), Found::Int));
                 }
                 (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
                 _ => {}
@@ -778,6 +1057,10 @@ impl Translator<'_> {
                 }
                 (_, Ty::Str) if left_ty == Ty::Str => format!("text_in({}, {})", self.read(left)?, self.read(right)?),
                 (_, Ty::List(item)) if left_ty == **item && (scalar(item) || **item == Ty::Str) => {
+                    if calls(left) || calls(right) { return refuse("a call inside an operand"); }
+                    format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
+                }
+                (_, Ty::Map(key, _)) if fits(&left_ty, key) => {
                     if calls(left) || calls(right) { return refuse("a call inside an operand"); }
                     format!("rt.member({}, {}, {})?", self.whole(left)?, self.read(right)?, at(span))
                 }
@@ -866,14 +1149,41 @@ impl Translator<'_> {
                 }
                 format!("({code}{{ {} }})", self.value(otherwise, want)?)
             }
+            Expr::IfLet { slot, value, then, otherwise } => {
+                let ty = self.slots[*slot].clone();
+                let Ty::Optional(found) = self.ty(value)? else { return refuse("an if let on a value that is never null") };
+                let (lookup, kind) = self.option(value)?;
+                let (then_code, otherwise_code) = (self.value(then, want)?, self.value(otherwise, want)?);
+                let bound = Self::found(kind, &found, &ty)?;
+                format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }}")
+            }
+            Expr::IfLetResult { ok, slot, unit_only, value, then, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (then_code, otherwise_code) = (self.value(then, want)?, self.value(otherwise, want)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {then_code} }} else {{ {otherwise_code} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
+            }
             Expr::Block(body) => self.value_block(body, |own, value| own.value(value, want))?,
             Expr::Match { value, arms } => match &arms[..] {
                 [(Pattern::Bind(slot), arm)] => self.bound(*slot, value, arm, want)?,
                 [(Pattern::Is(Expr::Null), missing), (Pattern::Bind(slot), arm)] => {
                     let ty = match self.ty(value)? {
                         Ty::Optional(ty) => ty,
-                        Ty::Int | Ty::Bool | Ty::Str => return self.bound(*slot, value, arm, want),
-                        _ => return refuse("a match for null on anything but an optional"),
+                        Ty::Null | Ty::Any | Ty::Unknown => return refuse("a match for null on a value that may be null"),
+                        _ => return self.bound(*slot, value, arm, want),
                     };
                     let (lookup, found) = self.option(value)?;
                     let bound = Self::found(found, &ty, &self.slots[*slot])?;
@@ -884,8 +1194,12 @@ impl Translator<'_> {
             },
             Expr::Fallback { left, right } => {
                 let right = self.value(right, want)?;
+                let raised = match **left {
+                    Expr::Method { ref name, .. } => name == "utf8",
+                    _ => true,
+                };
                 match self.ty(left)? {
-                    Ty::Result(_) if !matches!(**left, Expr::Method { .. }) => format!(
+                    Ty::Result(_) if raised => format!(
                         "match {} {{ Ok(value) => value, Err(exit) => {{ rt.caught(exit)?; {right} }} }}",
                         self.attempt(left, want)?,
                     ),
@@ -919,21 +1233,58 @@ impl Translator<'_> {
         })
     }
 
+    /// The arms of a match over a value of type `ty` tried in order; `body` is the Rust of one arm.
+    fn chain<'p>(
+        &mut self,
+        value: &Expr,
+        ty: &Ty,
+        patterns: impl Iterator<Item = &'p Pattern>,
+        mut body: impl FnMut(&mut Self, usize) -> Emit<String>,
+    ) -> Emit<String> {
+        let mut code = format!("{{ let subject = {}; ", self.value(value, &Ty::Any)?);
+        for (index, pattern) in patterns.enumerate() {
+            let arm = body(self, index)?;
+            match pattern {
+                Pattern::Any => return Ok(format!("{code}{{ {arm} }} }}")),
+                Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => {
+                    let _ = write!(code, "if subject.borrow().is({variant:?}) {{ {arm} }} else ");
+                }
+                Pattern::Is(literal) => {
+                    let _ = write!(code, "if same(subject.borrow(), {}) {{ {arm} }} else ", self.whole(literal)?);
+                }
+                Pattern::ResultOk(slot, unit_only) if matches!(ty, Ty::Result(_)) => {
+                    let Ty::Result(ok) = ty else { unreachable!("a Result subject") };
+                    let test = format!("subject.borrow().result_ok({unit_only})");
+                    match slot {
+                        Some(slot) => {
+                            let bound = Self::found(Found::Owned, ok, &self.slots[*slot])?;
+                            let _ = write!(code, "if let Some(value) = {test} {{ let mut s{slot} = {bound}; {arm} }} else ");
+                        }
+                        None => { let _ = write!(code, "if {test}.is_some() {{ {arm} }} else "); }
+                    }
+                }
+                Pattern::ResultErr(slot, unit_only) if matches!(ty, Ty::Result(_)) => {
+                    let test = format!("subject.borrow().result_err({unit_only})");
+                    match slot {
+                        Some(slot) => {
+                            let error = Ty::Error(String::new());
+                            let bound = Self::found(Found::Owned, &error, &self.slots[*slot])?;
+                            let _ = write!(code, "if let Some(value) = {test} {{ let mut s{slot} = {bound}; {arm} }} else ");
+                        }
+                        None => { let _ = write!(code, "if {test}.is_some() {{ {arm} }} else "); }
+                    }
+                }
+                _ => return refuse("a match with a pattern among others"),
+            }
+        }
+        if !matches!(ty, Ty::Tag(_) | Ty::Result(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
+        Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+    }
+
     /// A match that tests its arms in order.
     fn choice(&mut self, value: &Expr, arms: &[(Pattern, Expr)], want: &Ty) -> Emit {
         let ty = self.ty(value)?;
-        let mut code = format!("{{ let subject = {}; ", self.value(value, &Ty::Any)?);
-        for (pattern, arm) in arms {
-            let test = match pattern {
-                Pattern::Tag(variant) if matches!(ty, Ty::Tag(_)) => format!("subject.borrow().is({variant:?})"),
-                Pattern::Is(literal) => format!("same(subject.borrow(), {})", self.whole(literal)?),
-                Pattern::Any => return Ok(format!("{code}{{ {} }} }}", self.value(arm, want)?)),
-                _ => return refuse("a match with a pattern among others"),
-            };
-            let _ = write!(code, "if {test} {{ {} }} else ", self.value(arm, want)?);
-        }
-        if !matches!(ty, Ty::Tag(_)) { return refuse(format!("a match on {ty:?} without a last arm")); }
-        Ok(format!("{code}{{ unreachable!(\"a match that names every variant\") }} }}"))
+        self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.value(&arms[index].1, want))
     }
 
     /// An arm that always runs, with its binding.
@@ -964,13 +1315,31 @@ impl Translator<'_> {
                 ("is_empty", []) if self.ty(receiver)? == Ty::Str => format!("{}.is_empty()", self.read(receiver)?),
                 ("is_empty", []) => format!("({}.count() == 0)", self.read(receiver)?),
                 ("count_chars", []) => format!("count_chars({})", self.read(receiver)?),
-                ("byte_len", []) => format!("({}.len() as i64)", self.read(receiver)?),
+                ("byte_len", []) if self.ty(receiver)? == Ty::Str => format!("({}.len() as i64)", self.read(receiver)?),
+                ("byte_len", []) => format!("{}.count()", self.read(receiver)?),
                 ("matches", [text]) => {
                     let text = self.value(text, &Ty::Str)?;
                     let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
                     format!("{{ let text = {text}; rt.matches({}, text.text(), {})? }}", self.read(receiver)?, at(*span))
                 }
+                ("starts_with" | "ends_with", [needle]) if self.ty(receiver)? == Ty::Bytes => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let needle = self.bind_r("a1", needle)?;
+                    format!("{{ {receiver}{needle}rt.bytes_{name}(a0, a1) }}")
+                }
                 ("starts_with" | "ends_with", [needle]) => format!("{}.{name}({})", self.read(receiver)?, self.read(needle)?),
+                ("word_and" | "word_or" | "word_xor", [other]) => {
+                    let symbol = match name.as_str() { "word_and" => "&", "word_or" => "|", _ => "^" };
+                    format!("({} {symbol} {})", self.read(receiver)?, self.read(other)?)
+                }
+                ("word_shl" | "word_shr" | "word_sar", [count]) => {
+                    let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
+                    if calls(receiver) || calls(count) {
+                        format!("{{ let value = {}; let count = {}; rt.{name}(value, count, {})? }}", self.read(receiver)?, self.read(count)?, at(*span))
+                    } else {
+                        format!("rt.{name}({}, {}, {})?", self.read(receiver)?, self.read(count)?, at(*span))
+                    }
+                }
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { function, args, at: span } => format!("{}?", self.call(*function, args, *span)?),
@@ -1022,7 +1391,7 @@ impl Translator<'_> {
             Expr::Slot(slot) if self.last.contains(slot) => format!("s{slot}"),
             Expr::Slot(slot) => format!("s{slot}.clone()"),
             Expr::List(items) if items.is_empty() => "V::empty_list()".into(),
-            Expr::Str(_) | Expr::List(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
+            Expr::Str(_) | Expr::List(_) | Expr::Bytes(_) | Expr::Tag { .. } | Expr::Prepared { .. } => match (self.constant(expr), expr) {
                 (Some(constant), _) => format!("{constant}.clone()"),
                 (None, Expr::List(items)) if items.len() > 4 => {
                     let mut code = format!("{{ let mut items = Vec::with_capacity({}); ", items.len());
@@ -1034,7 +1403,35 @@ impl Translator<'_> {
                 (None, Expr::List(items)) => format!("V::list(vec![{}])", self.items(items)?.join(", ")),
                 _ => return refuse("a text that changes"),
             },
+            Expr::Variant { family, variant, fields } => {
+                // Bind each field first: a field that calls or loops borrows rt mutably,
+                // which conflicts with the receiver borrow of the `rt.tag` call.
+                let values = fields.iter().map(|field| self.value(field, &Ty::Any)).collect::<Emit<Vec<_>>>()?;
+                let mut code = String::from("{ ");
+                for (index, value) in values.iter().enumerate() {
+                    let _ = write!(code, "let f{index} = {value}; ");
+                }
+                let names: Vec<String> = (0..values.len()).map(|index| format!("f{index}")).collect();
+                format!("{code}rt.tag({family:?}, {variant:?}, vec![{}]) }}", names.join(", "))
+            }
+            Expr::Slice { base, start, end, at: span } => {
+                let start = match start {
+                    Some(start) => format!("Some({})", self.value(start, &Ty::Int)?),
+                    None => "Option::<i64>::None".into(),
+                };
+                let end = match end {
+                    Some(end) => format!("Some({})", self.value(end, &Ty::Int)?),
+                    None => "Option::<i64>::None".into(),
+                };
+                format!("rt.slice_value({}, {start}, {end}, {})?", self.whole(base)?, at(*span))
+            }
             Expr::EmptyMap => "V::empty_map()".into(),
+            Expr::Error { family, identity, variant, fields } => {
+                let fields = fields.iter()
+                    .map(|(name, value)| Ok(format!("({name:?}, {})", self.value(value, &Ty::Any)?)))
+                    .collect::<Emit<Vec<_>>>()?;
+                format!("error_value({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", "))
+            }
             Expr::Index { .. } | Expr::FromEnd { .. } | Expr::Field { .. } => self.element(expr, "")?,
             Expr::Binary { op: BinaryOp::Add, .. } if ty == Ty::Str => {
                 let mut texts = Vec::new();
@@ -1045,6 +1442,22 @@ impl Translator<'_> {
                 format!("V::concat(&[{}])", texts.join(", "))
             }
             Expr::Method { name, .. } if matches!(name.as_str(), "find" | "byte_at" | "ord") => format!("V::optional({})", self.option(expr)?.0),
+            Expr::ReadBytes { .. } => format!("V::optional({})", self.option(expr)?.0),
+            Expr::PackBytes { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::ZeroBytes { .. } | Expr::BytesFromInts { .. } => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
+            Expr::BytesFromText { text } => {
+                if self.ty(text)? != Ty::Str { return refuse("bytes.from_text of a value that is not Str"); }
+                format!("V::bytes({}.as_bytes())", self.read(text)?)
+            }
+            Expr::BytesConcat { chunks, at: span } => {
+                let Ty::List(item) = self.ty(chunks)? else { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); };
+                if !fits(&item, &Ty::Bytes) { return refuse(format!("bytes.concat of {:?}", self.ty(chunks)?)); }
+                if calls(chunks) {
+                    format!("{{ let a0 = {}; rt.bytes_concat(a0.borrow(), {})? }}", self.value(chunks, &Ty::Any)?, at(*span))
+                } else {
+                    format!("rt.bytes_concat({}, {})?", self.whole(chunks)?, at(*span))
+                }
+            }
             Expr::Record(fields) => {
                 let (shape, names) = self.shape(&ty)?;
                 let mut code = String::from("{ ");
@@ -1056,6 +1469,20 @@ impl Translator<'_> {
                     .map(|field| format!("f{field}"))
                     .collect();
                 format!("{code}image.shape{shape}.record([{}]) }}", sorted.join(", "))
+            }
+            Expr::RecordSpread { base, fields } => {
+                let (shape, names) = self.shape(&ty)?;
+                let mut code = format!("{{ let base = {}; ", self.value(base, &Ty::Any)?);
+                for (field, (_, value)) in fields.iter().enumerate() {
+                    let _ = write!(code, "let f{field} = {}; ", self.value(value, &Ty::Any)?);
+                }
+                let values: Vec<String> = names.iter().enumerate().map(|(position, name)| {
+                    match fields.iter().rposition(|field| field.0 == *name) {
+                        Some(field) => format!("f{field}"),
+                        None => format!("image.shape{shape}.field(base.borrow(), {position}, At(0, 0, 0))?.to_owned()"),
+                    }
+                }).collect();
+                format!("{code}image.shape{shape}.record([{}]) }}", values.join(", "))
             }
             Expr::Format(parts) => {
                 let mut code = String::from("{ let mut text = String::new(); ");
@@ -1077,11 +1504,12 @@ impl Translator<'_> {
                 for clause in clauses {
                     match clause {
                         Clause::For { slot, iter, at: span } => code.push_str(&self.loop_head(*slot, iter, &[], *span)?),
+                        Clause::ForDiscard { iter, at: span } => code.push_str(&self.loop_head_discard(iter, *span)?),
                         Clause::If(condition) => { let _ = write!(code, "if {} {{ ", self.read(condition)?); }
                     }
                 }
                 let _ = write!(code, "let item = {}; items.push(item); ", self.value(value, &Ty::Any)?);
-                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. }) { "} } " } else { "} " }); }
+                for clause in clauses { code.push_str(if matches!(clause, Clause::For { .. } | Clause::ForDiscard { .. }) { "} } " } else { "} " }); }
                 format!("{code}V::list(items) }}")
             }
             Expr::Method { receiver, name, args, at: span } => match (name.as_str(), &args[..]) {
@@ -1090,8 +1518,39 @@ impl Translator<'_> {
                     let (receiver, offset) = (self.operand(receiver)?, self.operand(offset)?);
                     format!("rt.byte_slice({receiver}, {offset}, {}, {})?", self.operand(length)?, at(*span))
                 }
+                ("byte_slice", [offset]) => {
+                    format!("rt.byte_slice_to_end({}, {}, {})?", self.operand(receiver)?, self.operand(offset)?, at(*span))
+                }
                 ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
+                ("slice", [offset]) if self.ty(receiver)? == Ty::Bytes => {
+                    format!("rt.bytes_slice({}, {}, Option::<i64>::None, {})?", self.read(receiver)?, self.operand(offset)?, at(*span))
+                }
+                ("slice", [offset, length]) if self.ty(receiver)? == Ty::Bytes => {
+                    format!("rt.bytes_slice({}, {}, Some({}), {})?", self.read(receiver)?, self.operand(offset)?, self.operand(length)?, at(*span))
+                }
+                ("parse_int", []) => format!("rt.parse_int_result({}, {})", self.read(receiver)?, at(*span)),
+                ("get", [_]) if matches!(self.ty(receiver)?, Ty::List(_) | Ty::Map(..)) => {
+                    format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?)
+                }
+                ("hex", []) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    format!("{{ {receiver}rt.bytes_hex(a0) }}")
+                }
+                ("utf8", []) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    format!("{{ {receiver}rt.bytes_utf8(a0) }}")
+                }
+                ("decode_lossy", []) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    format!("{{ {receiver}rt.bytes_decode_lossy(a0) }}")
+                }
+                ("replace", [from, to]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let from = self.bind_text("a1", from)?;
+                    let to = self.bind_text("a2", to)?;
+                    format!("{{ {receiver}{from}{to}rt.text_replace(a0, a1, a2) }}")
+                }
                 _ => return refuse(format!("method {name}")),
             },
             Expr::Call { .. } if matches!(ty, Ty::Result(_)) => format!("{{ let result = {}; rt.settle(result)? }}", self.attempt(expr, &Ty::Any)?),
@@ -1114,8 +1573,41 @@ impl Translator<'_> {
                 }
                 format!("({code}{{ {} }})", self.attempt(otherwise, want)?)
             }
+            Expr::IfLet { slot, value, then, otherwise } => {
+                let ty = self.slots[*slot].clone();
+                let Ty::Optional(found) = self.ty(value)? else { return refuse("an if let on a value that is never null") };
+                let (lookup, kind) = self.option(value)?;
+                let (then_code, otherwise_code) = (self.attempt(then, want)?, self.attempt(otherwise, want)?);
+                let bound = Self::found(kind, &found, &ty)?;
+                format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }}")
+            }
+            Expr::IfLetResult { ok, slot, unit_only, value, then, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (then_code, otherwise_code) = (self.attempt(then, want)?, self.attempt(otherwise, want)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {then_code} }}, None => {{ {otherwise_code} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {then_code} }} else {{ {otherwise_code} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
+            }
             Expr::Block(body) => self.value_block(body, |own, value| own.attempt(value, want))?,
             Expr::Checked { value, check, .. } if !unsigned(&check.ty) => self.attempt(value, want)?,
+            Expr::Match { value, arms } => {
+                let Ty::Result(ok) = self.ty(expr)? else { return refuse("an error of a value that has none") };
+                if !fits(&ok, want) || *ok == Ty::Unit || *want == Ty::Unit { return refuse(format!("{ok:?} as {want:?}")); }
+                let ty = self.ty(value)?;
+                self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.attempt(&arms[index].1, want))?
+            }
             _ => {
                 let Ty::Result(ty) = self.ty(expr)? else { return refuse("an error of a value that has none") };
                 let code = match expr {
@@ -1132,6 +1624,75 @@ impl Translator<'_> {
                     Expr::Decode { text, at: span } => {
                         if self.ty(text)? != Ty::Str { return refuse("json.decode of a value that is not Str"); }
                         format!("{{ let text = {}; rt.decode(text.text(), {}) }}", self.value(text, &Ty::Str)?, at(*span))
+                    }
+                    Expr::PackBytes { value, width, endian, at: span } => {
+                        if self.ty(value)? != Ty::Int || self.ty(width)? != Ty::Int { return refuse("bytes.pack of a value that is not Int"); }
+                        let computed = calls(value) || calls(width) || matches!(endian, PackEndian::Signed(endian) if calls(endian));
+                        let width_code = self.value(width, &Ty::Int)?;
+                        let value_code = self.value(value, &Ty::Int)?;
+                        let signed = match endian {
+                            PackEndian::Signed(endian) => {
+                                if self.ty(endian)? != Ty::Str { return refuse("bytes.pack_signed with an endian that is not Str"); }
+                                Some(self.value(endian, &Ty::Str)?)
+                            }
+                            _ => None,
+                        };
+                        match (computed, endian) {
+                            (true, PackEndian::Little) => format!("{{ let a0 = {value_code}; let a1 = {width_code}; rt.bytes_pack_le(a0, a1, {}) }}", at(*span)),
+                            (true, PackEndian::Big) => format!("{{ let a0 = {value_code}; let a1 = {width_code}; rt.bytes_pack_be(a0, a1, {}) }}", at(*span)),
+                            (true, PackEndian::Signed(_)) => format!(
+                                "{{ let a0 = {value_code}; let a1 = {width_code}; let a2 = {}; rt.bytes_pack_signed(a0, a1, a2.text(), {}) }}",
+                                signed.unwrap_or_default(), at(*span),
+                            ),
+                            (false, PackEndian::Little) => format!("rt.bytes_pack_le({value_code}, {width_code}, {})", at(*span)),
+                            (false, PackEndian::Big) => format!("rt.bytes_pack_be({value_code}, {width_code}, {})", at(*span)),
+                            (false, PackEndian::Signed(_)) => format!(
+                                "{{ let endian = {}; rt.bytes_pack_signed({value_code}, {width_code}, endian.text(), {}) }}",
+                                signed.unwrap_or_default(), at(*span),
+                            ),
+                        }
+                    }
+                    Expr::ZeroBytes { length, at: span } => {
+                        if self.ty(length)? != Ty::Int { return refuse("bytes.zero of a value that is not Int"); }
+                        if calls(length) {
+                            format!("{{ let a0 = {}; rt.bytes_zero(a0, {}) }}", self.value(length, &Ty::Int)?, at(*span))
+                        } else {
+                            format!("rt.bytes_zero({}, {})", self.value(length, &Ty::Int)?, at(*span))
+                        }
+                    }
+                    Expr::BytesFromInts { values, at: span } => {
+                        let Ty::List(item) = self.ty(values)? else { return refuse("bytes.from_ints of a value that is not List[Int]"); };
+                        if !fits(&item, &Ty::Int) { return refuse("bytes.from_ints of a value that is not List[Int]"); }
+                        if calls(values) {
+                            format!("{{ let a0 = {}; rt.bytes_from_ints(a0.borrow(), {}) }}", self.value(values, &Ty::Any)?, at(*span))
+                        } else {
+                            format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
+                        }
+                    }
+                    Expr::Method { receiver, name, args, .. } if name == "utf8" && args.is_empty() => {
+                        let receiver = self.bind_r("a0", receiver)?;
+                        format!("{{ {receiver}rt.bytes_utf8_result(a0) }}")
+                    }
+                    Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => {
+                        let bound = self.bind_r("a0", receiver)?;
+                        match self.ty(receiver)? {
+                            Ty::List(_) => {
+                                let index = self.value(&args[0], &Ty::Int)?;
+                                format!("{{ {bound}let a1 = {index}; rt.list_get(a0, a1) }}")
+                            }
+                            Ty::Map(..) => match self.ty(&args[0])? {
+                                Ty::Str => {
+                                    let key = self.bind_text("a1", &args[0])?;
+                                    format!("{{ {bound}{key}rt.text_map_get(a0, a1) }}")
+                                }
+                                Ty::Int => {
+                                    let key = self.value(&args[0], &Ty::Int)?;
+                                    format!("{{ {bound}let a1 = {key}; rt.int_map_get(a0, a1) }}")
+                                }
+                                other => return refuse(format!("a map key of {other:?}")),
+                            },
+                            other => return refuse(format!("a get on {other:?}")),
+                        }
                     }
                     Expr::Method { name, .. } => return refuse(format!("the error of {name}")),
                     _ => format!("unwrap({})", self.owned(expr)?),
@@ -1203,6 +1764,11 @@ impl Translator<'_> {
                     .collect::<Emit<Vec<_>>>()?;
                 Ok(format!("raise({family:?}, {identity:?}, {variant:?}, vec![{}])", fields.join(", ")))
             }
+            Expr::Call { function, args, at: span } if matches!(self.functions[*function].returns, Returns::Plain(Ty::Error(_))) => {
+                let call = self.call(*function, args, *span)?;
+                Ok(format!("{{ let error = {call}?; raise_value(error) }}"))
+            }
+            _ if matches!(self.ty(expr)?, Ty::Error(_)) => Ok(format!("{{ let error = {}; raise_value(error) }}", self.value(expr, &Ty::Any)?)),
             _ => refuse("an error that is not a constructor"),
         }
     }
@@ -1224,6 +1790,13 @@ impl Translator<'_> {
                 self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
             ));
         }
+        if self.ty(iter)? == Ty::Bytes {
+            if self.slots[slot] != Ty::Int { return refuse("a loop over bytes into a slot that is not Int"); }
+            return Ok(format!(
+                "{{ {}for byte in bytes.bytes() {{ rt.poll({})?; let mut s{slot} = *byte as i64; ",
+                self.bytes_bind(iter)?, at(span),
+            ));
+        }
         let Ty::List(item) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
         let value = match self.items.contains(&slot) && !scalar(&self.slots[slot]) {
             true if *item == self.slots[slot] => "value".into(),
@@ -1235,6 +1808,101 @@ impl Translator<'_> {
         };
         Ok(format!(
             "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; position += 1; let mut s{slot} = {value}; ",
+            at(span),
+        ))
+    }
+
+    /// The start of a counted loop `for index, value in iter` over a list, range or bytes. Two
+    /// braces close it.
+    fn enumerate_head(&mut self, index: Option<usize>, value: Option<usize>, iter: &Expr, body: &[Stmt], span: At) -> Emit {
+        let index_bind = |slot: Option<usize>, counter: &str| match slot {
+            Some(slot) => format!("let mut s{slot} = {counter};"),
+            None => String::new(),
+        };
+        if let Expr::Range { start, end, at: bounds } = iter {
+            let counter = index.is_some().then_some("let mut count = 0_i64; ").unwrap_or("");
+            let bind = index_bind(index, "count");
+            let bump = if index.is_some() { "count += 1; " } else { "" };
+            let value_bind = match value {
+                Some(slot) => format!("let mut s{slot} = value;"),
+                None => String::new(),
+            };
+            if value.is_some_and(|slot| self.slots[slot] != Ty::Int) { return refuse("a counted range loop into a value that is not Int"); }
+            return Ok(format!(
+                "{{ {counter}let start = {}; let end = {}; let range = rt.range(start, end, {})?; for value in range {{ rt.poll({})?; {bind} {bump}{value_bind} ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            let counter = index.is_some().then_some("let mut count = 0_i64; ").unwrap_or("");
+            let bind = index_bind(index, "count");
+            let bump = if index.is_some() { "count += 1; " } else { "" };
+            let value_bind = match value {
+                Some(slot) => {
+                    if self.slots[slot] != Ty::Int { return refuse("a counted loop over bytes into a value that is not Int"); }
+                    format!("let mut s{slot} = *byte as i64;")
+                }
+                None => String::new(),
+            };
+            return Ok(format!(
+                "{{ {counter}{}for byte in bytes.bytes() {{ rt.poll({})?; {bind} {bump}{value_bind} ",
+                self.bytes_bind(iter)?, at(span),
+            ));
+        }
+        let Ty::List(item) = self.ty(iter)? else { return refuse(format!("a counted loop over {:?}", self.ty(iter)?)) };
+        let bind = index_bind(index, "position");
+        let value_bind = match value {
+            Some(slot) => {
+                let ty = self.slots[slot].clone();
+                format!("let mut s{slot} = {};", Self::found(Found::Borrowed, &item, &ty)?)
+            }
+            None => String::new(),
+        };
+        let (list, borrow) = match self.place(iter)? && !uses(iter).into_iter().any(|slot| written(body, slot)) {
+            true => (self.borrow_place(iter, "")?, ""),
+            false => (self.value(iter, &Ty::List(item))?, ".borrow()"),
+        };
+        Ok(format!(
+            "{{ let list = {list}; let mut position = 0; while let Some(value) = list{borrow}.get(position) {{ rt.poll({})?; {bind} position += 1; {value_bind} ",
+            at(span),
+        ))
+    }
+
+    /// The start of `for {key, value} in map`. Two braces close it.
+    fn map_head(&mut self, key: Option<usize>, value: Option<usize>, iter: &Expr, span: At) -> Emit {
+        let Ty::Map(key_ty, value_ty) = self.ty(iter)? else { return refuse(format!("a map loop over {:?}", self.ty(iter)?)) };
+        let bind = |slot: Option<usize>, ty: &Ty, name: &str| match slot {
+            Some(slot) => {
+                if scalar(ty) { format!("let mut s{slot} = {name}.borrow(){};", part(ty)) } else { format!("let mut s{slot} = {name};") }
+            }
+            None => String::new(),
+        };
+        let key_bind = bind(key, &key_ty, "key");
+        let value_bind = bind(value, &value_ty, "value");
+        Ok(format!(
+            "{{ let entries = rt.map_entries({}); for (key, value) in entries {{ rt.poll({})?; {key_bind} {value_bind} ",
+            self.whole(iter)?, at(span),
+        ))
+    }
+
+    /// The start of a comprehension loop that binds nothing (`for _ in iter`). Two braces close it.
+    fn loop_head_discard(&mut self, iter: &Expr, span: At) -> Emit {
+        if let Expr::Range { start, end, at: bounds } = iter {
+            return Ok(format!(
+                "{{ let start = {}; let end = {}; let range = rt.range(start, end, {})?; for _ in range {{ rt.poll({})?; ",
+                self.value(start, &Ty::Int)?, self.value(end, &Ty::Int)?, at(*bounds), at(span),
+            ));
+        }
+        if self.ty(iter)? == Ty::Bytes {
+            return Ok(format!("{{ {}for _ in bytes.bytes() {{ rt.poll({})?; ", self.bytes_bind(iter)?, at(span)));
+        }
+        let Ty::List(_) = self.ty(iter)? else { return refuse("a loop over anything but a list") };
+        let (list, borrow) = match self.place(iter)? {
+            true => (self.borrow_place(iter, "")?, ""),
+            false => (self.value(iter, &Ty::Any)?, ".borrow()"),
+        };
+        Ok(format!(
+            "{{ let list = {list}; let mut position = 0; while position < list{borrow}.count() {{ rt.poll({})?; position += 1; ",
             at(span),
         ))
     }
@@ -1268,6 +1936,25 @@ impl Translator<'_> {
                 let (lookup, kind) = self.option(value)?;
                 let (body, otherwise) = (self.block(body)?, self.block(otherwise)?);
                 format!("match {lookup} {{ Some(value) => {{ let mut s{slot} = {}; {body} }}, None => {{ {otherwise} }} }}", Self::found(kind, &found, &ty)?)
+            }
+            Stmt::IfLetResult { ok, slot, unit_only, value, body, otherwise } => {
+                let Ty::Result(ok_ty) = self.ty(value)? else { return refuse("a Result condition on a value that is not a Result") };
+                let (body, otherwise) = (self.block(body)?, self.block(otherwise)?);
+                let test = format!("subject.borrow().{}({unit_only})", if *ok { "result_ok" } else { "result_err" });
+                match slot {
+                    Some(slot) => {
+                        let bound_ty = if *ok { (*ok_ty).clone() } else { Ty::Error(String::new()) };
+                        let bound = Self::found(Found::Owned, &bound_ty, &self.slots[*slot])?;
+                        format!(
+                            "{{ let subject = {}; match {test} {{ Some(value) => {{ let mut s{slot} = {bound}; {body} }}, None => {{ {otherwise} }} }} }}",
+                            self.value(value, &Ty::Any)?,
+                        )
+                    }
+                    None => format!(
+                        "{{ let subject = {}; if {test}.is_some() {{ {body} }} else {{ {otherwise} }} }}",
+                        self.value(value, &Ty::Any)?,
+                    ),
+                }
             }
             Stmt::Default { value, .. } => {
                 if literal(value).is_none() { return refuse("a computed default"); }
@@ -1346,14 +2033,58 @@ impl Translator<'_> {
             }
             Stmt::Store { slot, path, op: AssignOp::Set, value, check: None, at: span } => {
                 let [Step::Index(index)] = &path[..] else { return refuse("a store through a path") };
-                if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
-                let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
-                let store = match self.slots[*slot] {
-                    Ty::List(_) => format!("rt.list_store(&mut s{slot}, key, value, {})?", at(*span)),
-                    Ty::Map(..) => format!("rt.int_map_store(&mut s{slot}, key, value)"),
-                    _ => return refuse("a store into anything but a list or a map"),
+                if self.param(*slot) { return refuse("a store to a parameter"); }
+                let store = match self.slots[*slot].clone() {
+                    Ty::List(_) if self.ty(index)? == Ty::Int => {
+                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                        format!("{{ let key = {key}; let value = {value}; rt.list_store(&mut s{slot}, key, value, {})?; }}", at(*span))
+                    }
+                    Ty::Map(key_ty, _) if *key_ty == Ty::Str && self.ty(index)? == Ty::Str => {
+                        let key = if self.place(index)? {
+                            format!("let key = {}; ", self.read(index)?)
+                        } else {
+                            let key_value = self.value(index, &Ty::Str)?;
+                            format!("let key_value = {key_value}; let key = key_value.text(); ")
+                        };
+                        let value = self.value(value, &Ty::Any)?;
+                        format!("{{ {key}let value = {value}; rt.text_map_store(&mut s{slot}, key, value); }}")
+                    }
+                    Ty::Map(key_ty, _) if *key_ty == Ty::Int && self.ty(index)? == Ty::Int => {
+                        let (key, value) = (self.value(index, &Ty::Int)?, self.value(value, &Ty::Any)?);
+                        format!("{{ let key = {key}; let value = {value}; rt.int_map_store(&mut s{slot}, key, value); }}")
+                    }
+                    other => return refuse(format!("a store into {other:?}")),
                 };
-                format!("{{ let key = {key}; let value = {value}; {store}; }}")
+                store
+            }
+            Stmt::Store { slot, path, op, value, check: None, at: span } if matches!(&path[..], [Step::Index(_)]) && *op != AssignOp::Set => {
+                let [Step::Index(index)] = &path[..] else { unreachable!("an index") };
+                if self.param(*slot) || self.ty(index)? != Ty::Int { return refuse("a store under a key that is not Int"); }
+                let key = self.value(index, &Ty::Int)?;
+                let Ty::List(item) = self.slots[*slot].clone() else { return refuse("a compound store into anything but a list") };
+                let rhs_ty = self.ty(value)?;
+                match (&*item, op, &rhs_ty) {
+                    (Ty::Int, AssignOp::Add | AssignOp::Sub, Ty::Int) => {
+                        let name = if *op == AssignOp::Add { "add" } else { "sub" };
+                        let rhs = self.value(value, &Ty::Int)?;
+                        let at = at(*span);
+                        format!("{{ let key = {key}; let rhs = {rhs}; let old = rt.list_at(s{slot}.borrow(), key, {at})?.int(); let value = rt.{name}(old, rhs, {at})?; rt.list_store(&mut s{slot}, key, V::int(value), {at})?; }}")
+                    }
+                    (Ty::List(element), AssignOp::Add, Ty::List(rhs_item)) if fits(rhs_item, element) => {
+                        let at = at(*span);
+                        match value {
+                            Expr::List(items) if items.len() == 1 => {
+                                let item = self.value(&items[0], &Ty::Any)?;
+                                format!("{{ let key = {key}; let item = {item}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_push(&mut inner, item); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
+                            }
+                            _ => {
+                                let rhs = self.value(value, &Ty::Any)?;
+                                format!("{{ let key = {key}; let rhs = {rhs}; let mut inner = rt.list_at(s{slot}.borrow(), key, {at})?.to_owned(); rt.list_extend(&mut inner, &rhs); rt.list_store(&mut s{slot}, key, inner, {at})?; }}")
+                            }
+                        }
+                    }
+                    (element, op, rhs) => return refuse(format!("a compound store of {op:?} to {element:?} of {rhs:?}")),
+                }
             }
             Stmt::Store { .. } => return refuse("a checked or compound store"),
             Stmt::Expr { value: Expr::Block(body), .. } => format!("{{ {} }}", self.block(body)?),
@@ -1371,6 +2102,10 @@ impl Translator<'_> {
                 if !otherwise.is_empty() { let _ = write!(code, " else {{ {} }}", self.block(otherwise)?); }
                 code
             }
+            Stmt::Match { value, arms, .. } => {
+                let ty = self.ty(value)?;
+                self.chain(value, &ty, arms.iter().map(|(pattern, _)| pattern), |own, index| own.block(&arms[index].1))?
+            }
             Stmt::While { condition, body, at: span } => {
                 format!("while {} {{ rt.poll_while({})?; {} }}", self.read(condition)?, at(*span), self.block(body)?)
             }
@@ -1380,6 +2115,12 @@ impl Translator<'_> {
             }
             Stmt::For { slot, iter, body, at: span } => {
                 format!("{}{} }} }}", self.loop_head(*slot, iter, body, *span)?, self.block(body)?)
+            }
+            Stmt::ForEnumerate { index, value, iter, body, at: span } => {
+                format!("{}{} }} }}", self.enumerate_head(*index, *value, iter, body, *span)?, self.block(body)?)
+            }
+            Stmt::ForMap { key, value, iter, body, at: span } => {
+                format!("{}{} }} }}", self.map_head(*key, *value, iter, *span)?, self.block(body)?)
             }
             Stmt::Return(value) => {
                 let outer = std::mem::replace(&mut self.last, used_once(value));
@@ -1441,7 +2182,7 @@ fn function(functions: &[Function], function: &Function, tables: &mut Tables) ->
         Returns::Other(kind) => return refuse(format!("a function that returns {kind}")),
     };
     if let Some(ty) = function.params.iter().find(|ty| unsigned(ty) || matches!(ty, Ty::Unit | Ty::Other(_))) {
-        return refuse(format!("a parameter of {ty:?}"));
+        return refuse(format!("a parameter of {}", described(ty)));
     }
     let mut slots = vec![Ty::Unknown; function.slots];
     slots[..function.params.len()].clone_from_slice(&function.params);
@@ -1490,7 +2231,16 @@ pub fn reachable(functions: &[Function], roots: &[usize]) -> Vec<usize> {
 enum Cover {
     /// The function and the calls below it, the longest chain counted.
     Depth(usize),
-    Refused(String),
+    Refused(Refusal),
+}
+
+/// Why a function does not compile: what stops it outright, and every construct that must be
+/// admitted before it can compile, its refused callees included.
+#[derive(Clone)]
+struct Refusal { direct: String, required: Vec<String> }
+
+impl Refusal {
+    fn alone(construct: &str) -> Self { Self { direct: construct.into(), required: vec![construct.into()] } }
 }
 
 /// Decides which functions are covered, together with every function they call.
@@ -1499,32 +2249,51 @@ struct Coverage<'f> { functions: &'f [Function], open: Vec<usize>, known: Vec<Op
 impl Coverage<'_> {
     fn of(&mut self, index: usize) -> Cover {
         if let Some(known) = &self.known[index] { return known.clone(); }
-        if self.open.contains(&index) { return Cover::Refused("recursion".into()); }
+        if self.open.contains(&index) { return Cover::Refused(Refusal::alone("recursion")); }
         let own = &self.functions[index];
-        let cover = match function(self.functions, own, &mut Tables::default()) {
-            Err(construct) => {
-                let mut constructs = refused(&own.body);
-                constructs.retain(|other| *other != construct);
-                constructs.insert(0, &construct);
-                Cover::Refused(constructs.join(", "))
-            }
-            Ok(_) => {
-                self.open.push(index);
-                let mut depth = 0;
-                let mut refused = None;
-                for callee in &own.calls {
-                    match self.of(*callee) {
-                        Cover::Depth(below) => depth = depth.max(below),
-                        Cover::Refused(_) => { refused = Some(*callee); break; }
+        self.open.push(index);
+        let mut depth = 0;
+        let mut first_refused: Option<usize> = None;
+        let mut required: Vec<String> = Vec::new();
+        for callee in &own.calls {
+            match self.of(*callee) {
+                Cover::Depth(below) => depth = depth.max(below),
+                Cover::Refused(refusal) => {
+                    for construct in &refusal.required {
+                        if !required.contains(construct) {
+                            required.push(construct.clone());
+                        }
+                    }
+                    if first_refused.is_none() {
+                        first_refused = Some(*callee);
                     }
                 }
-                self.open.pop();
-                match refused {
-                    None => Cover::Depth(depth + 1),
-                    Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused("recursion".into()),
-                    Some(callee) => Cover::Refused(format!("a call to {}, which is not covered", self.functions[callee].name)),
-                }
             }
+        }
+        self.open.pop();
+        let cover = match function(self.functions, own, &mut Tables::default()) {
+            Err(construct) => {
+                let mut direct: Vec<String> = refused(&own.body).into_iter().map(str::to_string).collect();
+                direct.retain(|other| *other != construct);
+                let direct = direct.join(", ");
+                let direct = if direct.is_empty() { construct.clone() } else { format!("{construct}, {direct}") };
+                if !required.contains(&construct) {
+                    required.push(construct);
+                }
+                required.sort();
+                required.dedup();
+                Cover::Refused(Refusal { direct, required })
+            }
+            Ok(_) => match first_refused {
+                None => Cover::Depth(depth + 1),
+                Some(_) if reachable(self.functions, &own.calls).contains(&index) => Cover::Refused(Refusal::alone("recursion")),
+                Some(callee) => {
+                    required.sort();
+                    required.dedup();
+                    let direct = format!("a call to {}, which is not covered", self.functions[callee].name);
+                    Cover::Refused(Refusal { direct, required })
+                }
+            },
         };
         self.known[index] = Some(cover.clone());
         cover
@@ -1532,7 +2301,15 @@ impl Coverage<'_> {
 }
 
 /// The Rust module for the functions that the translator covers, and why it refuses each other one.
-pub struct Translation { pub code: String, pub covered: usize, pub refusals: Vec<(usize, String)> }
+pub struct Translation {
+    pub code: String,
+    pub covered: usize,
+    /// What stops each refused function outright, as the package output prints it.
+    pub refusals: Vec<(usize, String)>,
+    /// Every construct that must be admitted before each refused function can compile, its
+    /// refused callees included, sorted and unique.
+    pub required: Vec<(usize, Vec<String>)>,
+}
 
 /// Translates the functions at the given indexes. Those they call have to be among them.
 pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> {
@@ -1542,11 +2319,16 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     let mut entries = String::new();
     let mut covered = 0;
     let mut refusals = Vec::new();
+    let mut required = Vec::new();
     for index in wanted {
         let own = &functions[*index];
         let depth = match coverage.of(*index) {
             Cover::Depth(depth) => depth,
-            Cover::Refused(construct) => { refusals.push((*index, construct)); continue; }
+            Cover::Refused(refusal) => {
+                refusals.push((*index, refusal.direct));
+                required.push((*index, refusal.required));
+                continue;
+            }
         };
         covered += 1;
         code.push_str(&function(functions, own, &mut tables)?);
@@ -1596,9 +2378,10 @@ pub fn translate(functions: &[Function], wanted: &[usize]) -> Emit<Translation> 
     }
     Ok(Translation {
         code: format!(
-            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, failure, find,\n    ord, parse_int, present, raise, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
+            "use xsh::native_lex::{{\n    At, Exit, Native, R, Requirement, Runtime, Shape, V, byte_at, count_chars, error_value, failure, find,\n    ord, parse_int, present, raise, raise_value, same, text_in, unwrap,\n}};\n\npub struct Image {{\n{fields}}}\n\nimpl Image {{\n    pub fn new(rt: &Runtime<'_>) -> Result<Self, String> {{\n{init}        Ok(Self {{\n{values}        }})\n    }}\n}}\n{code}\npub const NATIVE: &[Native<Image>] = &[\n{entries}];\n",
         ),
         covered,
         refusals,
+        required,
     })
 }

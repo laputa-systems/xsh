@@ -5,8 +5,8 @@
 //! second one behind in a slot that nothing reads again, so every step copied
 //! the collections in `state`.
 
+use super::decode::CallArgView;
 use super::schema::{ExprView, PatternView, StmtView};
-use super::static_calls::StaticArgument;
 use super::wire_shape::{PayloadShape, WordRole};
 use super::{ExecutableOwner, FullDriverTag, FullExecution, FullStore, FullTag, IR_NONE, IrData};
 use crate::modules::RuntimeOp;
@@ -100,12 +100,11 @@ impl FullExecution<'_> {
             if !store.tags.get(call as usize)?.is_static_call() { continue; }
             if !self.only_reader_is_owner(slot)? { continue; }
             let slot = slot as u32;
-            for argument in &self.static_call(call).ok()?.arguments {
-                if let StaticArgument::Expression { instruction, splice: false } = argument
-                    && self.parameter_read(*instruction) == Some(slot)
+            for instruction in self.static_call_argument_values(call)? {
+                if self.parameter_read(instruction) == Some(slot)
                     && only_reader_before_write(store, call, slot)?
                 {
-                    found.push(*instruction);
+                    found.push(instruction);
                 }
             }
         }
@@ -118,6 +117,27 @@ impl FullExecution<'_> {
             found.push(present);
         }
         Some(found)
+    }
+
+    /// The instruction of each single-expression argument of a static call
+    /// in this function, from the call's encoded view. Scanning a body for the
+    /// calls that can hand a slot over must not prepare a call site for a
+    /// callee nothing runs: `static_call` also decodes the callee's header and
+    /// parameter types, which a large record parameter makes costly.
+    fn static_call_argument_values(&self, call: u32) -> Option<Vec<u32>> {
+        let (tag, payload) = self.instruction_id(call).ok()?;
+        let args = match ExprView::decode(self, tag, payload).ok()? {
+            ExprView::Call { args, .. }
+            | ExprView::DirectPureCall { args, .. }
+            | ExprView::ExternalCall { args, .. }
+            | ExprView::SelfCall { args, .. } => args,
+            _ => return None,
+        };
+        let mut values = Vec::new();
+        for argument in args {
+            if let CallArgView::Single(value) = argument.ok()? { values.push(value.raw()); }
+        }
+        Some(values)
     }
 
     /// The receiver read and the `null` arm read of a parameter that
@@ -394,6 +414,35 @@ proc write_fields(count: Int) -> Bytes {
         }
         assert_eq!(receivers.len(), 1, "{receivers:?}");
         assert!(receivers[0].2, "the byte write receiver read is handed over: {receivers:?}");
+    }
+
+    #[test]
+    fn scanning_hand_overs_prepares_no_call_in_dead_code() {
+        let program = crate::symbol::SymbolOwner::new().with_current(|| noncompletion_tests::checked_program(
+            "dead-assignment-calls.xsh",
+            r#"
+type State = {a: Int, b: Int, c: Int}
+pure reset(state: State) -> State { state }
+pure parse(state: State, n: Int) -> Int {
+  var current = state
+  var total = 0
+  while false {
+    current = reset(current)
+  }
+  for i in range(n) { total += i }
+  total + current.a
+}
+"#,
+        ));
+        let function = noncompletion_tests::function_index(&program, "parse");
+        program.symbol_owner().with_current(|| {
+            let execution = program.function_view_at(function).unwrap().execution().unwrap();
+            let assign = execution.instruction_range.clone()
+                .find(|&instruction| program.store.tags[instruction] == FullTag::StmtAssign)
+                .expect("the dead assignment is in the body");
+            execution.hands_over(assign as u32);
+            assert_eq!(program.store.static_calls.prepared_count(), 0, "the scan reads call arguments without preparing dead call sites");
+        });
     }
 
     #[test]

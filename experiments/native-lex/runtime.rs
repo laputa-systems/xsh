@@ -12,7 +12,7 @@ use super::lowered_run;
 use super::require;
 use super::type_view::ValueView;
 use super::prepared_image::PreparedImageSelection;
-use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTypeCheck, LoweredValue};
+use super::{CompactIndexedRunPlan, Evaluator, FullProgram, LoweredFunctionKey, LoweredTagValue, LoweredTypeCheck, LoweredValue};
 use crate::map_key::{MapKey, MapKeyRef};
 use crate::modules::text::split_text;
 pub use crate::runtime::value::RuntimeError;
@@ -26,8 +26,18 @@ use crate::trace::{TracebackFrame, TracebackRenderer};
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
+
+/// Calls that entered compiled code from the interpreter, and the wall nanoseconds they took:
+/// argument and result passing included.
+static NATIVE_BOUNDARY_CALLS: AtomicU64 = AtomicU64::new(0);
+static NATIVE_BOUNDARY_NS: AtomicU64 = AtomicU64::new(0);
+
+/// The boundary calls made so far, and the wall time spent in them.
+pub fn native_boundary_stats() -> (u64, u64) {
+    (NATIVE_BOUNDARY_CALLS.load(Ordering::Relaxed), NATIVE_BOUNDARY_NS.load(Ordering::Relaxed))
+}
 
 /// An owned XSH value, in the evaluator's own representation.
 #[derive(Clone, Debug)]
@@ -186,6 +196,14 @@ impl Entry {
 
     /// Runs the call whose frame is the innermost of the evaluator's call stack.
     pub(super) fn run(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
+        let started = std::time::Instant::now();
+        let ran = self.run_inner(evaluator, program, slots, call_span);
+        NATIVE_BOUNDARY_CALLS.fetch_add(1, Ordering::Relaxed);
+        NATIVE_BOUNDARY_NS.fetch_add(started.elapsed().as_nanos().try_into().unwrap_or(u64::MAX), Ordering::Relaxed);
+        ran
+    }
+
+    fn run_inner(&self, evaluator: &mut Evaluator, program: &FullProgram, slots: &[LoweredValue], call_span: Span) -> Ran {
         let mut runtime = Runtime::new(evaluator, program);
         runtime.call_span = Some(call_span);
         if runtime.witness { self.witness(); }
@@ -434,6 +452,14 @@ impl<'e> Runtime<'e> {
         crate::modules::codec::decode_json_into(text, at.span()).map(V).map_err(|error| Exit::raised(Value::Error(Box::new(error))))
     }
 
+    /// `text.parse_int()` as the `Result` the interpreter produces.
+    pub fn parse_int_result(&self, text: &str, at: At) -> V {
+        match crate::modules::text::parse_int_text(text, at.span()) {
+            Ok(value) => V(LoweredValue::ResultOk(Box::new(LoweredValue::Int(value)))),
+            Err(error) => V(LoweredValue::ResultErr(Box::new(Value::Error(Box::new(error))))),
+        }
+    }
+
     /// `regex.matches(text)`
     pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
         let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
@@ -497,6 +523,116 @@ impl<'e> Runtime<'e> {
         left.checked_rem(right).ok_or_else(|| self.arithmetic(BinaryOp::Rem, left, right, at))
     }
 
+    /// `data.byte_at(index)`: the byte at an index, or nothing past either end.
+    #[inline]
+    pub fn byte_at(&self, data: R<'_>, index: i64) -> Option<i64> { data.byte_at(index) }
+
+    /// `bytes.read_le(data, width, offset)`: a field, or nothing outside it.
+    #[inline]
+    pub fn bytes_read_le(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
+        crate::modules::bytes::read_int_le(data.bytes(), offset, width)
+    }
+
+    /// `bytes.read_be(data, width, offset)`: a field, or nothing outside it.
+    #[inline]
+    pub fn bytes_read_be(&self, data: R<'_>, width: i64, offset: i64) -> Option<i64> {
+        crate::modules::bytes::read_int_be(data.bytes(), offset, width)
+    }
+
+    #[cold]
+    fn result_error(error: RuntimeError) -> Exit { Exit::raised(Value::Error(Box::new(error))) }
+
+    /// `bytes.pack_le(value, width)`
+    pub fn bytes_pack_le(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_int_le(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.pack_be(value, width)`
+    pub fn bytes_pack_be(&self, value: i64, width: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_int_be(value, width, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.pack_signed(value, width, endian)`
+    pub fn bytes_pack_signed(&self, value: i64, width: i64, endian: &str, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::pack_signed(value, width, endian, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// The `(key, value)` pairs of a map, in key order, for `for {key, value} in map`.
+    pub fn map_entries(&self, map: R<'_>) -> Vec<(V, V)> {
+        map.entries().iter().map(|(key, value)| (V(lowered_ops::lowered_map_key_value(key)), V(value.clone()))).collect()
+    }
+
+    /// `Family.Variant(a, b)`: a variant of an enum with fields.
+    pub fn tag(&self, family: &str, variant: &str, fields: Vec<V>) -> V {
+        let fields = fields.into_iter().map(|field| lowered_run::lowered_held_value(field.0)).collect();
+        V(LoweredValue::Tag(Arc::new(LoweredTagValue {
+            type_name: Name::intern(family),
+            name: Arc::from(variant),
+            fields,
+            wire: None,
+        })))
+    }
+
+    /// `base[start..end]` over a List, Str or Bytes; negative bounds count from the end.
+    pub fn slice_value(&self, base: R<'_>, start: Option<i64>, end: Option<i64>, at: At) -> Result<V, Exit> {
+        let base = base.value().into_owned();
+        lowered_ops::lowered_slice_value(base, start.map(LoweredValue::Int), end.map(LoweredValue::Int), at.span())
+            .map(V)
+            .map_err(Exit::Fault)
+    }
+
+    /// `bytes.zero(length)`
+    pub fn bytes_zero(&self, length: i64, at: At) -> Result<V, Exit> {
+        crate::modules::bytes::zero(length, at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.from_ints(values)`: every value must be 0 to 255.
+    pub fn bytes_from_ints(&self, values: R<'_>, at: At) -> Result<V, Exit> {
+        let items = values.int_items().ok_or_else(|| self.fault("type-error", "bytes.from_ints expected List[Int]", at))?;
+        crate::modules::bytes::from_ints(items.into_iter(), at.span()).map(|bytes| V::bytes(&bytes)).map_err(Self::result_error)
+    }
+
+    /// `bytes.concat(chunks)`
+    pub fn bytes_concat(&self, chunks: R<'_>, at: At) -> Result<V, Exit> {
+        let mut joined: Vec<u8> = Vec::new();
+        for index in 0..chunks.count() {
+            let chunk = chunks.get(index).ok_or_else(|| self.fault("type-error", "bytes.concat expected List[Bytes]", at))?;
+            joined.extend_from_slice(chunk.bytes());
+        }
+        Ok(V::bytes(&joined))
+    }
+
+    /// `bytes.with_bytes(data, offset, patch)`: the patched data, or nothing when the range does not fit.
+    pub fn bytes_with(&self, data: R<'_>, offset: i64, patch: R<'_>, _at: At) -> Option<V> {
+        match crate::modules::bytes::with_bytes_arc(Arc::from(data.bytes()), offset, patch.bytes()) {
+            Ok(bytes) => Some(V(LoweredValue::Bytes(bytes))),
+            Err(_) => None,
+        }
+    }
+
+    #[inline]
+    fn word_shift(&self, count: i64, at: At) -> Result<u32, Exit> {
+        u32::try_from(count).ok().filter(|count| *count < 64).ok_or_else(|| self.fault("integer-bitset", "word shift count must be between 0 and 63", at))
+    }
+
+    /// `value.word_shl(count)`
+    #[inline]
+    pub fn word_shl(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(value << self.word_shift(count, at)?)
+    }
+
+    /// `value.word_shr(count)`
+    #[inline]
+    pub fn word_shr(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(((value as u64) >> self.word_shift(count, at)?) as i64)
+    }
+
+    /// `value.word_sar(count)`
+    #[inline]
+    pub fn word_sar(&self, value: i64, count: i64, at: At) -> Result<i64, Exit> {
+        Ok(value >> self.word_shift(count, at)?)
+    }
+
     pub fn split(&self, text: &str, separator: &str) -> V {
         let parts = split_text(text, separator, None, |part| LoweredValue::Str(part.into()));
         V(lowered_run::lowered_held_value(LoweredValue::List(parts)))
@@ -510,6 +646,79 @@ impl<'e> Runtime<'e> {
             .map_err(Exit::Fault)
     }
 
+    #[inline]
+    pub fn byte_slice_to_end(&self, text: &str, offset: i64, at: At) -> Result<V, Exit> {
+        let span = at.span();
+        lowered_ops::lowered_byte_slice_text(text, offset, None, span)
+            .map(|text| V(LoweredValue::Str(text)))
+            .map_err(Exit::Fault)
+    }
+
+    /// `data.slice(offset)`, `data.slice(offset, length)`
+    pub fn bytes_slice(&self, data: R<'_>, offset: i64, length: Option<i64>, at: At) -> Result<V, Exit> {
+        let span = at.span();
+        let (backing, start, end) = lowered_ops::lowered_bytes_parts(&data.borrowed()).expect("a checked Bytes");
+        let range = crate::modules::bytes::slice_range(end - start, offset, length, span).map_err(Exit::Fault)?;
+        Ok(V(super::lowered_bytes_view_value(backing, start + range.start, start + range.end)))
+    }
+
+    /// `data.starts_with(prefix)`
+    #[inline]
+    pub fn bytes_starts_with(&self, data: R<'_>, prefix: R<'_>) -> bool {
+        data.bytes().starts_with(prefix.bytes())
+    }
+
+    /// `data.ends_with(suffix)`
+    #[inline]
+    pub fn bytes_ends_with(&self, data: R<'_>, suffix: R<'_>) -> bool {
+        data.bytes().ends_with(suffix.bytes())
+    }
+
+    /// `data.find(needle, start)`: the byte offset of `needle`, or nothing.
+    #[inline]
+    pub fn bytes_find(&self, data: R<'_>, needle: R<'_>, start: i64) -> Option<i64> {
+        let position = lowered_ops::lowered_find_bytes(data.bytes(), needle.bytes(), start);
+        (position >= 0).then_some(position)
+    }
+
+    /// `text.find(needle, start)`: the byte offset of `needle`, or nothing.
+    #[inline]
+    pub fn text_find(&self, text: &str, needle: &str, start: i64) -> Option<i64> {
+        let position = lowered_ops::lowered_find_text_bytes(text, needle, start);
+        (position >= 0).then_some(position)
+    }
+
+    /// `data.hex()`
+    pub fn bytes_hex(&self, data: R<'_>) -> V { V::string(crate::modules::bytes::hex_encode(data.bytes())) }
+
+    /// `data.utf8()` as the `Result` value the interpreter produces.
+    pub fn bytes_utf8(&self, data: R<'_>) -> V {
+        match std::str::from_utf8(data.bytes()) {
+            Ok(text) => V(LoweredValue::ResultOk(Box::new(LoweredValue::Str(text.into())))),
+            Err(error) => V(LoweredValue::ResultErr(Box::new(error_constructor(
+                "invalid-utf8",
+                format!("byte data is not valid UTF-8 at byte {}", error.valid_up_to()),
+            )))),
+        }
+    }
+
+    /// `data.utf8()` whose error leaves the function as an `Exit`.
+    pub fn bytes_utf8_result(&self, data: R<'_>) -> Result<V, Exit> {
+        match std::str::from_utf8(data.bytes()) {
+            Ok(text) => Ok(V::str(text)),
+            Err(error) => Err(Self::result_error(RuntimeError::new(
+                "invalid-utf8",
+                format!("byte data is not valid UTF-8 at byte {}", error.valid_up_to()),
+            ))),
+        }
+    }
+
+    /// `data.decode_lossy()`
+    pub fn bytes_decode_lossy(&self, data: R<'_>) -> V { V::string(String::from_utf8_lossy(data.bytes()).into_owned()) }
+
+    /// `text.replace(from, to)`
+    pub fn text_replace(&self, text: &str, from: &str, to: &str) -> V { V::string(text.replace(from, to)) }
+
     pub fn lower(&self, text: &str, at: At) -> Result<V, Exit> {
         lowered_ops::lowered_method_value(LoweredValue::Str(text.into()), "lower", super::MethodArgs::new(), at.span())
             .map(V)
@@ -520,6 +729,42 @@ impl<'e> Runtime<'e> {
     #[inline]
     pub fn list_at<'a>(&self, list: R<'a>, index: i64, at: At) -> Result<R<'a>, Exit> {
         list.get(index).ok_or_else(|| self.fault("index-out-of-range", "list index", at))
+    }
+
+    /// `list.get(index)` as a `Result` value: `Ok(item)` or `Err(index-out-of-bounds)`.
+    #[inline]
+    pub fn list_get(&self, list: R<'_>, index: i64) -> Result<V, Exit> {
+        match list.get(index) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "index-out-of-bounds",
+                format!("list index {index} is out of bounds"),
+            ))),
+        }
+    }
+
+    /// `map.get(key)` for a `Str` key, as a `Result` value: `Ok(value)` or `Err(map-missing)`.
+    #[inline]
+    pub fn text_map_get(&self, map: R<'_>, key: &str) -> Result<V, Exit> {
+        match map.text_entry(key) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "map-missing",
+                format!("map has no key Str({key:?})"),
+            ))),
+        }
+    }
+
+    /// `map.get(key)` for an `Int` key, as a `Result` value: `Ok(value)` or `Err(map-missing)`.
+    #[inline]
+    pub fn int_map_get(&self, map: R<'_>, key: i64) -> Result<V, Exit> {
+        match map.int_entry(key) {
+            Some(value) => Ok(value.to_owned()),
+            None => Err(Self::result_error(RuntimeError::new(
+                "map-missing",
+                format!("map has no key Int({key})"),
+            ))),
+        }
     }
 
     /// `map[key]` for an `Int` key.
@@ -601,12 +846,22 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// `map[key] = value` for a map whose keys are `Str`.
+    #[inline]
+    pub fn text_map_store(&self, map: &mut V, key: &str, value: V) {
+        match &mut map.0 {
+            LoweredValue::Map(entries) => lowered_run::store_map_entry(entries, MapKeyRef::Str(key), value.0),
+            other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
 }
 
 impl V {
     pub fn int(value: i64) -> Self { Self(LoweredValue::Int(value)) }
     pub fn bool(value: bool) -> Self { Self(LoweredValue::Bool(value)) }
     pub fn str(text: &str) -> Self { Self(LoweredValue::Str(text.into())) }
+    pub fn bytes(data: &[u8]) -> Self { Self(LoweredValue::Bytes(Arc::from(data))) }
     pub fn empty_list() -> Self { Self(LoweredValue::List(Vec::new())) }
     pub fn empty_map() -> Self { Self(LoweredValue::Map(Arc::new(BTreeMap::new()))) }
     pub fn null() -> Self { Self(LoweredValue::Null) }
@@ -657,6 +912,10 @@ impl<'a> R<'a> {
     fn len(self) -> usize {
         match self.borrowed() {
             LoweredValue::DenseList(items) => items.len(),
+            LoweredValue::Bytes(bytes) => bytes.len(),
+            LoweredValue::BytesView(view) => view.as_slice().len(),
+            LoweredValue::Str(text) => text.len(),
+            LoweredValue::Map(entries) => entries.len(),
             _ => self.items().len(),
         }
     }
@@ -684,6 +943,39 @@ impl<'a> R<'a> {
     #[inline]
     pub fn count(self) -> i64 { self.len() as i64 }
 
+    /// The bytes of a `Bytes` or `BytesView` value.
+    #[inline]
+    pub fn bytes(self) -> &'a [u8] {
+        match self.borrowed() {
+            LoweredValue::Bytes(bytes) => bytes,
+            LoweredValue::BytesView(view) => view.as_slice(),
+            other => unreachable!("a checked Bytes, not {}", other.type_name()),
+        }
+    }
+
+    /// `data.byte_at(index)`: the byte at an index, or nothing past either end.
+    #[inline]
+    pub fn byte_at(self, index: i64) -> Option<i64> {
+        self.bytes().get(usize::try_from(index).ok()?).copied().map(i64::from)
+    }
+
+    /// The integers of a `List[Int]` in order, or nothing when it holds another value.
+    pub fn int_items(self) -> Option<Vec<i64>> {
+        match self.borrowed() {
+            LoweredValue::DenseList(crate::runtime::eval::DenseList::Ints(values)) => Some(values.as_ref().clone()),
+            LoweredValue::DenseList(_) => None,
+            LoweredValue::List(_) | LoweredValue::SharedList(_) => {
+                let mut ints = Vec::with_capacity(self.items().len());
+                for item in self.items() {
+                    let LoweredValue::Int(value) = item else { return None };
+                    ints.push(*value);
+                }
+                Some(ints)
+            }
+            _ => None,
+        }
+    }
+
     /// `list.get(index)` whose `Err` a following `??` discards.
     #[inline]
     pub fn get(self, index: i64) -> Option<R<'a>> {
@@ -694,6 +986,16 @@ impl<'a> R<'a> {
     #[inline]
     pub fn text_entry(self, key: &str) -> Option<R<'a>> { MapKeyRef::Str(key).get(self.entries()).map(R::borrow) }
 
+    /// A field of a record or a `Str`-keyed entry of a map, as a decoded JSON object holds.
+    pub fn field_entry(self, key: &str) -> Option<R<'a>> {
+        match self.borrowed() {
+            LoweredValue::Record(fields) => fields.get(key).map(R::borrow),
+            LoweredValue::RecordVec(fields) => fields.iter().find(|(name, _)| name.as_str().as_str() == key).map(|(_, value)| R::borrow(value)),
+            LoweredValue::Map(_) => MapKeyRef::Str(key).get(self.entries()).map(R::borrow),
+            _ => None,
+        }
+    }
+
     /// `map.get(key)` for an `Int` key.
     #[inline]
     pub fn int_entry(self, key: i64) -> Option<R<'a>> { MapKeyRef::Int(key).get(self.entries()).map(R::borrow) }
@@ -703,6 +1005,37 @@ impl<'a> R<'a> {
         match self.borrowed() {
             LoweredValue::Map(entries) => entries,
             other => unreachable!("a checked map, not {}", other.type_name()),
+        }
+    }
+
+    /// The value inside `Ok(value)`, or nothing for an `Err`; `unit_only` matches only `Ok(())`.
+    #[inline]
+    pub fn result_ok(self, unit_only: bool) -> Option<V> {
+        match self.borrowed() {
+            LoweredValue::ResultOk(inner) => {
+                if unit_only && !matches!(inner.as_ref(), LoweredValue::Unit) {
+                    None
+                } else {
+                    Some(V((**inner).clone()))
+                }
+            }
+            LoweredValue::ResultErr(_) => None,
+            other => unreachable!("a checked Result, not {}", other.type_name()),
+        }
+    }
+
+    /// The error inside `Err(error)`, or nothing for an `Ok`; `unit_only` matches only `Err(())`.
+    #[inline]
+    pub fn result_err(self, unit_only: bool) -> Option<V> {
+        match self.borrowed() {
+            LoweredValue::ResultErr(inner) => {
+                if unit_only && !matches!(inner.as_ref(), Value::Unit) {
+                    return None;
+                }
+                lowered_ops::lowered_value_from_runtime_any(inner).map(V)
+            }
+            LoweredValue::ResultOk(_) => None,
+            other => unreachable!("a checked Result, not {}", other.type_name()),
         }
     }
 
@@ -765,6 +1098,28 @@ pub fn raise(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>
 /// `Err(error)` of `fail message`.
 #[cold]
 pub fn failure(message: &str) -> Exit { Exit::raised(error_constructor("validation", message)) }
+
+/// A value of an error family: `Family.Variant(field: value, ..)`.
+pub fn error_value(family: &str, identity: &str, variant: &str, fields: Vec<(&str, V)>) -> V {
+    let mut payload = RecordMap::new();
+    for (name, value) in fields {
+        payload.insert(Arc::from(name), value.0.into_value());
+    }
+    let message = match payload.get("message") {
+        Some(Value::Str(message)) => message.to_string(),
+        _ => format!("{family}.{variant}"),
+    };
+    V(LoweredValue::Error(Box::new(identified_structured_error_constructor(family, identity, variant, payload, Vec::new(), message))))
+}
+
+/// `Err(error)` of an error value that a call returned.
+#[cold]
+pub fn raise_value(value: V) -> Exit {
+    match value.0 {
+        LoweredValue::Error(error) => Exit::raised(*error),
+        other => unreachable!("a checked error value, not {}", other.type_name()),
+    }
+}
 
 /// What a `Result` value holds.
 pub fn unwrap(result: V) -> Result<V, Exit> {

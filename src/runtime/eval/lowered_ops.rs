@@ -1161,7 +1161,7 @@ pub(super) fn lowered_find_text_bytes(text: &str, needle: &str, start: i64) -> i
     lowered_find_bytes(text.as_bytes(), needle.as_bytes(), start)
 }
 
-fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> i64 {
+pub(super) fn lowered_find_bytes(haystack: &[u8], needle: &[u8], start: i64) -> i64 {
     let Ok(start) = usize::try_from(start) else {
         return -1;
     };
@@ -1587,7 +1587,7 @@ fn map_needs_binding_normalization(fields: &Arc<BindingMap>) -> bool {
         return fields.values().any(needs_binding_normalization);
     }
     let address = Arc::as_ptr(fields);
-    let slot = (address as usize >> 4) % NORMALIZED_MAP_SLOTS;
+    let slot = super::allocation_slot(address as usize, NORMALIZED_MAP_SLOTS);
     if NORMALIZED_MAPS.with_borrow(|cache| std::ptr::eq(cache[slot].as_ptr(), address)) {
         return false;
     }

@@ -546,8 +546,8 @@ removed them, were:
 - `kill` on a process group that holds only a zombie returns `EPERM`, so
   `timeout` sends `SIGCONT` first on Darwin. Child exit waits use kqueue
   `EVFILT_PROC`.
-- Darwin's libc regex lacks the GNU BRE extensions musl provides. Non-musl
-  builds compile the vendored musl regex (`third_party/musl-regex`).
+- Darwin's libc regex lacks the GNU BRE extensions musl provides. Every build
+  compiles the vendored musl regex (`third_party/musl-regex`).
 - Without `/proc`, `unix.fd_info` and `unix.set_fd_flags` report and set
   descriptor status flags and identity.
 - Darwin termios has its own control characters, speeds and disabled value

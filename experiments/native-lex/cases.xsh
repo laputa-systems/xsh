@@ -1,7 +1,13 @@
 type Token = {text: Str, at: List[Int], next: Int?}
 
 const names: Map[Str] = {a: "first", ab: "second"}
+const bytes_digits = b"abcdefghijklmnopqrstuvwxyz0123456789"
 const FIRST = Token("first", [3, 4], null)
+const sticky_size: Size = .Short
+const fixed_sizes: List[Size] = [.Empty, .Long]
+const for_text_map: Map[Int] = {a: 1, x: 2, y: 3}
+const for_second_map: Map[Int] = {bb: 7, a: 9}
+const dense_digits = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
 
 error Case = Failed(message: Str, code: Int)
 
@@ -162,6 +168,8 @@ pure case_spin(n: Int, text: Str) -> Int {
 }
 
 enum Size { Empty, Short, Long }
+
+enum Frame { Idle, Payload(Int), Note(Int, Str) }
 
 type Cursor = {size: Size, start: Int, name: Str, seen: List[Int], note: Str? = null}
 
@@ -443,6 +451,398 @@ pure case_long_checks_defaults(n: Int, text: Str) -> Result[List[Str]] {
   Ok([long_word(), long_word(n), long_word(n, label: text), names.get("a") ?? "", decoded, text])
 }
 
+pure case_word_ops(n: Int, text: Str) -> Int {
+  let base = n * 9 - 4
+  let mask = text.byte_len() + 7
+  let mixed = base.word_and(mask).word_or(n + 1).word_xor(base.word_shr(1)).word_sar(2)
+  mixed.word_shl(3).word_shr(1) + (n - 3).word_sar(4).word_and(-1)
+}
+
+pure case_word_shift_count(n: Int, text: Str) -> Int {
+  let count = if text == "" { n } else { 2 }
+  (n * 3).word_shl(count).word_xor((n + 1).word_shr(count))
+}
+
+pure case_bytes_reads(n: Int, text: Str) -> List[Int] {
+  let mark = text.byte_len()
+  var found = [bytes_digits.len(), bytes_digits.byte_at(n) ?? -1, bytes_digits.byte_at(-1) ?? -2, bytes_digits.byte_at(40) ?? -3]
+  found += [bytes.read_le(bytes_digits, 4, n) ?? -4, bytes.read_be(bytes_digits, 4, n) ?? -5]
+  found += [bytes.read_le(bytes_digits, 8, 1) ?? -6, bytes.read_be(bytes_digits, 8, 1) ?? -7]
+  found += [bytes.read_le(bytes_digits, 2, 2) ?? -8, bytes.read_le(bytes_digits, 3, 2) ?? -9, bytes.read_le(bytes_digits, 1, 40) ?? -10]
+  found += [bytes.read_le(bytes_digits, 4, n + mark) ?? -11, bytes.read_be(bytes_digits, 2, mark) ?? -12]
+  if (bytes.read_le(bytes_digits, 4, 0) ?? 0) > 0 { found += [1] }
+  if bytes_digits.byte_at(1) == 98 { found += [2] }
+  if bytes_digits.is_empty() { found += [3] }
+  found
+}
+
+pure case_bytes_sum(n: Int, text: Str) -> Int {
+  let limit = if n < 0 { 0 } else if n > bytes_digits.len() { bytes_digits.len() } else { n }
+  var total = text.byte_len()
+  var count = 0
+  for byte in bytes_digits {
+    if count < limit { total += byte * (count + 1) }
+    count += 1
+  }
+  total + count
+}
+
+pure case_bytes_slice(n: Int, text: Str) -> List[Int] {
+  let rest = text.byte_slice(if text == "" { 0 } else { 1 })
+  let tail = text.byte_slice(text.byte_len())
+  let nonnegative = if n < 0 { 0 } else { n }
+  let piece = bytes_digits.slice(nonnegative, 4)
+  let from_end = bytes_digits.slice(nonnegative)
+  let begin = if n < 0 { 1 } else { n }
+  let whole = bytes_digits.slice(begin, 2)
+  let again = piece.slice(1, 2)
+  [rest.byte_len(), tail.byte_len(), piece.len(), from_end.len(), whole.len(), again.len(), piece.byte_at(0) ?? -1, again.byte_at(0) ?? -2]
+}
+
+pure case_bytes_pack(n: Int, text: Str) -> Result[List[Int]] {
+  let order = if text == "" { "little" } else { "big" }
+  let wide = bytes.pack_le(n, 8)?
+  let big = bytes.pack_be(n, 4)?
+  let signed = bytes.pack_signed(n, 8, order)?
+  let signed_big = bytes.pack_signed(n, 4, "big")?
+  Ok([wide.len(), big.len(), signed.len(), signed_big.len(), wide.byte_at(0) ?? -1, big.byte_at(0) ?? -1,
+      wide.byte_at(7) ?? -2, signed.byte_at(7) ?? -3, signed_big.byte_at(3) ?? -4, bytes.read_le(wide, 8, 0) ?? -5])
+}
+
+pure case_bytes_pack_errors(n: Int, text: Str) -> List[Int] {
+  let invalid = bytes.pack_le(n, 3) ?? b"none"
+  let fallen = bytes.pack_be(n, 4) ?? b"fallback"
+  let order = if text == "" { "middle" } else { text }
+  let endian = bytes.pack_signed(n, 4, order) ?? b"odd"
+  [invalid.len(), fallen.len(), fallen.byte_at(0) ?? -1, fallen.byte_at(7) ?? -2, endian.len(), endian.byte_at(0) ?? -3]
+}
+
+pure error_make(n: Int, text: Str) -> Case {
+  .Failed(message: text, code: n)
+}
+
+pure case_error_raised(n: Int, text: Str) -> Result[Int] {
+  Err(error_make(n + 1, text))
+}
+
+pure case_error_branch(n: Int, text: Str) -> Result[Int] {
+  if n < 0 { Err(Case.Failed(message: text, code: n)) } else { Ok(n * 2) }
+}
+
+pure case_error_fallback(n: Int, text: Str) -> Int {
+  let first = case_error_raised(n, text) ?? -7
+  let second = case_error_branch(n, text) ?? -9
+  first + second
+}
+
+pure case_discard_comp(n: Int, text: Str) -> List[List[Int]] {
+  let zeros = [n for _ in range(6)]
+  let from_text = [text.byte_len() for _ in bytes_digits]
+  let filtered = [index for index in range(10) if index % 2 == 1]
+  let items = [index for index in [5, 6, 7]]
+  [zeros, from_text, filtered, items]
+}
+
+pure case_bytes_module(n: Int, text: Str) -> Result[List[Int]] {
+  let from_text = bytes.from_text(text)
+  let joined = bytes.concat([from_text, b"-", bytes.from_text("xy")])
+  let zeros = bytes.zero(n + 2)?
+  let ints = bytes.from_ints([65, 66, n, 255])?
+  let patched = bytes.with_bytes(joined, 1, b"ZZ") ?? b"none"
+  let missed = bytes.with_bytes(joined, 100, b"ZZ") ?? b"miss"
+  Ok([from_text.len(), joined.len(), zeros.len(), ints.len(), patched.len(), missed.len(),
+      patched.byte_at(0) ?? -1, patched.byte_at(1) ?? -2, patched.byte_at(2) ?? -3, ints.byte_at(2) ?? -4])
+}
+
+pure case_bytes_module_errors(n: Int, text: Str) -> List[Int] {
+  let negative_zero = bytes.zero(n - text.byte_len()) ?? b"z"
+  let bad_int = bytes.from_ints([n, 256]) ?? b"i"
+  let bad_negative = bytes.from_ints([n, -1]) ?? b"j"
+  let empty_concat = bytes.concat([])
+  [negative_zero.len(), bad_int.len(), bad_negative.len(), empty_concat.len()]
+}
+
+# Enum variants with fields: construction and equality compare the payload.
+pure case_variant_fields(n: Int, text: Str) -> List[Bool] {
+  let payload = Payload(n + 1)
+  let twin = Payload(n + 1)
+  let other = Payload(n)
+  let note = Note(n, text)
+  let idle: Frame = Idle
+  [payload == twin, payload == other, payload == idle, idle == Idle, note == Note(n, text), note == Note(n, text + "!")]
+}
+
+pure variant_helper(n: Int) -> Int { n * 2 + 1 }
+
+# A variant whose field calls a covered function: the value is bound before `rt.tag`.
+pure case_variant_call(n: Int, text: Str) -> List[Int] {
+  let frame = Note(variant_helper(n), text)
+  let payload = Payload(variant_helper(n + 1))
+  let idle: Frame = Idle
+  [if frame == Note(n * 2 + 1, text) { 1 } else { 0 }, if payload == Payload(n * 2 + 3) { 1 } else { 0 }, if idle == Idle { 1 } else { 0 }]
+}
+
+pure case_record_spread(n: Int, text: Str) -> List[Cursor] {
+  let base = Cursor(.Empty, 1, text, [])
+  let changed = {...base, start: n, seen: [n]}
+  let renamed = {...changed, name: text + "!"}
+  let twice = {...base, start: 7, start: n + 2}
+  [base, changed, renamed, twice]
+}
+
+pure case_const_spread(n: Int, text: Str) -> List[Token] {
+  let base = {...FIRST, text: text}
+  let with_next = {...base, next: n}
+  [base, with_next]
+}
+
+# Method calls whose arguments call covered functions: arguments are bound before the rt call.
+pure pick_index(n: Int) -> Int { if n > 2 { 2 } else { n } }
+pure pick_key(n: Int, text: Str) -> Str { if n > 0 { text } else { "zz" } }
+pure pick_bytes(n: Int) -> Bytes { if n > 1 { b"cd" } else { b"ab" } }
+
+pure case_method_call_args(n: Int, text: Str) -> Result[List[Int]] {
+  let items = [10, 20, 30]
+  let data = b"abcdef"
+  var out = []
+  out += [items.get(pick_index(n))?]
+  out += [for_text_map.get(pick_key(n, text)) ?? -1]
+  out += [if let Ok(value) = names.get(pick_key(n, text)) { value.byte_len() } else { -2 }]
+  out += [data.find(pick_bytes(n), start: pick_index(n)) ?? -3]
+  out += [if data.starts_with(pick_bytes(n)) { 1 } else { 0 }]
+  out += [if data.ends_with(pick_bytes(n)) { 1 } else { 0 }]
+  out += [data.hex().byte_len()]
+  out += [text.replace(pick_key(n, text), with: "XY").byte_len()]
+  out += [text.find(pick_key(n, text), start: pick_index(n)) ?? -4]
+  Ok(out)
+}
+
+# Slice expressions on a dense-list constant, a local list and a Str, with open and negative bounds.
+pure case_list_slice(n: Int, text: Str) -> List[Int] {
+  let items = if n < 0 { [1, 2, 3] } else { dense_digits }
+  let from_one = items[1..]
+  let to_two = items[..2]
+  let mid = items[1..3]
+  let neg = items[-2..]
+  let tail = text[1..]
+  let piece = dense_digits[n..n + 2]
+  [from_one.len(), to_two.len(), mid.len(), neg.len(), tail.byte_len(), piece.len(), from_one[0], mid[0], neg[0], piece[0]]
+}
+
+# Loops over Bytes values that are temporaries: slices, `if` results and a `??` fallback.
+pure case_bytes_loop_slice(n: Int, text: Str) -> List[Int] {
+  let data = b"abcdef"
+  var total = 0
+  for byte in data[n..] {
+    total = total * 31 + byte
+  }
+  var count = 0
+  for _ in data[1..3] {
+    count += 1
+  }
+  let chosen = if n > 2 { data[2..4] } else { data }
+  var chosen_total = 0
+  for byte in chosen {
+    chosen_total += byte + text.byte_len()
+  }
+  var patched = 0
+  for byte in bytes.with_bytes(data, 1, b"XY") ?? b"" {
+    patched = patched * 3 + byte
+  }
+  [total, count, chosen_total, patched]
+}
+
+# Str-keyed map stores and `key in map` membership.
+pure case_str_map(n: Int, text: Str) -> List[Int] {
+  var marked: Map[Bool] = {}
+  marked[text] = true
+  marked["fixed"] = n > 1
+  let present = if text in marked { 1 } else { 0 }
+  let absent = if "missing" in marked { 1 } else { 0 }
+  let known = if "fixed" in marked { 1 } else { 0 }
+  var counts: Map[Int] = {}
+  counts[text] = n
+  counts["other"] = n + 1
+  let got = marked.get(text) ?? false
+  let count = counts.get(text) ?? -1
+  let other = counts.get("other") ?? -1
+  var empty_counts: Map[Int] = {}
+  [present, absent, known, if got { 1 } else { 0 }, count, other, marked.len(), counts.len(), if marked.is_empty() { 1 } else { 0 }, if empty_counts.is_empty() { 1 } else { 0 }]
+}
+# Compound stores into lists: List[Int] `+=`/`-=` and List[List[Int]] `+=` a list.
+pure case_compound_stores(n: Int, text: Str) -> List[Int] {
+  var counts = [0, 1, 2, 3]
+  counts[n % 4] += 5
+  counts[0] -= 1
+  counts[text.byte_len() % 4] += n * 2
+  var groups: List[List[Int]] = [[], [1]]
+  groups[n % 2] += [n + 7]
+  groups[0] += [4, 5]
+  groups[1] += [text.byte_len()]
+  [counts[0], counts[1], counts[2], counts[3], groups[0].len(), groups[1].len(), groups[n % 2][0], groups[0][0] + groups[0][1], groups[1][groups[1].len() - 1]]
+}
+
+type Rel = {offset: Int, value: Int}
+
+pure pick_rel(items: List[Rel], n: Int) -> Rel? {
+  for item in items { return item when item.offset >= n }
+  null
+}
+
+# `Bytes.utf8()` as a Result (match, if let, `??`, `?`), `decode_lossy()`, and a null match on a narrowed optional.
+pure case_utf8_nullmatch(n: Int, text: Str) -> Result[List[Int]] {
+  let raw = bytes.from_text(text)
+  let valid = if let Ok(t) = raw.utf8() { t.byte_len() } else { -1 }
+  let measured = raw.utf8()?.count_chars()
+  let bad = bytes.from_ints([255, 254, n % 128])?
+  let rejected = if let Ok(t) = bad.utf8() { t.byte_len() } else { -2 }
+  let recovered = bad.utf8() ?? "none"
+  let loose = bad.decode_lossy().byte_len()
+  let items = [Rel(offset: 1, value: 10), Rel(offset: 5, value: 50)]
+  let found = pick_rel(items, n)
+  let missed = if found == null { -3 } else { (found ?? Rel(offset: 0, value: 0)).value }
+  let hit = pick_rel([Rel(offset: 2, value: 20)], 1)
+  let last = if hit == null { -4 } else { (hit ?? Rel(offset: 0, value: 0)).value }
+  Ok([valid, measured, rejected, recovered.byte_len(), loose, missed, last])
+}
+
+pure case_const_tags(n: Int, text: Str) -> List[Str] {
+  let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
+  let same = if chosen == sticky_size { "same" } else { "diff" }
+  [size_name(sticky_size), size_name(chosen), same]
+}
+
+pure byte_shift(value: Int, index: Int) -> Int {
+  value.word_shr(index * 8).word_and(255)
+}
+
+pure byte_width(n: Int) -> Int {
+  if n < 0 { 1 } else { 2 }
+}
+
+# A call or loop in an argument evaluates `rt` mutably, so the generated call binds it first.
+pure case_bytes_computed(n: Int, text: Str) -> Result[List[Int]] {
+  let packed = bytes.from_ints([byte_shift(n, index) for index in range(4)]) ?? b""
+  let joined = bytes.concat([bytes.pack_le(n + index, 2) ?? b"x" for index in range(2)])
+  let zeroed = bytes.zero(byte_width(n) + 1)?
+  let patched = bytes.with_bytes(joined, byte_width(n) - 1, bytes.pack_le(1, 1) ?? b"") ?? b""
+  let read = bytes.read_le(joined, byte_width(n), byte_width(n)) ?? -1
+  let order = if text == "" { "little" } else { "big" }
+  let signed = bytes.pack_signed(n, byte_width(n), order) ?? b""
+  Ok([packed.len(), joined.len(), zeroed.len(), patched.len(), read, signed.len(), packed.byte_at(0) ?? -2, patched.byte_at(1) ?? -3])
+}
+
+# Result patterns: if-let expressions and statements, a match statement, and a bound error passed on.
+pure case_result_patterns(n: Int, text: Str) -> Result[List[Int]] {
+  let parsed = if let Ok(value) = text.parse_int() { value } else { -1 }
+  let packed = if let Ok(data) = bytes.pack_signed(n, 2, "little") { data.len() } else { -7 }
+  var too_big = -8
+  if let Ok(data) = bytes.from_ints([n, 300]) {
+    too_big = data.len()
+  }
+  let fitted = if let Ok(data) = bytes.from_ints([n + 1, 2]) { data.len() } else { -9 }
+  let poked = bytes.with_bytes(b"abcd", 1, b"XY")?.byte_at(1) ?? -10
+  Ok([parsed, packed, too_big, fitted, poked])
+}
+
+proc case_result_propagate(n: Int, text: Str) [error] -> Result[List[Int]] {
+  match bytes.from_ints([n, 200]) {
+    Ok(built) => Ok([built.len(), text.byte_len()])
+    Err(problem) => Err(problem)
+  }
+}
+
+proc case_result_statements(n: Int, text: Str) -> List[Int] {
+  var out = if let Ok(data) = bytes.pack_signed(n, 2, "little") { [data.len(), data.byte_at(0) ?? -1] } else { [-1] }
+  if let Ok(value) = text.parse_int() {
+    out += [value * 2]
+  } else {
+    out += [-2]
+  }
+  match n {
+    0 => out += [100]
+    1 => out += [200]
+    else => out += [300 + n]
+  }
+  out
+}
+
+type ForRow = {name: Str, at: Int}
+
+pure case_for_enumerate(n: Int, text: Str) -> List[Int] {
+  let rows = [ForRow(text, n + index) for index in range(4)]
+  var out = [n]
+  for index, row in rows {
+    out += [index * row.at + row.name.byte_len()]
+  }
+  for index, char in ["ab", "cd"] {
+    out += [index + char.byte_len()]
+  }
+  out
+}
+
+pure case_for_enumerate_break(n: Int, text: Str) -> Int {
+  var total = text.byte_len()
+  for index, value in [n, n + 1, n + 2, n + 3] {
+    continue when index == 2
+    total += index * value
+  }
+  for index, value in [5, 6, 7, 8] {
+    break when index == 1
+    total += index + value
+  }
+  total
+}
+
+pure case_for_map(n: Int, text: Str) -> List[Int] {
+  var out = [n, text.byte_len()]
+  for {key, value} in for_text_map {
+    out += [key.byte_len() * 100 + value + n]
+  }
+  for {key, value} in for_second_map {
+    out += [value * 1000 + key.byte_len()]
+  }
+  for {key, value: _} in for_text_map {
+    out += [key.byte_len()]
+  }
+  for {value, key: _} in for_second_map {
+    out += [value]
+  }
+  out
+}
+
+# Bytes predicates and finds, List/Map get as Result values, hex and replace.
+pure case_method_results(n: Int, text: Str) -> Result[List[Int]] {
+  let items = [10, 20, 30]
+  var out = []
+  let data = b"abcdef"
+  out += [if data.starts_with(b"abc") { 1 } else { 0 }]
+  out += [if data.starts_with(b"def") { 1 } else { 0 }]
+  out += [if data.ends_with(b"def") { 1 } else { 0 }]
+  out += [data.find(b"cd") ?? -1]
+  out += [data.find(b"cd", start: 3) ?? -1]
+  out += [data.find(b"zz") ?? -1]
+  out += [data.find(bytes.from_text(text), start: n) ?? -2]
+  out += [if let Ok(value) = items.get(n) { value } else { -1 }]
+  out += [if let Ok(value) = items.get(2) { value } else { -1 }]
+  if let Ok(value) = items.get(n + 1) { out += [value] }
+  let chosen = items.get(1)?
+  out += [chosen]
+  var counts: Map[Int, Int] = {}
+  counts[1] = 7
+  counts[2] = n
+  out += [for_text_map.get("a") ?? -3]
+  out += [if let Ok(value) = for_text_map.get("zz") { value } else { -4 }]
+  out += [counts.get(2)?]
+  out += [if let Ok(value) = counts.get(9) { value } else { -5 }]
+  out += [names.get("ab")?.byte_len()]
+  out += [text.find("a", start: n) ?? -6]
+  out += [text.find("a", start: 2) ?? -6]
+  out += [data.hex().byte_len()]
+  out += [text.replace("a", with: "xy").byte_len()]
+  Ok(out)
+}
+
 test test_cases_keep_their_results {
   let result = case_copies(0, "abc")?
   assert result.before == [0, 1, 2]
@@ -491,6 +891,8 @@ test test_cases_keep_their_results {
   assert case_map_index(2, "a,éb") == 8
   assert case_join(2, "a,b") == "a+bab2a,ba,b"
   assert [token.at.len() for token in case_constant_records(5, "ab")] == [2, 3, 0, 2]
+  assert case_method_results(1, "banana")? == [1, 0, 1, 2, -1, -1, -2, 20, 30, 30, 20, 1, -4, 1, -5, 6, 1, 3, 12, 9]
+  assert case_method_results(5, "aa")? == [1, 0, 1, 2, -1, -1, -2, -1, 30, 20, 1, -4, 5, -5, 6, -6, -6, 12, 4]
 }
 
 test test_record_semantic_controls {
@@ -523,4 +925,71 @@ test test_long_list_emission_semantic_controls {
   assert [row.name for row in snapshots] == ["a", "4a2", "24a23", "4a9", "24a210", "324a2311"]
   assert case_list_shapes(8, "ab") == [[], [8, 2, 0, 1], [1, 2, 3, 4, 5, 6]]
   assert case_long_checks_defaults(1, "ab")? == ["2default", "1default", "1ab", "first", "text", "ab"]
+  assert case_word_ops(-3, "") == 11
+  assert case_word_ops(0, "abc") == 9223372036854775795
+  assert case_word_ops(1, "ab") == -1
+  assert case_word_ops(2, "ab") == 11
+  assert case_word_ops(7, "a,b,,\u{e9}") == 20
+  assert case_word_shift_count(0, "ab") == 0
+  assert case_word_shift_count(1, "ab") == 12
+  assert case_word_shift_count(3, "") == 72
+  assert case_word_shift_count(7, "ab") == 86
+  assert case_bytes_reads(0, "ab") == [36, 97, -2, -3, 1684234849, 1633837924, 7595434461045744482, 7089620625083820137, 25699, -9, -10, 1717920867, 25444, 1, 2]
+  assert case_bytes_reads(40, "ab") == [36, -1, -2, -3, -4, -5, 7595434461045744482, 7089620625083820137, 25699, -9, -10, -11, 25444, 1, 2]
+  assert case_bytes_sum(3, "ab") == 628 and case_bytes_sum(100, "a,b,,é") == 56560
+  assert case_bytes_pack(1, "ab")? == [8, 4, 8, 4, 1, 0, 0, 1, 1, 1]
+  assert case_bytes_pack(1, "")? == [8, 4, 8, 4, 1, 0, 0, 0, 1, 1]
+  assert case_bytes_pack_errors(0, "") == [4, 4, 0, -2, 3, 111]
+  assert case_bytes_pack_errors(-5, "ab") == [4, 8, 102, 107, 3, 111]
+  assert case_error_raised(2, "x") == Err(Case.Failed(message: "x", code: 3))
+  assert case_error_branch(-4, "y") == Err(Case.Failed(message: "y", code: -4))
+  assert case_error_branch(4, "y")? == 8
+  assert case_error_fallback(0, "z") == -16
+  assert error_make(5, "w") == Case.Failed(message: "w", code: 5)
+  assert case_discard_comp(3, "ab") == [[3, 3, 3, 3, 3, 3], [2 for _ in bytes_digits], [1, 3, 5, 7, 9], [5, 6, 7]]
+  assert case_bytes_module(3, "ab")? == [2, 5, 5, 4, 5, 4, 97, 90, 90, 3]
+  assert case_bytes_module_errors(1, "ab") == [1, 1, 1, 0]
+  assert case_bytes_module_errors(-1, "ab") == [1, 1, 1, 0]
+  assert case_bytes_module_errors(2, "ab") == [0, 1, 1, 0]
+  assert case_for_enumerate(1, "a") == [1, 1, 3, 7, 13, 2, 3]
+  assert case_for_enumerate(0, "abc") == [0, 3, 4, 7, 12, 2, 3]
+  assert case_for_enumerate_break(3, "ab") == 29
+  assert case_for_enumerate_break(0, "") == 15
+  assert case_for_map(2, "q") == [2, 1, 103, 104, 105, 9001, 7002, 1, 1, 1, 9, 7]
+  assert case_for_map(0, "qq") == [0, 2, 101, 102, 103, 9001, 7002, 1, 1, 1, 9, 7]
+  assert case_const_tags(1, "ab") == ["short", "short", "same"]
+  assert case_const_tags(0, "abc") == ["short", "long", "diff"]
+  assert case_const_tags(0, "ab") == ["short", "empty", "diff"]
+  assert case_const_tags(-1, "a") == ["short", "long", "diff"]
+  assert case_bytes_computed(3, "ab")? == [4, 4, 3, 4, 4, 2, 3, 1]
+  assert case_bytes_computed(-1, "ab")? == [4, 3, 2, 3, 0, 1, 255, 0]
+  assert case_variant_fields(3, "ab") == [true, false, false, true, true, false]
+  assert case_variant_call(3, "ab") == [1, 1, 1]
+  assert case_bytes_slice(2, "héllo") == [5, 0, 4, 34, 2, 2, 99, 100]
+  assert case_bytes_slice(-3, "") == [0, 0, 4, 36, 2, 2, 97, 98]
+  assert case_result_patterns(7, "42")? == [42, 2, -8, 2, 88]
+  assert case_result_patterns(-2, "x")? == [-1, 2, -8, -9, 88]
+  assert case_result_propagate(7, "xy")? == [2, 2]
+  assert (case_result_propagate(300, "xy") ?? [-1])[0] == -1
+  assert case_result_statements(7, "42") == [2, 7, 84, 307]
+  assert case_result_statements(0, "x") == [2, 0, -2, 100]
+  assert case_result_statements(1, "x") == [2, 1, -2, 200]
+  assert [row.start for row in case_record_spread(3, "ab")] == [1, 3, 3, 5]
+  assert [row.name for row in case_record_spread(3, "ab")] == ["ab", "ab", "ab!", "ab"]
+  assert case_record_spread(3, "ab")[2].seen == [3]
+  assert [row.text for row in case_const_spread(7, "z")] == ["z", "z"]
+  assert case_const_spread(7, "z")[0].next == null
+  assert case_const_spread(7, "z")[1].next == 7
+  assert case_list_slice(1, "héllo") == [28, 2, 2, 2, 5, 2, 2, 2, 28, 2]
+  assert case_list_slice(-5, "x") == [2, 2, 2, 2, 0, 2, 2, 2, 2, 25]
+  assert case_bytes_loop_slice(2, "x") == [3048642, 2, 603, 34407]
+  assert case_bytes_loop_slice(6, "y") == [0, 2, 201, 34407]
+  assert case_str_map(1, "ab") == [1, 0, 1, 1, 1, 2, 2, 2, 0, 1]
+  assert case_str_map(4, "xy") == [1, 0, 1, 1, 4, 5, 2, 2, 0, 1]
+  assert case_method_call_args(1, "ab")? == [20, -1, 6, -3, 1, 0, 12, 2, -4]
+  assert case_method_call_args(0, "ab")? == [10, -1, -2, 0, 1, 0, 12, 2, -4]
+  assert case_compound_stores(1, "ab") == [-1, 6, 4, 3, 2, 3, 1, 9, 2]
+  assert case_compound_stores(2, "abcde") == [-1, 5, 7, 3, 3, 2, 9, 13, 5]
+  assert case_utf8_nullmatch(1, "héllo")? == [6, 5, -2, 4, 7, 10, 20]
+  assert case_utf8_nullmatch(6, "héllo")? == [6, 5, -2, 4, 7, -3, 20]
 }

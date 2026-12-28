@@ -52,6 +52,11 @@ impl StaticCallSites {
             .ok_or_else(|| IrVerifyError::new("instruction is not a static call"))
     }
 
+    #[cfg(test)]
+    pub(super) fn prepared_count(&self) -> usize {
+        self.0.get().map_or(0, |sites| sites.values().filter(|site| site.get().is_some()).count())
+    }
+
     pub(super) fn retained_bytes(&self) -> usize {
         self.0.get().map_or(0, |sites| {
             sites.capacity() * size_of::<(u32, OnceLock<Box<StaticCall>>)>()
