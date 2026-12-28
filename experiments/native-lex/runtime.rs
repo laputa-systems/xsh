@@ -297,6 +297,56 @@ impl<const N: usize> Shape<N> {
         push(self.field_mut(record, field, at)?, item);
         Ok(())
     }
+
+    /// Takes the record at `index` out of a list of records, copying the list
+    /// when another value shares it, so its fields can be changed in place.
+    fn element_take(&self, list: &mut V, index: i64, at: At) -> Result<V, Exit> {
+        if index < 0 || index as usize >= list.borrow().len() {
+            return Err(Exit::Fault(RuntimeError::new("index-out-of-range", "list index").with_span(at.span())));
+        }
+        let index = index as usize;
+        match &mut list.0 {
+            LoweredValue::List(items) => Ok(V(std::mem::replace(&mut items[index], LoweredValue::Null))),
+            LoweredValue::SharedList(items) => Ok(V(std::mem::replace(&mut Arc::make_mut(items)[index], LoweredValue::Null))),
+            other => unreachable!("a checked list of records, not {}", other.type_name()),
+        }
+    }
+
+    /// Puts back the record that `element_take` took from `list`.
+    fn element_put(&self, list: &mut V, index: i64, record: V) {
+        let index = index as usize;
+        match &mut list.0 {
+            LoweredValue::List(items) => items[index] = record.0,
+            LoweredValue::SharedList(items) => Arc::make_mut(items)[index] = record.0,
+            _ => unreachable!("a checked list of records"),
+        }
+    }
+
+    /// `list[index].field = value`
+    pub fn element_store(&self, list: &mut V, index: i64, field: usize, value: V, at: At) -> Result<(), Exit> {
+        let mut record = self.element_take(list, index, at)?;
+        let stored = self.field_mut(&mut record, field, at).map(|place| {
+            *place = lowered_run::lowered_held_value(value.0);
+        });
+        self.element_put(list, index, record);
+        stored
+    }
+
+    /// `list[index].field += [item]`
+    pub fn element_push(&self, list: &mut V, index: i64, field: usize, item: V, at: At) -> Result<(), Exit> {
+        let mut record = self.element_take(list, index, at)?;
+        let pushed = self.field_mut(&mut record, field, at).map(|place| push(place, item));
+        self.element_put(list, index, record);
+        pushed
+    }
+
+    /// `list[index].field += other`
+    pub fn element_extend(&self, list: &mut V, index: i64, field: usize, other: &V, at: At) -> Result<(), Exit> {
+        let mut record = self.element_take(list, index, at)?;
+        let extended = self.field_mut(&mut record, field, at).map(|place| extend(place, other));
+        self.element_put(list, index, record);
+        extended
+    }
 }
 
 fn extend(list: &mut LoweredValue, other: &V) {

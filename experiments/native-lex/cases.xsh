@@ -769,6 +769,22 @@ pure case_pipelines(n: Int, text: Str) -> List[Int] {
   [ordered[0].at, ordered[2].at, named[0].at, named[2].at, plain[0], plain[2], kept.len(), kept[0].name.byte_len(), indexes[0], indexes[1], indexes[2], chained[0], chained.len(), text.byte_len()]
 }
 
+type Slot = {start: Int, name: Str, items: List[Int]}
+
+# Stores through paths: a field of a list element, a field push on a list element, and a nested list element.
+pure case_path_stores(n: Int, text: Str) -> List[Int] {
+  var slots = [Slot(1, text, []), Slot(2, "b", [7])]
+  slots[1].start = n + 10
+  slots[0].start += 1
+  slots[0].name = f"{text}!"
+  slots[n % 2].items += [n]
+  slots[1].items += [3, 4]
+  var grid = [[false, false], [false, true]]
+  grid[0][1] = true
+  grid[1][1] = false
+  [slots[0].start, slots[1].start, slots[0].name.byte_len(), slots[1].name.byte_len(), slots[0].items.len(), slots[1].items.len(), if grid[0][1] { 1 } else { 0 }, if grid[1][1] { 1 } else { 0 }]
+}
+
 pure case_const_tags(n: Int, text: Str) -> List[Str] {
   let chosen: Size = if n > 0 { sticky_size } else { fixed_sizes[text.byte_len() % 2] }
   let same = if chosen == sticky_size { "same" } else { "diff" }
@@ -1060,4 +1076,6 @@ test test_long_list_emission_semantic_controls {
   assert case_variant_patterns(5, "abc") == [0, 6, 8, 0, 6, 11, 5, 20]
   assert case_variant_patterns(1, "x") == [0, 2, 2, 0, 2, 11, 1, 20]
   assert case_pipelines(5, "x") == [1, 5, 1, 5, 1, 3, 2, 1, 1, 0, 2, 2, 2, 1]
+  assert case_path_stores(5, "ab") == [2, 15, 3, 1, 0, 4, 1, 0]
+  assert case_path_stores(2, "xyz") == [2, 12, 4, 1, 1, 3, 1, 0]
 }
