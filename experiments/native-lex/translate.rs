@@ -489,16 +489,23 @@ impl Translator<'_> {
                 (Ty::Str, "split", 1) => list(Ty::Str),
                 (Ty::Str, "byte_len" | "count_chars", 0) | (Ty::List(_) | Ty::Map(..), "len", 0) => Ty::Int,
                 (Ty::Str, "starts_with" | "ends_with", 1) | (Ty::Regex, "matches", 1) | (Ty::Str | Ty::List(_) | Ty::Map(..), "is_empty", 0) => Ty::Bool,
-                (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower", 0) => Ty::Str,
+                (Ty::Str, "byte_slice", 1 | 2) | (Ty::Str, "lower" | "upper" | "trim" | "trim_end", 0) => Ty::Str,
+                (Ty::Str, "translate" | "replace", 2) | (Ty::Bytes, "hex", 0) => Ty::Str,
+                (Ty::Str, "fields", 0 | 1) => list(Ty::Str),
                 (Ty::List(item), "join", 1) if *item == Ty::Str => Ty::Str,
                 (Ty::Str, "find", 1 | 2) | (Ty::Str, "byte_at", 1) | (Ty::Str, "ord", 0) => optional(Ty::Int),
-                (Ty::Str, "parse_int", 0) => Ty::Result(Box::new(Ty::Int)),
+                (Ty::Str, "parse_int" | "parse_int_decimal", 0) => Ty::Result(Box::new(Ty::Int)),
+                (Ty::Str, "repeat", 1) => Ty::Result(Box::new(Ty::Str)),
                 (Ty::Int, "word_and" | "word_or" | "word_xor" | "word_shl" | "word_shr" | "word_sar", 1) => Ty::Int,
                 (Ty::Bytes, "len" | "byte_len", 0) => Ty::Int,
                 (Ty::Bytes, "is_empty", 0) | (Ty::Bytes, "starts_with" | "ends_with", 1) => Ty::Bool,
                 (Ty::Bytes, "byte_at", 1) | (Ty::Bytes, "find", 1 | 2) => optional(Ty::Int),
-                (Ty::Bytes, "slice", 1 | 2) => Ty::Bytes,
-                (Ty::Bytes, "hex", 0) | (Ty::Str, "replace", 2) => Ty::Str,
+                (Ty::Bytes, "slice", 1 | 2) | (Ty::Bytes, "repeat", 1) => if name == "repeat" { Ty::Result(Box::new(Ty::Bytes)) } else { Ty::Bytes },
+                (Ty::Bytes, "compare", 1) => Ty::Record(vec![
+                    ("byte".into(), Ty::Int), ("equal".into(), Ty::Bool), ("left".into(), Ty::Int),
+                    ("line".into(), Ty::Int), ("right".into(), Ty::Int),
+                ]),
+                (Ty::Map(key, _), "keys", 0) => list((**key).clone()),
                 (Ty::List(value) | Ty::Map(_, value), "get", 1) => Ty::Result(value),
                 (receiver, name, count) => return refuse(format!("method {name} with {count} arguments on {receiver:?}")),
             },
@@ -1013,6 +1020,20 @@ impl Translator<'_> {
                     return Ok((format!("{{ {receiver}{needle}let a2 = {start}; rt.bytes_find(a0, a1, a2) }}"), Found::Int));
                 }
                 (Ty::Str, "ord" | "parse_int", []) => return Ok((format!("{name}({})", self.read(receiver)?), Found::Int)),
+                (Ty::Str, "parse_int_decimal", []) => {
+                    let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
+                    return Ok((format!("present(rt.parse_int_decimal_result({}, {}))", self.read(receiver)?, at(*span)), Found::Owned));
+                }
+                (Ty::Str, "repeat", [count]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let count = self.value(count, &Ty::Int)?;
+                    return Ok((format!("{{ {receiver}let a1 = {count}; present(rt.text_repeat(a0, a1)) }}"), Found::Owned));
+                }
+                (Ty::Bytes, "repeat", [count]) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let count = self.value(count, &Ty::Int)?;
+                    return Ok((format!("{{ {receiver}let a1 = {count}; present(rt.bytes_repeat(a0, a1)) }}"), Found::Owned));
+                }
                 _ => {}
             }
         }
@@ -1517,6 +1538,53 @@ impl Translator<'_> {
                 }
                 ("join", [separator]) => format!("rt.join({}, {}, {})?", self.operand(receiver)?, self.whole(separator)?, at(*span)),
                 ("lower", []) => format!("rt.lower({}, {})?", self.operand(receiver)?, at(*span)),
+                ("upper", []) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    format!("{{ {receiver}rt.text_upper(a0) }}")
+                }
+                ("trim", []) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    format!("{{ {receiver}rt.text_trim(a0) }}")
+                }
+                ("trim_end", []) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    format!("{{ {receiver}rt.text_trim_end(a0) }}")
+                }
+                ("translate", [from, to]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let from = self.bind_text("a1", from)?;
+                    let to = self.bind_text("a2", to)?;
+                    format!("{{ {receiver}{from}{to}rt.text_translate(a0, a1, a2) }}")
+                }
+                ("fields", []) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    format!("{{ {receiver}rt.text_fields(a0, "") }}")
+                }
+                ("fields", [delimiter]) => {
+                    let receiver = self.bind_text("a0", receiver)?;
+                    let delimiter = self.bind_text("a1", delimiter)?;
+                    format!("{{ {receiver}{delimiter}rt.text_fields(a0, a1) }}")
+                }
+                ("keys", []) if matches!(self.ty(receiver)?, Ty::Map(..)) => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    format!("{{ {receiver}rt.map_keys(a0) }}")
+                }
+                ("compare", [other]) if self.ty(receiver)? == Ty::Bytes => {
+                    let receiver = self.bind_r("a0", receiver)?;
+                    let other = self.bind_r("a1", other)?;
+                    format!("{{ {receiver}{other}rt.bytes_compare(a0, a1) }}")
+                }
+                ("parse_int_decimal", []) => format!("rt.parse_int_decimal_result({}, {})", self.read(receiver)?, at(*span)),
+                ("repeat", [count]) => {
+                    let count = self.value(count, &Ty::Int)?;
+                    if self.ty(receiver)? == Ty::Str {
+                        let receiver = self.bind_text("a0", receiver)?;
+                        format!("{{ {receiver}let a1 = {count}; rt.text_repeat(a0, a1) }}")
+                    } else {
+                        let receiver = self.bind_r("a0", receiver)?;
+                        format!("{{ {receiver}let a1 = {count}; rt.bytes_repeat(a0, a1) }}")
+                    }
+                }
                 ("slice", [offset]) if self.ty(receiver)? == Ty::Bytes => {
                     format!("rt.bytes_slice({}, {}, Option::<i64>::None, {})?", self.read(receiver)?, self.operand(offset)?, at(*span))
                 }
@@ -1653,6 +1721,21 @@ impl Translator<'_> {
                             format!("{{ let a0 = {}; rt.bytes_from_ints(a0.borrow(), {}) }}", self.value(values, &Ty::Any)?, at(*span))
                         } else {
                             format!("rt.bytes_from_ints({}, {})", self.whole(values)?, at(*span))
+                        }
+                    }
+                    Expr::Method { receiver, name, args, .. } if name == "parse_int_decimal" && args.is_empty() => {
+                        let receiver = self.bind_text("a0", receiver)?;
+                        let Expr::Method { at: span, .. } = expr else { unreachable!("a method") };
+                        format!("{{ {receiver}rt.parse_int_decimal_exit(a0, {}) }}", at(*span))
+                    }
+                    Expr::Method { receiver, name, args, .. } if name == "repeat" && args.len() == 1 => {
+                        let count = self.value(&args[0], &Ty::Int)?;
+                        if self.ty(receiver)? == Ty::Str {
+                            let receiver = self.bind_text("a0", receiver)?;
+                            format!("{{ {receiver}let a1 = {count}; rt.text_repeat_exit(a0, a1) }}")
+                        } else {
+                            let receiver = self.bind_r("a0", receiver)?;
+                            format!("{{ {receiver}let a1 = {count}; rt.bytes_repeat_exit(a0, a1) }}")
                         }
                     }
                     Expr::Method { receiver, name, args, .. } if name == "get" && args.len() == 1 => {

@@ -460,6 +460,70 @@ impl<'e> Runtime<'e> {
         }
     }
 
+    /// `text.parse_int_decimal()` as the `Result` the interpreter produces.
+    pub fn parse_int_decimal_result(&self, text: &str, at: At) -> V {
+        match crate::modules::text::parse_int_decimal_text(text, at.span()) {
+            Ok(value) => V(LoweredValue::ResultOk(Box::new(LoweredValue::Int(value)))),
+            Err(error) => V(LoweredValue::ResultErr(Box::new(Value::Error(Box::new(error))))),
+        }
+    }
+
+    /// `text.parse_int_decimal()` whose error leaves the function.
+    pub fn parse_int_decimal_exit(&self, text: &str, at: At) -> Result<V, Exit> {
+        match crate::modules::text::parse_int_decimal_text(text, at.span()) {
+            Ok(value) => Ok(V::int(value)),
+            Err(error) => Err(Self::result_error(error)),
+        }
+    }
+
+    /// `text.repeat(count)` as the `Result` the interpreter produces.
+    pub fn text_repeat(&self, text: &str, count: i64) -> V { repeat_value(text.as_bytes(), count, true) }
+
+    /// `text.repeat(count)` whose error leaves the function.
+    pub fn text_repeat_exit(&self, text: &str, count: i64) -> Result<V, Exit> {
+        repeat_exit(text.as_bytes(), count, true)
+    }
+
+    /// `data.repeat(count)` as the `Result` the interpreter produces.
+    pub fn bytes_repeat(&self, data: R<'_>, count: i64) -> V { repeat_value(data.bytes(), count, false) }
+
+    /// `data.repeat(count)` whose error leaves the function.
+    pub fn bytes_repeat_exit(&self, data: R<'_>, count: i64) -> Result<V, Exit> {
+        repeat_exit(data.bytes(), count, false)
+    }
+
+    /// `text.upper()`
+    pub fn text_upper(&self, text: &str) -> V {
+        V::string(if text.is_ascii() { text.to_ascii_uppercase() } else { crate::modules::text::upper_text(text) })
+    }
+
+    /// `text.trim()`
+    pub fn text_trim(&self, text: &str) -> V { V::str(text.trim()) }
+
+    /// `text.trim_end()`
+    pub fn text_trim_end(&self, text: &str) -> V { V::str(text.trim_end()) }
+
+    /// `text.translate(from, to)`
+    pub fn text_translate(&self, text: &str, from: &str, to: &str) -> V {
+        V::string(crate::modules::text::translate_text(text, from, to))
+    }
+
+    /// `text.fields(delimiter)`: whitespace fields for an empty delimiter.
+    pub fn text_fields(&self, text: &str, delimiter: &str) -> V {
+        V::list(crate::modules::text::fields_text(text, delimiter, V::str))
+    }
+
+    /// `map.keys()`
+    pub fn map_keys(&self, map: R<'_>) -> V {
+        V::list(map.entries().keys().map(|key| V(lowered_ops::lowered_map_key_value(key))).collect())
+    }
+
+    /// `data.compare(other)`: the interpreter's comparison record.
+    pub fn bytes_compare(&self, left: R<'_>, right: R<'_>) -> V {
+        let value = crate::modules::bytes::compare_record(left.bytes(), right.bytes());
+        V(lowered_ops::lowered_value_from_runtime_any(&value).expect("a comparison record"))
+    }
+
     /// `regex.matches(text)`
     pub fn matches(&mut self, regex: R<'_>, text: &str, at: At) -> Result<bool, Exit> {
         let LoweredValue::Regex(regex) = regex.borrowed() else { unreachable!("a checked Regex, not {}", regex.borrowed().type_name()) };
@@ -1153,6 +1217,32 @@ fn dense_list_reads_and_writes_preserve_snapshots() {
         runtime.list_push(&mut extended, V::str("end"));
         assert_eq!(extended.borrow().get(16).unwrap().text(), "end");
     });
+}
+
+fn repeat_value(bytes: &[u8], count: i64, as_text: bool) -> V {
+    let kind = if as_text { "str-repeat" } else { "bytes-repeat" };
+    let Some(repeated) = crate::runtime::text_bytes::repeat_bytes(bytes, count) else {
+        return V(LoweredValue::ResultErr(Box::new(error_constructor(kind, "repeated value exceeds available capacity"))));
+    };
+    let value = if as_text {
+        LoweredValue::Str(String::from_utf8(repeated).expect("whole UTF-8 repetitions remain UTF-8").into())
+    } else {
+        LoweredValue::Bytes(repeated.into())
+    };
+    V(LoweredValue::ResultOk(Box::new(value)))
+}
+
+fn repeat_exit(bytes: &[u8], count: i64, as_text: bool) -> Result<V, Exit> {
+    let kind = if as_text { "str-repeat" } else { "bytes-repeat" };
+    let Some(repeated) = crate::runtime::text_bytes::repeat_bytes(bytes, count) else {
+        return Err(Runtime::result_error(RuntimeError::new(kind, "repeated value exceeds available capacity")));
+    };
+    let value = if as_text {
+        LoweredValue::Str(String::from_utf8(repeated).expect("whole UTF-8 repetitions remain UTF-8").into())
+    } else {
+        LoweredValue::Bytes(repeated.into())
+    };
+    Ok(V(value))
 }
 
 /// `text.byte_at(index)`
